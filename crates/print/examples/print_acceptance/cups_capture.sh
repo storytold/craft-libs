@@ -20,43 +20,64 @@ verifier="$(dirname -- "${BASH_SOURCE[0]}")/verify.py"
 mkdir -- "$2"
 results=$(realpath -- "$2")
 work=$(mktemp -d /tmp/craft-print-cups.XXXXXXXX)
+config_dir=
+state_dir=
+spool_dir=
+cache_dir=
 scheduler=
 cleanup() {
-    if [[ -s $work/socket/cupsd.pid ]]; then
-        sudo -n kill -TERM -- "$(cat "$work/socket/cupsd.pid")" 2>/dev/null || true
-    fi
+    local dir status=0
     if [[ -n $scheduler ]]; then
+        printf '\n' >&"$stop_fd"
         wait "$scheduler" 2>/dev/null || true
     fi
-    sudo -n rm -rf -- "$work"
+    for dir in "$config_dir" "$state_dir" "$spool_dir" "$cache_dir"; do
+        if [[ -n $dir ]]; then
+            sudo -n rm -rf -- "$dir" || status=1
+        fi
+    done
+    rm -rf -- "$work" || status=1
+    return "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# The Unix socket is in its own mode-0700 directory. Only the test account and root
-# can reach it. Filters run as lp and can write the capture directory.
-chmod 0711 "$work"
-mkdir -m 0700 "$work/socket" "$work/home"
-mkdir "$work"/{config,cache,requests,temp,state,capture}
-sudo -n chown lp:lp "$work/capture"
-export CUPS_SERVER="$work/socket/cups.sock" HOME="$work/home"
+# Ubuntu's cupsd AppArmor profile allows these standard CUPS trees. Use fresh
+# directories for all daemon state and keep the socket accessible only to this user.
+config_dir=$(sudo -n mktemp -d /etc/cups/craft-print-acceptance.XXXXXXXX)
+state_root=/run/cups
+if [[ ! -d $state_root ]]; then
+    # A disposable container may not have CUPS runtime directories from systemd.
+    state_root=/var/spool/cups
+fi
+state_dir=$(sudo -n mktemp -d "$state_root/craft-print-acceptance.XXXXXXXX")
+spool_dir=$(sudo -n mktemp -d /var/spool/cups/craft-print-acceptance.XXXXXXXX)
+cache_dir=$(sudo -n mktemp -d /var/cache/cups/craft-print-acceptance.XXXXXXXX)
+sudo -n chmod 0711 "$state_dir"
+sudo -n install -d -m 0700 -o "$EUID" "$state_dir/socket"
+sudo -n install -d -m 0700 "$spool_dir/capture"
+mkdir -m 0700 "$work/home"
+export CUPS_SERVER="$state_dir/socket/cups.sock" HOME="$work/home"
 queue=craft-print-capture
-capture="$work/capture/job.pdf"
+capture="$spool_dir/capture/job.pdf"
+device_uri="file:$capture"
 
-cat >"$work/config/cups-files.conf" <<EOF
+sudo -n tee "$config_dir/cups-files.conf" >/dev/null <<EOF
 User lp
 Group lp
-ServerRoot $work/config
-StateDir $work/state
-RequestRoot $work/requests
-CacheDir $work/cache
-TempDir $work/temp
-Printcap $work/state/printcap
+ServerRoot $config_dir
+StateDir $state_dir
+RequestRoot $spool_dir
+CacheDir $cache_dir
+TempDir $spool_dir/tmp
+Printcap $state_dir/printcap
 AccessLog stderr
 ErrorLog stderr
 PageLog stderr
 FileDevice Yes
 EOF
-cat >"$work/config/cupsd.conf" <<EOF
+sudo -n tee "$config_dir/cupsd.conf" >/dev/null <<EOF
 Listen $CUPS_SERVER
 Browsing No
 WebInterface No
@@ -75,10 +96,19 @@ LogLevel debug2
   </Limit>
 </Policy>
 EOF
-config=(-c "$work/config/cupsd.conf" -s "$work/config/cups-files.conf")
+config=(-c "$config_dir/cupsd.conf" -s "$config_dir/cups-files.conf")
 sudo -n "$(command -v cupsd)" -t "${config[@]}" >"$results/scheduler-config.log" 2>&1
-sudo -n bash -c 'printf "%s\n" "$$" >"$1"; shift; exec "$@"' scheduler \
-    "$work/socket/cupsd.pid" "$(command -v cupsd)" -f "${config[@]}" >"$results/scheduler.log" 2>&1 &
+# Keep control of the foreground scheduler through a private pipe. The supervisor
+# can only signal its own child, and the timeout also bounds a suspended run.
+mkfifo -m 0600 "$work/stop"
+exec {stop_fd}<>"$work/stop"
+sudo -n timeout -k 5s 20m bash -c '
+    "$@" </dev/null &
+    child=$!
+    IFS= read -r _
+    kill -TERM %1 2>/dev/null || true
+    wait "$child" || true
+' scheduler "$(command -v cupsd)" -f "${config[@]}" <&"$stop_fd" >"$results/scheduler.log" 2>&1 &
 scheduler=$!
 
 ready=false
@@ -96,9 +126,9 @@ fi
 
 # A file destination has no hardware to generate copies. Tell the distribution's existing
 # PDF driver to materialize them in the capture using its normal filters.
-awk '!/^\*cupsManualCopies:/ { print } END { print "*cupsManualCopies: True" }' "$ppd" >"$work/config/capture.ppd"
-timeout 20s lpadmin -h "$CUPS_SERVER" -p "$queue" -E -v "file://$capture" -P "$work/config/capture.ppd" -o PageSize=A4
-if [[ $(timeout 10s lpstat -v "$queue") != "device for $queue: file://$capture" ]]; then
+awk '!/^\*cupsManualCopies:/ { print } END { print "*cupsManualCopies: True" }' "$ppd" >"$work/capture.ppd"
+timeout 20s lpadmin -h "$CUPS_SERVER" -p "$queue" -E -v "$device_uri" -P "$work/capture.ppd" -o PageSize=A4
+if [[ $(timeout 10s lpstat -v "$queue") != "device for $queue: $device_uri" ]]; then
     echo "destination is not the expected test file" >&2
     exit 1
 fi
@@ -111,13 +141,13 @@ failed=0
 check_output() {
     local case=$1 job_id completed elapsed
     shift
-    [[ ! -e $capture ]]
+    sudo -n test ! -e "$capture"
     timeout 60s "$harness" submit "$case" "$queue" --media Letter 2>&1 | tee "$results/$case.log"
     job_id=$(sed -nE 's/^spooler="request id is (craft-print-capture-[0-9]+) .*$/\1/p' "$results/$case.log")
     [[ -n $job_id ]]
     for elapsed in {1..90}; do
         completed=$(timeout 10s lpstat -W completed -o "$queue")
-        if [[ -s $capture ]] && awk -v id="$job_id" '$1 == id { seen=1 } END { exit !seen }' <<<"$completed"; then
+        if sudo -n test -s "$capture" && awk -v id="$job_id" '$1 == id { seen=1 } END { exit !seen }' <<<"$completed"; then
             sudo -n cat -- "$capture" >"$results/$case.pdf"
             sudo -n rm -- "$capture"
             if ! python3 "$verifier" "$results/$case.pdf" "$@" 2>&1 | tee "$results/$case.verify.log"; then
@@ -144,7 +174,8 @@ timeout 30s "$harness" submit cancel "$queue" 2>&1 | tee "$results/cancel.log"
 grep -q '^cancelled=' "$results/cancel.log"
 timeout 30s "$harness" submit error craft-print-missing 2>&1 | tee "$results/error.log"
 grep -q '^rejected=' "$results/error.log"
-[[ ! -e $capture && -z $(timeout 10s lpstat -W not-completed -o "$queue") ]]
+sudo -n test ! -e "$capture"
+[[ -z $(timeout 10s lpstat -W not-completed -o "$queue") ]]
 [[ $(timeout 10s lpstat -W completed -o "$queue") == "$jobs" ]]
 (cd "$results" && sha256sum -- ./*.pdf > SHA256SUMS)
 exit "$failed"
