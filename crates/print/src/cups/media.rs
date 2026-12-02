@@ -1,5 +1,8 @@
 //! CUPS media discovery. The PPD, lpoptions and self-describing media fallbacks build on
-//! dotCooCoo's VectorCraft PR #10581. The IPP query uses this crate's existing transport.
+//! dotCooCoo's VectorCraft PR #10581, including its use of ipptool for driverless queues.
+
+#[cfg(any(test, unix))]
+pub(crate) mod tool;
 
 use super::{DISCOVERY_TIMEOUT, Destination, GROUP_END, GROUP_OPERATION, GROUP_PRINTER, Reader, Request, Server};
 use super::{TAG_CHARSET, TAG_KEYWORD, TAG_LANGUAGE, TAG_NAME, TAG_URI, destination_path, post, refused, status_ok};
@@ -113,10 +116,10 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
     use std::process::Command;
 
     let destination = Destination { name: printer.into(), is_class: false };
-    if destination_path(&destination).is_err() || printer.contains([' ', '\t', '#']) {
+    if printer.contains([' ', '\t', '#']) || destination_path(&destination).is_err() {
         return MediaCatalog::default();
     }
-    let server = selected_local_server();
+    let server = selected_scheduler();
     let mut catalog = server
         .as_ref()
         .filter(|server| system_ppd_directory(server))
@@ -129,11 +132,15 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
     let options = crate::output_within(&mut command, crate::QUEUES_LIMIT, &crate::Clock::REAL).unwrap_or_default();
     let options = String::from_utf8_lossy(&options);
     let default = lpoptions_media(&options, &mut catalog);
-    if let Some(server) = server
-        && needs_ipp
-        && let Ok(ipp) = media_catalog_at(&[server], &destination)
-    {
-        catalog.include_ipp(ipp);
+    if needs_ipp && let Some(server) = server {
+        let ipp = match &server {
+            Server::Unix(_) => media_catalog_at(&[server], &destination).ok(),
+            Server::Tcp(address) if address.ip().is_loopback() => media_catalog_at(&[server], &destination).ok(),
+            _ => tool::remote_media(&server, &destination),
+        };
+        if let Some(ipp) = ipp {
+            catalog.include_ipp(ipp);
+        }
     }
     if default.is_some() {
         catalog.set_default(default);
@@ -144,16 +151,32 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
 // Ask libcups (through lpstat) which scheduler lpoptions uses. Never look up a remote
 // queue in the local PPD directory or replace its configured CUPS access with plain HTTP.
 #[cfg(unix)]
-fn selected_local_server() -> Option<Server> {
+fn selected_scheduler() -> Option<Server> {
     let mut command = std::process::Command::new("lpstat");
     command.arg("-H");
-    let output = crate::output_within(&mut command, crate::DISCOVERY_LIMIT, &crate::Clock::REAL).ok()?;
-    let server = std::str::from_utf8(&output).ok()?.trim();
-    match Server::parse(server).ok()? {
-        server @ Server::Unix(_) => Some(server),
+    let (output, status) = crate::output_within_status(&mut command, crate::DISCOVERY_LIMIT, &crate::Clock::REAL).ok()?;
+    if !status.success() {
+        return None;
+    }
+    scheduler_server(std::str::from_utf8(&output).ok()?)
+}
+
+#[cfg(any(test, unix))]
+fn scheduler_server(output: &str) -> Option<Server> {
+    let server = output.trim();
+    if server.lines().count() != 1 {
+        return None;
+    }
+    // lpstat always appends the port for a TCP scheduler, including unbracketed IPv6.
+    let server = if !server.starts_with(['/', '[']) && server.matches(':').count() > 1 {
+        let (host, port) = server.rsplit_once(':')?;
+        Server::parse(&format!("[{host}]:{port}")).ok()?
+    } else {
+        Server::parse(server).ok()?
+    };
+    match server {
         Server::Named(host, port) if host.eq_ignore_ascii_case("localhost") => Some(Server::Tcp(([127, 0, 0, 1], port).into())),
-        Server::Tcp(address) if address.ip().is_loopback() => Some(Server::Tcp(address)),
-        _ => None,
+        server => Some(server),
     }
 }
 
@@ -163,7 +186,7 @@ fn system_ppd_directory(server: &Server) -> bool {
         Server::Unix(path) => {
             ["/run/cups/cups.sock", "/var/run/cups/cups.sock", "/private/var/run/cupsd"].iter().any(|socket| path == std::path::Path::new(socket))
         }
-        Server::Tcp(addr) => addr.port() == 631,
+        Server::Tcp(addr) => addr.ip().is_loopback() && addr.port() == 631,
         Server::Named(_, _) => false,
     }
 }

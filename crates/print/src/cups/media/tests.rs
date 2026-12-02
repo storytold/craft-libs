@@ -1,5 +1,15 @@
-use super::{MediaCatalog, lpoptions_media, ppd_media};
+use super::{MediaCatalog, lpoptions_media, ppd_media, scheduler_server};
 use craft_ui::testing::trial;
+
+#[trial]
+fn lpstat_authority_preserves_the_port_on_ipv6_schedulers() {
+    for output in ["fe80::1234%lan0:8631\n", "[fe80::1234%lan0]:8631\n"] {
+        let scheduler = scheduler_server(output).unwrap();
+        assert_eq!(scheduler.authority(), "[fe80::1234%25lan0]:8631");
+    }
+    assert!(scheduler_server("fe80::1234:bad-port").is_none());
+    assert!(scheduler_server("alpha.example.invalid:631\nbeta.example.invalid:631").is_none());
+}
 
 #[trial]
 fn ppd_media_preserves_the_driver_keys_dimensions_and_labels() {
