@@ -53,6 +53,9 @@ const ARROW_HOLD_INTERVAL: f64 = 0.06;
 /// track: the reference application keeps 100 screen pixels at every zoom, on both axes.
 const KEPT_IN_VIEW: f64 = 100.0;
 
+/// The rotated Hand limit in device pixels, independent of the scrollbar's logical-point range.
+const ROTATED_KEPT_PIXELS: f64 = 100.0;
+
 /// The popup of the tip beside a dragged vertical thumb.
 const TIP: &str = "tip";
 
@@ -471,8 +474,8 @@ impl<'a> CanvasScrollbars<'a> {
     }
 
     /// Keep a rotated document's screen-aligned bounds within reach during an Overscroll-on pan.
-    /// The overlap is measured on screen so zoom, pixel aspect and mirroring use the same margin.
-    pub(crate) fn clamp_rotated_overscroll(view: &mut CanvasView, doc: DocRect) -> bool {
+    /// The overlap is 100 device pixels, converted to logical points at the actual display scale.
+    pub(crate) fn clamp_rotated_overscroll(view: &mut CanvasView, doc: DocRect, pixels_per_point: f32) -> bool {
         let size = view.rect.size();
         if !doc.is_finite()
             || doc.width() <= 0.0
@@ -485,6 +488,8 @@ impl<'a> CanvasScrollbars<'a> {
             || view.rotation.abs() < 1e-8
             || !view.zoom.is_finite()
             || view.zoom <= 0.0
+            || !pixels_per_point.is_finite()
+            || pixels_per_point <= 0.0
         {
             return false;
         }
@@ -494,7 +499,12 @@ impl<'a> CanvasScrollbars<'a> {
         }
         // A smaller document stays wholly visible. A viewport smaller than the usual margin
         // can keep at most its own size, which also keeps the clamp's interval ordered.
-        let kept = vec2((KEPT_IN_VIEW as f32).min(image.width()).min(size.x), (KEPT_IN_VIEW as f32).min(image.height()).min(size.y));
+        let margin = ROTATED_KEPT_PIXELS / f64::from(pixels_per_point);
+        // Bound before casting so even a tiny positive scale cannot overflow the logical margin.
+        let kept = vec2(
+            margin.min(f64::from(image.width())).min(f64::from(size.x)) as f32,
+            margin.min(f64::from(image.height())).min(f64::from(size.y)) as f32,
+        );
         let offset = view.rect.center() - image.min;
         let wanted = offset.clamp(kept - size * 0.5, image.size() + size * 0.5 - kept) - offset;
         let delta = view.unmap_vec(wanted);

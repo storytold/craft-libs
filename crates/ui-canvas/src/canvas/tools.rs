@@ -410,8 +410,9 @@ impl HandTool {
     /// Stop both the proposed pan and its momentum when the rotated view reaches its screen margin.
     fn limit_rotated_pan(&mut self, mut view: CanvasView, cx: &ToolContext<'_>) -> CanvasView {
         if self.options.overscroll
-            && let Some(document) = cx.space().and_then(|space| space.document())
-            && super::CanvasScrollbars::clamp_rotated_overscroll(&mut view, Rect::from_origin_size(Point::ZERO, document))
+            && let Some(space) = cx.space()
+            && let Some(document) = space.document()
+            && super::CanvasScrollbars::clamp_rotated_overscroll(&mut view, Rect::from_origin_size(Point::ZERO, document), space.pixels_per_point)
         {
             self.flick.stop();
         }

@@ -705,7 +705,7 @@ impl<'a> Canvas<'a> {
         if self.navigation.overscroll
             && let Some(target) = self.scroll_bounds(cx)
         {
-            CanvasScrollbars::clamp_rotated_overscroll(view, DocRect::from_origin_size(Point::ZERO, target.document));
+            CanvasScrollbars::clamp_rotated_overscroll(view, DocRect::from_origin_size(Point::ZERO, target.document), cx.env.scale().0);
         }
     }
 

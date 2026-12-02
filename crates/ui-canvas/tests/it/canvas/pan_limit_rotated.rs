@@ -123,9 +123,34 @@ fn a_mirrored_aspect_corrected_rotated_drag_keeps_the_screen_margin() {
 }
 
 #[trial]
+fn a_two_times_display_keeps_one_hundred_device_pixels_of_large_rotated_bounds() {
+    for method in [Method::Hand, Method::Space, Method::Middle] {
+        for device_zoom in [1.0 / 3.0, 2.0] {
+            for delta in [Vec2::new(10000.0, 0.0), Vec2::new(-10000.0, 0.0), Vec2::new(0.0, 10000.0), Vec2::new(0.0, -10000.0)] {
+                let mut rig = Rig::new(method, -67.0, CanvasView::points_per_unit(device_zoom, 2.0), false, false, 1.0);
+                rig.fixture.pixels_per_point(2.0).settle();
+                let scale = rig.fixture.ctx().pixels_per_point();
+                assert!((scale - 2.0).abs() < f32::EPSILON, "the trial runs at 2x display scale");
+                let bounds_pixels = rig.bounds().size() * scale;
+                assert!(bounds_pixels.x > 100.0 && bounds_pixels.y > 100.0, "the bounding box is larger than the kept margin");
+                rig.drag(delta, false);
+                let visible = rig.bounds().intersect(rig.view.get().rect);
+                let overlap_pixels = if delta.x != 0.0 { visible.width() * scale } else { visible.height() * scale };
+                assert!((overlap_pixels - 100.0).abs() < 1.0, "{method:?}, zoom {device_zoom}, {delta:?}: {overlap_pixels} device pixels");
+                rig.fixture.frame(vec![rig.button(rig.view.get().rect.center() + delta, false)]);
+                let released = rig.bounds().intersect(rig.view.get().rect);
+                assert!(((released.size() - visible.size()) * scale).length() < 1.0, "release preserves the device-pixel boundary");
+            }
+        }
+    }
+}
+
+#[trial]
 fn a_rotated_image_smaller_than_the_margin_stays_wholly_in_view() {
-    let mut rig = Rig::new(Method::Hand, -67.0, 0.02, false, false, 1.0);
+    let mut rig = Rig::new(Method::Hand, -67.0, CanvasView::points_per_unit(0.02, 2.0), false, false, 1.0);
     rig.fixture.pixels_per_point(2.0).settle();
+    let bounds_pixels = rig.bounds().size() * rig.fixture.ctx().pixels_per_point();
+    assert!(bounds_pixels.x < 100.0 && bounds_pixels.y < 100.0, "the bounding box is smaller than the device-pixel margin");
     rig.drag(Vec2::new(-10000.0, 10000.0), true);
     let bounds = rig.bounds();
     let visible = bounds.intersect(rig.view.get().rect);
