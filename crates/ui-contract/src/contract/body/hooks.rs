@@ -1558,8 +1558,20 @@ impl BodyHooks<'_> {
                 ..line
             });
         }
-        let fitted = self.end_fit.filter(|_| !plan.real).map(|short| plan.line_env.derive_local(|scoped| scoped.rank_short = Some(short)));
-        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: fitted.as_ref().unwrap_or(&plan.line_env), gap: plan.gap };
+        // With the footer in it, the end region is a column as wide as the wider of its content and the footer, as the
+        // footer is: a fill-width child takes its measured width there and shows across the region, so a last side
+        // column takes the room a wider footer leaves beside it and never sets the region's width.
+        let in_end = footer_in_end(props);
+        let fitted = self.end_fit.filter(|_| !plan.real);
+        let end_env = (fitted.is_some() || in_end).then(|| {
+            plan.line_env.derive_local(|scoped| {
+                if let Some(short) = fitted {
+                    scoped.rank_short = Some(short);
+                }
+                scoped.content_column |= in_end;
+            })
+        });
+        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: end_env.as_ref().unwrap_or(&plan.line_env), gap: plan.gap };
         let closed = self.end_region(comp, ui, &mut end_cx, &frame, props, end, line);
         plan.close = plan.close.or(closed);
     }
