@@ -24,6 +24,7 @@ pub use tracked::Tracked;
 
 /// A command-layer failure an app can wrap with `#[from]`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CommandError {
     /// A `before` gate rejected the call. `after` still runs.
     Vetoed { reason: String, by: String },
