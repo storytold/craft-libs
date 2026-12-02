@@ -1214,7 +1214,8 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
     }
     if scrolls {
         // A descendant's reveal, left for this pass: taken against this pass's rows (peeked while measuring).
-        if let Some(asked) = if quiet { crate::contract::peek_reveal(&ctx, id) } else { crate::contract::take_reveal(&ctx, id) } {
+        let into = Some(core.response.layer_id);
+        if let Some(asked) = if quiet { crate::contract::peek_reveal(&ctx, id, into) } else { crate::contract::take_reveal(&ctx, id, into) } {
             // The rows scroll along y only: the reveal moves them along it and passes the rest on.
             let along = Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y));
             let (by, shown) = crate::contract::steps::reveal_move(asked, along);

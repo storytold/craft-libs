@@ -4,7 +4,8 @@ use crate::contract::cx::CxCore;
 use crate::runtime::egui::repaint;
 use crate::runtime::pass_state;
 use craft_behavior::{MoveMods, NavMove};
-use egui::{Context, Id, Rect, Vec2};
+use egui::emath::TSTransform;
+use egui::{Context, Id, LayerId, Rect, Vec2};
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
 /// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
@@ -47,7 +48,9 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let Some(owner) = core.env.scroll_owner() else { return };
     pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
     if let Some(rect) = reveal {
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| {
+            reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(core.response.layer_id) })
+        });
     }
     repaint::request(&core.ctx);
 }
@@ -57,6 +60,9 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
 pub(crate) struct Reveal {
     pub owner: Id,
     pub to: RevealTo,
+    /// The layer the rect is in, when it is not the owner's: a component in a transformed body (a zoomed canvas) lays
+    /// out in its layer's points, which the owner maps into its own before it moves its view.
+    pub from: Option<LayerId>,
 }
 
 /// What a reveal brings into view.
@@ -71,15 +77,26 @@ pub(crate) enum RevealTo {
 #[derive(Default)]
 pub(crate) struct Reveals(pub(super) Vec<Reveal>);
 
-/// The rect reveal addressed to `owner`, once.
-pub(crate) fn take_reveal(ctx: &Context, owner: Id) -> Option<Rect> {
-    pass_state::with::<Reveals, _>(ctx, |reveals| {
+/// The rect reveal addressed to `owner`, once, in the points of the owner's layer `into` (`None`: as it was queued).
+pub(crate) fn take_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Option<Rect> {
+    let reveal = pass_state::with::<Reveals, _>(ctx, |reveals| {
         let at = reveals.0.iter().position(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_)))?;
-        match reveals.0.remove(at).to {
-            RevealTo::Rect(rect) => Some(rect),
-            RevealTo::Child(_) => None,
+        Some(reveals.0.remove(at))
+    })?;
+    in_layer(ctx, reveal, into)
+}
+
+/// The rect of `reveal` in the points of the layer `into`: a rect from another layer goes through both layers'
+/// transforms, so a row in a zoomed body reveals where it shows, not where it was laid out.
+fn in_layer(ctx: &Context, reveal: Reveal, into: Option<LayerId>) -> Option<Rect> {
+    let RevealTo::Rect(rect) = reveal.to else { return None };
+    match (reveal.from, into) {
+        (Some(from), Some(into)) if from != into => {
+            let to_global = |layer| ctx.layer_transform_to_global(layer).unwrap_or(TSTransform::IDENTITY);
+            Some(to_global(into).inverse() * (to_global(from) * rect))
         }
-    })
+        _ => Some(rect),
+    }
 }
 
 /// Steps the scrolling body `owner` by one of its units: toward the right of the screen (`right`) or the left. `view`
@@ -95,7 +112,7 @@ pub fn scroll_step(ctx: &Context, owner: Id, view: Rect, units: &[Rect], right: 
         units.iter().filter(past).max_by(|a, b| a.max.x.total_cmp(&b.max.x))
     };
     let Some(unit) = nearest else { return false };
-    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(*unit) }));
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(*unit), from: None }));
     repaint::request(ctx);
     true
 }
@@ -103,24 +120,22 @@ pub fn scroll_step(ctx: &Context, owner: Id, view: Rect, units: &[Rect], right: 
 /// Queues a reveal request for `owner`.
 #[cfg(feature = "testing")]
 pub(crate) fn queue_reveal(ctx: &Context, owner: Id, rect: Rect) {
-    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: None }));
 }
 
-/// The rect reveal addressed to `owner`, left queued.
-pub(crate) fn peek_reveal(ctx: &Context, owner: Id) -> Option<Rect> {
-    pass_state::with::<Reveals, _>(ctx, |reveals| {
-        reveals.0.iter().find_map(|reveal| match reveal.to {
-            RevealTo::Rect(rect) if reveal.owner == owner => Some(rect),
-            _ => None,
-        })
-    })
+/// The rect reveal addressed to `owner`, left queued, in the points of the owner's layer `into`.
+pub(crate) fn peek_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Option<Rect> {
+    let reveal = pass_state::with::<Reveals, _>(ctx, |reveals| {
+        reveals.0.iter().find(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_))).copied()
+    })?;
+    in_layer(ctx, reveal, into)
 }
 
 /// Asks the scroll body `owner` to bring its `Lazy` child `child` to the view's start; a later request replaces it.
 pub(crate) fn queue_child_reveal(ctx: &Context, owner: Id, child: Id) {
     pass_state::with::<Reveals, _>(ctx, |reveals| {
         reveals.0.retain(|reveal| !(reveal.owner == owner && matches!(reveal.to, RevealTo::Child(_))));
-        reveals.0.push(Reveal { owner, to: RevealTo::Child(child) });
+        reveals.0.push(Reveal { owner, to: RevealTo::Child(child), from: None });
     });
     repaint::request(ctx);
 }

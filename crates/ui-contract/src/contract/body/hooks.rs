@@ -973,7 +973,7 @@ impl BodyHooks<'_> {
         // takes the scroll bar's, and places by it. A reveal that moves nothing queues no jump, so it costs no pass. The
         // part of the rect the moved view shows goes on to the scroll owner around.
         if let Some((scroll, view)) = scroll.zip(self.view)
-            && let Some(rect) = crate::contract::take_reveal(&core.ctx, core.id)
+            && let Some(rect) = crate::contract::take_reveal(&core.ctx, core.id, Some(core.response.layer_id))
         {
             let view = self.shown_view(scroll, view);
             let (by, _) = crate::contract::steps::reveal_move(rect, view);
