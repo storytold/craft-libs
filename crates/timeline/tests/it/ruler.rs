@@ -155,6 +155,8 @@ struct Setup {
     playhead: Tick,
     /// A time the scrub snaps to, with Snap on.
     snap: Option<Tick>,
+    /// The view's points a second, [`POINTS_PER_SECOND`] when not given.
+    zoom: Option<f64>,
 }
 
 /// What the ruler reported, in the order of the passes.
@@ -176,7 +178,7 @@ fn ruler_with(setup: Setup) -> Ruler {
     let playhead = Rc::new(RefCell::new(setup.playhead));
     let seen = Rc::new(RefCell::new(Seen::default()));
     let (bound, report) = (playhead.clone(), seen.clone());
-    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut view = TimeView::new(Tick::ZERO, setup.zoom.unwrap_or(POINTS_PER_SECOND));
     let mut fixture = Fixture::new(move |ui| {
         let mut playhead = bound.borrow_mut();
         let format = TimeFormat::timecode(FrameRate::FPS_30);
@@ -342,6 +344,30 @@ fn the_in_end_of_a_work_area_shorter_than_a_frame_stays_at_the_start() {
         assert!(!seen.work_area.is_empty(), "the press at the In end drags the work area");
         for event in &seen.work_area {
             assert!(event.value().is_none_or(|range| *range == area), "a drag of {by} pt keeps the sub-frame work area {area:?}: {event:?}");
+        }
+    }
+}
+
+/// A zoom that is no zoom (none, not a number, infinite) shows the frames and lets no drag across the work-area bar give
+/// a work area that is not a span of the timeline.
+#[trial]
+fn a_zoom_that_is_no_zoom_drags_no_work_area_out_of_the_timeline() {
+    let area = TimeRange::from_bounds(secs(2.0), secs(2.09));
+    for zoom in [0.0, f64::NAN, f64::INFINITY] {
+        let mut ruler = ruler_with(Setup { work_area: Some(area), zoom: Some(zoom), ..Setup::default() });
+        let rect = ruler.rect();
+        let y = ruler.fixture.by_label("Work Area").map_or(rect.center().y, |bar| bar.rect.center().y);
+        for x in [rect.left() + 1.0, rect.left() + 80.0, rect.center().x, rect.right() - 1.0] {
+            for by in [60.0, -60.0] {
+                ruler.fixture.drag_at(pos2(x, y), vec2(by, 0.0));
+                ruler.fixture.advance(1.0);
+            }
+        }
+        for event in &ruler.seen.borrow().work_area {
+            assert!(
+                event.value().is_none_or(|range| range.start >= Tick::ZERO && range.duration >= Tick::ZERO && range.end() <= secs(60.0)),
+                "zoom {zoom}: {event:?}"
+            );
         }
     }
 }
