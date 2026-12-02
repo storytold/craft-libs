@@ -342,6 +342,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     let read = &read;
     // The worker is joined before `dir` is dropped: the spooler reads the file.
     let result = crate::progress::run(progress, move |sender| {
+        cancel.check_cancelled()?;
         let (grey_pdf, grey_job) = crate::grayscale::prepare(pdf, job, count);
         let grey_sheets = match &grey_pdf {
             Cow::Owned(bytes) => sheets::read(bytes).ok().filter(|s| s.sheets.len() == count && s.check_print_annotations().is_ok()),
@@ -395,7 +396,8 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         if updated.is_none() && !edits.is_empty() {
             updated = Some(read.update(&edits)?);
         }
-        let spool_pdf = crate::font_names::spool_copy(updated.as_deref().unwrap_or(pdf));
+        let tiled_pdf = crate::image_tiles::spool_copy(updated.as_deref().unwrap_or(pdf), cancel)?;
+        let spool_pdf = crate::font_names::spool_copy(&tiled_pdf);
         // The last point before anything reaches the spooler. Until then the job may wait on a
         // driver (a sleeping printer can hold one for long), its own or another job's holding the
         // provider, and a job cancelled meanwhile stops here and is never sent. winprint converts
