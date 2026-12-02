@@ -19,13 +19,16 @@ use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// A key whose hash leaves out its value, so every two keys hash the same.
+/// A key whose hash leaves out its value, so every two keys hash the same, except [`OWN_HASH`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Colliding(u32, Arc<()>);
 
+/// The one key value that hashes apart from the others.
+const OWN_HASH: u32 = 100;
+
 impl Hash for Colliding {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        0_u8.hash(state);
+        u8::from(self.0 == OWN_HASH).hash(state);
     }
 }
 
@@ -251,6 +254,32 @@ fn rows_whose_keys_hash_the_same_are_built_as_separate_items() {
     assert!(later.iter().all(|row| all.contains(row)), "keys 2 and 3 keep their ids without key 1: {all:?} then {later:?}");
     let back = frame(&mut frames, &[1, 2, 3]);
     assert_eq!(back, all, "every key has its first id again");
+}
+
+/// A key keeps its id when it is absent for passes that build other keys, and a colliding key comes first after the gap.
+#[trial]
+fn a_key_keeps_its_id_after_passes_without_it() {
+    let mut frames = Frames::new();
+    let alone = frame(&mut frames, &[1]);
+    frame(&mut frames, &[OWN_HASH]);
+    let other = frame(&mut frames, &[2]);
+    assert_ne!(other[0].1, alone[0].1, "key 2 does not take key 1's id: {alone:?} then {other:?}");
+    let both = frame(&mut frames, &[1, 2]);
+    assert!(both.contains(&alone[0]), "key 1 keeps its id: {alone:?} then {both:?}");
+    assert!(both.contains(&other[0]), "key 2 keeps its id: {other:?} then {both:?}");
+}
+
+/// The collection forgets a first key after 60 passes that build other keys without it, so a list that stays shown
+/// while its keys change holds only the recent ones: a colliding key asked for after that takes the forgotten key's id.
+#[trial]
+fn a_first_key_is_forgotten_after_sixty_passes_without_it() {
+    let mut frames = Frames::new();
+    let alone = frame(&mut frames, &[1]);
+    for _ in 0..61 {
+        frame(&mut frames, &[OWN_HASH]);
+    }
+    let other = frame(&mut frames, &[2]);
+    assert_eq!(other[0].1, alone[0].1, "key 1 was forgotten, so key 2 takes the first id: {alone:?} then {other:?}");
 }
 
 /// A key shown alone keeps its id when a key that hashes the same comes before it in the next pass.

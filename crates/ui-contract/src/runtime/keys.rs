@@ -9,6 +9,7 @@ use craft_behavior::EditCommand;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 mod claims;
 mod input;
@@ -278,6 +279,7 @@ struct Item {
     horizontal: bool,
     /// The press or text it came from; `None` for an intent of no one event.
     source: Option<Source>,
+    reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 /// The press or text an intent came from.

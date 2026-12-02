@@ -108,7 +108,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
 
 /// The id of the item `key` of the collection `id`: a member's owner id in the arena, as a run item's id. A key takes
 /// `("key", hash)` until a key that is not equal to it but hashes the same is asked for in the same pass of the
-/// viewport, or in the next pass. From then on the keys of that hash are listed for the collection, the earlier key
+/// viewport or in one of the next [`FIRST_KEY_PASSES`] passes. From then on the keys of that hash are listed for the collection, the earlier key
 /// first and the others in the order they came, and the key at place `n` of the list takes `("key", hash)` for `n` 0
 /// and `("key", hash, n)` after, in every later pass, whichever of them the pass shows.
 pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
@@ -147,28 +147,29 @@ fn slotted(hash: u64, slot: usize) -> u64 {
 /// The hash of `key` and its place among the keys of that hash in the collection `id`, recording the key for this pass.
 fn key_slot<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> (u64, usize) {
     let hash = key_hash(key);
-    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
     // Measuring items must not mark the collection itself as shown.
     let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
     let slot = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| {
-        if slots.pass != Some((viewport, pass_nr)) {
-            slots.last = std::mem::take(&mut slots.seen);
-            slots.pass = Some((viewport, pass_nr));
-        }
+        slots.count_pass((viewport, pass_nr));
         slots.slot(hash, key)
     });
     (hash, slot)
 }
 
-/// The item keys of one collection, by key hash: the key that held each hash in this pass and in the pass before, and
-/// the keys of each hash that two unequal keys shared, in the order they met, kept across passes until the collection's
-/// shown state is evicted. Cloning the shown slot copies the keys so forked contexts assign collisions independently.
+/// How many passes of the collection without a key keep that key as the first key of its hash.
+const FIRST_KEY_PASSES: u64 = 60;
+
+/// The item keys of one collection, by key hash: the first key asked for with each hash, with the pass that last asked
+/// for it, kept until [`FIRST_KEY_PASSES`] passes go by without it, and the keys of each hash that two unequal keys
+/// shared, in the order they met, kept across passes until the collection's shown state is evicted. Cloning the shown
+/// slot copies the keys so forked contexts assign collisions independently.
 #[derive(Clone, Default)]
 struct KeySlots {
     pass: Option<(ViewportId, u64)>,
-    seen: HashMap<u64, Box<dyn HeldKey>>,
-    last: HashMap<u64, Box<dyn HeldKey>>,
+    passes: u64,
+    first: HashMap<u64, (Box<dyn HeldKey>, u64)>,
     shared: HashMap<u64, Vec<Box<dyn HeldKey>>>,
 }
 
@@ -195,14 +196,29 @@ impl Clone for Box<dyn HeldKey> {
 }
 
 impl KeySlots {
+    /// Counts a new pass when `pass` differs from the last one, and forgets the first keys that the last
+    /// [`FIRST_KEY_PASSES`] passes did not ask for.
+    fn count_pass(&mut self, pass: (ViewportId, u64)) {
+        if self.pass == Some(pass) {
+            return;
+        }
+        self.pass = Some(pass);
+        self.passes += 1;
+        let passes = self.passes;
+        self.first.retain(|_, (_, seen)| passes - *seen <= FIRST_KEY_PASSES);
+        if self.first.capacity() > 4 * self.first.len() + 64 {
+            self.first.shrink_to_fit();
+        }
+    }
+
     /// The place `slot` would give `key`, without recording it.
     fn place<K: Clone + Eq + Send + Sync + 'static>(&self, hash: u64, key: &K) -> usize {
         let same = |held: &dyn HeldKey| held.as_any().downcast_ref::<K>() == Some(key);
         if let Some(keys) = self.shared.get(&hash) {
             return keys.iter().position(|held| same(held.as_ref())).unwrap_or(keys.len());
         }
-        match self.seen.get(&hash).or_else(|| self.last.get(&hash)) {
-            Some(first) if !same(first.as_ref()) => 1,
+        match self.first.get(&hash) {
+            Some((first, _)) if !same(first.as_ref()) => 1,
             _ => 0,
         }
     }
@@ -216,17 +232,17 @@ impl KeySlots {
                 keys.len() - 1
             });
         }
-        let holder = self.seen.remove(&hash).or_else(|| self.last.remove(&hash));
-        match holder {
+        let passes = self.passes;
+        match self.first.remove(&hash) {
             None => {
-                self.seen.insert(hash, Box::new(key.clone()));
+                self.first.insert(hash, (Box::new(key.clone()), passes));
                 0
             }
-            Some(first) if same(first.as_ref()) => {
-                self.seen.insert(hash, first);
+            Some((first, _)) if same(first.as_ref()) => {
+                self.first.insert(hash, (first, passes));
                 0
             }
-            Some(first) => {
+            Some((first, _)) => {
                 self.shared.insert(hash, vec![first, Box::new(key.clone())]);
                 1
             }
