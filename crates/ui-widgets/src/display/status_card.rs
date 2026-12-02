@@ -43,12 +43,23 @@ pub struct StatusCard {
     #[style_key]
     #[prop]
     role: TypeRole,
+    /// The other texts the card says in turn (a recording's countdown, its badge and its post-roll): it keeps room for
+    /// the widest, so it holds one size as its text changes.
+    reserve: Vec<Label>,
 }
 
 impl StatusCard {
     /// A card saying `text`, in the `Title` role.
     pub fn new(text: impl Into<Label>) -> Self {
-        StatusCard { common: Common::new(), hosted: None, tone: None, role: TypeRole::Title }.label(text)
+        StatusCard { common: Common::new(), hosted: None, tone: None, role: TypeRole::Title, reserve: Vec::new() }.label(text)
+    }
+
+    /// Keeps room for the widest and tallest of `texts` as well as the card's own: a card whose text changes through
+    /// phases holds one size.
+    #[must_use]
+    pub fn reserve<L: Into<Label>>(mut self, texts: impl IntoIterator<Item = L>) -> Self {
+        self.reserve = texts.into_iter().map(Into::into).collect();
+        self
     }
 
     fn sample() -> Self {
@@ -99,7 +110,8 @@ impl Component for StatusCard {
             }
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
-        cx.layout_at(&TextRun::new(cx.resolved.label).role(self.role).wrap(Wrap::Wrap).align(HAlign::Center), width).size()
+        let size = |text: &str| cx.layout_at(&TextRun::new(text).role(self.role).wrap(Wrap::Wrap).align(HAlign::Center), width).size();
+        self.reserve.iter().fold(size(cx.resolved.label), |most, text| most.max(size(cx.env.resolve(text).as_str())))
     }
 
     fn sense(&self) -> Sense {

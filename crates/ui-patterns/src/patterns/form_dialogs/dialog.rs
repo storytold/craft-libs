@@ -289,8 +289,8 @@ pub struct ParamDialogOutput {
     /// The point of the preview picture a click landed on this pass (`PreviewOutput::clicked`): an eyedropper on the
     /// preview samples there.
     pub preview_click: Option<Pos2>,
-    /// The id of the extra footer button or the custom row's button pressed this pass (`ParamDialog::extra_buttons`,
-    /// `CustomContext::request_action`).
+    /// The id of the extra footer button or the row's button pressed this pass (`ParamDialog::extra_buttons`,
+    /// `CustomContext::request_action`, `Param::action`).
     pub action: Option<String>,
     /// The preset edits of this pass: Apply, Create, Rename and Delete from the presets row (`ParamDialog::presets`).
     pub presets: Vec<NamedPresetEvent<String>>,

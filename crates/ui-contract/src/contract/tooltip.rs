@@ -9,7 +9,9 @@
 //! false (or an instance does, through `Component::shows_label`): no text paints that name, inside a field or not. A
 //! component with no label of its own is named by its field label, which is on screen, and shows none.
 //! A component that paints its label shows it whole as the tooltip when the paint cut it. A canvas control shows no
-//! label as its tooltip: its rect is the canvas, and its parts carry their own tooltips.
+//! label as its tooltip: its rect is the canvas, and its parts carry their own tooltips. Text painted for a part
+//! (`PaintUi::draw_part`) is the part's, so its cut is not the component's tooltip; and the keyboard on the root of a
+//! component that declares parts shows none of the text it would only imply.
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
@@ -101,7 +103,11 @@ pub(crate) fn resolve_spec(env: &crate::runtime::env::EnvView<'_>, spec: &Toolti
 /// A canvas control (`canvas_control`) never shows its label: its rect is the canvas it is shown over, not a face of
 /// its own, so the label would show wherever the pointer rests on the page ("Rulers margins" over a whole page). Its
 /// parts name themselves with their own tooltips (a margin edge's "Left Margin").
-fn text_of(core: &super::CxCore<'_>, shows_label: bool, canvas_control: bool, message: Option<&str>) -> Option<String> {
+///
+/// The cut text is the component's own: a run painted for a part (`PaintUi::draw_part`, a clip's name in a track row)
+/// is the part's, not the whole's. With `implies` false (only the keyboard on the root of a component with parts) the
+/// component implies no text: only a tooltip of its own, a hint or a message shows.
+fn text_of(core: &super::CxCore<'_>, shows_label: bool, canvas_control: bool, implies: bool, message: Option<&str>) -> Option<String> {
     count_text(&core.ctx);
     if let Some(message) = message {
         return Some(message.to_owned());
@@ -110,6 +116,7 @@ fn text_of(core: &super::CxCore<'_>, shows_label: bool, canvas_control: bool, me
     let base = match core.resolved.tooltip.map(|tooltip| tooltip.spec()) {
         Some(spec) => Some(resolve_spec(&core.env, spec, core.resolved.enabled)),
         None if canvas_control => return None,
+        None if !implies => None,
         None => {
             let paint = core.paint.borrow();
             // A hint shown alone (`CommandState::hint_alone`) does not bring the label that shows whole with it.
@@ -195,9 +202,12 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         ),
     };
     let (shows_label, canvas_control, message) = (input.shows_label, input.canvas_control, input.message.as_deref());
+    // With only the keyboard on the root of a component with parts, the root implies nothing: its rect is every part's,
+    // so a label hung under it names nothing the user points at.
+    let implies = input.parts.parts().is_empty() || core.response.hovered();
     let text = || match &part {
         Some(part) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
-        None => text_of(core, shows_label, canvas_control, message),
+        None => text_of(core, shows_label, canvas_control, implies, message),
     };
     let call = TipCall {
         ctx: &core.ctx,
