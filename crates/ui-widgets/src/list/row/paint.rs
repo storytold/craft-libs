@@ -13,7 +13,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
-use crate::style::{Flags, GlyphRole, Ink, StateMix, StateSet, StyleColor};
+use crate::style::{Flags, GlyphRole, Ink, State, StateMix, StateSet, StyleColor};
 use craft_behavior::{Flow, IconId, Mixed, PartRef};
 use craft_theme::ControlSize;
 use egui::{CornerRadius, Pos2, Rect, Vec2};
@@ -70,7 +70,11 @@ impl ListRow<'_> {
                         }
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {
-                            let run = if *enabled { trailing_run(text, true) } else { disabled_run(text).color(cx.style.part_disabled) };
+                            let part = StateSet::new(if *enabled { State::Rest } else { State::Disabled }, Flags::empty(), StateMix::REST);
+                            let run = match part.resolve(&cx.style.part_text) {
+                                Some(ink) => disabled_run(text).color(ink),
+                                None => trailing_run(text, true),
+                            };
                             ui.draw().text(*slot, &run);
                         }
                     }

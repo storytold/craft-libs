@@ -159,6 +159,7 @@ impl TimelineModel for Sequence {
                 label: Some(MarkerColor(c.label)),
                 enabled: c.enabled,
                 source: Some(span((c.range.start.seconds() - 3.0).max(0.0), c.range.end().seconds() + 3.0)),
+                ..Default::default()
             })
             .collect()
     }

@@ -7,10 +7,10 @@ use craft_behavior::{
     CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase, Sense,
 };
 use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
-use craft_ui::style::{Stateful, States, StyleColor, StyleCx};
+use craft_ui::style::{Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::clips::{LineOwner, context_menu};
@@ -101,6 +101,13 @@ pub struct ValueLineLook {
     shadow: StyleColor,
     /// A key; hovered or pressed in the accent.
     key: Stateful<StyleColor>,
+    /// A track's line, its keys at rest and its name over the lane's end: apart from the clips' white lines, as
+    /// production drew a track's automation lane in gold.
+    track: StyleColor,
+    /// A track line's key; hovered or pressed in the accent.
+    track_key: Stateful<StyleColor>,
+    /// Between a track line's name and the lane's edges.
+    pad: f32,
     /// The side of a key's glyph and of its hit area.
     glyph: f32,
     /// The least band height the line is drawn and edited on.
@@ -108,16 +115,21 @@ pub struct ValueLineLook {
 }
 
 impl ValueLineLook {
-    /// The look the tokens give: the line and its keys in `text.on_strong` (they lie on the clip's strong fill, as its
-    /// name does) over a `surface.canvas` shadow, a hovered key in `accent.solid`.
+    /// The look the tokens give: a clip's line and its keys in `text.on_strong` (they lie on the clip's strong fill, as
+    /// its name does) over a `surface.canvas` shadow, a hovered key in `accent.solid`; a track's line, a data mark over
+    /// the whole lane, in `data.yellow`.
     pub fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
         let rest = cx.color(tokens.color.text.on_strong);
         let hot = cx.color(tokens.color.accent.solid);
+        let track = cx.color(tokens.color.data.yellow);
         ValueLineLook {
             line: rest,
             shadow: cx.color(tokens.color.surface.canvas),
             key: Stateful::new(rest).off(States::new(rest, hot, hot, rest)),
+            track,
+            track_key: Stateful::new(track).off(States::new(track, hot, hot, track)),
+            pad: tokens.space.gap.tight,
             glyph: tokens.size.icon.sm,
             min_band: cx.control().height * MIN_BAND_SHARE,
         }
@@ -516,18 +528,26 @@ impl<'a> ValueLine<'a> {
             return;
         }
         let draw = ui.draw();
+        let track = matches!(self.owner, LineOwner::Track(_));
+        let (line, key_look) = if track { (look.track, &look.track_key) } else { (look.line, &look.key) };
         let points = self.screen_points(axis);
         if points.len() >= 2 {
             let path = PaintShape::Path(points);
             draw.stroke(&path, StrokeWidth::Medium, look.shadow);
-            draw.stroke(&path, StrokeWidth::Thin, look.line);
+            draw.stroke(&path, StrokeWidth::Thin, line);
+        }
+        // A track's line is named at the lane's end, as its header names the track.
+        if track && let Some(name) = self.info.name {
+            let layout = draw.layout(&TextRun::new(name).role(TypeRole::Caption).color(line), self.band.width());
+            let at = pos2(self.band.right() - look.pad - layout.size().x, self.band.top() + look.pad);
+            draw.galley(at, &layout);
         }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
             if !self.key_shown(rect) {
                 continue;
             }
-            let color = cx.resolve_part(self.key_part(n), &look.key);
+            let color = cx.resolve_part(self.key_part(n), key_look);
             draw.icon(rect, &keyframe_icon(KeyframeInterpolation::Linear).color(color));
         }
     }

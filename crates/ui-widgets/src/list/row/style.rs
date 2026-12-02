@@ -28,8 +28,9 @@ pub struct ListRowStyle {
     /// The row's trailing icons.
     #[style(icon)]
     pub(super) trailing_icon: IconLook,
-    /// The ink of a disabled trailing text part (`part_enabled(.., false)`): `text.disabled`.
-    pub(super) part_disabled: StyleColor,
+    /// The ink of a strong trailing text part by the part's own state (`part_enabled`): none of its own while enabled,
+    /// so the part reads in the row's muted ink, and `text.disabled` while disabled.
+    pub(super) part_text: Stateful<Option<StyleColor>>,
     /// The glyph of a toggle cell that is on and of a link between thumbnails that links: `text.muted` at rest, the
     /// normal ink under the pointer.
     #[style(icon)]

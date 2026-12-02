@@ -111,6 +111,7 @@ pass_state! {
         cursors: crate::layout::body::Cursors,
         footer_slots: crate::contract::footer_slot::Slots,
         column_groups: crate::layout::column_group::Open,
+        section_groups: crate::layout::section_group::Open,
         popups: crate::contract::overlay::popups::Popups,
         access_reported: crate::runtime::egui::access::Reported,
         windows: crate::runtime::windows::Shared,

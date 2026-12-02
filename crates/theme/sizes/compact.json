@@ -39,6 +39,9 @@
       "dock": {
         "column": 340.0
       },
+      "drop": {
+        "ghost": 120.0
+      },
       "float": {
         "height": 240.0,
         "width": 192.0

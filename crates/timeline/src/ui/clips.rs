@@ -55,6 +55,8 @@ const GAP: PartKey = PartKey::new("gap");
 const THROUGH_EDIT: PartKey = PartKey::new("throughEdit");
 /// The clip's body.
 pub const CLIP: PartKey = PartKey::new("clip");
+/// The node of a copy's ghost, at the id of the clip it copies.
+const CLIP_COPY: PartKey = PartKey::new("clipCopy");
 /// The start edge of the clip.
 pub const CLIP_START: PartKey = PartKey::new("clipStart");
 /// The end edge of the clip.
@@ -628,7 +630,10 @@ pub enum ClipFill {
 pub struct ClipLane<'a> {
     #[common]
     common: Common,
-    clips: &'a [ClipInfo<'a>],
+    /// The lane's clips, in paint order.
+    clips: Vec<ClipInfo<'a>>,
+    /// The ghosts of the copies a copying drag will make ([`ClipInfo::copy`]): painted over the clips, taking no input.
+    copies: Vec<ClipInfo<'a>>,
     /// The track the lane shows: a gap's menu and the track's value line name it. Without it the lane names no gap and
     /// hosts no track line.
     #[prop]
@@ -696,9 +701,11 @@ impl<'a> ClipLane<'a> {
     /// A lane for the `clips` of one track, those that overlap the visible time.
     pub fn new(clips: &'a [ClipInfo<'a>]) -> Self {
         let label = TimelineWords::word(CLIP_LANE_WORD).map_or(Label::Empty, Label::Word);
+        let (copies, clips) = clips.iter().cloned().partition(|clip| clip.copy);
         Self {
             common: Common::new(),
             clips,
+            copies,
             track: None,
             tool: TimelineTool::Selection,
             no_modifier_trims: false,
@@ -745,7 +752,7 @@ impl<'a> ClipLane<'a> {
 
     fn geometry<'g>(&'g self, axis: &'g TimeAxis, lane: Rect, look: &ClipLook) -> Lane<'g> {
         Lane {
-            clips: self.clips,
+            clips: &self.clips,
             track: self.track,
             axis,
             lane,
@@ -808,7 +815,7 @@ impl<'a> ClipLane<'a> {
             }
         }
         let trims = self.tool.trims(&look.zones);
-        for clip in self.clips {
+        for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
             let part = if self.locked { part.pointer_only("locked clips cannot be edited") } else { part.focusable() };
@@ -888,6 +895,15 @@ impl<'a> ClipLane<'a> {
             node.name = Name::Text(clip.name.to_owned());
             node.value(format!("{} {}", format_time(clip.range.start, &axis.format), format_time(clip.range.duration, &axis.format)));
         }
+        // A copy's ghost has no parts: its node takes its bounds from the drawn body.
+        for (clip, body) in self.copies.iter().filter_map(|clip| Some((clip, geometry.body(clip)?))) {
+            let node = access.node(CLIP_COPY.at(clip.id.0), craft_ui::contract::Role::GRAPHICS_OBJECT);
+            if let Some(key) = self.panel_key {
+                node.full_key(format!("{key}.{}.{}.copy", self.clip_word, clip.id.0));
+            }
+            node.name = Name::Text(clip.name.to_owned());
+            node.bounds(body);
+        }
         // The selected gap, drawn filled, is a node as well.
         if let (Some(key), Some(range)) = (self.panel_key, self.gap)
             && let Some(rect) = geometry.span(range)
@@ -924,7 +940,7 @@ impl<'a> ClipLane<'a> {
         let geometry = self.geometry(axis, lane, look);
         // The press of this pass: on a clip's parts, else on the empty lane space.
         let mut pressing = None;
-        for clip in self.clips {
+        for clip in &self.clips {
             for key in [CLIP, CLIP_START, CLIP_END] {
                 let Some(result) = cx.part_if_declared(key.at(clip.id.0)) else { continue };
                 if result.press.phase.is_press() {
@@ -1191,7 +1207,7 @@ impl<'a> ClipLane<'a> {
             }
             return;
         }
-        for clip in self.clips {
+        for clip in &self.clips {
             let mods = cx
                 .part_if_declared(CLIP.at(clip.id.0))
                 .map(|result| result.press)
@@ -1220,7 +1236,7 @@ impl<'a> ClipLane<'a> {
             return;
         }
         let mut parts: Vec<(Option<&ClipInfo<'_>>, PartRef)> = vec![(None, BACKDROP.into())];
-        for clip in self.clips {
+        for clip in &self.clips {
             parts.extend([CLIP, CLIP_START, CLIP_END].map(|key| (Some(clip), key.at(clip.id.0))));
         }
         for (clip, part) in parts {
@@ -1260,30 +1276,35 @@ impl<'a> ClipLane<'a> {
             ui.draw().fill(&PaintShape::Rect(gap, CornerRadius::ZERO), look.gap);
         }
         let hairline = ui.content_painter(cx).stroke_width(StrokeWidth::Hairline);
-        let faces: Vec<(&ClipInfo<'_>, Rect, ClipFace)> =
-            self.clips.iter().filter_map(|clip| Some((clip, geometry.body(clip)?, geometry.face(clip, fill_of(clip), hairline)))).collect();
+        // A copy's ghost paints after the clips, over the ones it lands on.
+        let shown = self.clips.iter().map(|clip| (clip, false)).chain(self.copies.iter().map(|clip| (clip, true)));
+        let faces: Vec<(&ClipInfo<'_>, bool, Rect, ClipFace)> =
+            shown.filter_map(|(clip, ghost)| Some((clip, ghost, geometry.body(clip)?, geometry.face(clip, fill_of(clip), hairline)))).collect();
         {
             let draw = ui.draw();
             // Each clip paints whole, in the model's order, so a later clip covers an earlier one where they meet: a
             // clip a drag carries over another, which the model lists last, hides the one under it.
-            for (clip, body, face) in &faces {
-                ui.draw_part(CLIP.at(clip.id.0)).data_fill(&PaintShape::Rect(*body, CornerRadius::ZERO), fill_of(clip));
+            for (clip, ghost, body, face) in &faces {
+                // A ghost shares its clip's id, so it paints in no part's state: the clip's hover is not its own.
+                let face_draw = if *ghost { ui.draw() } else { ui.draw_part(CLIP.at(clip.id.0)) };
+                face_draw.data_fill(&PaintShape::Rect(*body, CornerRadius::ZERO), fill_of(clip));
                 if let Some(content) = &self.content {
                     (content.0)(&ui.content_painter(cx), face, *body, clip);
                 }
-                let name_color = cx.resolve_part(CLIP.at(clip.id.0), name_look);
+                let name_color = if *ghost { cx.resolve(name_look) } else { cx.resolve_part(CLIP.at(clip.id.0), name_look) };
                 // The name stands in the clip's name band, from the part of the clip in view.
                 let band = face.name_band;
                 let room = Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()));
                 if room.width() > 0.0 {
                     // The clip's name is its part's: cut, it is not the lane's or the row's tooltip.
                     let name = TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide();
-                    ui.draw_part(CLIP.at(clip.id.0)).text(room, &name);
+                    face_draw.text(room, &name);
                 }
                 if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
-                if self.selection.contains(&clip.id) {
+                // A ghost is outlined as a selected clip is, as production drew the copy a drag will make.
+                if *ghost || self.selection.contains(&clip.id) {
                     draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Thick, look.outline);
                 }
             }
@@ -1352,7 +1373,7 @@ impl<'a> ClipLane<'a> {
     /// The bracket of the edge a press would grab, at `Opacity::DISABLED`, while the pointer rests on an edge part and
     /// no press runs.
     fn paint_hover_bracket<C: Component>(&self, draw: &Draw<'_>, geometry: &Lane<'_>, look: &ClipLook, cx: &Cx<'_, C>) {
-        for clip in self.clips {
+        for clip in &self.clips {
             for key in [CLIP_START, CLIP_END] {
                 let Some(result) = cx.part_if_declared(key.at(clip.id.0)) else { continue };
                 if !result.hovered || result.press.phase.button_down() {

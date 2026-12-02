@@ -227,6 +227,7 @@ type Area<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 /// Which of a strip's closable tabs show their close button, and where ([`DocumentTabs::closes`]). Either way every
 /// closable tab closes by the Close command and a middle click.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TabCloses {
     /// Every closable tab, on the platform's side of its title ([`close_side`](super::close_side)).
     #[default]

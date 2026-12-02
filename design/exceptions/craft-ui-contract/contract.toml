@@ -1,2 +1,10 @@
 config_version = 1
 
+
+[[exception]]
+name = "overlay-most-width-points"
+kind = "marker"
+rule = "style/token-read"
+path = "crates/ui-contract/src/contract/overlay/placement.rs"
+reason = "An overlay has no style: the layer runtime turns an overlay's most-width size role into points in the theme the layer opens in (Overlay::opened_in)."
+count = 1
