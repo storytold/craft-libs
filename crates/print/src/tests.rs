@@ -271,6 +271,18 @@ fn seed(fill: u8) -> spool::Seed {
 }
 
 #[trial]
+fn job_diagnostics_do_not_include_driver_private_bytes() {
+    let job = |fill| Job { driver_settings: Some(DriverSettings::new("Office", dev_mode(fill))), ..Job::default() };
+    let first = job(37);
+    let second = job(201);
+    assert_ne!(first, second);
+    let diagnostic = format!("{first:?}");
+    assert!(diagnostic.contains("Office"));
+    assert_eq!(diagnostic, format!("{second:?}"));
+    assert_eq!(format!("{first:#?}"), format!("{second:#?}"));
+}
+
+#[trial]
 fn canceling_the_drivers_dialog_leaves_the_job_unchanged() {
     let earlier = DriverSettings::new("Plotter", dev_mode(1));
     let mut job = Job { printer: Some("Plotter".into()), driver_settings: Some(earlier.clone()), ..Job::default() };
