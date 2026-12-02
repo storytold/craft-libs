@@ -2930,3 +2930,23 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
         }
     }
 }
+
+/// A job card stands its bar between its name and its status, where a plain progress row keeps the status right under
+/// the name and the bar under both.
+#[trial]
+fn a_job_card_stands_its_bar_between_the_name_and_the_status() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::ProgressLayout;
+    let gap = |layout: ProgressLayout| {
+        let mut fixture = Fixture::new(move |ui| {
+            ListRow::new("Export").detail("40 %").progress(0.4).progress_layout(layout).show(ui);
+        });
+        fixture.settle();
+        let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+        let (name, status) = (text("Export"), text("40 %"));
+        assert!(status.min.y >= name.max.y - 0.5, "the status lies under the name");
+        status.min.y - name.max.y
+    };
+    let (line, card) = (gap(ProgressLayout::Line), gap(ProgressLayout::Card));
+    assert!(card > line + 2.0, "the card's bar parts its name from its status: {card} against {line}");
+}

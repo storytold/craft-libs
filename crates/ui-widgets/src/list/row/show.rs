@@ -7,7 +7,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
-use super::{HueTarget, LeadLine, ListRow, RowDragSpot, RowInk};
+use super::{HueTarget, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
@@ -70,9 +70,11 @@ impl Component for ListRow<'_> {
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
         let form = RowForm::of(key.option, key.command);
-        let fill = fill_of(cx, FillKey { striped: key.striped, layer: key.layer, form });
-        // An option sits inset in its popup with rounded corners; every other row is square.
-        let radius = if key.option { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
+        // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
+        let card = key.progress_layout == ProgressLayout::Card;
+        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
+        // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
+        let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
         let mut surface = SurfaceLook::new(fill).radius(radius);
         if key.layer {
             surface = surface.border(Stateful::new(c(clear)).when(Flags::SELECTED, c(selected_outline(cx))), tokens.stroke.thin);
@@ -257,7 +259,12 @@ impl Component for ListRow<'_> {
             cx.part(DISCLOSURE, disclosure).sense(Sense::CLICK).pointer_only("Left and Right open and close the row").tooltip(tip);
         }
         if self.progress.is_some() {
-            cx.part(PROGRESS, self.progress_band(placed.label, &cx.style.sizes));
+            let sizes = &cx.style.sizes;
+            let wrapped = self.lines.as_ref().map_or(0.0, |text| {
+                let run = text.run().role(cx.style.detail.role).wrap(self.lines_wrap());
+                sizes.gap + cx.layout_at(&run, self.text_block(placed.label, sizes, 0.0).0.width()).size().y
+            });
+            cx.part(PROGRESS, self.progress_band(placed.label, sizes, wrapped + self.below_height(sizes)));
         }
         // Clamped lines that the clamp cuts show whole in a tooltip of their own, which a cut label's tooltip on the
         // row does not hide.
