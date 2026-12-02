@@ -4,8 +4,9 @@ use crate::contract::cx::CxCore;
 use crate::runtime::egui::repaint;
 use crate::runtime::pass_state;
 use craft_behavior::{MoveMods, NavMove};
-use egui::emath::TSTransform;
-use egui::{Context, Id, LayerId, Rect, Vec2};
+use egui::{Context, Id, Rect, Vec2};
+
+use crate::runtime::egui::LayerId;
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
 /// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
@@ -91,10 +92,7 @@ pub(crate) fn take_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Op
 fn in_layer(ctx: &Context, reveal: Reveal, into: Option<LayerId>) -> Option<Rect> {
     let RevealTo::Rect(rect) = reveal.to else { return None };
     match (reveal.from, into) {
-        (Some(from), Some(into)) if from != into => {
-            let to_global = |layer| ctx.layer_transform_to_global(layer).unwrap_or(TSTransform::IDENTITY);
-            Some(to_global(into).inverse() * (to_global(from) * rect))
-        }
+        (Some(from), Some(into)) if from != into => Some(crate::runtime::egui::areas::between_layers(ctx, from, into, rect)),
         _ => Some(rect),
     }
 }

@@ -109,6 +109,7 @@ use crate::contract::{
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
+use crate::runtime::egui::LayerId;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
@@ -1366,19 +1367,19 @@ struct MiddleCanvases {
 struct MiddleCanvas {
     id: egui::Id,
     screen: Rect,
-    transformed_children: Vec<egui::LayerId>,
+    transformed_children: Vec<LayerId>,
 }
 
 fn middle_canvases_key(ctx: &Context) -> egui::Id {
     global("craft-ui middle content canvases", ctx.viewport_id())
 }
 
-fn remember_middle_canvas(ctx: &Context, id: egui::Id, layer: egui::LayerId, rect: Rect) {
+fn remember_middle_canvas(ctx: &Context, id: egui::Id, layer: LayerId, rect: Rect) {
     if measure::active(ctx) {
         return;
     }
     let Some(pass) = frame::running(ctx) else { return };
-    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |map| map * rect);
+    let screen = crate::runtime::egui::areas::screen_rect(ctx, layer, rect);
     with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
         if canvases.pass != Some(pass.pass_nr) {
             canvases.last = std::mem::take(&mut canvases.current);
@@ -1391,19 +1392,11 @@ fn remember_middle_canvas(ctx: &Context, id: egui::Id, layer: egui::LayerId, rec
 /// A node graph's transformed body sits on its own egui layer and hides the canvas's background hit.
 /// Remember child layers at the end of the canvas, while egui still has this pass's sublayer hierarchy.
 /// An untransformed child (for example a popup) is not canvas content.
-fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, parent: egui::LayerId) {
+fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, parent: LayerId) {
     if measure::active(ctx) {
         return;
     }
-    let mut children = Vec::new();
-    let mut pending = ctx.memory(|memory| memory.areas().child_layers(parent).collect::<Vec<_>>());
-    while let Some(layer) = pending.pop() {
-        if children.contains(&layer) || ctx.layer_transform_to_global(layer).is_none() {
-            continue;
-        }
-        children.push(layer);
-        pending.extend(ctx.memory(|memory| memory.areas().child_layers(layer).collect::<Vec<_>>()));
-    }
+    let children = crate::runtime::egui::areas::transformed_descendants(ctx, parent);
     with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
         if let Some(canvas) = canvases.current.iter_mut().rev().find(|canvas| canvas.id == id) {
             canvas.transformed_children = children;

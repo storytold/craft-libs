@@ -528,6 +528,32 @@ pub(crate) fn layer_to_screen(ctx: &Context, layer: LayerId) -> TSTransform {
     ctx.layer_transform_to_global(layer).unwrap_or(TSTransform::IDENTITY)
 }
 
+/// `rect`, in the space of `layer`, as the screen shows it; `rect` itself on a layer with no transform.
+pub fn screen_rect(ctx: &Context, layer: LayerId, rect: Rect) -> Rect {
+    layer_to_screen(ctx, layer) * rect
+}
+
+/// `rect`, in the space of `from`, in the space of `into`: through both layers' transforms.
+pub(crate) fn between_layers(ctx: &Context, from: LayerId, into: LayerId, rect: Rect) -> Rect {
+    layer_to_screen(ctx, into).inverse() * (layer_to_screen(ctx, from) * rect)
+}
+
+/// The layers under `parent` that have a transform (a transformed body, such as a node graph's), and those under
+/// them in turn, each once. An untransformed child, such as a popup, is left out with everything under it.
+pub fn transformed_descendants(ctx: &Context, parent: LayerId) -> Vec<LayerId> {
+    let children = |layer| ctx.memory(|memory| memory.areas().child_layers(layer).collect::<Vec<_>>());
+    let mut found = Vec::new();
+    let mut pending = children(parent);
+    while let Some(layer) = pending.pop() {
+        if found.contains(&layer) || ctx.layer_transform_to_global(layer).is_none() {
+            continue;
+        }
+        found.push(layer);
+        pending.extend(children(layer));
+    }
+    found
+}
+
 /// Limits `ui` to `max` and at least `min_width` across: the room the placement leaves the layer's body.
 pub(crate) fn bound(ui: &mut egui::Ui, max: Vec2, min_width: f32) {
     ui.set_max_size(max);
