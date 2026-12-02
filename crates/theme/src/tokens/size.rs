@@ -399,6 +399,10 @@ pub struct DropSizes {
 pub struct DialogSizes {
     /// The least width of a dialog's content: a dialog of a few short fields opens this wide.
     pub least: f32,
+    /// The least width of the content of a dialog whose body is a list the user picks from (a preset manager), so the
+    /// dialog keeps one width while a search or filter changes the rows it shows. An app that sets `least` and not
+    /// this keeps its list dialogs as wide as its others.
+    pub list: f32,
     /// The line length a dialog's paragraphs wrap at; content wider than it widens the dialog.
     pub wrap: f32,
     /// The least width of a footer button.

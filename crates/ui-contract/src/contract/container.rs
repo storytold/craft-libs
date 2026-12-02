@@ -249,6 +249,9 @@ pub enum LeastWidth {
     /// `size.dialog.least` and `size.dialog.wrap` together: a wide dialog, as wide as a dialog's least content beside a
     /// paragraph's line (an About dialog whose tabs hold credit tables).
     WideDialog,
+    /// `size.dialog.list`: a dialog whose body is a list the user picks from (a preset manager), so it keeps one width
+    /// while a search or filter changes the rows it shows instead of following its widest row.
+    ListDialog,
     /// Five `size.rail.width`: a page's side menu (a File page's list of pages), wide enough that its rows read as a
     /// band beside the page, not as buttons cut to their labels.
     SideMenu,
@@ -273,6 +276,7 @@ impl LeastWidth {
             LeastWidth::DialogSideButton => tokens.size.dialog.side_button,
             LeastWidth::Rail(columns) => tokens.size.rail.width * f32::from(columns.get()),
             LeastWidth::WideDialog => tokens.size.dialog.least + tokens.size.dialog.wrap,
+            LeastWidth::ListDialog => tokens.size.dialog.list,
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
             LeastWidth::Strip => tokens.size.length.strip,

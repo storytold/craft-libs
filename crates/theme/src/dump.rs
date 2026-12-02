@@ -229,8 +229,9 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.dock.column", len(*column));
     let DropSizes { ghost } = drop;
     out.line("size.drop.ghost", len(*ghost));
-    let DialogSizes { least, wrap, button, side_button, button_height } = dialog;
+    let DialogSizes { least, list, wrap, button, side_button, button_height } = dialog;
     out.line("size.dialog.least", len(*least));
+    out.line("size.dialog.list", len(*list));
     out.line("size.dialog.wrap", len(*wrap));
     out.line("size.dialog.button", len(*button));
     out.line("size.dialog.side_button", len(*side_button));
