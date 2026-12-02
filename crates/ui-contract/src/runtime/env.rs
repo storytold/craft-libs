@@ -9,6 +9,9 @@ pub use label::{Label, Message, Word};
 #[doc(hidden)]
 pub use shell::ShellEntry;
 pub use shell::{BodyMode, PageBandRoom, RevealEdge, ShellCx, ShellRegions, SlotKey, WindowKey};
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use units::reader_builds;
 pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
 
 use crate::runtime::commands::CommandChain;
@@ -322,6 +325,33 @@ pub struct Inherited {
     pub values: AppValues,
     /// The context the env was built in: the accessors of tracked inputs note their reads into its records.
     pub(crate) ctx: Context,
+    /// The units built from these values, once asked. A clone starts without them, and `Scoped::inherited_mut`
+    /// drops them.
+    units: UnitsOnce,
+}
+
+/// The units an `Inherited` built from its format, words and values. A clone is empty.
+#[derive(Default)]
+struct UnitsOnce(std::sync::OnceLock<Units>);
+
+impl Clone for UnitsOnce {
+    fn clone(&self) -> Self {
+        UnitsOnce::default()
+    }
+}
+
+impl Inherited {
+    /// The scope's units, built on the first read and shared by every later one: their readers are built once.
+    pub(crate) fn shared_units(&self) -> Units {
+        self.units
+            .0
+            .get_or_init(|| {
+                Units::new(self.format.clone(), self.words.set::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
+                    .inches(self.values.get::<InchSpelling>())
+                    .with_zoom_precision(self.values.get::<ZoomPrecision>())
+            })
+            .clone()
+    }
 }
 
 impl Deref for Scoped {
@@ -669,9 +699,12 @@ impl Scoped {
         self.item_facts.as_deref().filter(|facts| facts.item == id)
     }
 
-    /// The inherited values, to change: shared with no other scope from here on.
+    /// The inherited values, to change: shared with no other scope from here on. The units built from the old values
+    /// are dropped.
     pub(crate) fn inherited_mut(&mut self) -> &mut Inherited {
-        Arc::make_mut(&mut self.inherited)
+        let inherited = Arc::make_mut(&mut self.inherited);
+        inherited.units = UnitsOnce::default();
+        inherited
     }
 
     /// Adds `values` over the scope's app values.
@@ -716,9 +749,7 @@ impl Env {
 
     /// The scope's number format and unit words, to read and write numbers with their unit.
     pub fn units(&self) -> Units {
-        Units::new(self.format.clone(), self.words::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
-            .inches(self.values.get::<InchSpelling>())
-            .with_zoom_precision(self.values.get::<ZoomPrecision>())
+        self.shared_units()
     }
 
     /// How long ago `seconds` was, in the scope's language and digits: "Just now", "3 minutes ago", "Yesterday".
@@ -774,6 +805,7 @@ impl Env {
                     host,
                     values: root.values.clone(),
                     ctx: ctx.clone(),
+                    units: UnitsOnce::default(),
                 }),
                 key,
                 scope_key: std::sync::OnceLock::new(),
