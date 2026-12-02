@@ -7,6 +7,7 @@ pub(crate) mod access;
 pub(crate) mod body;
 pub(crate) mod canvas;
 pub(crate) mod collection;
+pub(crate) mod content_inset;
 pub(crate) mod contract;
 pub(crate) mod drag;
 pub(crate) mod egui_surface;
@@ -22,6 +23,7 @@ pub(crate) mod runtime;
 pub(crate) mod story_command_subsets;
 pub(crate) mod style;
 pub(crate) mod text;
+pub(crate) mod textures;
 
 craft_ui::registry!();
 

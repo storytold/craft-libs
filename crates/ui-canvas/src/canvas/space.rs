@@ -11,7 +11,7 @@ use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{Axis, CanvasView, Intent, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks};
+use craft_behavior::{Axis, CanvasView, Intent, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
 use craft_keymap::Mods;
 use egui::{Pos2, Vec2};
 use std::ops::RangeInclusive;
@@ -37,10 +37,14 @@ pub struct CanvasSpace {
     canvas: Option<egui::Id>,
     pasteboard: PasteboardColor,
     precise: bool,
+    zoom_scheme: ZoomScheme,
+    space_held: bool,
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
     /// measuring pass.
     picture: Option<PaintSlot>,
+    wheel: Option<(craft_behavior::Wheel, Option<crate::runtime::wheel::ClaimToken>)>,
     zoom_anchor: Option<Pos2>,
+    pinch_pan: Vec2,
 }
 
 impl CanvasSpace {
@@ -60,9 +64,33 @@ impl CanvasSpace {
             canvas: None,
             pasteboard: PasteboardColor::Default,
             precise: false,
+            zoom_scheme: ZoomScheme::PHOTOSHOP,
+            space_held: false,
             picture: None,
+            wheel: None,
             zoom_anchor: None,
+            pinch_pan: Vec2::ZERO,
         }
+    }
+
+    /// The wheel share the canvas read this pass, for a body that pages by wheel to read once.
+    pub fn wheel(&self) -> Option<craft_behavior::Wheel> {
+        self.wheel.map(|(wheel, _)| wheel)
+    }
+
+    /// This space with the wheel share the canvas read.
+    #[must_use]
+    pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>) -> Self {
+        self.wheel = wheel.map(|wheel| (wheel, None));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_wheel_token(mut self, token: Option<crate::runtime::wheel::ClaimToken>) -> Self {
+        if let Some((_, claim)) = self.wheel.as_mut() {
+            *claim = token;
+        }
+        self
     }
 
     /// This space for a pass in which the app's tool moves the view with the pointer
@@ -105,6 +133,21 @@ impl CanvasSpace {
     /// The one source for the canvas's tool (`ToolContext::precise`) and its controls.
     pub fn precise(&self) -> bool {
         self.precise
+    }
+
+    /// This space with Space held or released for this pass. A `Canvas` supplies the same real and injected key
+    /// state its tool reads; a space built with [`new`](Self::new) starts with Space released.
+    #[must_use]
+    pub fn with_space_held(mut self, held: bool) -> Self {
+        self.space_held = held;
+        self
+    }
+
+    /// Whether Space is held this pass, including an injected held key. A canvas control that owns a drag can
+    /// read it without turning a key press into a repeat or changing who owns the pointer. This does not claim
+    /// the key or start a pan; the canvas's tool host still handles momentary tools.
+    pub fn space_held(&self) -> bool {
+        self.space_held
     }
 
     /// This space with the keys the canvas left to its body in the pass.
@@ -156,6 +199,28 @@ impl CanvasSpace {
         if let Some(slot) = self.picture {
             slot.extend(ctx, shapes);
         }
+    }
+
+    /// Paints an overlay in the current scope's surface ink, clipped to the canvas and the enclosing clip.
+    /// Data colours inherit disabled treatment; this entry carries no input or layout state between passes.
+    pub fn paint_overlay(&self, ui: &egui::Ui, paint: impl FnOnce(&crate::primitives::Draw<'_>, &crate::style::StyleCx<'_>)) {
+        let env = crate::runtime::env::Env::of(ui);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(self.view.rect));
+        let content = crate::primitives::ContentPainterCx::new(painter, &env, env.ink);
+        let style = content.style_cx();
+        content.with_draw(|draw| paint(draw, &style));
+    }
+
+    /// The zoom scheme of the root env, published for the body and the tool: the rungs, range and 100 % they zoom by.
+    pub fn zoom_scheme(&self) -> ZoomScheme {
+        self.zoom_scheme
+    }
+
+    /// This space with the root env's zoom `scheme`.
+    #[must_use]
+    pub(crate) fn with_zoom_scheme(mut self, scheme: ZoomScheme) -> Self {
+        self.zoom_scheme = scheme;
+        self
     }
 
     /// This space with the canvas's picture slot of this pass.
@@ -228,9 +293,63 @@ impl CanvasSpace {
         self
     }
 
-    /// The page and arrow keys the canvas left to its body in this pass ([`Canvas::keys_to_body`](super::Canvas)).
+    /// Pan in screen points that accompanied this pass's anchored pinch. A body that rebuilds its
+    /// own layout around the zoom anchor applies this translation afterward.
+    pub fn pinch_pan(&self) -> Vec2 {
+        self.pinch_pan
+    }
+
+    pub(super) fn with_pinch_pan(mut self, pan: Vec2) -> Self {
+        self.pinch_pan = pan;
+        self
+    }
+
+    /// The page keys the canvas left to its body in this pass ([`Canvas::keys_to_body`](super::Canvas)).
     pub fn keys(&self) -> BodyKeys {
         self.keys
+    }
+
+    /// Takes this pass's arrow that nothing in the canvas's body took: the one routed to the focused canvas, or, with
+    /// nothing in the window focused, the window's. A body that pages its document itself
+    /// ([`Canvas::keys_to_body`](super::Canvas)) runs its tool host and controls first, which take the arrows a tool
+    /// or a session claims, and moves its view with what is left in the same pass. `None` when the arrow was taken,
+    /// or there was none; a measuring run reads it without taking it.
+    pub fn take_nudge(&self, ctx: &egui::Context) -> Option<(Vec2, Mods)> {
+        let canvas = self.canvas?;
+        let mut own = crate::runtime::keys::intents_of(ctx, Some(canvas), false);
+        if let Some(nudge) = own.take_nudge() {
+            crate::runtime::keys::settle(ctx, Some(canvas), &own);
+            return Some(nudge);
+        }
+        let mut nudge = None;
+        crate::runtime::keys::with_canvas_window_intents(ctx, false, |window| {
+            nudge = window.take_nudge();
+            nudge.is_some()
+        });
+        nudge
+    }
+
+    /// Claims this pass's wheel share ([`wheel`](Self::wheel)) for the canvas's body, recording `spent`, the part of
+    /// the claimed motion the body used up, in its own unit, and returning whether the claim succeeded. The gesture's
+    /// later shares carry `Wheel::claimed` and count only the claimed shares in `claimed_gathered`,
+    /// `claimed_zoom_gathered` and `claimed_spent`, so a body that turns a gesture into steps keeps no state of its
+    /// own. A second claim in the same pass replaces the first.
+    /// The canvas must own the gesture and have a share in the running pass. A share returned by `wheel` can belong
+    /// to a gesture another scroller owns; that share cannot be claimed. A snapshot from another share cannot claim the
+    /// running pass's share, including after a viewport is recreated. The body should act only on an accepted claim.
+    pub fn claim_wheel(&self, ctx: &egui::Context, spent: Vec2) -> bool {
+        if let (Some(canvas), Some((_, Some(token)))) = (self.canvas, self.wheel) {
+            return crate::runtime::wheel::claim(ctx, canvas, token, spent);
+        }
+        false
+    }
+
+    /// Marks the running wheel gesture as begun or gone on under a modal, for one of the app's own modal windows that
+    /// the wheel service does not see. The gesture's later shares carry `Wheel::modal` until it ends.
+    pub fn mark_wheel_modal(&self, ctx: &egui::Context) {
+        if let Some(canvas) = self.canvas {
+            crate::runtime::wheel::mark_modal(ctx, canvas);
+        }
     }
 
     /// Device pixels per document unit (1 is 100 %) of the view at this scale.
@@ -316,15 +435,14 @@ pub struct BackgroundPress {
     pub context_key: bool,
 }
 
-/// The keys a canvas that leaves them to its body took in a pass, one of each kind: a key held down repeats over
-/// passes, not within one.
+/// The page keys a canvas that leaves them to its body took in a pass: a key held down repeats over passes, not
+/// within one. The arrows stay with the body's tool host and controls first; the body takes what they left with
+/// [`CanvasSpace::take_nudge`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct BodyKeys {
     /// Page Up, Page Down, Home or End, with the modifiers held.
     pub page: Option<(NavMove, MoveMods)>,
-    /// An arrow: a unit direction on screen and the modifiers held.
-    pub nudge: Option<(Vec2, Mods)>,
 }
 
 impl BackgroundPress {
@@ -340,12 +458,13 @@ impl BackgroundPress {
 }
 
 /// Where `press` is the release of a secondary press: the one reading of a context press from a part's press. The press
-/// machine captures a secondary press only for a part that senses a drag or a `CONTEXT_CLICK`, so the release is the
-/// request whether or not the pointer moved.
+/// machine gives a secondary press only to a part that senses `CONTEXT_CLICK`, so the release is the request whether
+/// or not the pointer moved. A secondary press made during another open press (a right-click during a drag) comes up
+/// beside that press's phase, as `PressState::context`, and is the request too.
 pub fn context_click(press: &PressState) -> Option<Pos2> {
     match press.phase {
         PressPhase::Release { start, pos, .. } if start.button == PointerButton::Secondary => Some(pos),
-        _ => None,
+        _ => press.context,
     }
 }
 
@@ -413,6 +532,17 @@ pub fn canvas_space(env: &EnvView<'_>) -> Option<CanvasSpace> {
     env.get::<InCanvas>().0
 }
 
+/// Runs `body` with `space` as the canvas space inherited by its controls.
+pub fn with_canvas_space<R>(ui: &mut egui::Ui, space: CanvasSpace, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(InCanvas(Some(space)));
+        },
+        body,
+    )
+}
+
 /// The text of one axis' ruler units: its tick maths with the unit kind it is written in, over `Units` (the one
 /// number formatter of the env).
 #[derive(Clone, Copy, Debug)]
@@ -431,7 +561,7 @@ impl PartialEq for RulerText {
             (Ticks::Custom(a), Ticks::Custom(b)) => std::ptr::fn_addr_eq(a, b),
             _ => false,
         };
-        self.kind == other.kind && self.units.per_doc == other.units.per_doc && same_ticks
+        self.kind == other.kind && self.units.per_doc == other.units.per_doc && same_ticks && self.units.labels == other.units.labels
     }
 }
 
@@ -455,10 +585,9 @@ impl RulerText {
     }
 
     /// The number a ruler prints at the tick `value` (ruler units from the zero point) of labelled step `step`, with
-    /// no unit.
+    /// no unit, as the units' [`TickLabels`](craft_behavior::TickLabels) write it.
     pub fn tick_label(&self, numbers: &Units, value: f64, step: f64) -> String {
-        let digits = self.units.label_decimals(step);
-        numbers.number_ungrouped(self.units.label_value(value, step), digits..=digits)
+        numbers.number_ungrouped(self.units.label_value(value, step), self.units.label_decimals(step))
     }
 
     /// The unit's short name: `px`.

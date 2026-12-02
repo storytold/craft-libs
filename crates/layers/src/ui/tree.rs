@@ -12,7 +12,8 @@ use craft_behavior::IconId;
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, PlainData, ReorderMove};
-use craft_ui::list::ThumbTarget;
+use craft_ui::list::{LabelUnderline, ThumbTarget};
+use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
 use super::panel::MenuTarget;
@@ -37,11 +38,14 @@ use super::panel::MenuTarget;
 /// The panel calls [`info`](Self::info) only for the rows it draws (the rows in view and one
 /// above and below), so a tree of 10,000 layers costs what its visible rows cost.
 /// [`children`](Self::children) and [`is_open`](Self::is_open) are walked to build the display order, and only when the
-/// tracked revision, the filter or a reveal's opens changed.
+/// tracked revision (or the [`order_revision`](Self::order_revision) the app gives), the filter or a reveal's opens
+/// changed.
 pub trait LayerTree: PlainData {
     /// The app's layer id: the key of a row, of its thumbnails and of every event. It is plain model data
     /// (`#[derive(PlainData)]`), so the panel keys it by its `Hash`, including in the memo key of the display order
-    /// when a reveal opens groups.
+    /// when a reveal opens groups. Its `Hash` must tell distinct ids apart (as `#[memo_props(hash)]` requires):
+    /// two unequal ids that feed the same bytes would share a cached display order. Derived `Hash` on an integer or a
+    /// tuple of integers does.
     type Id: Clone + Eq + Hash + Debug + Send + Sync + PlainData + 'static;
 
     /// Children of `parent` (`None`: the top level), topmost first. The app leaves out what the
@@ -57,6 +61,18 @@ pub trait LayerTree: PlainData {
 
     /// Whether a layer shows its effects and Smart Filter rows (one flag for both, PhotoCraft).
     fn effects_open(&self, id: &Self::Id) -> bool;
+
+    /// A number that changes whenever an answer the display order is built from changes: [`children`](Self::children),
+    /// [`is_open`](Self::is_open), [`effects_open`](Self::effects_open) and the number of each layer's
+    /// [`sub_rows`](Self::sub_rows). With it, the panel builds the display order again only when this number, the filter
+    /// or a reveal's opens change, and keeps it when only the selection, a name or a toggle changed. While the filter is
+    /// [`active`](LayerFilter::active) the order also follows the tracked revision, as [`listed`](Self::listed) reads
+    /// the rows' contents. The order also follows the [`Tracked`](craft_ui::contract::Tracked) the tree is held in, so an
+    /// app that lists its tree again writes the new value into the same `Tracked` instead of making a new one.
+    /// `None`, the default, keys the order by the tracked revision, which every edit moves.
+    fn order_revision(&self) -> Option<u64> {
+        None
+    }
 
     /// What the row of `id` shows. Cheap: called only for rows in view.
     fn info(&self, id: &Self::Id) -> LayerInfo;
@@ -85,7 +101,9 @@ pub trait LayerTree: PlainData {
     fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>>;
 
     /// What the footer shows: the mask and delete wording, what is enabled, the two menus.
-    fn footer(&self) -> LayersFooterState;
+    fn footer(&self) -> LayersFooterState {
+        LayersFooterState::new("")
+    }
 
     /// Whether a drag of rows may drop here. A drop the app refuses shows no marker and takes
     /// nothing (PhotoCraft: nothing goes below the Background; a multi-selection is not copied
@@ -175,6 +193,33 @@ pub struct LayerInfo {
     pub thumb_badge: Option<ThumbBadge>,
     /// The app's own words, added to the row's description for a screen reader.
     pub description: Option<String>,
+    /// The layer's colour, shown by `LayerRowLook::ColorBar`.
+    pub color: Option<DataColor>,
+    /// The eye cell's glyph while the layer is on.
+    pub view: LayerView,
+    /// The row's glyph in place of its kind's, in the kind tile and as the icon of a row without a thumbnail.
+    pub icon: Option<IconId>,
+    /// The row's label is italic.
+    pub italic: bool,
+    /// The line under the row's label.
+    pub underline: LabelUnderline,
+    /// Whether the row shows a thumbnail; false shows the kind glyph (or `icon`) where it would be and keeps the
+    /// thumbnail row's height.
+    pub thumbnail: bool,
+}
+
+/// What the eye cell of a layer row shows while the layer is on: `eye`, `eye_outline` or `layer_template`. Off is
+/// `eye_off` in every view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub enum LayerView {
+    /// The layer is shown as it is.
+    #[default]
+    Preview,
+    /// The layer is shown as an outline.
+    Outline,
+    /// The layer is shown as a template.
+    Template,
 }
 
 impl LayerInfo {
@@ -205,6 +250,12 @@ impl LayerInfo {
             thumb_loads_selection: true,
             thumb_badge: None,
             description: None,
+            color: None,
+            view: LayerView::default(),
+            icon: None,
+            italic: false,
+            underline: LabelUnderline::default(),
+            thumbnail: true,
         }
     }
 
@@ -281,6 +332,12 @@ pub enum LayerKind {
     /// ([`LayerPart::FrameShape`]) and its content ([`LayerPart::FrameContent`]); targeting
     /// [`LayerPart::Pixels`] targets both. The app lists no children under it.
     Frame,
+    /// A VectorCraft layer or sublayer: the `folder` glyph.
+    Layer,
+    /// A ruler guide: the `ruler` glyph in place of a thumbnail at every size, with its own eye and lock.
+    Guide,
+    /// A blend's spine: the `spline` glyph in place of a thumbnail, no toggle cells and no drag start.
+    Spine,
 }
 
 /// The part of a layer edits go to, and the thumbnail that stands for it.
@@ -316,7 +373,7 @@ pub struct MaskInfo {
 }
 
 /// A layer's locks. Start from `LayerLocks::default()` (nothing locked) and set the fields that are on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PlainData, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayerLocks {
     /// Lock transparent pixels.
@@ -492,7 +549,7 @@ impl SubRow {
 }
 
 /// The active layer's properties, for [`BlendRows`](super::rows::BlendRows).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayerProperties {
     /// The blend mode's key.

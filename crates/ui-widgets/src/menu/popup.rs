@@ -5,9 +5,9 @@ use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
 use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, InMenu, LeastWidth, Mount, NoValue,
-    Outcome, Overlay, POPUP_PAD, Pad, Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec,
-    Trigger,
+    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, InBar, InMenu, LeastWidth, Mount,
+    NoValue, Outcome, Overlay, POPUP_PAD, Pad, Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
+    TooltipSpec, Trigger,
 };
 use crate::display::Divider;
 use crate::runtime::env::{Env, Label, with_env};
@@ -85,12 +85,67 @@ impl<T: Value> Outcome for MenuPick<T> {
     }
 }
 
-/// The layer of a menu, or of a submenu: a press outside closes it and reaches nothing below, and running a row
-/// closes the chain.
+/// The layer of a menu, or of a submenu: a press outside closes it, a primary one reaches nothing below, and running a
+/// row closes the chain.
 #[doc(hidden)]
 pub fn layer(submenu: bool) -> Overlay {
     let base = if submenu { Overlay::submenu() } else { Overlay::menu() };
     base.dismiss(Dismiss::new().outside(Outside::Absorb).on_activate(true)).focus(FocusPolicy::MENU.initial(Initial::Default))
+}
+
+/// A row of a menu that picks a caller's value: an entry, or a submenu of rows.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum MenuRow<T> {
+    /// An entry, shown as [`entry_rows`] shows it.
+    Entry(Entry<T>),
+    /// An entry with a displayed shortcut. Picking it still returns the entry's value.
+    Shortcut(Entry<T>, Label),
+    /// A submenu row of the label that shows `rows`, recursively; a submenu with no enabled row is disabled.
+    Submenu(Label, Vec<MenuRow<T>>),
+}
+
+impl<T> From<Entry<T>> for MenuRow<T> {
+    fn from(entry: Entry<T>) -> Self {
+        MenuRow::Entry(entry)
+    }
+}
+
+/// Shows `rows` as `entry_rows` shows entries, a submenu as `Menu::submenu_row_enabled`, and returns the value picked at
+/// any depth.
+pub fn menu_rows<T: Clone>(ui: &mut Ui, rows: &[MenuRow<T>]) -> Option<T> {
+    let values = Env::of(ui).get::<MenuLevel>().values();
+    let mut picked = None;
+    for row in rows {
+        let (entry, shortcut) = match row {
+            MenuRow::Entry(entry) => (entry, None),
+            MenuRow::Shortcut(entry, text) => (entry, Some(text)),
+            MenuRow::Submenu(label, inner) => {
+                let mut chosen = None;
+                Menu::submenu_row_enabled(ui, label.clone(), has_enabled(inner), |ui, _| {
+                    if let Some(value) = menu_rows(ui, inner) {
+                        chosen = Some(value);
+                    }
+                });
+                if chosen.is_some() {
+                    picked = chosen;
+                }
+                continue;
+            }
+        };
+        if entry_row(ui, entry, values, shortcut) {
+            picked = entry.value().cloned();
+        }
+    }
+    picked
+}
+
+/// Whether any row of `rows`, at any depth, is an enabled entry.
+fn has_enabled<T>(rows: &[MenuRow<T>]) -> bool {
+    rows.iter().any(|row| match row {
+        MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) => entry.is_enabled() && !entry.is_separator() && !entry.is_heading(),
+        MenuRow::Submenu(_, inner) => has_enabled(inner),
+    })
 }
 
 /// Shows one row per entry, a caption for a heading, a rule for a separator, and returns the index of the entry that
@@ -102,30 +157,37 @@ pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
     let values = Env::of(ui).get::<MenuLevel>().values();
     let mut ran = None;
     for (at, entry) in entries.iter().enumerate() {
-        if entry.is_separator() {
-            Divider::horizontal().show(ui);
-            continue;
-        }
-        if entry.is_heading() {
-            MenuItem::heading(entry.label().clone()).show(ui);
-            continue;
-        }
-        let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
-        if let Some(icon) = entry.icon_spec() {
-            row = row.icon(icon.clone());
-        }
-        if let Some(reason) = entry.why_disabled() {
-            row = row.description(reason.as_str()).tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
-        }
-        // The lead of a value menu starts on the checked entry.
-        if values && entry.is_checked() {
-            row = row.default_stop();
-        }
-        if row.show(ui).ran {
+        if entry_row(ui, entry, values, None) {
             ran = Some(at);
         }
     }
     ran
+}
+
+fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, values: bool, shortcut: Option<&Label>) -> bool {
+    if entry.is_separator() {
+        Divider::horizontal().show(ui);
+        return false;
+    }
+    if entry.is_heading() {
+        MenuItem::heading(entry.label().clone()).show(ui);
+        return false;
+    }
+    let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
+    if let Some(text) = shortcut {
+        row = row.shortcut(text.clone());
+    }
+    if let Some(icon) = entry.icon_spec() {
+        row = row.icon(icon.clone());
+    }
+    if let Some(reason) = entry.why_disabled() {
+        row = row.description(reason.as_str()).tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
+    }
+    // The lead of a value menu starts on the checked entry.
+    if values && entry.is_checked() {
+        row = row.default_stop();
+    }
+    row.show(ui).ran
 }
 
 /// The value menu that hangs from `opener` and opens on a press of it: every row is a radio item, the checked entry
@@ -211,6 +273,17 @@ impl<'a> Menu<'a> {
         .label(label)
     }
 
+    /// Tab leaves this anchored menu in the opener's tab order instead of wrapping in the menu.
+    /// Arrow keys still navigate rows. A focus move out closes it without running a row.
+    #[must_use]
+    pub fn tab_exits(self) -> Self {
+        self.with_layer(|mut layer| {
+            layer.focus = layer.focus.trap(false);
+            layer.dismiss = layer.dismiss.focus_left(true);
+            layer
+        })
+    }
+
     /// Marks the menu as a value menu: every row is a radio item, whether or not an entry is checked, and the checked
     /// entry holds the lead when the menu opens.
     #[must_use]
@@ -244,7 +317,8 @@ impl<'a> Menu<'a> {
     }
 
     /// A context menu named `label`, hanging from where the pointer was when it opened, with `opener` getting the
-    /// focus back when it closes by key.
+    /// focus back when it closes by key. An item's menu hangs from its collection's response and shows while the
+    /// collection reports the item's request (`CollectionResponse::menu`), whose key its rows act on.
     pub fn context(label: impl Into<Label>, opener: &Response) -> Self {
         let mut menu = Menu::new(label);
         menu.opener = Some(opener.id);
@@ -285,8 +359,24 @@ impl<'a> Menu<'a> {
     /// [`submenu_row`](Menu::submenu_row) with `enabled`: a row with it false draws disabled and does not open (a
     /// submenu none of whose rows can run).
     pub fn submenu_row_enabled(ui: &mut Ui, label: impl Into<Label>, enabled: bool, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {
+        Menu::submenu_row_lettered(ui, label, enabled, None, body)
+    }
+
+    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) whose row takes `mnemonic` in place of the level's pick
+    /// ([`MenuItem::mnemonic`]).
+    pub fn submenu_row_lettered(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        enabled: bool,
+        mnemonic: Option<char>,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
         let label = label.into();
-        let head = MenuItem::submenu(label.clone()).enabled(enabled).show(ui);
+        let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
+        if let Some(letter) = mnemonic {
+            head = head.mnemonic(letter);
+        }
+        let head = head.show(ui);
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
             Menu::submenu(label, &head.response)
@@ -471,8 +561,8 @@ impl CompanionLayer {
             .body_scroll(false)
             .focus(FocusPolicy::NONE)
             .dismiss(Dismiss::new().outside(Outside::Keep))
-            .place(Place::anchored(Anchor::Parent, Side::Above, Align::Center));
-        let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::None).sizing(Sizing::Content);
+            .place(Place::anchored(Anchor::Parent, Side::Above, Align::Start));
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::Control).sizing(Sizing::Content);
         CompanionLayer { common: Common::new(), props, open: Bind::given(true) }.label(label).id_salt("menu-companion")
     }
 }
@@ -490,6 +580,10 @@ impl Component for CompanionLayer {
 
     fn sense(&self) -> Sense {
         Sense::empty()
+    }
+
+    fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
+        values.set(InBar(true));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> CompanionOutput {

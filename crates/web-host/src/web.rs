@@ -7,14 +7,14 @@
 //! }
 //! ```
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
 
-use crate::{Inbox, Incoming, Mode, Outgoing, VERSION, file_name, message_type};
+use crate::{Inbox, Incoming, Mode, Outgoing, VERSION, cleaned_name, file_name, message_type};
 
 /// A file the host passes in, not yet copied into the app's memory: check its size first.
 pub enum FileData {
@@ -38,8 +38,9 @@ impl FileData {
 pub enum Message {
     /// What the host supports; `handoff`: it routes files the app hands off.
     Host { version: String, handoff: bool },
-    /// Open a document as File › Open would. `name` is already cleaned ([`crate::file_name`]).
-    Open { name: String, data: FileData },
+    /// Open a document as File › Open would. `name` is already cleaned ([`crate::cleaned_name`]); `None` when the page
+    /// sent no name or one that cleans to nothing.
+    Open { name: Option<String>, data: FileData },
     /// Attach one PDF page to the current drawing without opening another document.
     /// Bytes stay a view until the app checks their length. Page numbers start at one.
     AttachPdf { name: String, bytes: js_sys::Uint8Array, page: u32, insertion: [f64; 3], width: f64, height: f64 },
@@ -56,11 +57,25 @@ enum Transport {
     Page { canvas: web_sys::EventTarget },
 }
 
-/// The connection to the page hosting the app.
-pub struct Host {
+struct Inner {
     app: &'static str,
     transport: Transport,
     dirty: Cell<Option<bool>>,
+}
+
+/// The connection to the page hosting the app. Clones share the one connection.
+#[derive(Clone)]
+pub struct Host(Rc<Inner>);
+
+thread_local! {
+    /// The connection [`Host::connect`] made, for the services that deliver through the page
+    /// ([`crate::files::BrowserFiles`]).
+    static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
+}
+
+/// The connection to the hosting page, once [`Host::connect`] found one.
+pub(crate) fn connected() -> Option<Host> {
+    CONNECTED.with(|connected| connected.borrow().clone())
 }
 
 impl Host {
@@ -77,6 +92,10 @@ impl Host {
                     return None;
                 }
                 let origin = window.location().origin().ok()?;
+                // An opaque origin cannot be a postMessage target.
+                if origin == "null" {
+                    return None;
+                }
                 // Reading another origin's location throws, which is `None` too.
                 if parent.location().origin().ok()? != origin {
                     return None;
@@ -85,11 +104,13 @@ impl Host {
             }
             Mode::Page => Transport::Page { canvas: canvas.clone().into() },
         };
-        Some(Self { app, transport, dirty: Cell::new(None) })
+        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None) }));
+        CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
+        Some(host)
     }
 
     pub fn mode(&self) -> Mode {
-        match self.transport {
+        match self.0.transport {
             Transport::Parent { .. } => Mode::Parent,
             Transport::Page { .. } => Mode::Page,
         }
@@ -100,13 +121,13 @@ impl Host {
     /// `saved` for the `save` the handler just posted), and wasm-bindgen refuses to re-enter an
     /// `FnMut` closure before its body runs, so the message would never reach the queue.
     pub fn listen(&self, handler: impl FnMut(Message) + 'static) {
-        let app = self.app;
+        let app = self.0.app;
         let inbox = Rc::new(Inbox::new(handler));
-        match &self.transport {
+        match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
                 let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-                    if event.origin() != origin || !event.source().is_some_and(|s| js_sys::Object::is(&s, &parent)) {
+                    if !same_source(&event, &parent, &origin) {
                         return;
                     }
                     let data = event.data();
@@ -146,7 +167,7 @@ impl Host {
     /// The new state is recorded before the send: a page host can report another state while the
     /// event is still dispatching, and that later report wins. A failed send is forgotten.
     pub fn post_dirty(&self, dirty: bool) {
-        crate::note_dirty(&self.dirty, dirty, || self.post(Outgoing::Dirty, &[("dirty", dirty.into())], None).is_ok());
+        crate::note_dirty(&self.0.dirty, dirty, || self.post(Outgoing::Dirty, &[("dirty", dirty.into())], None).is_ok());
     }
 
     /// Hand the host a file the app would otherwise download: Save, Save As, Export. With an
@@ -180,9 +201,9 @@ impl Host {
     }
 
     fn post(&self, kind: Outgoing, fields: &[(&str, JsValue)], transfer: Option<&js_sys::ArrayBuffer>) -> Result<(), String> {
-        let message_type = message_type(self.app, kind.kind());
+        let message_type = message_type(self.0.app, kind.kind());
         let error = |e: JsValue| e.as_string().unwrap_or_else(|| format!("{e:?}"));
-        match &self.transport {
+        match &self.0.transport {
             Transport::Parent { parent, origin, .. } => {
                 let message = object(&[("type", message_type.as_str().into())], fields)?;
                 match transfer {
@@ -201,6 +222,11 @@ impl Host {
     }
 }
 
+/// Whether `event` came from `source` at `origin`.
+pub(crate) fn same_source(event: &web_sys::MessageEvent, source: &web_sys::Window, origin: &str) -> bool {
+    event.origin() == origin && event.source().is_some_and(|sender| js_sys::Object::is(&sender, source))
+}
+
 /// The message a host's object describes, or `None` when a required field is missing.
 fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
     Some(match kind {
@@ -209,7 +235,7 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
             handoff: get(data, "handoff").as_bool() == Some(true),
         },
         Incoming::Open => {
-            let name = file_name(string(data, "name").as_deref(), "document");
+            let name = cleaned_name(string(data, "name").as_deref());
             Message::Open { name, data: file_data(data)? }
         }
         Incoming::AttachPdf => {
@@ -260,7 +286,8 @@ fn file_data(data: &JsValue) -> Option<FileData> {
     }
 }
 
-fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
+/// Builds one message object so both window transports use the same field encoding.
+pub(crate) fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
     let m = js_sys::Object::new();
     for (key, value) in head.iter().chain(fields) {
         js_sys::Reflect::set(&m, &JsValue::from_str(key), value).map_err(|_| "couldn't build the message".to_string())?;
@@ -272,7 +299,8 @@ fn get(data: &JsValue, key: &str) -> JsValue {
     js_sys::Reflect::get(data, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
 }
 
-fn string(data: &JsValue, key: &str) -> Option<String> {
+/// Reads a string field without coercing malformed message data.
+pub(crate) fn string(data: &JsValue, key: &str) -> Option<String> {
     get(data, key).as_string()
 }
 
@@ -288,11 +316,11 @@ mod tests {
     fn test_attach_pdf_rejects_foreign_origin() {
         let window = web_sys::window().unwrap();
         let origin = window.location().origin().unwrap();
-        let host = Host {
+        let host = Host(Rc::new(Inner {
             app: "pdf-attach-test",
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
-        };
+        }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
         host.listen(move |_| counter.set(counter.get() + 1));

@@ -2,7 +2,9 @@
 
 pub(crate) mod blend_rows;
 pub(crate) mod comps;
+pub(crate) mod options;
 pub(crate) mod panel_drag_menu;
+pub(crate) mod panel_eye;
 pub(crate) mod panel_filter;
 pub(crate) mod panel_input;
 pub(crate) mod panel_memo;

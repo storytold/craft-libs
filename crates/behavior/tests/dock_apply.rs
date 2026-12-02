@@ -188,9 +188,46 @@ fn opening_a_closed_floating_panel_restores_its_window_place() {
     assert_eq!(group_members(workspace.layout(), 11), [11, 12, 50]);
 }
 
-/// A panel that floats keeps its docked place until it docks or closes; floating again from the float keeps the first.
+/// The active tab of the dock or floating group holding `panel`.
+fn front(layout: &Layout<u32>, panel: u32) -> u32 {
+    *layout.group(&layout.place(&panel).unwrap()).unwrap().active_panel().unwrap()
+}
+
+/// Tabs closed in one batch (one at a time, as a preset does, or by Close Tab Group) come back together with whichever
+/// of them reopens, in their order and with that one in front, after a save and a load; a tab closed in a batch of its
+/// own stays closed.
 #[test]
-fn a_floated_panel_keeps_where_it_was_docked_until_it_docks_or_closes() {
+fn tabs_closed_together_reopen_together_and_a_tab_closed_alone_stays_closed() {
+    let batches = [vec![Action::close(2), Action::close(3)], vec![Action::close(3), Action::close(2)], vec![Action::close_group(2)]];
+    for batch in batches {
+        for open in [2, 3] {
+            let mut workspace = Workspace::new(docked());
+            workspace.apply_all(batch.clone(), false, allow).unwrap();
+            let saved = serde_json::to_string(&workspace).unwrap();
+            let mut workspace: Workspace<u32> = serde_json::from_str(&saved).unwrap();
+            workspace.apply(Action::open(open, None), false, allow).unwrap();
+            let layout = workspace.layout();
+            assert_eq!(group_members(layout, open), [2, 3], "{batch:?}, then {open} opens");
+            assert_eq!(front(layout, open), open, "{batch:?}: the reopened tab is in front");
+            assert_eq!(end_dock(layout)[0].groups[0].panels, [2, 3], "{batch:?}: back above 4 in its column");
+            assert!(workspace.hidden().is_empty());
+        }
+    }
+
+    let mut workspace = Workspace::new(docked());
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::open(2, None), false, allow).unwrap();
+    assert_eq!(group_members(workspace.layout(), 2), [2]);
+    assert!(workspace.layout().place(&3).is_none(), "3 closed on its own stays closed");
+    workspace.apply(Action::open(3, None), false, allow).unwrap();
+    assert_eq!(group_members(workspace.layout(), 2), [2, 3], "it reopens beside 2");
+}
+
+/// A panel that floats keeps its docked place until it docks; floating again from the float keeps the first, and a
+/// float that closes keeps it while it is closed and after it reopens floating.
+#[test]
+fn a_floated_panel_keeps_where_it_was_docked_until_it_docks() {
     let mut workspace = Workspace::new(docked());
     let docked_at = workspace.layout().location(&2).unwrap();
     workspace.apply(Action::float(2, rect(10.0, 10.0, 200.0, 200.0)), false, allow).unwrap();
@@ -199,10 +236,44 @@ fn a_floated_panel_keeps_where_it_was_docked_until_it_docks_or_closes() {
     assert_eq!(workspace.floated(), [(2, docked_at)], "floating again from the float keeps the first record");
     workspace.apply(Action::move_beside(2, 11, DockPlacement::tab(None)), false, allow).unwrap();
     assert!(workspace.floated().is_empty(), "docking drops the record");
+    let docked_at = workspace.layout().location(&3).unwrap();
     workspace.apply(Action::float(3, rect(10.0, 10.0, 200.0, 200.0)), false, allow).unwrap();
-    assert_eq!(workspace.floated().len(), 1);
     workspace.apply(Action::close(3), false, allow).unwrap();
-    assert!(workspace.floated().is_empty(), "closing drops the record");
+    assert_eq!(workspace.floated(), [(3, docked_at.clone())], "closing keeps the record");
+    workspace.apply(Action::open(3, None), false, allow).unwrap();
+    assert!(floats(workspace.layout(), 3), "it reopens floating");
+    assert_eq!(workspace.floated(), [(3, docked_at.clone())], "reopening keeps the record");
+    workspace.apply(Action::restore(3, docked_at), false, allow).unwrap();
+    assert!(!floats(workspace.layout(), 3) && workspace.floated().is_empty(), "docking back drops the record");
+}
+
+/// A closed panel that floats by itself records the place it would reopen at, as opening it first records, and its old
+/// group keeps its front tab; docking it then returns it to that group at its old index.
+#[test]
+fn a_closed_panel_that_floats_keeps_its_docked_place_and_its_old_group_keeps_its_front_tab() {
+    let float = Action::float(2, rect(10.0, 10.0, 200.0, 200.0));
+    let mut opened = Workspace::new(docked());
+    opened.apply(Action::close(2), false, allow).unwrap();
+    opened.apply_all([Action::open(2, None), float.clone()], false, allow).unwrap();
+
+    let mut workspace = Workspace::new(docked());
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(float, false, allow).unwrap();
+    let layout = workspace.layout();
+    assert!(matches!(layout.place(&2), Some(PanelPlace::Floating { .. })));
+    assert_eq!(group_members(layout, 3), [3]);
+    assert_eq!(front(layout, 3), 3, "the old group keeps its front tab");
+    assert_eq!(workspace.floated(), opened.floated(), "the record matches the one opening it first gives");
+
+    let [(_, location)] = workspace.floated() else { panic!("one record: {:?}", workspace.floated()) };
+    let back = Action::move_beside(2, location.anchor.unwrap(), location.placement.clone());
+    workspace.apply(back, false, allow).unwrap();
+    assert_eq!(end_dock(workspace.layout())[0].groups[0].panels, [2, 3], "Dock Panel returns it to its old index");
+
+    let mut workspace = Workspace::new(docked());
+    workspace.apply(Action::close(6), false, allow).unwrap();
+    workspace.apply(Action::float(6, rect(10.0, 10.0, 200.0, 200.0)), false, allow).unwrap();
+    assert!(workspace.floated().is_empty(), "a panel closed from a floating window has no docked place");
 }
 
 /// Canvas 1; an end dock with an expanded column [2] and a collapsed column [3], [4]; a floating window [6].
@@ -239,7 +310,7 @@ fn a_floating_windows_edge_is_saved_set_by_collapsed_moves_and_floats_and_cleare
     assert_eq!(layout.floating[0].edge, None, "collapsing hangs the strip from the edge nearer the window");
 
     let mut moved = columns();
-    moved.apply(Action::move_group(3, Target::float_with_edge(window(), Some(DockEdge::End)))).unwrap();
+    moved.apply(Action::move_column(3, Target::float_with_edge(window(), Some(DockEdge::End)))).unwrap();
     let floated = moved.floating.iter().find(|window| window.contains(&3)).unwrap();
     assert_eq!(floated.edge, Some(DockEdge::End), "a collapsed column floats at the edge its strip was dropped near");
     let mut moved = columns();
@@ -248,8 +319,58 @@ fn a_floating_windows_edge_is_saved_set_by_collapsed_moves_and_floats_and_cleare
     assert_eq!(floated.edge, None, "an expanded column keeps to the edge nearer its rect");
 }
 
-/// Collapse to icons is a state of every column: a floating window collapses and stays floating; groups leaving a
-/// column float in its state; groups joining a column, docked or floating, take that column's state.
+/// A group docked into a collapsed column keeps the width it was shown at as its flyout width: a floating window's
+/// width, or an expanded column's. A width equal to the column's leaves the flyout following the column, and a group
+/// moved between collapsed columns keeps its own flyout width.
+#[test]
+fn a_group_docked_into_a_collapsed_column_keeps_its_width_as_the_flyout_width() {
+    let flyout = |layout: &Layout<u32>, panel: u32| layout.group(&layout.place(&panel).unwrap()).unwrap().flyout_width;
+
+    let mut layout = columns();
+    layout.apply(Action::move_floating(6, rect(100.0, 100.0, 420.0, 400.0))).unwrap();
+    layout.apply(Action::move_group(6, Target::at(3, DockPlacement::group(true, None)))).unwrap();
+    assert!(!floats(&layout, 6) && column_of(&layout, 6).iconic);
+    assert_eq!(flyout(&layout, 6), Some(420.0), "the floating window's width");
+
+    layout.apply(Action::resize_flyout_width(6, Some(380.0))).unwrap();
+    layout.apply(Action::move_group(6, Target::float(rect(100.0, 100.0, 380.0, 400.0)))).unwrap();
+    layout.apply(Action::set_iconic(6, false)).unwrap();
+    layout.apply(Action::move_floating(6, rect(100.0, 100.0, 300.0, 400.0))).unwrap();
+    layout.apply(Action::move_group(6, Target::at(4, DockPlacement::group(false, None)))).unwrap();
+    assert_eq!(flyout(&layout, 6), Some(300.0), "the width the window was resized to, not the flyout width it left with");
+
+    let mut layout = columns();
+    layout.apply(Action::resize_column(2, 260.0)).unwrap();
+    layout.apply(Action::move_group(2, Target::at(3, DockPlacement::group(true, None)))).unwrap();
+    assert_eq!(flyout(&layout, 2), Some(260.0), "the expanded column's width");
+
+    let mut layout = columns();
+    layout.apply(Action::resize_column(3, 300.0)).unwrap();
+    layout.apply(Action::move_group(6, Target::at(3, DockPlacement::group(true, None)))).unwrap();
+    assert_eq!(flyout(&layout, 6), None, "a width equal to the column's follows the column");
+
+    let mut layout = columns();
+    let start = Node::dock(DockEdge::Start, vec![Column::new(vec![g(&[7], 0)]).with_iconic(true)]);
+    let Some(root) = layout.root.take() else { panic!("no root") };
+    layout.root = Some(Node::split(Axis::X, SplitSize::FixedFirst(48.0), start, root));
+    layout.apply(Action::resize_flyout_width(3, Some(350.0))).unwrap();
+    layout.apply(Action::move_group(3, Target::at(7, DockPlacement::group(true, None)))).unwrap();
+    assert_eq!(flyout(&layout, 3), Some(350.0), "a group from another collapsed column keeps its own");
+
+    let source = Column::new(vec![g(&[3], 0), g(&[4], 0)]).with_width(300.0).with_iconic(true);
+    let target = Column::new(vec![g(&[7], 0)]).with_iconic(true);
+    let mut layout = Layout::new(
+        Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::dock(DockEdge::Start, vec![target]), Node::dock(DockEdge::End, vec![source]))),
+        vec![],
+    );
+    layout.apply(Action::resize_flyout_width(3, Some(350.0))).unwrap();
+    layout.apply(Action::move_group(3, Target::at(7, DockPlacement::group(true, None)))).unwrap();
+    assert_eq!(flyout(&layout, 3), Some(350.0), "a group from a collapsed column of its own width keeps its flyout width");
+}
+
+/// Collapse to icons is a state of every column: a floating window collapses and stays floating; a whole column
+/// leaving floats in its state, and part of a collapsed column floats expanded; groups joining a column, docked or
+/// floating, take that column's state.
 #[test]
 fn a_column_keeps_its_collapsed_state_when_it_floats_and_a_joined_column_decides() {
     let mut layout = columns();
@@ -259,15 +380,24 @@ fn a_column_keeps_its_collapsed_state_when_it_floats_and_a_joined_column_decides
     layout.apply(Action::set_iconic(6, false)).unwrap();
     assert_eq!(layout.panel_state(&6), PanelState::Front);
 
-    for action in [
-        Action::move_column(3, Target::float(window())),
-        Action::move_group(3, Target::float(window())),
-        Action::move_panel(3, Target::float(window())),
-    ] {
+    let mut moved = columns();
+    moved.apply(Action::move_column(3, Target::float(window()))).unwrap();
+    assert!(floats(&moved, 3) && column_of(&moved, 3).iconic, "the whole collapsed column floats as icons");
+    for action in [Action::move_group(3, Target::float(window())), Action::move_panel(3, Target::float(window()))] {
         let mut moved = columns();
         moved.apply(action.clone()).unwrap();
-        assert!(floats(&moved, 3) && column_of(&moved, 3).iconic, "{action:?} floats as icons");
+        assert!(floats(&moved, 3) && !column_of(&moved, 3).iconic, "{action:?} out of a column with another group floats expanded");
+        assert!(column_of(&moved, 4).iconic, "the column it left stays collapsed");
+        moved.apply(Action::move_group(4, Target::float(window()))).unwrap();
+        assert!(floats(&moved, 4) && column_of(&moved, 4).iconic, "the column's last group floats as icons");
     }
+    let mut tabbed = Layout::new(None, vec![Floating::new(102, Column::new(vec![g(&[3, 4, 5], 0)]).with_iconic(true), window())]);
+    tabbed.apply(Action::move_panel(3, Target::float(window()))).unwrap();
+    assert!(!column_of(&tabbed, 3).iconic, "a tab out of a collapsed column's only group floats expanded");
+    tabbed.apply(Action::move_panel(5, Target::new_dock(DockEdge::End))).unwrap();
+    assert!(!column_of(&tabbed, 5).iconic, "a tab out of a collapsed column docks expanded");
+    tabbed.apply(Action::move_panel(4, Target::new_dock(DockEdge::Start))).unwrap();
+    assert!(column_of(&tabbed, 4).iconic, "the column's last panel docks as icons");
     let mut moved = columns();
     moved.apply(Action::move_group(2, Target::float(window()))).unwrap();
     assert!(floats(&moved, 2) && !column_of(&moved, 2).iconic, "out of an expanded column it floats expanded");
@@ -403,6 +533,63 @@ fn a_panel_that_docks_only_in_columns_never_lands_in_a_frame() {
     assert_eq!(sorted(saved.layout()), [1, 2, 3, 4, 6]);
 }
 
+/// A location whose anchor, sibling and tab-before name `anchor`.
+fn recorded(layout: &Layout<u32>, anchor: u32) -> craft_behavior::dock::Location<u32> {
+    let mut location = layout.location(&5).unwrap();
+    location.anchor = Some(anchor);
+    location.sibling = vec![anchor];
+    location.placement = DockPlacement::tab(Some(anchor));
+    location
+}
+
+/// Every place of `workspace` that holds the panel `id`: the layout, the keys of the records and their locations.
+fn mentions(workspace: &Workspace<u32>, id: u32) -> bool {
+    let records = workspace.hidden().iter().chain(workspace.floated());
+    let named = records.clone().any(|(panel, location)| {
+        let before = matches!(&location.placement, DockPlacement::Tab { before: Some(p) } if *p == id);
+        *panel == id || location.anchor == Some(id) || location.sibling.contains(&id) || before
+    });
+    named || workspace.layout().contains(&id)
+}
+
+/// A rename keeps the panel's place wherever the id sits (tab group, dock column, floating window, records and the
+/// anchors of other records), refuses a missing source and a taken name, and leaves the workspace as it was then.
+#[test]
+fn a_renamed_panel_keeps_its_place_and_a_taken_name_changes_nothing() {
+    for from in [11, 3, 7, 50, 51] {
+        let layout = docked();
+        let mut base = Workspace::default();
+        base.replace(Workspace::from_parts(
+            layout.clone(),
+            vec![(50, recorded(&layout, from)), (52, recorded(&layout, 5))],
+            vec![(51, recorded(&layout, from))],
+        ));
+        base.validate().unwrap();
+        let swap = |panel: u32| if panel == from { 99 } else { panel };
+
+        let mut renamed = base.clone();
+        let (revision, generation) = (renamed.revision(), renamed.generation());
+        renamed.rename(&from, 99).unwrap_or_else(|e| panic!("{from}: {e:?}"));
+        let panels = |workspace: &Workspace<u32>| workspace.layout().panels().into_iter().copied().collect::<Vec<_>>();
+        assert_eq!(panels(&renamed), panels(&base).into_iter().map(swap).collect::<Vec<_>>(), "{from}: the panel keeps its position");
+        let keys = |records: &[(u32, _)]| records.iter().map(|(panel, _)| *panel).collect::<Vec<_>>();
+        assert_eq!(keys(renamed.hidden()), keys(base.hidden()).into_iter().map(swap).collect::<Vec<_>>(), "{from}: hidden keys");
+        assert_eq!(keys(renamed.floated()), keys(base.floated()).into_iter().map(swap).collect::<Vec<_>>(), "{from}: floated keys");
+        assert!(!mentions(&renamed, from) && mentions(&renamed, 99), "{from}: no field holds the old id");
+        renamed.validate().unwrap();
+        assert!(renamed.revision() != revision && renamed.generation() == generation, "{from}: a rename is an edit");
+
+        for (source, name, error) in [(40, 99, DockError::MissingPanel), (from, 4, DockError::DuplicatePanel), (from, 52, DockError::DuplicatePanel)]
+        {
+            let mut refused = base.clone();
+            let revision = refused.revision();
+            assert_eq!(refused.rename(&source, name), Err(error), "{from}: {source} to {name}");
+            assert_eq!(refused, base, "{from}: a refused rename changes nothing");
+            assert_eq!(refused.revision(), revision);
+        }
+    }
+}
+
 /// A stepped column (a toolbar's) keeps its step count docked, floating and through JSON, and its width moves only
 /// by steps.
 #[test]
@@ -458,6 +645,7 @@ fn every_workspace_mutator_moves_the_revision() {
     moves("set_visible", &|workspace| workspace.set_visible(5, false, None, false, allow).unwrap());
     moves("reconcile", &|workspace| workspace.reconcile(|panel| *panel != 5, allow, &Workspace::new(docked())));
     moves("raise_window_floor", &|workspace| workspace.raise_window_floor(1000));
+    moves("rename", &|workspace| workspace.rename(&5, 99).unwrap());
     moves("forget_hidden", &|workspace| {
         workspace.apply(Action::close(5), false, allow).unwrap();
         let revision = workspace.revision();
