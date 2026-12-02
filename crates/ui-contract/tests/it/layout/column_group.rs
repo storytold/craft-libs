@@ -23,10 +23,12 @@ fn measured(ui: &mut Ui, key: &str, widths: &[f32]) -> (Vec<f32>, i64) {
     (read, measured_contributions(&ctx) - before)
 }
 
-/// Count relation: a row with nothing in a column (a menu row without a mark) cannot widen it, so its report makes no
-/// contribution and reads the column as wide as the rows before it made it. Each row with content makes one.
+/// Count relation: a row with nothing in a column (a menu row without a mark) cannot widen it, so its report reads the
+/// column as wide as the rows before it made it and makes no contribution, except the first such row of a column the
+/// group has no entry for: that one makes one, so a pass that takes the kept transcript gives the column the entry the
+/// measuring run gave it and sums it into the group's extent. Each row with content makes one.
 #[trial]
-fn a_row_with_no_width_in_a_column_makes_no_contribution() {
+fn a_row_with_no_width_in_a_column_makes_no_contribution_once_the_column_has_an_entry() {
     let mut frames = Frames::new();
     frames.frame(Vec::new(), |ui| {
         // The first run makes this pass's count start from it.
@@ -34,12 +36,12 @@ fn a_row_with_no_width_in_a_column_makes_no_contribution() {
         assert_eq!(first, 1, "a row with content in the column makes one contribution");
         let empty = vec![0.0; ROWS];
         let (read, made) = measured(ui, "empty", &empty);
-        assert_eq!(made, 0, "{ROWS} rows with nothing in the column make no contribution");
+        assert_eq!(made, 1, "of {ROWS} rows with nothing in the column only the first makes a contribution, for the column's entry");
         assert!(read.iter().all(|width| *width == 0.0), "rows with nothing in the column read it empty: {read:?}");
         let mut one = empty.clone();
         one[ROWS / 2] = WIDE;
         let (read, made) = measured(ui, "one", &one);
-        assert_eq!(made, 1, "of {ROWS} rows only the one with content in the column makes a contribution");
+        assert_eq!(made, 2, "of {ROWS} rows only the first, for the column's entry, and the one with content make a contribution");
         assert!(read[..ROWS / 2].iter().all(|width| *width == 0.0), "rows before the one with content read the column empty: {read:?}");
         assert!(read[ROWS / 2..].iter().all(|width| *width == WIDE), "the row with content and the rows after it read its width: {read:?}");
     });

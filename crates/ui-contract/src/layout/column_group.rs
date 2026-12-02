@@ -38,7 +38,9 @@ impl layout_memory::Contribution for Reported {
 
     fn report(&self) -> Option<(Id, f32)> {
         match &self.report {
-            Report::Width(column, width) => Some((self.group.with(("width", column)), *width)),
+            // A real run reports no width of 0 (`report_width`), so the measuring run's does not count either.
+            Report::Width(column, width) if *width > 0.0 => Some((self.group.with(("width", column)), *width)),
+            Report::Width(..) => None,
             // Only a measuring run reports how far a row reaches past the columns: the group's extent is a measure.
             Report::Beyond(..) => None,
         }
@@ -117,10 +119,18 @@ fn widen(ctx: &Context, group: Id, column: &ColumnKey, content: f32) -> Option<(
 
 /// Reports `content` in `column` to the open group `group` through layout memory, which hands the report forward from
 /// a measuring run: the column's width now, and the measuring runs open when the group opened; `None` when the group
-/// is not open. A width of zero or less cannot widen the column, so it makes no report and only reads the column.
+/// is not open. A width of zero or less (or NaN) counts as 0 and cannot widen the column.
 fn report_width(ctx: &Context, group: Id, column: &ColumnKey, content: f32) -> Option<(f32, usize)> {
-    if content.is_nan() || content <= 0.0 {
-        return widen(ctx, group, column, 0.0);
+    let content = if content.is_nan() { 0.0 } else { content.max(0.0) };
+    // A width of 0 only reads the column, except the first in a measuring run of a column the group has no entry for:
+    // that one hands the entry forward, so a pass that takes the kept transcript sums the column into the group's
+    // extent as the run did.
+    if content == 0.0 {
+        let first = crate::runtime::measure::active(ctx)
+            && with_frame(ctx, group, |widest, _| widest.is_some_and(|widest| !widest.contains_key(column))).unwrap_or(false);
+        if !first {
+            return widen(ctx, group, column, 0.0);
+        }
     }
     let reported = Reported { group, report: Report::Width(column.clone(), content) };
     let share = || -> Arc<dyn layout_memory::Contribution> { Arc::new(Reported { group, report: Report::Width(column.clone(), content) }) };
