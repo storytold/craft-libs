@@ -692,17 +692,23 @@ fn pixel_dashes([a, b]: [Pos2; 2], image: Rect, color: Color32, gap: Color32, pp
     Some(mesh)
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "suite")]
+pub(crate) mod trials {
     use super::*;
+    use crate::testing::trial;
 
-    #[test]
+    #[trial]
     fn pixel_guides_leave_image_gaps_clear_and_paint_pasteboard_gaps() {
+        assert_eq!(check_pixel_guide_dashes(), Ok(()));
+    }
+
+    fn check_pixel_guide_dashes() -> Result<(), String> {
         for ppp in [1.0, 2.0] {
             for vertical in [false, true] {
                 let point = |along, across| if vertical { Pos2::new(across, along) } else { Pos2::new(along, across) };
                 let image = Rect::from_two_pos(point(2.0, 0.0) / ppp, point(6.0, 4.0) / ppp);
-                let mesh = pixel_dashes([point(8.0, 2.0) / ppp, point(0.0, 2.0) / ppp], image, Color32::GREEN, Color32::BLACK, ppp).unwrap();
+                let mesh = pixel_dashes([point(8.0, 2.0) / ppp, point(0.0, 2.0) / ppp], image, Color32::GREEN, Color32::BLACK, ppp)
+                    .ok_or_else(|| format!("No guide mesh at {ppp} pixels per point with vertical={vertical}"))?;
                 let drawn: Vec<_> = mesh
                     .vertices
                     .chunks_exact(4)
@@ -718,5 +724,6 @@ mod tests {
             }
         }
         assert!(pixel_dashes([Pos2::ZERO, Pos2::new(6.0, 4.0)], Rect::NOTHING, Color32::GREEN, Color32::BLACK, 1.0).is_none());
+        Ok(())
     }
 }
