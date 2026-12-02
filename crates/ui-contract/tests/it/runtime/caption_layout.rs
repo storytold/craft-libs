@@ -15,7 +15,7 @@ use craft_ui_test_kit::windows::Windows;
 use craft_window::policy::{Decision, Desktop, DesktopKind, Frame, Runtime, TitleBarPref};
 use craft_window::{Button, Layout};
 use egui::ViewportInfo;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -401,6 +401,108 @@ fn child() {
     let after = var(AFTER);
     assert_eq!(shows(&after), Some(Layout::parse(&after)), "{}: the setting changed while the app ran", var(CHILD));
     println!("followed live");
+}
+
+const OBSERVED_BEFORE: &str = "close:minimize,maximize";
+
+/// Runs an observer trial with only synthetic GNOME settings. The parent keeps its folder until the child exits;
+/// the child returns the stand-in's folder. No inherited session bus, display or configuration is reachable.
+fn observed_child(name: &str) -> Option<PathBuf> {
+    const OBSERVED_CHILD: &str = "CRAFT_UI_CAPTION_OBSERVED_CHILD";
+    if let Some(bin) = std::env::var_os(OBSERVED_CHILD) {
+        return Some(bin.into());
+    }
+    let root = craft_platform::temp::TempDir::new("craft-ui-caption-observed").expect("the trial's folder");
+    let (config, system, bin) = (root.path().join("config"), root.path().join("system"), root.path().join("bin"));
+    for folder in [&config, &system, &bin] {
+        std::fs::create_dir_all(folder).expect("the trial's folders");
+    }
+    std::fs::write(bin.join("value"), OBSERVED_BEFORE).expect("the stand-in's value");
+    stand_in(&bin, "org.gnome.desktop.wm.preferences").expect("the gsettings stand-in");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    child.args(["--exact", name, "--nocapture"]);
+    for var in DESKTOP_VARS {
+        child.env_remove(var);
+    }
+    let output = child
+        .env(OBSERVED_CHILD, &bin)
+        .env("XDG_CURRENT_DESKTOP", "GNOME")
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_CONFIG_DIRS", &system)
+        .env("HOME", root.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", root.path().join("no-bus").display()))
+        .output()
+        .expect("run the trial in a fresh process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("observed trial complete"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    None
+}
+
+/// Waits for an observed state, with a deadline only to end a broken trial. Ordering comes from the predicate, never
+/// from a sleep being long enough for a worker to have run.
+fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ready() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_reader(reader: &SystemReader, bin: &Path, layout: &str) {
+    assert!(reader.watching(), "the installed reader must own an observer");
+    // Do not call caption_layout until the monitor is ready: that getter also requests the sources and would hide a
+    // regression in SystemReader::start's eager request.
+    wait_for("the stand-in's monitor read its baseline before the first layout ask", || bin.join("monitor.ready").exists());
+    // The legacy cache must have a value too, or a regression that resurrects it could pass unnoticed. The reader
+    // starts both sources before any UI frame asks, and the monitor takes its baseline before a test changes it.
+    wait_for("both layout APIs read the initial setting before the first frame", || {
+        reader.button_layout().as_deref() == Some(layout)
+            && reader
+                .caption_layout()
+                .is_some_and(|reading| reading.source == LayoutSource::DesktopService && reading.raw == RawLayout::Names(layout.to_owned()))
+    });
+}
+
+fn replace_value(bin: &Path, value: &str) {
+    std::fs::write(bin.join("value.new"), value).expect("the new setting");
+    std::fs::rename(bin.join("value.new"), bin.join("value")).expect("the new setting in place");
+}
+
+fn wait_for_layout(windows: &Windows, decision: &Decision, wanted: &Layout) {
+    wait_for(&format!("the window draws the installed reader's layout {wanted:?}"), || {
+        let mut drawn = None;
+        windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            host.set_root_frame(decision.clone());
+            if let Frame::Integrated(captions) = host.frame() {
+                drawn = Some(captions.layout);
+            }
+        });
+        drawn.as_ref() == Some(wanted)
+    });
+}
+
+/// A live observer can withdraw its last usable layout while the legacy GNOME cache still holds the old string.
+/// The runtime must then use its startup fallback, and follow a later valid reading, without reviving that cache.
+#[trial]
+fn an_observed_layout_withdrawal_does_not_revive_the_legacy_cache() {
+    const NAME: &str = "runtime::caption_layout::an_observed_layout_withdrawal_does_not_revive_the_legacy_cache";
+    let Some(bin) = observed_child(NAME) else { return };
+    let reader = SystemReader::start(|| {});
+    wait_for_reader(&reader, &bin, OBSERVED_BEFORE);
+    let decision = decision(DesktopKind::Gnome, WindowKind::Main);
+    let Frame::Integrated(startup) = &decision.frame else { panic!("an integrated GNOME frame") };
+    assert_ne!(startup.layout, Layout::parse(OBSERVED_BEFORE), "the fallback must distinguish a stale legacy reading");
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).system(reader).frame(decision.clone()));
+    wait_for_layout(&windows, &decision, &Layout::parse(OBSERVED_BEFORE));
+    // The synthetic helper emits an invalid GVariant string: the layout source withdraws its answer, whereas the
+    // legacy cache retains the string it read at startup. This is absence, not a valid layout with zero buttons.
+    replace_value(&bin, "close'");
+    wait_for_layout(&windows, &decision, &startup.layout);
+    replace_value(&bin, ":minimize,close");
+    wait_for_layout(&windows, &decision, &Layout::parse(":minimize,close"));
+    println!("observed trial complete");
 }
 
 /// The trial the focus gains are made in: the root window's focus as the platform reports it.

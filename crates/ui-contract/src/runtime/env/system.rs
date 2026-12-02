@@ -52,6 +52,11 @@ pub(crate) fn caption_layout(ctx: &Context) -> Option<LayoutReading> {
     Service::<Source>::run(ctx, |source| source.0.caption_layout())
 }
 
+/// Whether the installed reader owns the desktop observer, including while none of its layout sources answers.
+pub(crate) fn watching(ctx: &Context) -> bool {
+    Service::<Source>::run(ctx, |source| source.0.watching())
+}
+
 /// Tells the reader whether the app is active, so a desktop source that reports the appearance only for an active app
 /// reads again when the root window gains focus.
 pub(crate) fn set_active(ctx: &Context, active: bool) {

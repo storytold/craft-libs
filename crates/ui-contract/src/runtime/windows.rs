@@ -773,12 +773,15 @@ pub(crate) fn begin_root(ctx: &Context, rtl: bool) {
 
 /// Keeps the root frame's caption layout on the desktop's, at the start of every root pass: the layout the host's
 /// reader hears from the best of the desktop's sources (the settings portal, the window manager's own setting, GTK's),
-/// for the direction the root window's UI reads in. A reader that hears none keeps the two older inputs: GNOME's
+/// for the direction the root window's UI reads in. A reader without an observer keeps the two older inputs: GNOME's
 /// `button-layout` alone, and KWin's or GTK's files re-read when the root window gains focus. The pass that takes a
 /// change draws it, so a layout the reader has by the app's first frame is drawn in that frame.
 fn follow_layout(ctx: &Context, focused: bool, rtl: bool) {
+    let watching = crate::runtime::env::system::watching(ctx);
     let reading = crate::runtime::env::system::caption_layout(ctx);
-    let gnome = crate::runtime::env::system::button_layout(ctx);
+    // With an observer its sources decide alone, a withdrawn answer included: the reader's older GNOME-only value
+    // keeps what they withdrew, so it is taken only from a reader without one.
+    let gnome = if watching { None } else { crate::runtime::env::system::button_layout(ctx) };
     let (gained, moved) = shared(ctx, |shared| {
         // Recorded on every pass, so a gain after a loss is one again.
         let was = std::mem::replace(&mut shared.root_focused, focused);
@@ -786,7 +789,7 @@ fn follow_layout(ctx: &Context, focused: bool, rtl: bool) {
         let Some(layouts) = &mut shared.layouts else { return (gained, false) };
         let mut changed = layouts.set_gnome(gnome.as_deref());
         changed |= layouts.follow(reading.as_ref(), rtl);
-        if gained {
+        if gained && !watching {
             changed |= layouts.on_focus();
         }
         let Some(Frame::Integrated(captions)) = &mut shared.root_frame else { return (gained, false) };
