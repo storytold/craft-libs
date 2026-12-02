@@ -328,20 +328,20 @@ linesweeper = { path = "vendor/linesweeper" }
 vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
 kurbo = { path = "vendor/kurbo" }
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui_extras = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
-egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "ff8dd4a1c07e783eaa1983136edd974a7245ea82" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
+egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "68bc976c9cb89fc8220c044ab8811cb2e07d88ca" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "0dfcec0eb62fda5904137a63a6dd0c3d83295f45" }
 
 # symphonia's FLAC decoder restores LPC samples as `residual + (prediction as i32)`. In a valid
