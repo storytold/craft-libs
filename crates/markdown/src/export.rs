@@ -88,9 +88,9 @@ fn inlines_md_table(inlines: &[Inline]) -> String {
 fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     // Split into (text, fmt) pieces with whitespace moved outside emphasis.
     let mut pieces: Vec<(String, Fmt, Option<String>)> = Vec::new();
-    let eq = craft_flow::equations_as_text(inlines);
-    // Markdown keeps no ruby: its base text goes through the text path below.
-    let inlines = craft_flow::ruby_as_text(&eq);
+    // Markdown keeps no ruby: its base text goes through the text path below. Equations stay
+    // equations: their LaTeX is written below, or their linear text when they have no tree.
+    let inlines = craft_flow::ruby_as_text(inlines);
     for i in inlines.iter() {
         match i {
             Inline::Text(t, f) => {
@@ -124,7 +124,15 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
             Inline::Figure(alt) | Inline::Chart(craft_flow::Chart { alt, .. }) => {
                 pieces.push((String::new(), Fmt::default(), Some(format!("![{}]()", escape(alt)))))
             }
-            Inline::Equation { .. } => {}
+            // Math delimiters are Markdown's: a reader that knows math gets the structure back.
+            Inline::Equation { linear, display, latex } => match latex {
+                Some(src) if !src.is_empty() => {
+                    let fence = if *display { "$$" } else { "$" };
+                    pieces.push((String::new(), Fmt::default(), Some(format!("{fence}{src}{fence}"))));
+                }
+                _ if !linear.is_empty() => pieces.push((linear.clone(), Fmt::default(), None)),
+                _ => {}
+            },
             // ASK and SET show nothing (see `model::shows_nothing`).
             Inline::Field { instr, .. } if model::shows_nothing(instr) => {}
             Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => pieces.push((result.clone(), fmt.clone(), None)),

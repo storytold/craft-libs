@@ -925,3 +925,33 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+/// Equations are math in Markdown, not dropped or flattened: their tree's LaTeX is written with
+/// math delimiters, and an equation with no tree keeps its linear text.
+#[test]
+fn equations_export_as_latex_or_linear_text() {
+    use craft_wordmodel::{CharProps, Document, InlineObject, Paragraph, para_block};
+    fn doc(equation: InlineObject, before: &str, after: &str) -> Document {
+        let mut p = Paragraph::with_text(before, CharProps::default());
+        p.push_object(equation, &CharProps::default());
+        p.push_text(after, &CharProps::default());
+        let mut d = Document::new();
+        d.body = vec![para_block(p)];
+        d
+    }
+    let tree = |src: &str| craft_wordmodel::math::Math { nodes: craft_wordmodel::math_latex::parse_latex(src), ..Default::default() };
+
+    let inline = doc(InlineObject::Equation { linear: "x=1".into(), display: false, math: tree("x=1") }, "a ", " b");
+    let md = export(&inline);
+    assert!(md.contains("$x=1$"), "{md}");
+
+    let display = doc(InlineObject::Equation { linear: String::new(), display: true, math: tree("\\frac{a}{b}") }, "", "");
+    let md = export(&display);
+    assert!(md.contains("$$\\frac{a}{b}$$"), "{md}");
+
+    // No tree: readable linear text, not LaTeX invented from it.
+    let plain = doc(InlineObject::Equation { linear: "x^2".into(), display: false, math: Default::default() }, "", "");
+    let md = export(&plain);
+    assert!(md.contains("x^2"), "{md}");
+    assert!(!md.contains('$'), "{md}");
+}

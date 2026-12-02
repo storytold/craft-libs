@@ -692,7 +692,7 @@ impl<'a> Builder<'a> {
                     append(&mut out, &clean_text(text), &cp, None);
                     append(&mut out, "", &cp, Some(InlineObject::ControlEnd));
                 }
-                Inline::Equation { linear, display } => {
+                Inline::Equation { linear, display, .. } => {
                     let linear = clean_text(linear);
                     if !linear.is_empty() {
                         let obj = InlineObject::Equation { linear, display: *display, math: Default::default() };

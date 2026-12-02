@@ -686,7 +686,9 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                     // The linear format is the shared form; an equation known only by its
                     // structure gets it from there.
                     let linear = if linear.is_empty() { craft_wordmodel::math::to_linear(&math.nodes) } else { linear.clone() };
-                    out.inlines.push(Inline::Equation { linear, display: *display });
+                    // The tree's LaTeX keeps fractions and matrices that linear text flattens.
+                    let latex = craft_wordmodel::math_latex::to_latex(&math.nodes);
+                    out.inlines.push(Inline::Equation { linear, display: *display, latex: (!latex.is_empty()).then_some(latex) });
                 }
                 Some(InlineObject::Ruby { base, ruby, .. }) => {
                     if !buf.is_empty() {
