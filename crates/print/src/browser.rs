@@ -9,8 +9,8 @@ const PRINT_FRAME_ID: &str = "craft-print-frame";
 ///
 /// The PDF opens as an object URL in a hidden iframe whose own `print()` runs once it has
 /// loaded: the browser's print dialog on the PDF, without a download or a popup window the
-/// browser might block. The previous print's iframe and object URL are removed first, so only
-/// one copy of a document's PDF stays in the page (the last one may still be printing).
+/// browser might block. Closing or cancelling the print dialog releases the frame and URL when
+/// the viewer sends `afterprint`. Otherwise the next print releases the previous frame.
 pub fn print_pdf(pdf: &[u8]) -> Result<(), String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let window = web_sys::window().ok_or("no window")?;
@@ -61,9 +61,27 @@ pub fn print_pdf(pdf: &[u8]) -> Result<(), String> {
     // blank page. The handler is set before `src` so a fast or cached load can't fire unheard.
     let iframe_for_load = iframe.clone();
     let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
+        iframe_for_load.set_onload(None);
         if iframe_for_load.is_connected()
             && let Some(w) = iframe_for_load.content_window()
         {
+            // Viewer windows can reject access to their event listeners. Still open the print
+            // dialog in that case, and let the next print reclaim the previous frame.
+            let printed_url = iframe_for_load.src();
+            let after = wasm_bindgen::closure::Closure::once(move || {
+                // A late event from the previous viewer must leave the new print alone.
+                if let Some(frame) = document.get_element_by_id(PRINT_FRAME_ID).and_then(|e| e.dyn_into::<web_sys::HtmlIFrameElement>().ok())
+                    && frame.src() == printed_url
+                {
+                    frame.remove();
+                    let _ = web_sys::Url::revoke_object_url(&printed_url);
+                }
+            });
+            let options = web_sys::AddEventListenerOptions::new();
+            options.set_once(true);
+            if w.add_event_listener_with_callback_and_add_event_listener_options("afterprint", after.as_ref().unchecked_ref(), &options).is_ok() {
+                let _ = after.into_js_value();
+            }
             let _ = w.focus();
             // Some browsers (Firefox with its built-in PDF viewer) print fine but report a
             // cross-origin-style error back on this call, so log it without reporting failure
