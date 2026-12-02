@@ -266,12 +266,13 @@ impl LeastHeight {
     }
 }
 
-/// The most height of a container's body, as a share of the room its flow offers.
+/// The most height of a container's body, as a share of its flow's whole height.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum MostHeight {
-    /// This share (0 to 1) of the flow's room height: a row of panels under a picture takes its content height, at
-    /// most this share, so a short view keeps showing the picture.
+    /// This share (0 to 1) of the flow's whole height, not of what the siblings above it left, and never more than
+    /// what is left: a row of panels under a picture takes its content height, at most this share, so a short view
+    /// keeps showing the picture.
     Share(f32),
 }
 
