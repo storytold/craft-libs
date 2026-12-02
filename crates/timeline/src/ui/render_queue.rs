@@ -18,7 +18,7 @@ use craft_ui::contract::{
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::list::{List, ListRow, RowProgress};
+use craft_ui::list::{List, ListRow, ProgressLayout, RowProgress};
 use craft_ui::runtime::env::{Env, Label};
 use egui::{Response, Ui};
 
@@ -275,8 +275,11 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
         RenderStatus::Failed(_) => Tone::Bad,
         _ => Tone::Neutral,
     };
-    // A job's name heads its status and bar.
-    let mut row = ListRow::new(name).detail(detail).detail_tone(tone).strong(style == RenderQueueStyle::Jobs);
+    // A job is a card: its name, its bar, then its status.
+    let mut row = ListRow::new(name).detail(detail).detail_tone(tone);
+    if style == RenderQueueStyle::Jobs {
+        row = row.strong(true).progress_layout(ProgressLayout::Card);
+    }
     if let Some(key) = &row_key {
         row = row.automation_key(key.clone());
     }

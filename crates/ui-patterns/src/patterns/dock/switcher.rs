@@ -10,9 +10,10 @@ use crate::display::Divider;
 use crate::docking::{DockWords, WorkspaceCommands};
 use crate::menu::MenuItem;
 use crate::pickers::{Select, SelectLook};
-use crate::primitives::HAlign;
+use crate::primitives::{HAlign, IconSpec};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Env;
+use craft_behavior::IconId;
 use craft_behavior::dock::WorkspaceSet;
 use craft_theme::{ControlSize, Variant};
 use egui::{Response, Ui};
@@ -47,6 +48,9 @@ pub enum SwitcherKind {
     /// A compact caption-role face (`SelectLook::Caption`) showing the name upper-cased for the interface language; it
     /// opens the same list, which shows the names as they are.
     Caps,
+    /// The upper-cased name as a label with the workspaces glyph after it in place of the chevron, on no box
+    /// (`SelectLook::Mark`): an app header's switcher that reads as the workspace's name.
+    CapsMark,
 }
 
 /// Where a [`WorkspaceSwitcher`]'s command rows show in its open list.
@@ -150,15 +154,17 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
         // entry's closed label is its upper-cased name, while the list, type-ahead and the accessible value keep the name.
         let (entries, look): (Vec<Entry<String>>, SelectLook) = match kind {
             SwitcherKind::Select => (named.map(|w| Entry::new(w.id.clone(), w.name.clone())).collect(), look),
-            SwitcherKind::Caps => {
+            SwitcherKind::Caps | SwitcherKind::CapsMark => {
                 let folder = env.folder();
-                (named.map(|w| Entry::new(w.id.clone(), w.name.clone()).closed_label(folder.to_upper(&w.name))).collect(), SelectLook::Caption)
+                let look = if kind == SwitcherKind::Caps { SelectLook::Caption } else { SelectLook::Mark };
+                (named.map(|w| Entry::new(w.id.clone(), w.name.clone()).closed_label(folder.to_upper(&w.name))).collect(), look)
             }
         };
         let mut select = Select::new(words.choose_workspace.clone(), Bind::given(set.current.clone()), &entries)
             .size(ControlSize::Sm)
             .sizing(Sizing::Content)
-            .look(look);
+            .look(look)
+            .mark(IconSpec::svg(IconId::new("workspaces")));
         select = match actions {
             SwitcherActions::Menu => select.header_menu(|ui, _| {
                 for (command, rule) in &rows {

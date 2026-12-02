@@ -119,3 +119,24 @@ fn a_filled_select_lies_on_the_control_surface_at_a_fields_width() {
     let (_, field) = shown(SelectLook::Field, 0);
     assert!(!field, "a field's box is not surface.control");
 }
+
+/// A mark select (`SelectLook::Mark`, a header's workspace switcher) reads as a label: its caption text with the mark
+/// right after it, so it keeps no least width and is narrower than a caption select over a short name.
+#[trial]
+fn a_mark_select_is_its_caption_and_mark_with_no_least_width() {
+    let width = |look: SelectLook| {
+        let width = Rc::new(Cell::new(0.0));
+        let seen = width.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(0u8, "Edit")];
+            let mark = craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("workspaces"));
+            seen.set(Select::new("Workspace", Bind::given(0u8), &entries).look(look).mark(mark).show(ui).response.rect.width());
+        });
+        fixture.settle();
+        width.get()
+    };
+    let (mark, caption) = (width(SelectLook::Mark), width(SelectLook::Caption));
+    assert!(mark > 0.0 && mark < caption, "the mark select fits its text and mark: {mark} against {caption}");
+    let roles = face_roles(SelectLook::Mark);
+    assert!(!roles.is_empty() && roles.iter().all(|role| *role == TypeRole::Caption), "its face takes the caption role: {roles:?}");
+}

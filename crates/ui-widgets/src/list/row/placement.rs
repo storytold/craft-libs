@@ -1,10 +1,10 @@
 //! Where a row's parts lie: its sizes, bands and the placement of label, cells and trailing items.
 
-use super::ListRow;
 use super::show::{TOGGLE_CELL, named};
 use super::style::{ListRowStyle, ThumbRows, TreeIndent};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
+use super::{ListRow, ProgressLayout};
 use crate::buttons::{ControlPlace, Link};
 use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
@@ -340,18 +340,33 @@ impl ListRow<'_> {
         if self.progress.is_some() { sizes.detail_line } else { 0.0 }
     }
 
-    /// The part of the label band the progress bar takes: its bottom line.
-    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes) -> Rect {
-        Rect::from_x_y_ranges(label.x_range(), (label.bottom() - self.progress_line(sizes))..=label.bottom())
+    /// The part of the label band the progress bar takes, for wrapped lines `lines` high as `text_block` takes them:
+    /// the band's bottom line, or on a card the line between the label and the detail.
+    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes, lines: f32) -> Rect {
+        let line = self.progress_line(sizes);
+        let top = match self.progress_layout {
+            ProgressLayout::Line => label.bottom() - line,
+            ProgressLayout::Card => self.text_block(label, sizes, lines).1 + self.label_height(sizes),
+        };
+        Rect::from_x_y_ranges(label.x_range(), top..=top + line)
+    }
+
+    /// The label's line, or its field's height.
+    pub(super) fn label_height(&self, sizes: &Sizes) -> f32 {
+        self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y)
     }
 
     /// The label band above the progress line, and the top of the label, detail and wrapped lines centred in it
-    /// together, for wrapped lines `lines` high with the gap above them.
+    /// together, for wrapped lines `lines` high with the gap above them. On a card the progress line is in the block,
+    /// between the label and the detail.
     pub(super) fn text_block(&self, label: Rect, sizes: &Sizes, lines: f32) -> (Rect, f32) {
-        let band = Rect::from_x_y_ranges(label.x_range(), label.top()..=label.bottom() - self.progress_line(sizes));
+        let (under, between) = match self.progress_layout {
+            ProgressLayout::Line => (self.progress_line(sizes), 0.0),
+            ProgressLayout::Card => (0.0, self.progress_line(sizes)),
+        };
+        let band = Rect::from_x_y_ranges(label.x_range(), label.top()..=label.bottom() - under);
         let detail = if self.detail_line() { sizes.detail_line } else { 0.0 };
-        let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
-        let block = label_height + detail + lines;
+        let block = self.label_height(sizes) + between + detail + lines;
         (band, band.top() + ((band.height() - block) / 2.0).max(0.0))
     }
 

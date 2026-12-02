@@ -68,6 +68,10 @@ pub struct SelectFace<'a> {
     /// The picked entry's icon, drawn before the text in the chevron's ink.
     #[prop]
     leading: Option<IconSpec<'static>>,
+    /// A glyph in place of the chevron, in the chevron's ink and place: a select whose face reads as a label with a
+    /// mark of what it picks (`SelectLook::Mark`).
+    #[prop]
+    mark: Option<IconSpec<'static>>,
     /// A short line centred under the thumbnail (a brush's size), in tabular figures, so a number's width follows its
     /// digit count only; it shows only with a thumbnail.
     #[prop(into)]
@@ -100,6 +104,7 @@ impl<'a> SelectFace<'a> {
             placeholder: false,
             thumb: None,
             leading: None,
+            mark: None,
             thumb_caption: None,
             name: true,
             fit: false,
@@ -139,8 +144,12 @@ impl<'a> SelectFace<'a> {
         self.leading.iter().map(|icon| Adornment::glyph(icon.clone())).collect()
     }
 
-    fn chevron(arrow: crate::controls::disclosure::DropdownArrow) -> Adornment {
-        Adornment::glyph(crate::controls::disclosure::DisclosureGlyph::dropdown_of(arrow))
+    /// The trailing glyph: the mark, else the chevron.
+    fn chevron(&self, arrow: crate::controls::disclosure::DropdownArrow) -> Adornment {
+        match &self.mark {
+            Some(mark) => Adornment::glyph(mark.clone()),
+            None => Adornment::glyph(crate::controls::disclosure::DisclosureGlyph::dropdown_of(arrow)),
+        }
     }
 }
 
@@ -210,7 +219,7 @@ impl Component for SelectFace<'_> {
             (Some(_), false) => cx.style.thumb,
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
-        let beside = self.lead(cx.style, caption.x) + reserve(&cx.style.field, &self.leading_glyphs(), &[Self::chevron(cx.env.get())]);
+        let beside = self.lead(cx.style, caption.x) + reserve(&cx.style.field, &self.leading_glyphs(), &[self.chevron(cx.env.get())]);
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
             // least.
@@ -222,7 +231,7 @@ impl Component for SelectFace<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let chevron = Self::chevron(cx.env.get());
+        let chevron = self.chevron(cx.env.get());
         let rtl = cx.flow.is_rtl();
         let mut flow = Flow::new(cx.content_rect, rtl);
         let caption = self.caption_run(&cx.style.caption).map(|run| ui.draw().layout(&run.color(cx.resolve(&cx.style.caption.color)), f32::INFINITY));
