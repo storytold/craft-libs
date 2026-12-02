@@ -30,7 +30,7 @@ use craft_behavior::{
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Rgba;
-use egui::{Color32, Pos2, Rect, Response, Vec2};
+use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, Vec2};
 
 /// How guide positions are read: from the ruler zero or from the bounds' centre.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,6 +176,10 @@ pub struct Guides<'a> {
     /// Where guides may live, in document units; a guide released outside is removed. Without bounds, the canvas.
     #[prop]
     bounds: Option<DocRect>,
+    /// Draw straight dashed guides in device pixels, with the supplied gap colour outside this document rectangle.
+    /// Gaps over the document remain transparent. Slanted guides use the themed dash pattern.
+    #[prop]
+    pixel_dash_gap: Option<(DocRect, Color32)>,
     /// Reads guide positions from the ruler or the bounds' centre.
     #[prop]
     readout: GuideReadout,
@@ -207,6 +211,7 @@ impl<'a> Guides<'a> {
             interactive: false,
             moves_with_command: false,
             bounds: None,
+            pixel_dash_gap: None,
             readout: GuideReadout::Ruler,
             step: NUDGE,
             big_step: NUDGE_FAR,
@@ -612,7 +617,20 @@ impl Component for Guides<'_> {
             let look = RuleLook { color, width: RuleWidth::Points(width) };
             match guide.line {
                 GuideLine::Solid => painter.painter.extend(Rule::shapes(&look, a, b, ppp)),
-                GuideLine::Dashed => painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, color),
+                GuideLine::Dashed => {
+                    let pixel_dashes = self.pixel_dash_gap.and_then(|(image, gap)| {
+                        let screen = Rect::from_two_pos(
+                            space.view.to_screen(Point::new(image.x0, image.y0)),
+                            space.view.to_screen(Point::new(image.x1, image.y1)),
+                        );
+                        pixel_dashes([a, b], screen, color, gap, ppp)
+                    });
+                    if let Some(mesh) = pixel_dashes {
+                        painter.painter.add(Shape::mesh(mesh));
+                    } else {
+                        painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, color);
+                    }
+                }
                 GuideLine::Dots => painter.painter.extend(Rule::dotted(&look, a, b, style.gap, ppp)),
             }
             if focused == Some(guide.key.get()) && (b - a).length() > 0.0 {
@@ -644,5 +662,61 @@ impl Component for Guides<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> GuidesOutput {
         let Report { select, clicked, double_clicked, context } = self.report;
         GuidesOutput { edit: cx.edit_response(), select, clicked, double_clicked, context }
+    }
+}
+
+/// One mesh of pixel-aligned quads avoids the faded endpoints of one-pixel antialiased strokes.
+/// The segment is already clipped, and anchoring the pairs to screen pixels preserves their phase across clips.
+fn pixel_dashes([a, b]: [Pos2; 2], image: Rect, color: Color32, gap: Color32, ppp: f32) -> Option<Mesh> {
+    let horizontal = a.y == b.y;
+    if !(ppp.is_finite() && ppp > 0.0 && a.is_finite() && b.is_finite() && (horizontal || a.x == b.x)) {
+        return None;
+    }
+    let along = |p: Pos2| if horizontal { p.x } else { p.y };
+    let point = |along: f32, across: f32| if horizontal { Pos2::new(along, across) } else { Pos2::new(across, along) };
+    let (a, b) = (a * ppp, b * ppp);
+    let (lo, hi) = (along(a).min(along(b)).round() as i64, along(a).max(along(b)).round() as i64);
+    let across = (if horizontal { a.y } else { a.x }).floor();
+    let mut mesh = Mesh::default();
+    for pixel in lo..hi {
+        let at = pixel as f32;
+        let fill = if pixel.rem_euclid(2) == 0 {
+            color
+        } else if !image.contains(point(at + 0.5, across + 0.5) / ppp) {
+            gap
+        } else {
+            continue;
+        };
+        mesh.add_colored_rect(Rect::from_min_max(point(at, across) / ppp, point(at + 1.0, across + 1.0) / ppp), fill);
+    }
+    Some(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_guides_leave_image_gaps_clear_and_paint_pasteboard_gaps() {
+        for ppp in [1.0, 2.0] {
+            for vertical in [false, true] {
+                let point = |along, across| if vertical { Pos2::new(across, along) } else { Pos2::new(along, across) };
+                let image = Rect::from_two_pos(point(2.0, 0.0) / ppp, point(6.0, 4.0) / ppp);
+                let mesh = pixel_dashes([point(8.0, 2.0) / ppp, point(0.0, 2.0) / ppp], image, Color32::GREEN, Color32::BLACK, ppp).unwrap();
+                let drawn: Vec<_> = mesh
+                    .vertices
+                    .chunks_exact(4)
+                    .map(|quad| {
+                        let rect = quad.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.pos, v.pos)));
+                        (rect.min, rect.max, quad[0].color)
+                    })
+                    .collect();
+                let (ink, gap) = (Color32::GREEN, Color32::BLACK);
+                let expected = [(0, ink), (1, gap), (2, ink), (4, ink), (6, ink), (7, gap)]
+                    .map(|(at, fill)| (point(at as f32, 2.0) / ppp, point((at + 1) as f32, 3.0) / ppp, fill));
+                assert_eq!(drawn, expected);
+            }
+        }
+        assert!(pixel_dashes([Pos2::ZERO, Pos2::new(6.0, 4.0)], Rect::NOTHING, Color32::GREEN, Color32::BLACK, 1.0).is_none());
     }
 }
