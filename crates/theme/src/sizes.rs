@@ -128,8 +128,6 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.plot.width" Num 48.0..=640.0 => s.plot.width;
         "base.size.plot.height" Num 32.0..=480.0 => s.plot.height;
         "base.size.plot.grown" Num 64.0..=1024.0 => s.plot.grown;
-        "base.size.plot.row" Num 32.0..=480.0 => s.plot.row;
-        "base.size.plot.row_short" Num 24.0..=480.0 => s.plot.row_short;
         "base.size.length.field.sm" Num 64.0..=1024.0 => s.length.field.sm;
         "base.size.length.field.md" Num 64.0..=1024.0 => s.length.field.md;
         "base.size.length.track" Num 48.0..=1024.0 => s.length.track;
@@ -151,6 +149,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.pane.least" Num 16.0..=128.0 => s.pane.least;
         "base.size.pane.gap" Num 0.0..=16.0 => s.pane.gap;
         "base.size.dock.column" Num 120.0..=640.0 => s.dock.column;
+        "base.size.drop.ghost" Num 24.0..=640.0 => s.drop.ghost;
         "base.size.dialog.least" Num 120.0..=1024.0 => s.dialog.least;
         "base.size.dialog.wrap" Num 120.0..=1024.0 => s.dialog.wrap;
         "base.size.dialog.button" Num 24.0..=240.0 => s.dialog.button;

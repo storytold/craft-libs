@@ -42,6 +42,7 @@ fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Kept<TransitionEdit>
             label: None,
             enabled: true,
             source: None,
+            ..Default::default()
         };
         let a = clip(1, 1.0, 5.0);
         let b = clip(2, 5.0, 9.0);
@@ -137,6 +138,7 @@ fn lane_with_a_transition() -> (Fixture, Rc<RefCell<Vec<craft_behavior::Selectio
             label: None,
             enabled: true,
             source: None,
+            ..Default::default()
         };
         let clips = [clip(1, 1.0, 5.0), clip(2, 5.0, 9.0)];
         let transitions = [TransitionInfo::new(1, TimeRange::from_bounds(seconds(4.0), seconds(6.0)), seconds(5.0)).name("Dissolve")];
@@ -193,6 +195,7 @@ fn a_lane_shown_on_its_own_picks_with_a_tool_and_takes_nothing_without() {
                 label: None,
                 enabled: true,
                 source: None,
+                ..Default::default()
             };
             let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
             TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {

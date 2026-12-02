@@ -23,9 +23,8 @@ pub struct GraphScaleStyle {
     end: TextLook,
     /// The inks of the dimensions in order, as the graph draws its curves (`GraphInks`).
     dimensions: [StyleColor; 4],
-    /// The heights of an inline value graph and an inline speed graph, so the scale stands as high as its graph.
-    row: f32,
-    row_short: f32,
+    /// The control height, which the graph beside the scale counts its height in (`inline_plot`).
+    control: f32,
     /// Between the legend's names.
     gap: f32,
 }
@@ -41,8 +40,10 @@ pub struct GraphScale {
     common: Common,
     /// The graph the scale stands beside: a value graph, or a speed graph, a short one.
     mode: GraphMode,
-    /// The range's high end and low end, formatted.
+    /// The range's high end, formatted.
     high: String,
+    /// The range's low end, formatted, shown at the bottom; a value graph's.
+    #[prop(into)]
     low: Option<String>,
     /// The names of the curves, in dimension order.
     legend: Vec<String>,
@@ -52,13 +53,6 @@ impl GraphScale {
     /// The scale of a graph named `name` (shown: "Value", "Velocity") in `mode`, whose range runs to `high`.
     pub fn new(name: impl Into<Label>, mode: GraphMode, high: impl Into<String>) -> Self {
         GraphScale { common: Common::new(), mode, high: high.into(), low: None, legend: Vec::new() }.label(name)
-    }
-
-    /// The range's low end, shown at the bottom; a value graph's.
-    #[must_use]
-    pub fn low(mut self, low: impl Into<String>) -> Self {
-        self.low = Some(low.into());
-        self
     }
 
     /// The names of the graph's curves in dimension order ("X", "Y"), shown under its name in their curves' inks.
@@ -92,8 +86,7 @@ impl Component for GraphScale {
             name: TextLook::new(TypeRole::Body, Stateful::new(cx.color(c.text.normal))),
             end: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.muted))),
             dimensions: dimension_inks(cx),
-            row: tokens.size.plot.row,
-            row_short: tokens.size.plot.row_short,
+            control: cx.control().height,
             gap: tokens.space.gap.inline,
         }
     }
@@ -117,7 +110,7 @@ impl Component for GraphScale {
         ]
         .into_iter()
         .fold(0.0, f32::max);
-        Vec2::new(width, if self.mode == GraphMode::Speed { style.row_short } else { style.row })
+        Vec2::new(width, style.control * super::inline_plot(self.mode).controls())
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

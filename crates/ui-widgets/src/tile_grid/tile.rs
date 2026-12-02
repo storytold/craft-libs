@@ -29,7 +29,7 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Opacity, Rgba, Srgba, State, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
@@ -1383,10 +1383,8 @@ impl Component for Tile<'_> {
             // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
             // A picture that shows the scrub line has its hover mark in that line, so its ring reads as at rest.
             let mut state = *cx.state();
+            // The looks blend hover in by `t.hover` (`Stateful::resolve`), so a zero hover reads as at rest.
             if self.scrub.is_some() {
-                if state.state == State::Hover {
-                    state.state = State::Rest;
-                }
                 state.t.hover = 0.0;
             }
             let (ring, halo, gap) = (state.resolve(&style.ring_width), state.resolve(&style.halo_width), state.resolve(&style.ring_gap));

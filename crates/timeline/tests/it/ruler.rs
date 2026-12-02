@@ -9,7 +9,7 @@ use craft_theme::{Contrast, Mode, TypeRole};
 use craft_timeline::interchange::MarkerKind;
 use craft_timeline::ui::{
     DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerPlacement, MarkerStrip, MarkerWords,
-    RangeGrab, RulerLook, SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks, show_ruler_with_markers,
+    RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -611,7 +611,7 @@ fn in_the_ruler_a_marker_over_the_work_area_bar_takes_the_double_click() {
                     let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut playhead))
                         .work_area(TimeRange::from_bounds(secs(2.0), secs(10.0)))
                         .automation_key("ruler");
-                    let (strip, ruler) = show_ruler_with_markers(ui, strip, ruler);
+                    let (strip, ruler) = RulerWithMarkers::new(strip, ruler).show(ui);
                     kept.borrow_mut().extend(strip.edits);
                     seen.borrow_mut().extend(ruler.work_area);
                 });

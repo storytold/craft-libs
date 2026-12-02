@@ -85,7 +85,7 @@ impl TimelineModel for Model {
         if track != A1 || !range.overlaps(&visible) {
             return Vec::new();
         }
-        vec![ClipInfo { id: ALPHA, track: A1, range, name: "alpha", label: None, enabled: true, source: None }]
+        vec![ClipInfo { id: ALPHA, track: A1, range, name: "alpha", label: None, enabled: true, source: None, ..Default::default() }]
     }
 
     fn selection(&self) -> &[ClipId] {

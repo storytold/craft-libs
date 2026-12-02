@@ -24,7 +24,7 @@ use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook,
 use craft_behavior::{ColumnKey, Metrics, NavShape, PartKey, PartRef, PointerButton, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Stateful, TypeRole, Variant, over};
+use craft_theme::{Rgba, Stateful, States, TypeRole, Variant, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
@@ -123,7 +123,7 @@ impl Component for ListRow<'_> {
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
-            part_disabled: cx.color(text.disabled),
+            part_text: Stateful::new(None).off(States::new(None, None, None, Some(cx.color(text.disabled)))),
             // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
@@ -821,9 +821,10 @@ impl ListRow<'_> {
             cx.cell_width(&self.cells[at].0, (own - spanned).max(0.0));
         }
         let inset = 2.0 * cx.style.sizes.cell_inset;
-        for text in &self.texts {
+        for (at, text) in self.texts.iter().enumerate() {
             if self.cells.iter().any(|(column, _)| *column == text.column) {
-                let line = cx.layout_at(&TextRun::new(text.text.as_str()).role(cx.style.cell.role), f32::INFINITY).size().x;
+                // The run the cell paints, so a numeric column's tabular figures count in its width.
+                let line = cx.layout_at(&self.cell_run(cx.style, at), f32::INFINITY).size().x;
                 let swatch =
                     if self.cell_swatches.iter().any(|(column, _)| *column == text.column) { cx.style.sizes.icon + cx.style.sizes.gap } else { 0.0 };
                 cx.cell_width(&text.column, line + swatch + inset);

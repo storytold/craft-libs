@@ -81,6 +81,12 @@ impl BodyHooks<'_> {
             Some(kind) => kind.ink(),
         };
         scoped.start_room();
+        // A container that sized an axis itself (a rect it was shown at, a fixed layer, a role's width) bounds the room
+        // along it for every region: a child that fills its header's or footer's width takes the band, never the view
+        // of a body further out that scrolls. One measured in a room unbounded along an axis it does not scroll (a
+        // row's probe for its units' leasts) leaves that axis unbounded, so its children never take a width from an
+        // infinite rect.
+        scoped.unbounded = (scoped.unbounded.0 && !self.room.x.is_finite(), scoped.unbounded.1 && !self.room.y.is_finite());
         // An inside label and a filling cell are their control's alone: a container shows neither to what it holds.
         scoped.inside_label = None;
         scoped.cell_fills = crate::runtime::env::CellFill::Own;
@@ -106,6 +112,14 @@ impl BodyHooks<'_> {
         // A container given its width (a resized dialog) leaves its paragraphs the room it has.
         if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
             scoped.measure = Some(wrap.points(scoped.tokens.tokens()));
+        }
+        // A container whose content is at least a size role wide (a wide dialog's credit tab) lays its paragraphs and
+        // wrapping rows across that width when it is longer than the line it inherits, in the same pass it widens. A
+        // container that sets its own wrap width keeps to it.
+        if props.wrap_width.is_none()
+            && let (Some(measure), Some(least)) = (scoped.measure, props.least_width)
+        {
+            scoped.measure = Some(measure.max(least.points(scoped.tokens.tokens())));
         }
     }
 
@@ -160,13 +174,10 @@ impl BodyHooks<'_> {
         if scroll.is_some() || props.scroll_owner {
             scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none() });
         }
-        // A container that sized an axis itself (a rect it was shown at, a fixed layer) bounds the room along it; one
-        // measured in a room unbounded along an axis it does not scroll (a row's probe for its units' leasts) leaves
-        // that axis unbounded, so its children never take a width from an infinite rect.
-        let (x, y) = (scoped.unbounded.0 && !self.room.x.is_finite(), scoped.unbounded.1 && !self.room.y.is_finite());
-        scoped.unbounded = match scroll {
-            Some(scroll) => (scroll.horizontal_on() || x, scroll.vertical_on() || y),
-            None => (x, y),
-        };
+        // The regions' env bounds the axes the container sized itself (`scope_regions`); the body is unbounded along the
+        // axes it scrolls.
+        if let Some(scroll) = scroll {
+            scoped.unbounded = (scroll.horizontal_on() || scoped.unbounded.0, scroll.vertical_on() || scoped.unbounded.1);
+        }
     }
 }

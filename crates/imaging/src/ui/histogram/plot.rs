@@ -7,6 +7,7 @@ use super::paint::{
 };
 use super::words::HistogramWords;
 use craft_behavior::{AccessAction, CancelReason, CursorIcon, Flow, IconId, Intent, Metrics, NavMove, PartKey, PressPhase, Sense};
+pub use craft_theme::PlotHeight;
 use craft_theme::{Stateful, TypeRole};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome,
@@ -18,11 +19,6 @@ use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleCx, TextLook};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
-/// The plot's height in control heights when it stands alone.
-const STANDARD_CONTROLS: f32 = 4.0;
-/// The plot's height in control heights in a tight arrangement of plots, and the least a plot that fills its room
-/// keeps.
-const SHORT_CONTROLS: f32 = 2.0;
 
 /// The plot of the whole histogram.
 pub(super) const PLOT: PartKey = PartKey::new("plot");
@@ -35,18 +31,6 @@ const STALE: PartKey = PartKey::new("stale");
 /// A marker's caption.
 const CAPTION: PartKey = PartKey::new("caption");
 
-/// How tall the plot is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum PlotHeight {
-    /// Four control heights.
-    #[default]
-    Standard,
-    /// Two control heights: the plots of an arrangement of several, such as All Channels.
-    Short,
-    /// The room the parent gives, at least a short plot: Levels and Threshold.
-    Fill,
-}
 
 /// The mark that says the data is older than the image: a warning icon at the top trailing corner, with its text as
 /// the tooltip and the accessible name.
@@ -309,11 +293,7 @@ impl Component for Histogram<'_> {
 
     fn style(cx: &StyleCx<'_>, key: HistogramStyleKey) -> HistogramStyle {
         let colors = &cx.tokens.color;
-        let tall = cx.control().height
-            * match key.height {
-                PlotHeight::Standard => STANDARD_CONTROLS,
-                PlotHeight::Short | PlotHeight::Fill => SHORT_CONTROLS,
-            };
+        let tall = cx.control().height * key.height.controls();
         let inks = HistogramInks::new(cx);
         let marker = if key.ribbons { sum(&inks.ribbons(), 0b111) } else { super::data::color32(colors.text.normal) };
         let accent = super::data::color32(colors.data.selection);

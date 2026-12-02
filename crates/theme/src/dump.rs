@@ -6,8 +6,8 @@
 use std::fmt::Write as _;
 
 use crate::{
-    BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, Easing, Edge, Elevation, ElevationTokens, FloatSizes, FontSlot, Gaps,
-    GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaneSizes,
+    BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FloatSizes, FontSlot,
+    Gaps, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaneSizes,
     PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, ThumbSamples, ThumbSizes, Tokens,
     TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
@@ -145,6 +145,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         window,
         pane,
         dock,
+        drop,
         dialog,
         page,
     } = size;
@@ -194,12 +195,10 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.hit.target", len(*target));
     out.line("size.hit.edge", len(*edge));
     out.line("size.checker", len(*checker));
-    let PlotSizes { width, height, grown, row: plot_row, row_short } = plot;
+    let PlotSizes { width, height, grown } = plot;
     out.line("size.plot.width", len(*width));
     out.line("size.plot.height", len(*height));
     out.line("size.plot.grown", len(*grown));
-    out.line("size.plot.row", len(*plot_row));
-    out.line("size.plot.row_short", len(*row_short));
     let LengthSizes { field, track, short, number, strip } = length;
     out.line("size.length.field.sm", len(field.sm));
     out.line("size.length.field.md", len(field.md));
@@ -228,6 +227,8 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.pane.gap", len(*gap));
     let DockColumnSizes { column } = dock;
     out.line("size.dock.column", len(*column));
+    let DropSizes { ghost } = drop;
+    out.line("size.drop.ghost", len(*ghost));
     let DialogSizes { least, wrap, button, side_button, button_height } = dialog;
     out.line("size.dialog.least", len(*least));
     out.line("size.dialog.wrap", len(*wrap));

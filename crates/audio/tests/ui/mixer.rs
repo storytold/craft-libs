@@ -211,6 +211,43 @@ fn mode_and_pan_tops(kind: StripKind) -> (f32, f32) {
     (top("Mode"), top("Pan"))
 }
 
+/// The tops of each strip's mode region in one row: the first strip has a tall pan, the second an empty one (the Mix
+/// strip's), the third a short one.
+fn mode_tops_in_a_row() -> Vec<f32> {
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+            StripRow::new("Mixer").show(ui, &[0, 1, 2], |ui, index| {
+                ChannelStrip::new(["A1", "Mix", "A2"][index], "Audio")
+                    .pan(move |ui, _| match index {
+                        0 => {
+                            for line in ["Pan", "Centre", "LFE"] {
+                                Text::new(line).show(ui);
+                            }
+                        }
+                        1 => {}
+                        _ => {
+                            Text::new("Balance").show(ui);
+                        }
+                    })
+                    .mode(move |ui, _| {
+                        Text::new(format!("Mode {index}")).show(ui);
+                    })
+                    .show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    (0..3).map(|index| fixture.by_label(&format!("Mode {index}")).expect("the mode shows").rect.min.y).collect()
+}
+
+/// The strips of a row share each section's height (`SectionGroup`), as production's fixed sections: a strip whose pan
+/// is empty or shorter keeps the tallest pan's room, so every strip's mode, and the fader under it, starts level.
+#[trial]
+fn strips_in_a_row_start_each_section_level_whatever_a_strip_lacks() {
+    let tops = mode_tops_in_a_row();
+    assert!(tops.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5), "the strips' modes start level: {tops:?}");
+}
+
 /// A clip's strip heads with its automation mode over its pan, as the Clip Mixer draws it; a track's strip keeps its
 /// mode under its pan.
 #[trial]

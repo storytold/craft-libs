@@ -44,6 +44,7 @@ pub mod measure;
 mod object_view;
 pub mod offset;
 pub mod paint_bar;
+pub mod path_handles;
 pub mod paths;
 pub mod pattern;
 pub mod pen;
@@ -96,6 +97,7 @@ pub use paint_bar::{
     EraserMode, MIXER_COMBINATIONS, MIXER_GROUP_STARTS, MixerLoad, MixerValues, PaintBar, PaintBarOutput, PaintBarWords, PaintTool, PaintValues,
     Smoothing,
 };
+pub use path_handles::PathHandles;
 pub use paths::{PathKind, PathRow, PathsCommands, PathsEvent, PathsFooterButton, PathsOutput, PathsPanel, PathsWords};
 pub use pattern::{PatternColors, PatternFillDialog, PatternFillEditor, PatternFillOptions, PatternFillOutput, PatternSwatch, PatternWords};
 pub use pen::{AnchorDelete, AnchorTool, PenEnd, PenShape};

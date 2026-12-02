@@ -155,6 +155,7 @@ pub(super) fn gap_of(tokens: &UiTokens, gap: Gap) -> f32 {
         Gap::PageSection => page.section,
         Gap::PageHeading => page.heading,
         Gap::PageLink => page.link,
+        Gap::Pane => tokens.tokens().size.pane.gap,
         _ => gaps.row,
     }
 }

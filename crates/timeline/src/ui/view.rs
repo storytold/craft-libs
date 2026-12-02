@@ -220,6 +220,8 @@ pub struct TimelineViewStyle {
     snap_end: f32,
     /// Between a placeholder's ghost box and its label.
     tag_pad: f32,
+    /// The width of a placeholder's ghost box (`size.drop.ghost`).
+    ghost: f32,
     /// The time area's fill: the sunken surface, square and with no edge, as the headers beside it sit on the panel.
     well: StyleColor,
     /// A hovering drop's bands and labels.
@@ -718,6 +720,7 @@ impl Component for TimelineView<'_> {
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,
             tag_pad: cx.tokens.space.gap.tight,
+            ghost: cx.tokens.size.drop.ghost,
             well: cx.color(cx.tokens.color.surface.sunken),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.solid),
@@ -893,21 +896,20 @@ impl Component for TimelineView<'_> {
                     draw.stroke(&area, StrokeWidth::Thin, style.drop_edge);
                 }
                 if let Some(text) = shape.text.as_deref().filter(|text| !text.is_empty()) {
-                    let layout = draw.layout(&TextRun::new(text), panes.width());
                     let at = Pos2::new(shape.rect.left().clamp(panes.left(), panes.right()), shape.rect.top().clamp(panes.top(), panes.bottom()));
-                    // An insertion point's label stands in a ghost box from the point down its row, as wide as the
-                    // label: what lands there, before its length is known.
-                    let at = if shape.rect.width() == 0.0 {
+                    if shape.rect.width() == 0.0 {
+                        // An insertion point's label stands in a ghost box from the point down its row, the drop
+                        // ghost's width: what lands there, before its length is known. The label elides inside it.
                         let pad = style.tag_pad;
-                        let ghost = Rect::from_min_max(at, Pos2::new(at.x + layout.size().x + 2.0 * pad, shape.rect.bottom())).intersect(panes);
+                        let ghost = Rect::from_min_max(at, Pos2::new(at.x + style.ghost, shape.rect.bottom())).intersect(panes);
                         let area = PaintShape::Rect(ghost, CornerRadius::ZERO);
                         draw.fill(&area, style.drop_fill);
                         draw.stroke(&area, StrokeWidth::Thin, style.drop_edge);
-                        at + Vec2::splat(pad)
+                        let layout = draw.layout(&TextRun::new(text).elide(), (style.ghost - 2.0 * pad).max(0.0));
+                        draw.galley(at + Vec2::splat(pad), &layout);
                     } else {
-                        at
-                    };
-                    draw.galley(at, &layout);
+                        draw.galley(at, &draw.layout(&TextRun::new(text), panes.width()));
+                    }
                 }
             }
         }

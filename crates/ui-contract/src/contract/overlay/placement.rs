@@ -145,6 +145,7 @@ impl Overlay {
     pub(crate) fn opened_in(&self, env: &Env) -> Overlay {
         let shell = self.rank.is_modal() || matches!(self.rank, crate::runtime::overlay::Rank::Window);
         let mut overlay = if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() };
+        // design: allow[style/token-read](an overlay has no style: the layer runtime turns its most-width role into points in the theme the layer opens in)
         overlay.most_points = overlay.most_width.map(|role| role.points(env.tokens.tokens()));
         overlay
     }

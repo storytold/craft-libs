@@ -81,7 +81,7 @@ impl TimelineModel for Model {
         self.clips
             .iter()
             .filter(|(_, on, range, _)| *on == track && range.overlaps(&visible))
-            .map(|&(id, track, range, name)| ClipInfo { id, track, range, name, label: None, enabled: true, source: None })
+            .map(|&(id, track, range, name)| ClipInfo { id, track, range, name, label: None, enabled: true, source: None, ..Default::default() })
             .collect()
     }
 

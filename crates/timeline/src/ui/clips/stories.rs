@@ -22,6 +22,7 @@ fn lane(ui: &mut Ui, data: &mut StoryData, fill: ClipFill) -> StoryOutput {
         label: None,
         enabled: true,
         source: None,
+        ..Default::default()
     };
     TimelineView::new("Timeline", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(10.0))
         .strip()

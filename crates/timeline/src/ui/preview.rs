@@ -96,7 +96,7 @@ pub struct FramePreview<'a> {
     status: Option<Label>,
     /// The size in pixels of a frame that has no picture (a gap in a trim): with no frame the preview fits a black box
     /// of this size, as it fits a frame, with the status centred in it.
-    #[prop]
+    #[prop(quantity = "pixels")]
     blank: Option<Vec2>,
     /// Strokes the fitted frame rect, just inside the frame, in this tone's ink.
     #[style_key]

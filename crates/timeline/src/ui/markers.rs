@@ -71,26 +71,37 @@ pub(crate) fn strip_height(cx: &StyleCx<'_>) -> f32 {
     }
 }
 
-/// Shows `strip` and `ruler` as the app's [`MarkerPlacement`] places them, in a vertical layout: beside, the strip
-/// over the ruler; in the ruler, the ruler and then the strip over the ruler's marker row
+/// A marker strip and a time ruler, shown as the app's [`MarkerPlacement`] places them, in a vertical layout:
+/// beside, the strip over the ruler; in the ruler, the ruler and then the strip over the ruler's marker row
 /// ([`TimelineRulerResponse::markers`](super::ruler::TimelineRulerResponse::markers)), so the flags lie above the
 /// ruler's parts and a press where they overlap takes the marker.
-pub fn show_ruler_with_markers(
-    ui: &mut egui::Ui,
-    strip: MarkerStrip<'_>,
-    ruler: super::TimelineRuler<'_>,
-) -> (MarkerStripOutput, super::ruler::TimelineRulerResponse) {
-    use craft_ui::contract::Show as _;
-    if craft_ui::runtime::env::Env::of(ui).view().get::<MarkerPlacement>() == MarkerPlacement::InRuler {
-        let ruler = ruler.show(ui);
-        if let Some(row) = ruler.markers {
-            return (strip.show_at(ui, row), ruler);
-        }
-        // A ruler with no marker row (the lane look) keeps the strip beside it.
-        return (strip.show(ui), ruler);
+#[derive(craft_ui::contract::Pattern)]
+pub struct RulerWithMarkers<'a> {
+    strip: MarkerStrip<'a>,
+    ruler: super::TimelineRuler<'a>,
+}
+
+impl<'a> RulerWithMarkers<'a> {
+    /// `strip` and `ruler`, placed as the app's [`MarkerPlacement`] says.
+    pub fn new(strip: MarkerStrip<'a>, ruler: super::TimelineRuler<'a>) -> Self {
+        RulerWithMarkers { strip, ruler }
     }
-    let strip = strip.show(ui);
-    (strip, ruler.show(ui))
+
+    /// Shows the strip and the ruler; returns the strip's output and the ruler's response.
+    pub fn show(self, ui: &mut egui::Ui) -> (MarkerStripOutput, super::ruler::TimelineRulerResponse) {
+        use craft_ui::contract::Show as _;
+        let RulerWithMarkers { strip, ruler } = self;
+        if craft_ui::runtime::env::Env::of(ui).view().get::<MarkerPlacement>() == MarkerPlacement::InRuler {
+            let ruler = ruler.show(ui);
+            if let Some(row) = ruler.markers {
+                return (strip.show_at(ui, row), ruler);
+            }
+            // A ruler with no marker row (the lane look) keeps the strip beside it.
+            return (strip.show(ui), ruler);
+        }
+        let strip = strip.show(ui);
+        (strip, ruler.show(ui))
+    }
 }
 
 craft_ui::words! {

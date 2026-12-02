@@ -39,6 +39,9 @@
       "dock": {
         "column": 340.0
       },
+      "drop": {
+        "ghost": 120.0
+      },
       "float": {
         "height": 240.0,
         "width": 192.0
@@ -98,8 +101,6 @@
       "plot": {
         "grown": 420.0,
         "height": 144.0,
-        "row": 100.0,
-        "row_short": 55.0,
         "width": 240.0
       },
       "pointer_tip": {
