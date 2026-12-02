@@ -38,7 +38,7 @@ use kurbo::ParamCurve as _;
 use hit_test::{Shown, nearest_on_screen, other_handles, shown_handles};
 pub(crate) use mark::paint_mark;
 pub use mark::{AnchorsShown, HitMark, SegmentMark};
-use mark::{Fill, paint_handle, segment_path, stroke};
+use mark::{Fill, Mark, MarkLooks, segment_path};
 use model::SelectedAnchors;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) use model::reads;
@@ -1693,12 +1693,12 @@ impl Component for BezierOverlay<'_> {
         let handle_fill = if handle_style == HandleStyle::Hollow { &style.anchor.fill } else { &style.control.fill };
         let circles = self.anchors == AnchorsShown::Curvature;
         // A direction handle: its line from the anchor and its end dot.
-        let draw_end = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| {
-            if let Some(knot) = path.knot(knot) {
-                let shape = PaintShape::Path(vec![view.to_screen(knot.anchor), end]);
-                stroke(&draw, &shape, StrokeWidth::Thin, path.color, style.line);
-            }
-            paint_handle(&draw, &control_look, true, end, fill, path.color);
+        let handle_mark = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| Mark {
+            at: end,
+            from: path.knot(knot).map(|knot| view.to_screen(knot.anchor)),
+            handle: true,
+            fill,
+            color: path.color,
         };
         // The path's thickness is a document width; without one the lines take the theme's widths. A path with a
         // thickness and no colour of its own keeps that width in the theme's line colour.
@@ -1742,6 +1742,8 @@ impl Component for BezierOverlay<'_> {
         if scene.limited {
             return;
         }
+        // The anchors and handles, in paint order, as one mesh the context keeps while they look the same.
+        let mut marks = Vec::with_capacity(scene.items.len());
         for item in &scene.items {
             let path = &paths[item.path];
             match item.kind {
@@ -1751,7 +1753,7 @@ impl Component for BezierOverlay<'_> {
                     } else {
                         cx.resolve(handle_fill)
                     });
-                    draw_end(path, item.knot, item.at, fill);
+                    marks.push(handle_mark(path, item.knot, item.at, fill));
                 }
                 Kind::Anchor if item.shown => {
                     let fill = if scene.selected.draws_selected(path.key, item.knot) {
@@ -1763,7 +1765,7 @@ impl Component for BezierOverlay<'_> {
                             cx.resolve(&style.anchor.fill)
                         })
                     };
-                    paint_handle(&draw, &anchor_look, circles, item.at, fill, path.color);
+                    marks.push(Mark { at: item.at, from: None, handle: false, fill, color: path.color });
                 }
                 Kind::Anchor | Kind::Segment => {}
             }
@@ -1777,9 +1779,16 @@ impl Component for BezierOverlay<'_> {
                 &built
             }
         };
-        for shown in others {
-            draw_end(&paths[shown.path], shown.knot, shown.at, Fill::Style(cx.resolve(handle_fill)));
-        }
+        let other_fill = Fill::Style(cx.resolve(handle_fill));
+        marks.extend(others.iter().map(|shown| handle_mark(&paths[shown.path], shown.knot, shown.at, other_fill)));
+        let looks = MarkLooks { anchor: anchor_look.clone(), control: control_look.clone(), line: style.line, circles };
+        let key = (looks, marks);
+        draw.kept_mesh(cx.id.with("marks"), &key, |shapes| {
+            let (looks, marks) = &key;
+            for mark in marks {
+                mark.paint(&mut *shapes, looks);
+            }
+        });
         if let Some(hit) = self.hover_mark
             && let Some(path) = Self::path(paths, hit.path())
         {
