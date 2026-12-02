@@ -52,6 +52,21 @@ pub enum Error {
     Xml(String),
 }
 
+/// Errors returned by presentation model editing helpers.
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("no slide {0}")]
+    NoSlide(String),
+    #[error("no shape {0}")]
+    NoShape(ShapeId),
+    #[error("no layout {0}")]
+    NoLayout(LayoutId),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub type ModelResult<T> = std::result::Result<T, ModelError>;
+
 /// What the caller supplies where a file or a presentation leaves something out. The reader asks
 /// for a master when a file has none it can read, and for the theme of a master that names none;
 /// the writer for a master when the presentation has none, and for the text styles a master or
@@ -110,6 +125,12 @@ pub fn import(bytes: &[u8], defaults: &dyn Defaults) -> Result<Presentation, Err
 /// left out.
 pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>), Error> {
     read::import_checked(bytes, defaults)
+}
+
+/// [`import_checked`], plus warnings for content the file had that was cut to fit a limit (a
+/// table past the cell cap keeps its leading rows).
+pub fn import_report(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>, Vec<String>), Error> {
+    read::import_report(bytes, defaults)
 }
 
 /// [`import`] with a lower presentation-wide chart point budget, so tests reach the over-budget
@@ -688,6 +709,9 @@ pub struct Slide {
     pub animations: Vec<Animation>,
     /// Speaker notes.
     pub notes: TextBody,
+    /// Whether the slide has an associated notes slide even if its text is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_notes_slide: bool,
     pub comments: Vec<Comment>,
     /// `clrMapOvr`: a colour map replacing the layout's or master's (`bg1`→`dk1`…); None follows
     /// the layout.
@@ -714,6 +738,7 @@ impl Default for Slide {
             transition: None,
             animations: vec![],
             notes: TextBody::default(),
+            has_notes_slide: false,
             comments: vec![],
             color_map: None,
             tags: vec![],
@@ -1058,6 +1083,8 @@ pub struct Presentation {
     pub next_id: u32,
     /// Embedded fonts. The face bytes live in [`Self::media`].
     pub embedded_fonts: Vec<EmbeddedFont>,
+    /// Whether the next save should keep only the characters used by embedded fonts.
+    pub save_subset_fonts: bool,
     /// Table styles defined in the file (`ppt/tableStyles.xml`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<table::TableStyleDef>,
@@ -1106,6 +1133,7 @@ impl Default for Presentation {
             first_slide_number: 1,
             next_id: 0,
             embedded_fonts: vec![],
+            save_subset_fonts: false,
             table_styles: vec![],
             tags: vec![],
             kept_parts: vec![],
