@@ -6,12 +6,9 @@ use crate::canvas::CanvasSpace;
 use crate::contract::{Cx, PaintUi};
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::style::DataColor;
-use craft_behavior::geometry::{BoxPart, CropBox, turn_grid};
+use craft_behavior::geometry::{BoxPart, CropBox, CropGuide, turn_grid};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
-
-/// How many Grid guide steps apart the turn grid's lines are: production's 48 points.
-const TURN_GRID_STEPS: f64 = 3.0;
 
 pub(super) struct Scene<'a, 'b> {
     pub space: &'a CanvasSpace,
@@ -77,10 +74,11 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
     }
     if scene.started && overlay.guide_show.shows(editing) {
         let turning = overlay.image_mode && matches!(scene.drag, Some(Drag { kind: Kind::Turn { .. }, .. }));
-        let lines = if turning {
-            // An image-mode turn shows its own grid in place of the chosen guide (#10931).
+        // An image-mode turn shows the turn grid in place of the chosen guide (#10931); the Grid guide is the same
+        // centred grid (photocraft#17671). Both draw only the lines on screen, so the cells keep their size at any zoom.
+        let lines = if turning || matches!(overlay.guide, Some((CropGuide::Grid, _))) {
             match visible_frame(&q, area, lu, lv) {
-                Some(visible) => turn_grid(f64::from(lu), f64::from(lv), TURN_GRID_STEPS * f64::from(style.grid_step), visible),
+                Some(visible) => turn_grid(f64::from(lu), f64::from(lv), f64::from(style.grid_step), visible),
                 None => Vec::new(),
             }
         } else {
