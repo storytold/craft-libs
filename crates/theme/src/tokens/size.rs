@@ -325,6 +325,8 @@ pub struct SizeTokens {
     pub drop: DropSizes,
     /// Dialogs: their content width and their buttons.
     pub dialog: DialogSizes,
+    /// A command palette's box.
+    pub palette: PaletteSizes,
     /// Full-window pages.
     pub page: PageSizes,
 }
@@ -394,6 +396,14 @@ pub struct DropSizes {
     pub ghost: f32,
 }
 
+/// The sizes of a command palette, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PaletteSizes {
+    /// The width of the palette's box: it keeps one width while its results change instead of following its widest
+    /// row.
+    pub width: f32,
+}
+
 /// The sizes of a dialog, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DialogSizes {
@@ -404,6 +414,12 @@ pub struct DialogSizes {
     /// The least room a preferences page lays its groups out in two columns in (`PageArrangement::Two`); a narrower
     /// room stacks them.
     pub columns: f32,
+    /// The least width of a wide dialog (an About dialog whose tabs hold credit tables). Its own size, not one made
+    /// from the paragraph line: an app that shortens its paragraphs keeps its wide dialogs wide.
+    pub wide: f32,
+    /// The line length of a message prompt's sentences: its own size, so an app whose form dialogs wrap short
+    /// paragraphs keeps a message's sentence on one line.
+    pub message: f32,
     /// The least width of a footer button.
     pub button: f32,
     /// The height of a footer button. An app that sets `size.button` and not this keeps its footer buttons a push
