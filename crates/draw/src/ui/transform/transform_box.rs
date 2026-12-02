@@ -1230,6 +1230,9 @@ impl TransformBox<'_> {
                 BoxPart::Inside => HitShape::Polygon(quad.to_vec()),
                 BoxPart::Pivot => HitShape::circle(pos(screen.pivot), style.hit),
                 BoxPart::Corner(k) => corner_square(&quad, usize::from(k), corner),
+                // Keep the BOX midpoint part for focus/roving navigation. Its pointer reach
+                // stays within the explicit band; EDGE still owns the rest of the side.
+                BoxPart::Edge(k) => control_edge_handle(&quad, usize::from(k), inside, outside, style.handle_reach),
                 _ => continue,
             };
             let priority = if part == BoxPart::Inside { HitPriority::new(HitLevel::Body, 0) } else { handle };
@@ -1242,6 +1245,10 @@ impl TransformBox<'_> {
                 control_edge_band(&quad, usize::from(k), inside, outside),
                 HitPriority::new(HitLevel::Handle, EDGE_SUB),
             );
+        }
+        if self.declares_centre() {
+            let centre = quad.iter().fold(Vec2::ZERO, |sum, corner| sum + corner.to_vec2()) / 4.0;
+            declare(CENTRE.at(0), Some(BoxPart::Inside), HitShape::circle(centre.to_pos2(), style.hit), handle);
         }
         if self.rules.allows(BoxPart::Outside) {
             let inner = quad::outset(&quad, outside);
@@ -1747,6 +1754,107 @@ pub(crate) mod hit_trials {
     }
 
     #[trial]
+    fn measured_bands_keep_focusable_sides_without_enlarging_pointer_hits() {
+        let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+        let value = Rc::new(RefCell::new(BoxState::from_rect(start)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let (shown, named, choices) = (Rc::clone(&value), Rc::clone(&id), Rc::clone(&picked));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, start.center(), 1.0);
+            let _ = Canvas::new("Sides").view(view).show_at(ui, room, |ui, body| {
+                let mut value = shown.borrow_mut();
+                let state = *value;
+                let mut control = TransformBox::new("Measured sides", Bind::bound(&mut *value), start, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .rules(BoxRules::default().with_handles(BoxHandles::Sides))
+                    .reference_point(false)
+                    .inside_moves(false)
+                    .control_bands(1.0, 4.0, 1.0, 8.0);
+                let env = Env::of(ui);
+                style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                    // A legacy midpoint circle would reach these points; the measured midpoint
+                    // must not turn interior/tool space or rotation space into edge hits.
+                    if state == BoxState::from_rect(start) {
+                        for (inside, outside) in [
+                            (Point::new(200.0, 101.5), Point::new(200.0, 95.5)),
+                            (Point::new(298.5, 160.0), Point::new(304.5, 160.0)),
+                            (Point::new(200.0, 218.5), Point::new(200.0, 224.5)),
+                            (Point::new(101.5, 160.0), Point::new(95.5, 160.0)),
+                        ] {
+                            assert_eq!(control.hit_part(&state, &view, body.rect, view.to_screen(inside), style), None);
+                            assert_eq!(control.hit_part(&state, &view, body.rect, view.to_screen(outside), style), Some(BoxPart::Outside));
+                        }
+                    }
+                });
+                let output = control.show_at(ui, body.rect);
+                named.set(output.edit.response.id);
+                choices.borrow_mut().extend(output.picked);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        for k in [1, 3] {
+            assert!(fixture.part_rect(id.get(), BOX.at(BoxPart::Edge(k).index())).is_some(), "side {k} retains its BOX focus part");
+        }
+        for k in [0, 2] {
+            assert!(fixture.part_rect(id.get(), BOX.at(BoxPart::Edge(k).index())).is_none(), "Sides keeps top/bottom hidden");
+        }
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        for _ in 0..4 {
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+        }
+        for k in [1, 3] {
+            assert!(picked.borrow().contains(&BoxPart::Edge(k)), "roving navigation reaches side {k}: {:?}", picked.borrow());
+        }
+        assert!(picked.borrow().iter().all(|part| matches!(part, BoxPart::Edge(1 | 3))), "only the allowed sides take keyboard focus");
+        let before = *value.borrow();
+        let key = match picked.borrow().last() {
+            Some(BoxPart::Edge(0 | 2)) => egui::Key::ArrowUp,
+            _ => egui::Key::ArrowRight,
+        };
+        fixture.key(key, egui::Modifiers::NONE).settle();
+        assert_ne!(*value.borrow(), before, "the keyboard-picked side resizes");
+    }
+
+    #[trial]
+    fn measured_bands_keep_the_centre_and_clamp_short_box_inward_reach() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let small = DocRect::new(100.0, 100.0, 120.0, 120.0);
+                let state = BoxState::from_rect(small);
+                let control = TransformBox::new("Centre", Bind::given(state), small, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .reference_point(false)
+                    .control_bands(10.5, 10.5, 7.5, 23.5);
+                assert_eq!(control.hit_part(&state, &view, within, egui::pos2(110.0, 110.0), style), Some(BoxPart::Inside));
+
+                for (rect, at, rotation) in [
+                    (DocRect::new(100.0, 100.0, 300.0, 105.0), egui::pos2(200.0, 114.0), egui::pos2(200.0, 112.0)),
+                    (DocRect::new(100.0, 100.0, 105.0, 300.0), egui::pos2(114.0, 200.0), egui::pos2(112.0, 200.0)),
+                ] {
+                    let state = BoxState::from_rect(rect);
+                    let control = TransformBox::new("Short", Bind::given(state), rect, 0.0)
+                        .rotate_zone(RotateZone::Band)
+                        .reference_point(false)
+                        .inside_moves(false)
+                        .control_bands(20.0, 4.0, 3.0, 8.0);
+                    assert_eq!(control.hit_part(&state, &view, within, at, style), None, "inward bands cannot escape the far side");
+                    assert_eq!(control.hit_part(&state, &view, within, rotation, style), Some(BoxPart::Outside));
+                }
+                seen.set(true);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
     fn screen_hit_queries_follow_declared_geometry_without_taking_a_shown_box_gesture() {
         let start = DocRect::new(160.0, 120.0, 360.0, 260.0);
         let line = LineLook::new(Point::new(160.0, 120.0), Point::new(360.0, 260.0));
@@ -2026,7 +2134,23 @@ fn control_edge_band(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32) -
     let (a, b) = (quad[side], quad[(side + 1) % 4]);
     let Some(out) = outward(quad, side) else { return HitShape::segment(a, b) };
     let along = (b - a).normalized() * outside;
+    // A short box must not let this side's inward band escape past its opposite side.
+    let inside = inside.min(control_interior(quad, side, out));
     HitShape::Polygon(vec![a - along - out * inside, b + along - out * inside, b + along + out * outside, a - along + out * outside])
+}
+
+/// Available perpendicular depth, including rotated or reflected rectangular controls.
+fn control_interior(quad: &[Pos2; 4], side: usize, out: Vec2) -> f32 {
+    let a = quad[side];
+    let depth = |k: usize| -(quad[k % 4] - a).dot(out);
+    depth(side + 2).min(depth(side + 3)).max(0.0)
+}
+
+/// A focusable midpoint target with no pointer reach beyond the measured side band.
+fn control_edge_handle(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32, reach: f32) -> HitShape {
+    let (a, b) = (quad[side], quad[(side + 1) % 4]);
+    let radius = outward(quad, side).map_or(0.0, |out| reach.min(inside).min(outside).min(control_interior(quad, side, out)));
+    HitShape::circle(a.lerp(b, 0.5), radius)
 }
 
 /// Rotation faces the nearest side, or the bisector when the nearest point is a corner.
