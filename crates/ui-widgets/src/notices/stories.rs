@@ -76,6 +76,21 @@ fn notice_centred(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// An empty state whose actions stand one under the other, as wide as the widest (`CentredActions::Column`,
+/// FilmCraft's).
+#[story(Notice<'static>, covers = [], drive = Drive::Never)]
+fn notice_centred_actions_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+        .layout(NoticeLayout::Centred)
+        .centred_actions(super::CentredActions::Column)
+        .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("image"))))
+        .title("Add captions")
+        .action(NoticeAction::new("Create new caption track"))
+        .action(NoticeAction::new("Import captions file\u{2026}"))
+        .show(ui)
+        .into()
+}
+
 /// The command shown unavailable in the notice story.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
 #[command(prefix = "noticeStory", story)]
