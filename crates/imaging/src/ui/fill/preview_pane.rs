@@ -112,6 +112,10 @@ fn zoom_bar(ui: &mut Ui, view: &mut FullWindowView) {
             if matches!(command, ViewCommands::ZoomIn) && view.zoom_percent() >= *RANGE.end() {
                 continue;
             }
+            // A queued Zoom Out must not raise a view fitted or wheeled below the explicit minimum.
+            if matches!(command, ViewCommands::ZoomOut) && view.zoom_percent() <= *RANGE.start() {
+                continue;
+            }
             view.apply(command);
             if matches!(command, ViewCommands::ZoomOut | ViewCommands::ZoomIn) {
                 view.set_device_zoom(view.zoom_percent().clamp(*RANGE.start(), *RANGE.end()) / 100.0);

@@ -415,9 +415,9 @@ fn fill_preview_explicit_zoom_stays_between_ten_and_thirty_two_hundred_percent()
     assert!(view.borrow().is_fit(), "Fit still uses the canvas's fitting policy");
 }
 
-/// A command queued before a sampling-window reframe obeys the explicit controls without reversing Zoom In.
+/// Queued explicit zoom commands retain their direction after the canvas moves outside their bounds.
 #[trial]
-fn fill_preview_queued_zoom_in_never_reduces_an_oversized_reframe() {
+fn fill_preview_queued_zoom_never_reverses_an_out_of_range_view() {
     use craft_ui::canvas::ViewCommands;
     use craft_ui::runtime::commands::{self, FireSource};
 
@@ -427,7 +427,9 @@ fn fill_preview_queued_zoom_in_never_reduces_an_oversized_reframe() {
         (ViewCommands::ZoomIn, 1600.0, 3200.0),
         (ViewCommands::ZoomOut, 12800.0, 3200.0),
         (ViewCommands::ZoomOut, 6400.0, 3200.0),
-        (ViewCommands::ZoomOut, 5.0, 10.0),
+        (ViewCommands::ZoomOut, 12.5, 10.0),
+        (ViewCommands::ZoomOut, 10.0, 10.0),
+        (ViewCommands::ZoomOut, 5.0, 5.0),
     ] {
         let view = Rc::new(RefCell::new(FullWindowView::new()));
         let frame = Rc::new(RefCell::new(None));
@@ -448,7 +450,7 @@ fn fill_preview_queued_zoom_in_never_reduces_an_oversized_reframe() {
             let ppp = f64::from(fixture.ctx().pixels_per_point());
             *frame.borrow_mut() = Some(Rect::new(0.0, 0.0, f64::from(room.width()) * ppp / scale, f64::from(room.height()) * ppp / scale));
         } else {
-            // A canvas wheel zoom below the explicit minimum is likewise preserved until a queued control acts.
+            // A canvas wheel zoom at or below the explicit minimum must not be raised by queued Zoom Out.
             view.borrow_mut().set_device_zoom(percent / 100.0);
         }
         fixture.idle(1);
