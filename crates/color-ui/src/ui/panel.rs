@@ -1510,11 +1510,13 @@ pub(crate) mod tests {
             type_rgb_channel(&mut fixture, 0, "0.12345679");
             fixture.key(Key::Tab, Modifiers::NONE).settle();
             let after = host.get();
-            assert_eq!(after.r, 0.12345679_f32, "native component precision is independent of the stored percent setting");
+            let typed = 0.12345679_f32;
+            assert_eq!(after.r, typed, "native component precision is independent of the stored percent setting");
             assert_eq!([after.g, after.b, after.a], [opening.g, opening.b, opening.a]);
             let tracks = fixture.by_role(craft_ui::contract::Role::SLIDER);
             fixture.click_at(tracks[0].rect.center()).settle();
-            assert!((0.45..=0.55).contains(&host.get().r), "the Float RGB track still selects SDR components");
+            let sdr_middle = 0.45..=0.55;
+            assert!(sdr_middle.contains(&host.get().r), "the Float RGB track still selects SDR components");
             assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
         }
         for bounded in [false, true] {
