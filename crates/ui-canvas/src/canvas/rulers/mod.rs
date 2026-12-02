@@ -325,6 +325,26 @@ impl<'a> Rulers<'a> {
         Self::zero_of(self.zero.value())
     }
 
+    /// While the zero point is dragged: the lines through it across the view, and its readout at the pointer.
+    fn paint_zero_drag(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point) {
+        let (draw, style) = (ui.draw(), cx.style);
+        let visible = space.view.visible();
+        for (from, to) in
+            [(Point::new(zero.x, visible.y0), Point::new(zero.x, visible.y1)), (Point::new(visible.x0, zero.y), Point::new(visible.x1, zero.y))]
+        {
+            let path = PaintShape::Path(vec![space.view.to_screen(from), space.view.to_screen(to)]);
+            draw.stroke(&path, StrokeWidth::Thick, style.halo);
+            draw.stroke(&path, StrokeWidth::Thin, style.cross);
+        }
+        if let Some(at) = crate::runtime::pointer::frame(&cx.core.ctx).pos {
+            let numbers = cx.env.units();
+            let rulers = self.counted(space);
+            let rows =
+                [(Label::from("X"), rulers.x.format_value(&numbers, zero.x, 0.0)), (Label::from("Y"), rulers.y.format_value(&numbers, zero.y, 0.0))];
+            readout(cx, at, &rows);
+        }
+    }
+
     fn zero_of(value: Option<&Point>) -> Point {
         value.copied().unwrap_or(Point::ZERO)
     }
@@ -571,30 +591,14 @@ impl Component for Rulers<'_> {
         let (top, left, corner) = strips(cx.rect, style.thickness);
         let zero = Self::zero_of(cx.value());
         let space = self.space;
-        let draw = ui.draw();
         let rect = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
         let dragging = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
 
         if let Some(space) = space.filter(|_| dragging) {
-            let visible = space.view.visible();
-            for (from, to) in
-                [(Point::new(zero.x, visible.y0), Point::new(zero.x, visible.y1)), (Point::new(visible.x0, zero.y), Point::new(visible.x1, zero.y))]
-            {
-                let path = PaintShape::Path(vec![space.view.to_screen(from), space.view.to_screen(to)]);
-                draw.stroke(&path, StrokeWidth::Thick, style.halo);
-                draw.stroke(&path, StrokeWidth::Thin, style.cross);
-            }
-            if let Some(at) = crate::runtime::pointer::frame(&cx.core.ctx).pos {
-                let numbers = cx.env.units();
-                let rulers = self.counted(&space);
-                let rows = [
-                    (Label::from("X"), rulers.x.format_value(&numbers, zero.x, 0.0)),
-                    (Label::from("Y"), rulers.y.format_value(&numbers, zero.y, 0.0)),
-                ];
-                readout(cx, at, &rows);
-            }
+            self.paint_zero_drag(ui, cx, &space, zero);
         }
 
+        let draw = ui.draw();
         draw.fill(&rect(top), style.fill);
         draw.fill(&rect(left), style.fill);
 

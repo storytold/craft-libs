@@ -321,6 +321,18 @@ impl From<f32> for RowProgress {
     }
 }
 
+/// How a row with progress lays out its bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ProgressLayout {
+    /// The bar in a line of its own under the label and the detail, on the list's row.
+    #[default]
+    Line,
+    /// A job card: the row a lifted card with rounded corners, the bar between the label and the detail, as a job
+    /// list reads a job by its name, its bar, then its status.
+    Card,
+}
+
 /// One row of a list.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ListRow<'a> {
@@ -415,6 +427,8 @@ pub struct ListRow<'a> {
     /// The row is the divider that sets a group off (`GroupHeads::Rule`): a rule across the row, no title, no disclosure
     /// and no focus stop; the label stays its accessible name.
     pub(super) rule_head: bool,
+    /// The row is a group's title in the caption role (`caption_head`): no disclosure and no focus stop.
+    pub(super) caption_head: bool,
     /// The label drawn from styled spans, as `Text::styled` draws them: a search result's match in the theme's
     /// highlight look (`Span::highlight`). The label given to `new` is their joined text, which is also what a screen
     /// reader reads. Empty for a plain label.
@@ -463,6 +477,10 @@ pub struct ListRow<'a> {
     /// (`ListRow::row_height` counts the detail only). A screen reader reads the percentage in the row's description.
     #[prop(into)]
     pub(super) progress: Option<RowProgress>,
+    /// Where the progress bar stands and whether the row is a card ([`ProgressLayout`]).
+    #[style_key]
+    #[prop]
+    pub(super) progress_layout: ProgressLayout,
     /// What a screen reader reads as the row's name when it differs from the drawn text.
     #[prop(into)]
     pub(super) accessible_name: Option<String>,
@@ -595,6 +613,17 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The title of a group that is always open, as a plain list of names heads its groups: the label in the caption
+    /// role and the muted ink, with no disclosure, no icon, no band and no focus stop. A screen reader hears it as a
+    /// heading. Mark its position `ItemSource::is_section` so keys and clicks skip it.
+    #[must_use]
+    pub fn caption_head(self) -> Self {
+        let mut row = self.heading().role(TypeRole::Caption).ink(RowInk::Muted);
+        row.group = None;
+        row.caption_head = true;
+        row
+    }
+
     /// A row showing `label`, which also names it for a screen reader.
     pub fn new(label: impl Into<Label>) -> Self {
         use crate::contract::Props as _;
@@ -625,6 +654,7 @@ impl<'a> ListRow<'a> {
             stripe: None,
             run: None,
             rule_head: false,
+            caption_head: false,
             label_spans: Vec::new(),
             highlight: false,
             clipped: false,
@@ -640,6 +670,7 @@ impl<'a> ListRow<'a> {
             hue: None,
             document: None,
             progress: None,
+            progress_layout: ProgressLayout::Line,
             accessible_name: None,
             spacer: false,
             separator: false,

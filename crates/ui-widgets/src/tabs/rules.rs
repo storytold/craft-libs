@@ -169,6 +169,19 @@ pub enum ShownWeight {
     Semibold,
 }
 
+/// The room after each label in a strip of text tabs ([`TabKind::Text`]): a strip's choice
+/// ([`TabStrip::spacing`](super::TabStrip)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum TabSpacing {
+    /// The section gap after each label (`space.gap.section`), more on a large strip.
+    #[default]
+    Standard,
+    /// The wide-tab gap after each label (`space.gap.wide_tab`), the underline running on into it: FilmCraft's Text
+    /// panel and Essential Graphics strips.
+    Wide,
+}
+
 /// Which edge of the strip its shown tabs pack against when they leave room over. The fit and the overflow menu are the
 /// same either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

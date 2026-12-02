@@ -1287,9 +1287,11 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
 /// children the width the column shows at only after a second sweep, so each shows as its records were made.
 ///
 /// The column's width counts the rows' label group (`report_rows_extent`): a row that ran before the widest label
-/// measured beside a narrower label column, so the column is as wide as the rows take at the widest one, and is swept
-/// again at that width when it is wider than the first sweep found. A row swept at the narrower width would wrap where
-/// the real run, at the container's width, gives it one line.
+/// measured beside a narrower label column, so the column is as wide as the rows take at the widest one. It counts
+/// the least width its container shows it at too (`Scoped::shown_least`): a dialog wider than its rows shows them
+/// across its own width. It is swept again at that width when it is wider than the first sweep found. A row swept at
+/// the narrower width would wrap, or a multi-line field there grow taller, where the real run, at the container's
+/// width, gives it fewer lines.
 // PLAN: the second sweep's need is decided once for the column, not per held container at body/hooks.rs's reuse
 // rule: a container that reused its content-sized record there would be laid out across in the real run under records
 // not made across.
@@ -1326,8 +1328,8 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it.
-        let column = rect.width().max(extent);
-        let again = narrowest < column - 0.5 || laid_out || extent > rect.width() + 0.5;
+        let column = rect.width().max(extent).max(env.shown_least.unwrap_or(0.0));
+        let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5;
         ((inner, rect, again, column), again)
     });
     // 0 when the first sweep stands, so nothing an earlier run of the pass left is read.
@@ -2015,6 +2017,14 @@ pub(crate) fn members_line(ctx: &egui::Context, body: Id) -> Option<RowLine> {
     })
 }
 
+/// The line a row's children `took` give it, as (centre, height): `None` when they took no height. A row whose
+/// children are all blocks (none of one line) has no centre of its own; with a line `shared` with its container it
+/// centres on that line's middle, so the line it shares adds nothing to its height.
+fn own_line(took: LineTook, shared: Option<f32>) -> Option<(f32, f32)> {
+    let centre = took.centre.or_else(|| shared.map(|shared| shared / 2.0)).unwrap_or(0.0);
+    (took.height() > 0.0).then(|| (centre, took.height()))
+}
+
 /// The line the unwrapped `Row` body `body` sets its children on: its own (`centre`, `height`), or the line `shared`
 /// high it shares with its container's inline header or end region, centred, when that centre is lower. Only its own
 /// line, which this pass's measuring run recorded, is settled.
@@ -2055,7 +2065,7 @@ fn record_line(ui: &mut Ui, sizing: bool, id: Id, shared: Option<f32>, target: O
     }
     let ctx = ui.ctx().clone();
     let took = pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
-    let own = (took.height() > 0.0).then(|| (took.centre.unwrap_or(0.0), took.height()));
+    let own = own_line(took, shared);
     let line = on_line(id, own, shared);
     // What a child took without reporting its line still counts toward the row's height.
     let height = line.height.unwrap_or(0.0).max(ui.min_rect().height());
@@ -2430,7 +2440,7 @@ fn narrows_to_line<R>(
 /// lies, and the row's height once every child sits on it, as `record_line` finds an unwrapped row's. `None` when the
 /// line has no height.
 fn spread_line(id: Id, took: LineTook, shared: Option<f32>) -> Option<Vec2> {
-    let own = (took.height() > 0.0).then(|| (took.centre.unwrap_or(0.0), took.height()));
+    let own = own_line(took, shared);
     let line = on_line(id, own, shared);
     line.centre.zip(line.height).filter(|(_, height)| *height > 0.0).map(|(centre, height)| Vec2::new(centre, height))
 }

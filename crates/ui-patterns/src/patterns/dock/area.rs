@@ -1316,17 +1316,20 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     let mut rows = panels.panel_rows(panel);
     let hosted = !rows.is_empty();
     if config.menu_order == crate::docking::DockMenuOrder::DockFirst {
-        // Closing first, then floating and moving, then the rest, as the order they were pushed in.
+        // Closing first, then floating and moving, then the rest, as the order they were pushed in. A host row keyed
+        // as a closing row (a panel that closes its own document in place of itself) takes the closing rows' place.
         let rank = |row: &PanelRow| match row {
             PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::ClosePanel) => 0,
             PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::CloseOthers) => 1,
             _ => 2,
         };
+        let (closing, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| rank(row) < 2);
+        group.extend(closing);
         group.sort_by_key(rank);
-        if hosted {
+        if !rest.is_empty() {
             group.push(PanelRow::Separator);
         }
-        group.extend(rows);
+        group.extend(rest);
         return (group, hosted);
     }
     if hosted {

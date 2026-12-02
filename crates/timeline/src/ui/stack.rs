@@ -2,7 +2,8 @@
 //!
 //! A stack is one collection keyed by [`TrackId`]. Its columns are the colour strip, the track name (frozen and
 //! resizable), one sweepable toggle column per switch some track of the timeline has (the source patch first), one
-//! column per host action id some track has, and the lane, as one [`HeaderColumns`] gives them to every pane. A row
+//! column per host action id some track has, and the lane, as one [`HeaderColumns`] gives them to every pane (under
+//! `HeaderLayout::LabelTarget`, the switches after the targeting one and the actions of the pane's own tracks). A row
 //! paints its header in the cells (the name, and its detail line under it when the row holds two lines) and registers
 //! the lane's clips as parts of the lane cell through [`ClipLane`], so a track of any number of clips costs one pipeline
 //! run. Switches reach the app as the collection's `Toggle` events, the width of the header as its `Column` events;
@@ -102,9 +103,11 @@ pub enum HeaderLayout {
     Columns,
     /// The targeting switch shows the track's name (V1, A1) on a tile the row's height, a solid accent tile while
     /// targeted, as video editors label their tracks. The switches before it stand the row's height too; those after it
-    /// take the first line, and the detail line runs under them in the muted caption. The name column follows the
-    /// switches and the host's buttons, and gives the detail line the room the switches leave it. A track without a
-    /// targeting switch shows its name in that column as plain text.
+    /// take the first line, and the detail line runs under them in the muted caption. Each pane's first line holds only
+    /// the switches and host buttons its own tracks have, so an audio track's Mute stands where a video track's output
+    /// switch does. The name column follows them, takes what a pane's line leaves of the widest pane's, and gives the
+    /// detail line the room the switches leave it. A track without a targeting switch shows its name in that column as
+    /// plain text.
     LabelTarget,
 }
 
@@ -217,6 +220,18 @@ pub struct HeaderColumns {
     /// The host's own automation part for a switch column's cells ([`Timeline::switch_parts`](super::Timeline::switch_parts));
     /// a column not named here keys its cells by its column key.
     pub switch_parts: Vec<(ColumnKey, &'static str)>,
+    /// Under `HeaderLayout::LabelTarget`, each pane's first line: the switches after the targeting one and the host
+    /// buttons its own tracks have. The headers are as wide as the widest pane's; [`for_tracks`](Self::for_tracks) gives
+    /// a pane its own columns. Empty under the other layout and in a pane's own columns.
+    lines: Vec<PaneLine>,
+}
+
+/// The switches after the targeting one and the host buttons that the tracks of one pane have, in header order.
+#[derive(Clone, Debug, PartialEq)]
+struct PaneLine {
+    side: Side,
+    switches: Vec<ColumnKey>,
+    actions: Vec<ActionId>,
 }
 
 impl HeaderColumns {
@@ -284,23 +299,47 @@ impl HeaderColumns {
         } else {
             switch
         };
-        let mut header = HeaderColumns { switches, name: 0.0, switch, patch, letters, target, layout, actions, switch_parts: Vec::new() };
+        // Each pane's first line holds what its own tracks have.
+        let lines = if labelled {
+            [Side::Caption, Side::Upper, Side::Lower]
+                .into_iter()
+                .filter_map(|side| {
+                    let pane: Vec<&TrackInfo<'_>> = tracks.iter().filter(|track| Side::of(track.kind) == side).collect();
+                    let switches = SWITCHES
+                        .iter()
+                        .map(|(key, _)| key)
+                        .skip_while(|key| **key != TARGET)
+                        .skip(1)
+                        .filter(|key| pane.iter().any(|track| switch_of(track, key).is_some()))
+                        .cloned()
+                        .collect();
+                    let mut actions: Vec<ActionId> = Vec::new();
+                    for action in pane.iter().flat_map(|track| track.actions) {
+                        if !actions.contains(&action.id) && action_column(action.id).is_some() {
+                            actions.push(action.id);
+                        }
+                    }
+                    (!pane.is_empty()).then_some(PaneLine { side, switches, actions })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut header = HeaderColumns { switches, name: 0.0, switch, patch, letters, target, layout, actions, switch_parts: Vec::new(), lines };
         header.name = match dragged {
             Some(width) => (width - header.extent()).max(0.0),
-            // The detail line runs under the switches after the targeting one, so the name column gives it only what
-            // they leave.
-            None if labelled => {
-                let under = header.after_target();
-                tracks
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(at, track)| {
-                        let detail = track.detail?;
-                        let text = Text::new(detail.to_owned()).role(DETAIL_ROLE).id_salt(("header.detail", at)).measure_in(ui, Proposal::Ideal).x;
-                        Some(text + 2.0 * pad - under)
-                    })
-                    .fold(0.0, f32::max)
-            }
+            // The detail line runs under the switches after the targeting one, and a pane's name column takes what its
+            // line leaves of the widest, so the name column gives the detail only what the widest line leaves.
+            None if labelled => tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(at, track)| {
+                    let detail = track.detail?;
+                    let under = header.line();
+                    let text = Text::new(detail.to_owned()).role(DETAIL_ROLE).id_salt(("header.detail", at)).measure_in(ui, Proposal::Ideal).x;
+                    Some(text + 2.0 * pad - under)
+                })
+                .fold(0.0, f32::max),
             None => tracks
                 .iter()
                 .enumerate()
@@ -329,18 +368,57 @@ impl HeaderColumns {
         }
     }
 
-    /// The width of the switch columns after the targeting one and of the host's action columns: the room the detail
-    /// line has under them before the name column under `HeaderLayout::LabelTarget`.
-    fn after_target(&self) -> f32 {
-        let switches: f32 = self.switches.iter().skip_while(|key| **key != TARGET).skip(1).map(|key| self.switch_width(key)).sum();
+    /// The number of switch columns every pane has: under `HeaderLayout::LabelTarget` those up to the targeting one,
+    /// each pane's line following them; else all of them.
+    fn lead(&self) -> usize {
+        match self.switches.iter().position(|key| *key == TARGET) {
+            Some(at) if self.layout == HeaderLayout::LabelTarget => at + 1,
+            _ => self.switches.len(),
+        }
+    }
+
+    /// The width of `line`'s switches and host buttons, each button as wide as a switch.
+    fn line_width(&self, line: &PaneLine) -> f32 {
+        line.switches.iter().map(|key| self.switch_width(key)).sum::<f32>() + line.actions.len() as f32 * self.switch
+    }
+
+    /// The width of the columns after the lead ones: the widest pane's line, else these columns' own switches after the
+    /// lead and their host buttons. Under `HeaderLayout::LabelTarget` the detail line has this room under them before
+    /// the name column.
+    fn line(&self) -> f32 {
+        if !self.lines.is_empty() {
+            return self.lines.iter().map(|line| self.line_width(line)).fold(0.0, f32::max);
+        }
+        let switches: f32 = self.switches[self.lead()..].iter().map(|key| self.switch_width(key)).sum();
         switches + self.actions.len() as f32 * self.switch
     }
 
     /// The width of the headers: the colour strip, the name, the switches and the host's action columns, each action
     /// as wide as a switch. The lanes begin here.
     pub fn extent(&self) -> f32 {
-        let switches: f32 = self.switches.iter().map(|key| self.switch_width(key)).sum();
-        self.strip() + self.name + switches + self.actions.len() as f32 * self.switch
+        let lead: f32 = self.switches[..self.lead()].iter().map(|key| self.switch_width(key)).sum();
+        self.strip() + self.name + lead + self.line()
+    }
+
+    /// The columns a pane of `tracks` declares. Under `HeaderLayout::LabelTarget` that is the lead switches, the line of
+    /// each pane the tracks are in, and a name column that takes what those leave of [`extent`](Self::extent), so every
+    /// pane's lanes begin at one x; else these columns.
+    pub fn for_tracks(&self, tracks: &[TrackInfo<'_>]) -> HeaderColumns {
+        if self.lines.is_empty() {
+            return self.clone();
+        }
+        let lines: Vec<&PaneLine> = self.lines.iter().filter(|line| tracks.iter().any(|track| Side::of(track.kind) == line.side)).collect();
+        let mut switches = self.switches[..self.lead()].to_vec();
+        switches.extend(SWITCHES.iter().map(|(key, _)| key).filter(|key| lines.iter().any(|line| line.switches.contains(key))).cloned());
+        let mut actions: Vec<ActionId> = Vec::new();
+        for id in lines.iter().flat_map(|line| &line.actions) {
+            if !actions.contains(id) {
+                actions.push(*id);
+            }
+        }
+        let mut pane = HeaderColumns { switches, actions, name: 0.0, lines: Vec::new(), ..self.clone() };
+        pane.name = (self.extent() - pane.extent()).max(0.0);
+        pane
     }
 }
 
@@ -1226,6 +1304,17 @@ pub enum Side {
     Upper,
     /// The audio and other tracks below the divider.
     Lower,
+}
+
+impl Side {
+    /// The pane a track of `kind` belongs to.
+    pub(crate) fn of(kind: TrackKind) -> Side {
+        match kind {
+            TrackKind::Caption => Side::Caption,
+            TrackKind::Video => Side::Upper,
+            TrackKind::Audio | TrackKind::Other => Side::Lower,
+        }
+    }
 }
 
 /// A track row's place for a clip move: `kind_index` counts away from the divider within the kind (V1 is 0, V2 is 1;

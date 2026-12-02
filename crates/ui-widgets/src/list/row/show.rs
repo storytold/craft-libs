@@ -7,7 +7,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
-use super::{HueTarget, LeadLine, ListRow, RowDragSpot, RowInk};
+use super::{HueTarget, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, Draw, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, Draw, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -59,7 +59,7 @@ pub(super) fn named(pattern: &Label, row: &str) -> String {
 impl Component for ListRow<'_> {
     const ROLE: Role = Role::LIST_ITEM;
     const OVERLAYS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::None];
+    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::HEADING, Role::None];
     type Style = ListRowStyle;
     type Output = RowOutput;
 
@@ -70,9 +70,13 @@ impl Component for ListRow<'_> {
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
         let form = RowForm::of(key.option, key.command);
-        let fill = fill_of(cx, FillKey { striped: key.striped, layer: key.layer, form });
-        // An option sits inset in its popup with rounded corners; every other row is square.
-        let radius = if key.option { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
+        // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
+        let card = key.progress_layout == ProgressLayout::Card;
+        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
+        // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
+        let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
+        // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
+        let (fill, card_fill) = if card { (Stateful::new(c(clear)), Some(fill)) } else { (fill, None) };
         let mut surface = SurfaceLook::new(fill).radius(radius);
         if key.layer {
             surface = surface.border(Stateful::new(c(clear)).when(Flags::SELECTED, c(selected_outline(cx))), tokens.stroke.thin);
@@ -135,6 +139,7 @@ impl Component for ListRow<'_> {
 
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
+            card_fill,
             sizes,
         }
     }
@@ -148,7 +153,7 @@ impl Component for ListRow<'_> {
         if self.spacer {
             return Vec2::ZERO;
         }
-        let above = if self.space_above { sizes.gap_row } else { 0.0 };
+        let above = self.room_above(sizes);
         let height = sizes.height(self.thumb, self.thumb_scale, self.detail_line());
         let rtl = cx.env.direction().is_rtl();
         // A collection measures a row's height at the row's width (`Proposal::Width`), which offers no room of its own.
@@ -232,12 +237,12 @@ impl Component for ListRow<'_> {
     }
 
     fn sense(&self) -> Sense {
-        if self.spacer || self.rule_head { Sense::empty() } else { Sense::CLICK | Sense::FOCUS }
+        if self.spacer || self.rule_head || self.caption_head { Sense::empty() } else { Sense::CLICK | Sense::FOCUS }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         self.record_toggle_names(cx);
-        if self.spacer || self.rule_head {
+        if self.spacer || self.rule_head || self.caption_head {
             return;
         }
         self.adopt_facts(&cx.env, cx.resolved.id);
@@ -257,7 +262,12 @@ impl Component for ListRow<'_> {
             cx.part(DISCLOSURE, disclosure).sense(Sense::CLICK).pointer_only("Left and Right open and close the row").tooltip(tip);
         }
         if self.progress.is_some() {
-            cx.part(PROGRESS, self.progress_band(placed.label, &cx.style.sizes));
+            let sizes = &cx.style.sizes;
+            let wrapped = self.lines.as_ref().map_or(0.0, |text| {
+                let run = text.run().role(cx.style.detail.role).wrap(self.lines_wrap());
+                sizes.gap + cx.layout_at(&run, self.text_block(placed.label, sizes, 0.0).0.width()).size().y
+            });
+            cx.part(PROGRESS, self.progress_band(placed.label, sizes, wrapped + self.below_height(sizes)));
         }
         // Clamped lines that the clamp cuts show whole in a tooltip of their own, which a cut label's tooltip on the
         // row does not hide.
@@ -463,6 +473,10 @@ impl Component for ListRow<'_> {
             access.name(Name::Decorative);
             return;
         }
+        if self.caption_head {
+            // A group's title heads its rows: the top groups at level 1, a nested group one level per depth under it.
+            access.role(Role::HEADING).level(self.depth.unwrap_or(0) + 1);
+        }
         let words = cx.words::<ListWords>();
         let label = cx.resolved.label;
         let name = match (&self.accessible_name, &self.detail) {
@@ -607,7 +621,13 @@ impl Component for ListRow<'_> {
             ui.draw().rule(RuleKind::Divider, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));
             return;
         }
-        self.lead_fill = cx.state().flags.contains(Flags::LEAD).then(|| cx.resolve(&style.surface.fill).egui().into());
+        let fill = style.card_fill.as_ref().unwrap_or(&style.surface.fill);
+        self.lead_fill = cx.state().flags.contains(Flags::LEAD).then(|| cx.resolve(fill).egui().into());
+        if let Some(card) = &style.card_fill {
+            // The card under the room it keeps above itself, with the row's corners.
+            let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
+            ui.draw().fill(&PaintShape::Rect(body, style.surface.radius), cx.resolve(card));
+        }
         let widths = self.widths(sizes, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;

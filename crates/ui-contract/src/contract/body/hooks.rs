@@ -1884,6 +1884,9 @@ impl BodyHooks<'_> {
             if let Some(offered) = scoped.offered.as_mut() {
                 *offered = (*offered - inset.x).max(0.0);
             }
+            if let Some(least) = scoped.shown_least.as_mut() {
+                *least = (*least - inset.x).max(0.0);
+            }
         });
         let installed = Env::install_for(&region_ui, env.clone());
         ScrollRegion { ui: region_ui, env, installed, seen, max, shown, bar, lays_out, laid_for: (inset, shows) }

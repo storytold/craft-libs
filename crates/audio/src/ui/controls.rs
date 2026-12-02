@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::Axis;
-use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
@@ -134,12 +134,24 @@ pub struct PanKnob<'a> {
     /// Whether the inline number field shows.
     #[prop]
     value_field: bool,
+    /// The dial's tooltip: how the knob is driven, in the host's words.
+    #[prop(into)]
+    tooltip: Option<Tooltip>,
 }
 
 impl<'a> PanKnob<'a> {
     /// A knob named `label` editing `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>) -> Self {
-        Self { label: label.into(), value, key: None, value_key: None, range: -100.0..=100.0, captions: ("L".into(), "R".into()), value_field: true }
+        Self {
+            label: label.into(),
+            value,
+            key: None,
+            value_key: None,
+            range: -100.0..=100.0,
+            captions: ("L".into(), "R".into()),
+            value_field: true,
+            tooltip: None,
+        }
     }
 
     /// Names the dial for automation.
@@ -175,6 +187,9 @@ impl<'a> PanKnob<'a> {
                 }
                 if let Some(word) = &word {
                     dial = dial.value_text(word.clone());
+                }
+                if let Some(tooltip) = &self.tooltip {
+                    dial = dial.tooltip(tooltip.clone());
                 }
                 let edit = dial.show(ui);
                 Text::new(self.captions.1.clone()).show(ui);

@@ -60,6 +60,19 @@ pub enum PresetTiles {
     Chips,
 }
 
+/// How the list view shows its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum PresetListLook {
+    /// Each preset beside its thumbnail at the browser's zoom, under folder rows that open and close: a library panel.
+    #[default]
+    Thumbnails,
+    /// The presets' names alone, with no room for a thumbnail, each group always open under its title in the caption
+    /// role and the muted ink, which takes no focus: a list of settings presets with no pictures (an export preset
+    /// menu).
+    Names,
+}
+
 /// What the thumbnail painter is told about the cell it paints.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]

@@ -480,6 +480,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             self.run(sample.as_ref())
         };
         let mut size = cx.field_text(&run);
+        let clear = (self.search && self.clear_button).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
+        self.leading = std::mem::take(&mut self.leading).into_iter().map(|adornment| adornment.measured(cx)).collect();
+        let reserve = adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
         // A multi-line field takes the height of its lines, and grows past them with longer text, as the editor does, up
         // to `max_lines`; past that its text scrolls inside it (the text part is its scroll owner). The rows are the
         // field's own text wrapped as the editor wraps it, not the codec's width sample, which a plain field leaves
@@ -489,7 +492,17 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             let line = self.line(cx);
             let height = |lines: usize| 2.0 * lines_inset(&cx.style.metrics, line) + line * lines as f32;
             let shown = cx.value().map(|value| self.codec.format(value)).unwrap_or_default();
-            let tall = cx.layout(&self.run(shown).wrap(Wrap::Wrap)).size().y;
+            // The text wraps at the width the field is offered, its padding and adornments aside: the parent's room,
+            // or the width a host proposes for it (a list row's label band), which a child measure has no room for.
+            let padding = cx.style.metrics.padding;
+            let offered = match cx.proposal {
+                _ if cx.room.is_some() => cx.room,
+                Proposal::Width(width) => Some(width - padding.start - padding.end),
+                Proposal::Size(room) if room.x.is_finite() => Some(room.x - padding.start - padding.end),
+                _ => None,
+            };
+            let wrap_at = offered.map_or(f32::INFINITY, |width| (width - reserve).max(0.0));
+            let tall = cx.layout_at(&self.run(shown).wrap(Wrap::Wrap), wrap_at).size().y;
             let rows = if line > 0.0 { (tall / line).round() as usize } else { 1 };
             size.y = size.y.max(height(lines.max(rows)));
             if let Some(most) = self.options.max_lines {
@@ -500,9 +513,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         if cx.proposal == Proposal::Min {
             size.x = 0.0;
         }
-        let clear = (self.search && self.clear_button).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
-        self.leading = std::mem::take(&mut self.leading).into_iter().map(|adornment| adornment.measured(cx)).collect();
-        size.x += adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
+        size.x += reserve;
         // Short text keeps a field at `size.length.short`, so a column of fields ends at one edge; a content-sized field
         // takes its text and adornments only, as a content-sized number field does.
         if cx.proposal != Proposal::Min && cx.resolved.sizing() != Some(Sizing::Content) {

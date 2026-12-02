@@ -1,7 +1,8 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-    CellStatus, HueTarget, LabelUnderline, LeadColumn, ListRow, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize, TrailingFace, TrailingPart,
+    CellStatus, HueTarget, LabelUnderline, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize, TrailingFace,
+    TrailingPart,
 };
 use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
 use crate::layout_components::Stack;
@@ -40,6 +41,20 @@ fn list_row_progress_states(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             ListRow::new("Rendering").progress(0.5),
             ListRow::new("Working").progress(RowProgress::unknown()),
             ListRow::new("Failed").progress(RowProgress::new(0.3).tone(Tone::Bad)),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_progress_cards(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        let card = |label: &'static str, detail: &'static str, progress: RowProgress| {
+            ListRow::new(label).strong(true).detail(detail).detail_tabular().progress(progress).progress_layout(ProgressLayout::Card)
+        };
+        vec![
+            card("Export", "40 % (40 / 100)", RowProgress::new(0.4)),
+            card("Conform audio", "Reading", RowProgress::unknown()),
+            card("Proxy", "Failed", RowProgress::new(0.3).tone(Tone::Bad)),
         ]
     })
 }
