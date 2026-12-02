@@ -194,6 +194,48 @@ pub(crate) fn held_kind(ctx: &egui::Context, column: Id, child: Id) -> Option<He
     pass_state::with::<HeldWidths, _>(ctx, |held| held.0.get(&column).and_then(|children| children.get(&child)).map(|(kind, _)| *kind))
 }
 
+/// The content-sized `Stack` columns under a line length for paragraphs (`Scoped::measure`) whose first sweep runs
+/// now, innermost last, each with whether a paragraph or a wrapping row in it, at any depth, broke its lines at that
+/// length (`report_line_break`). Such a column that settles wider than the line length sweeps again with its width
+/// as the line length, so the text spans the column as the real run shows it.
+#[derive(Default)]
+pub(crate) struct LineBreaks(Vec<(Id, bool)>);
+
+/// A paragraph's or a wrapping row's report that it broke its lines at the line length, as a measuring run hands it
+/// forward: a pass that takes a body's kept transcript makes it again, so every column open around it learns it.
+struct LineBroke;
+
+impl layout_memory::Contribution for LineBroke {
+    fn apply(&self, ctx: &egui::Context) {
+        pass_state::with::<LineBreaks, _>(ctx, |open| open.0.iter_mut().for_each(|(_, broke)| *broke = true));
+    }
+
+    fn report(&self) -> Option<(Id, f32)> {
+        None
+    }
+
+    fn undo(&self, ctx: &egui::Context) -> layout_memory::TakeBack {
+        let was = pass_state::with::<LineBreaks, _>(ctx, |open| open.0.clone());
+        Box::new(move |ctx| {
+            pass_state::with::<LineBreaks, _>(ctx, |open| {
+                for (column, broke) in &mut open.0 {
+                    if let Some((_, before)) = was.iter().find(|(id, _)| id == column) {
+                        *broke = *before;
+                    }
+                }
+            });
+        })
+    }
+}
+
+/// Reports, in a measuring run, that a paragraph or a wrapping row broke its lines at the line length of its scope:
+/// it would take more of a column that settles wider. Outside the first sweep of such a column it does nothing.
+pub(crate) fn report_line_break(ctx: &egui::Context) {
+    if measure::active(ctx) && pass_state::with::<LineBreaks, _>(ctx, |open| !open.0.is_empty()) {
+        layout_memory::contribute(ctx, std::sync::Arc::new(LineBroke));
+    }
+}
+
 /// The width the labelled rows of each content-sized `Stack` column take at their label group's widest label, from
 /// the column's first sweep in its measuring run, by column id (`report_rows_extent`).
 #[derive(Default)]
@@ -1307,7 +1349,18 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
 fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body: impl FnMut(&mut Ui, &Env) -> R) -> R {
     let ctx = ui.ctx().clone();
     let key = sub(id, "column");
-    let column_env = |column: Option<ColumnSweep>| env.derive_local(|scoped| scoped.column = column);
+    // Once the column settled its width, its paragraphs and wrapping rows, at any depth, break their lines across it
+    // where it is wider than the line length: the line length bounds what they add to the column's width, not the
+    // width they show at.
+    let column_env = |column: Option<ColumnSweep>| {
+        env.derive_local(|scoped| {
+            scoped.column = column;
+            if let Some(ColumnSweep::Column(_, width)) = column {
+                scoped.measure = scoped.measure.map(|line| line.max(width));
+            }
+        })
+    };
+    let line = env.measure;
     let sweep = |ui: &mut Ui, column: Option<ColumnSweep>, body: &mut dyn FnMut(&mut Ui, &Env) -> R| {
         let env = column_env(column);
         let installed = Env::install_for(ui, env.clone());
@@ -1323,10 +1376,14 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
     let (inner, rect, again, column) = crate::contract::keeping_ids(&ctx, || {
         pass_state::with::<HeldWidths, _>(&ctx, |held| held.0.insert(id, IdMap::default()));
         pass_state::with::<RowsExtents, _>(&ctx, |extents| extents.0.insert(id, 0.0));
+        if line.is_some() {
+            pass_state::with::<LineBreaks, _>(&ctx, |open| open.0.push((id, false)));
+        }
         let env = column_env(Some(ColumnSweep::Count(id)));
         let installed = Env::install_for(ui, env.clone());
         let (inner, rect) = measure_sharing(ui, &env, id, Axis::Y, layout, &mut body);
         Env::restore(&ctx, installed);
+        let broke = line.is_some() && pass_state::with::<LineBreaks, _>(&ctx, |open| open.0.pop()).is_some_and(|(_, broke)| broke);
         let extent = pass_state::with::<RowsExtents, _>(&ctx, |extents| extents.0.remove(&id)).unwrap_or(0.0);
         let (narrowest, laid_out) = pass_state::with::<HeldWidths, _>(&ctx, |held| {
             held.0.get(&id).map_or((f32::INFINITY, false), |children| {
@@ -1336,9 +1393,11 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
             })
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
-        // column is swept again whatever it measured at: across the column's width its fill children take it.
+        // column is swept again whatever it measured at: across the column's width its fill children take it. A text
+        // that broke its lines at the line length is swept again across a column wider than that length.
         let column = rect.width().max(extent).max(env.shown_least.unwrap_or(0.0));
-        let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5;
+        let wider = line.is_some_and(|line| broke && column > line + 0.5);
+        let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5 || wider;
         ((inner, rect, again, column), again)
     });
     // 0 when the first sweep stands, so nothing an earlier run of the pass left is read.
@@ -2282,6 +2341,7 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
             })
         }
     };
+    let wrap_at_line = wrap && rect.is_some() && matches!(align, RowAlign::Start | RowAlign::SpaceBetween);
     // A wrapped row has a line per wrap, whose height this pass's measuring run finds (`wrap_line`), and its first
     // child gives its first line.
     let line = (!wrap).then(|| on_line(id, row_line(&ctx, sizing, id, shared), shared));
@@ -2339,6 +2399,10 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         };
         if lines {
             one_line = close_wraps(&ctx, sizing, id, room.size(), content);
+            // A row that wrapped at the line length would take more of a column that settles wider.
+            if sizing && wrap_at_line && one_line.is_none() {
+                report_line_break(&ctx);
+            }
             // Children that the real run may spread on one line sit on the line they take there, as an unwrapped
             // row's do: the block takes that line's height, which may be more than its tallest child's (a check box
             // with a detail line under its label sits its first line on the line).

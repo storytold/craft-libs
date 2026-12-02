@@ -2030,6 +2030,15 @@ pub(super) fn measure_shape(
         None => place.clone(),
     };
     let env = scoped_env(ui.ctx(), env, t.theme_scope());
+    // A body's least is its content at its leaves' least, as a shrinking row's least sweep measures it: a field that
+    // fills its room counts at its least width, not at the room.
+    let env = match proposal {
+        Proposal::Min if t.shape() != ShapeKind::Leaf => env.derive_local(|scoped| {
+            scoped.least = true;
+            scoped.unbounded.0 = true;
+        }),
+        _ => env,
+    };
     let id = id.unwrap_or_else(|| steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
     let common = t.common().clone();
     let step1 = steps::env(ui.ctx(), &env, &common, t.variants(common.variant, &env), |command| t.command_enabled(command));
