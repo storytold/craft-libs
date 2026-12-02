@@ -606,17 +606,22 @@ impl CropGuide {
         }
     }
 
-    /// The next guide (O); the orientation starts over at 0.
+    /// How many values the orientation counter takes. Triangle and Golden Spiral share the one counter: it wraps after
+    /// the spiral's last orientation, and the Triangle reads it modulo its two (the reference application).
+    pub const ORIENTATIONS: u8 = 8;
+
+    /// The next guide (O); the orientation counter is the caller's and stays as it is.
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
         Self::ALL.get((i + 1) % Self::ALL.len()).copied().unwrap_or_default()
     }
 
-    /// The guide's next orientation (Shift+O) after `orientation`; a symmetric guide stays at 0 and a stray value
-    /// comes back in range.
+    /// The shared orientation counter after Shift+O on this guide: Triangle and Golden Spiral count it on, wrapping
+    /// after [`ORIENTATIONS`](Self::ORIENTATIONS) values; a symmetric guide leaves it as it is. A stray value comes
+    /// back in range.
     pub fn next_orientation(self, orientation: u8) -> u8 {
-        let n = self.orientations().max(1);
-        (orientation % n + 1) % n
+        let o = orientation % Self::ORIENTATIONS;
+        if self.orientations() > 1 { (o + 1) % Self::ORIENTATIONS } else { o }
     }
 
     /// The guide's polylines for a frame `w` x `h` screen points, in its unit square (0..1 along its top edge, 0..1
