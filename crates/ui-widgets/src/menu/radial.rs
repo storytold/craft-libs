@@ -326,8 +326,25 @@ impl RadialRing {
 
     /// This ring as an open ring draws it on `screen`: when its disc and its caption's room are wider or taller than the
     /// screen, the item size and the radius are scaled down together until they fit, but never below an item size of
-    /// two thirds of a control height.
+    /// two thirds of a control height. When the ring still does not fit at that item size, every size, the control
+    /// height the close button, margin and caption are measured in included, is scaled down together until the disc and
+    /// the caption's room fit. A ring that already fits keeps its sizes.
     pub fn fitted(self, screen: Rect) -> Self {
+        let ring = self.fit_items(screen);
+        let limit = screen.width().min(screen.height()) / 2.0;
+        let reach = ring.reach();
+        if !limit.is_finite() || reach <= limit || reach <= 0.0 {
+            return ring;
+        }
+        // Every size is linear in the radius, the item size and the control height, so this scale makes the reach
+        // equal the limit; the small slack keeps rounding from leaving it a hair over.
+        let scale = (limit / reach * (1.0 - f32::EPSILON * 8.0)).max(0.0);
+        RadialRing { radius: ring.radius * scale, button: ring.button * scale, control: ring.control * scale }
+    }
+
+    /// The item size and radius scaled down together until the disc and its caption's room fit `screen`, but never
+    /// below an item size of two thirds of a control height.
+    fn fit_items(self, screen: Rect) -> Self {
         // The caption takes its room past the disc on every side the ring may be kept from.
         let half = screen.width().min(screen.height()) / 2.0 - self.caption();
         if !half.is_finite() || self.outer_radius() <= half {
@@ -885,23 +902,30 @@ impl Ring<'_> {
     fn item_at(&self, cx: &Cx<'_, Self>, at: Pos2, enabled: &[bool], rtl: bool) -> Option<usize> {
         let at = cx.core.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default().inverse() * at;
         let radius = (self.size.button / 2.0).max(crate::runtime::pointer::frame(&cx.core.ctx).target / 2.0);
-        (0..self.items.len()).find(|index| {
-            enabled.get(*index).copied().unwrap_or(false)
-                && at.distance(self.size.item_center(cx.rect.center(), *index, self.items.len(), rtl)) <= radius
-        })
+        // In a ring shrunk to fit a small window the targets can overlap, so the nearest item takes the pointer.
+        (0..self.items.len())
+            .filter(|index| enabled.get(*index).copied().unwrap_or(false))
+            .map(|index| (index, at.distance(self.size.item_center(cx.rect.center(), index, self.items.len(), rtl))))
+            .filter(|(_, distance)| *distance <= radius)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
     }
 
-    fn move_pointer(&self, cx: &Cx<'_, Self>, memory: &mut RingMemory, pointer: Option<Pos2>, enabled: &[bool], rtl: bool) {
+    /// Follows the pointer to `pointer`; returns whether the move made an enabled item under it the highlight.
+    fn move_pointer(&self, cx: &Cx<'_, Self>, memory: &mut RingMemory, pointer: Option<Pos2>, enabled: &[bool], rtl: bool) -> bool {
         let hovered =
             pointer.and_then(|at| self.item_at(cx, at, enabled, rtl)).filter(|index| memory.capture.is_none_or(|(_, target)| target == Some(*index)));
+        let mut highlighted = false;
         if pointer != memory.pointer || hovered != memory.hovered {
             memory.keyed = false;
             if hovered.is_some() {
                 memory.highlight = hovered;
+                highlighted = true;
             }
         }
         memory.pointer = pointer;
         memory.hovered = hovered;
+        highlighted
     }
 
     fn pointer_button(&self, cx: &Cx<'_, Self>, memory: &mut RingMemory, at: Pos2, button: egui::PointerButton, pressed: bool) -> bool {
@@ -912,7 +936,7 @@ impl Ring<'_> {
         } else if !pressed && memory.capture.is_some_and(|(held, _)| held == button) {
             memory.capture = None;
         }
-        self.move_pointer(cx, memory, Some(at), &enabled, rtl);
+        let _ = self.move_pointer(cx, memory, Some(at), &enabled, rtl);
         // The press that opened the ring is not a press on it, also when placement moved the disc off it.
         pressed && !self.fresh && self.outside_disc(cx, at)
     }
@@ -1161,12 +1185,9 @@ impl Component for Ring<'_> {
         if cx.part(CLOSE).press.phase.is_click() {
             pointer_clicks.push(CLOSE.into());
         }
-        // Tab steps among the arrows, Enter and focus requests in the order they arrived. While the opening key is held,
-        // a Tab in the pass it goes up leaves the pick to Enter, also when the release came first.
+        // Tab steps among the arrows, Enter and focus requests in the order they arrived. A Tab before the release of
+        // the opening key leaves the pick to Enter; a Tab after it does not take back the flick's pick.
         let tabs = self.take_tabs(cx);
-        if memory.holding && !tabs.is_empty() {
-            memory.acted = true;
-        }
         let rtl = cx.flow.is_rtl();
         let key_activation = cx.activation().is_some_and(|activation| activation.by_key);
         if key_activation {
@@ -1214,7 +1235,11 @@ impl Component for Ring<'_> {
                     }
                 }
                 Step::Pointer(pointer) => {
-                    self.move_pointer(cx, &mut memory, pointer, &enabled, rtl);
+                    // The pointer moving onto an enabled item aims the next Enter at that item, also after the app
+                    // disabled the item highlighted before.
+                    if self.move_pointer(cx, &mut memory, pointer, &enabled, rtl) {
+                        moved_on = false;
+                    }
                 }
                 Step::Button { at, button, pressed } => {
                     if self.pointer_button(cx, &mut memory, at, button, pressed) {

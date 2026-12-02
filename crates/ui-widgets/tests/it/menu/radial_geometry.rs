@@ -114,6 +114,23 @@ fn a_ring_too_large_for_the_window_shrinks_to_fit() {
 }
 
 #[trial]
+fn a_window_too_small_for_the_smallest_items_shrinks_every_size() {
+    for side in [60.0, 40.0, 12.0] {
+        let screen = Rect::from_min_size(pos2(5.0, 7.0), vec2(side, side * 1.5));
+        let fitted = ring().fitted(screen);
+        assert!(fitted.reach() <= side / 2.0 + 1e-3, "{side}: the disc and its caption's room fit: {fitted:?}");
+        let center = fit_center(pos2(5.0, 7.0), fitted.reach(), screen);
+        let disc = Rect::from_center_size(center, Vec2::splat(2.0 * fitted.outer_radius()));
+        assert!(screen.expand(1e-3).contains_rect(disc), "{side}: the disc {disc:?} lies inside {screen:?}");
+        let caption = Rect::from_min_size(
+            pos2(center.x - fitted.outer_radius(), center.y + fitted.outer_radius()),
+            vec2(2.0 * fitted.outer_radius(), fitted.caption_height()),
+        );
+        assert!(screen.expand(1e-3).contains_rect(caption), "{side}: the caption's room {caption:?} lies inside {screen:?}");
+    }
+}
+
+#[trial]
 fn the_ring_is_measured_in_control_heights() {
     let standard = ring();
     assert_eq!(standard.button(), CONTROL * BUTTON_IN_CONTROLS);

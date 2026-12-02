@@ -83,7 +83,8 @@ pub fn pass_events(ctx: &Context) -> Vec<(usize, Event)> {
 }
 
 /// Whether the key event at `place` among this pass's events went down without Alt, Ctrl or Command; `None` when no
-/// key event has that place. A key step reads its own event's modifiers, so a modifier change later in the pass does
+/// recorded key press has that place, which includes key events the pass applied without recording a press, such as a
+/// claimed Tab. A key step reads its own event's modifiers, so a modifier change later in the pass does
 /// not change it.
 pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
     current(ctx, |stage| stage.key_plain.iter().find(|(at, _)| *at == place).map(|(_, plain)| *plain))

@@ -942,22 +942,56 @@ fn an_unrelated_intent_before_release_does_not_move_a_later_arrow_ahead_of_it() 
 }
 
 #[trial]
-fn claimed_tabs_in_the_release_pass_leave_the_pick_to_enter() {
+fn claimed_tabs_before_the_release_leave_the_pick_to_enter() {
     for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
-        for release_first in [false, true] {
-            let (mut fixture, state) = held_open();
-            let tab = key_press(Key::Tab, modifiers);
-            let release = key_release(Key::Q, Modifiers::NONE);
-            let mut events = vec![pointer::moved(MIDDLE + vec2(30.0, 0.0))];
-            events.extend(if release_first { [release, tab] } else { [tab, release] });
-            fixture.frame(events);
-            fixture.idle(2);
-            assert!(is_open(&state) && picked(&state).is_empty(), "claimed Tab has no event position shared with releases");
-            key(&mut fixture, Key::Enter, Modifiers::NONE);
-            let expected = if modifiers.shift { "redo" } else { "paste" };
-            assert_eq!(picked(&state), vec![expected.to_owned()], "Enter picks the item highlighted by Tab");
-        }
+        let (mut fixture, state) = held_open();
+        let tab = key_press(Key::Tab, modifiers);
+        let release = key_release(Key::Q, Modifiers::NONE);
+        fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), tab, release]);
+        fixture.idle(2);
+        assert!(is_open(&state) && picked(&state).is_empty(), "a Tab before the release leaves the pick to Enter");
+        key(&mut fixture, Key::Enter, Modifiers::NONE);
+        let expected = if modifiers.shift { "redo" } else { "paste" };
+        assert_eq!(picked(&state), vec![expected.to_owned()], "Enter picks the item highlighted by Tab");
     }
+}
+
+#[trial]
+fn a_release_before_a_claimed_tab_in_one_pass_picks_by_the_flick() {
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let (mut fixture, state) = held_open();
+        let tab = key_press(Key::Tab, modifiers);
+        let release = key_release(Key::Q, Modifiers::NONE);
+        fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), release, tab]);
+        fixture.idle(2);
+        assert_eq!(picked(&state), vec!["cut".to_owned()], "the release came first, so the flick to the right picks Cut");
+        assert!(!is_open(&state));
+    }
+}
+
+#[trial]
+fn moving_onto_an_enabled_item_after_the_highlight_is_disabled_lets_enter_pick_it() {
+    let (mut fixture, state) = opened();
+    let paste = item_center(&fixture, "Paste");
+    state.borrow_mut().items[0] = RadialItem::new("copy", "Copy").disabled("Nothing is selected");
+    fixture.frame(vec![pointer::moved(paste), key_press(Key::Enter, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["paste".to_owned()], "the pointer moved onto Paste before Enter, so Enter picks Paste");
+    assert!(!is_open(&state));
+}
+
+#[trial]
+fn in_a_ring_shrunk_to_a_tiny_window_the_pointer_takes_the_nearest_item() {
+    let (mut fixture, state) = opened();
+    fixture.window(vec2(14.0, 14.0)).settle();
+    state.borrow_mut().open = Some(pos2(7.0, 7.0));
+    fixture.settle();
+    let copy = item_center(&fixture, "Copy");
+    let cut = item_center(&fixture, "Cut");
+    assert!(copy.distance(cut) < 4.0, "the shrunk ring puts Copy and Cut closer than a pointer target: {copy:?} {cut:?}");
+    fixture.frame(vec![pointer::moved(cut), key_press(Key::Enter, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "the pointer rests on Cut, so Enter picks Cut");
 }
 
 #[trial]
