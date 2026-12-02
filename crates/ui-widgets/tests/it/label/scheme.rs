@@ -141,7 +141,7 @@ fn a_glyph_caption_takes_a_forms_colon_under_the_form_rule_and_the_hex_hash_does
                 Field::new("Horizontal position").side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption("X")))).show(ui, |ui, _| {
                     NumberField::new("Horizontal position", Bind::given(Some(10.0))).show(ui);
                 });
-                Field::new("Hex color").side(HexField::hash_label()).show(ui, |ui, _| {
+                Field::new("Hex color").side(HexField::hash_label(ui)).show(ui, |ui, _| {
                     HexField::hex("Hex color", Bind::given(craft_theme::Rgba([0x33, 0x66, 0x99, 0xff]))).show(ui);
                 });
             });

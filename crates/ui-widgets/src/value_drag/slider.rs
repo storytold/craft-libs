@@ -336,7 +336,7 @@ impl Component for Slider<'_> {
             let cap = if key.axis == Axis::X { Vec2::new(control.icon, cx.glyph()) } else { Vec2::new(cx.glyph(), control.icon) };
             (track::knob(cx), cap)
         } else {
-            (track::knob(cx), track::knob_size(cx))
+            (track::knob(cx), track::knob_size(cx, key.axis))
         };
         let mut cap = knob.clone();
         cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
