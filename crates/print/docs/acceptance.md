@@ -43,7 +43,22 @@ cargo run -p craft-print --example print_acceptance -- fixture baseline source.p
 | `error` | Supply a deliberately nonexistent queue. The library must reject it and give an error. When verifying an app, also capture the user-visible error and the corresponding log entry. |
 | `cancel` | A real queue name, a cancellation result and no entry with the run's title in the queue or spooler history. This case cancels before submission. Verify cancellation of an app's running job independently where supported. |
 
-### Verify captured PDF output
+### Verify a held job on the Konica Minolta copier
+
+Use the numbered synthetic PDF for all three comparisons. Record the Windows version, exact driver name and version, queue model, selected media and driver resolution. Use the same queue and driver for each comparison. Keep the PIN, full driver settings and screenshots of the authentication dialog out of reports.
+
+1. Open `numbered.pdf` in the browser that normally holds jobs. Select Secure Print in the driver's Properties, submit, and confirm the copier lists the job as held while its output tray stays empty. Authenticate at the copier and check the four numbered sides. Record this as the control.
+2. Open the same file in PdfCraft. Choose the same queue, select Secure Print from Properties and repeat the observations. Record the app version or candidate revision. Repeat once after cancelling Properties to check the previously accepted choice in the same print draft.
+3. Exercise the shared pipeline independently with the commands below. The first command lists the Windows queues. Replace the sample queue name in the second command with the exact installed name. Choose Secure Print in the driver dialog. Use the job title printed by the tool to match the job at the copier. Record whether it stayed held, when paper first emerged, and the page numbers after release. If a sheet emerges before authentication, record that outcome and end the Secure Print check.
+
+```powershell
+.\print_acceptance.exe list
+.\print_acceptance.exe submit baseline "Konica lab queue" --driver-settings
+```
+
+For the separate blank-third-sheet report, use the same test queue at 600 dpi. Submit `first-three`, `third` and `last-two` as separate jobs. Record the physical page IDs from each and whether a sheet was missing or blank. Repeat at 300 dpi. For duplex, submit `long-edge` and `short-edge` and inspect the orientation of the back of each sheet.
+
+## Verify captured PDF output
 
 Use Python 3 and Poppler's `pdftoppm` on PATH. Pass IDs in expected output order.
 The verifier checks count, order, marks, text ink, swatches and scale-bar coverage at
