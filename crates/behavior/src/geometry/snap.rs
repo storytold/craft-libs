@@ -419,18 +419,30 @@ impl SnapTargets {
     ///
     /// Public: craft-ui-canvas's `Snap::rect` filters through it.
     pub fn snap_rect_of(&self, rect: Rect, tolerance: f64, kinds: SnapKinds) -> (Vec2, Vec<SnapLine>) {
+        self.snap_rect_anchors(rect, tolerance, kinds, true, &[Axis::Y, Axis::X])
+    }
+
+    /// [`snap_rect_of`](Self::snap_rect_of) by the rect's edges only, never its centre, and only to the lines that run
+    /// along an axis in `along` (`Axis::Y` lines move it across x): an object whose centre is no alignment (a frame
+    /// moved onto other layers' edges), or one held to a single direction of motion (moved with Shift).
+    pub fn snap_rect_edges_of(&self, rect: Rect, tolerance: f64, kinds: SnapKinds, along: &[Axis]) -> (Vec2, Vec<SnapLine>) {
+        self.snap_rect_anchors(rect, tolerance, kinds, false, along)
+    }
+
+    fn snap_rect_anchors(&self, rect: Rect, tolerance: f64, kinds: SnapKinds, centres: bool, alongs: &[Axis]) -> (Vec2, Vec<SnapLine>) {
         let mut delta = Vec2::ZERO;
         let mut lines = Vec::new();
         let rect = rect.abs();
-        for along in [Axis::Y, Axis::X] {
+        for &along in alongs {
             let (lo, hi, other) = match along {
                 Axis::Y => (rect.x0, rect.x1, (rect.y0, rect.y1)),
                 Axis::X => (rect.y0, rect.y1, (rect.x0, rect.x1)),
             };
             // Edges before the centre, so an edge wins a tie.
-            let anchors = [lo, hi, (lo + hi) / 2.0];
+            let all = [lo, hi, (lo + hi) / 2.0];
+            let anchors = if centres { &all[..] } else { &all[..2] };
             let mut best: Option<f64> = None;
-            for anchor in anchors {
+            for &anchor in anchors {
                 if let Some(t) = self.nearest_within(along, anchor, Some(other), tolerance, kinds) {
                     let d = t.position - anchor;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
@@ -443,7 +455,7 @@ impl SnapTargets {
                 Axis::Y => delta.x = d,
                 Axis::X => delta.y = d,
             }
-            for anchor in anchors {
+            for &anchor in anchors {
                 let moved = anchor + d;
                 let hit = self
                     .targets
