@@ -70,9 +70,22 @@ impl Parts {
     }
 }
 
-/// `user@host` from the obsolete routed form `@a,@b:user@host`.
+/// `user@host` from the obsolete routed form `@a,@b:user@host`. The route ends at the first colon
+/// outside a domain literal, so an IPv6 literal (`[IPv6:2001:db8::1]`) on either side stays whole.
 fn without_route(angle: &str) -> &str {
-    if angle.starts_with('@') { angle.rsplit_once(':').map_or(angle, |(_, address)| address.trim()) } else { angle }
+    if !angle.starts_with('@') {
+        return angle;
+    }
+    let mut literal = false;
+    for (i, c) in angle.char_indices() {
+        match c {
+            '[' => literal = true,
+            ']' => literal = false,
+            ':' if !literal => return angle.get(i + 1..).map_or(angle, str::trim),
+            _ => {}
+        }
+    }
+    angle
 }
 
 /// Parse an address header (`To`, `Cc`, `From`…), leniently.
@@ -158,6 +171,26 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                 }
                 parts.angle = Some((address, parts.text.len()));
             }
+            // A domain literal (`[IPv6:2001:db8::1]`) right after the `@`: one unit, colons and all.
+            '[' if parts.angle.is_none() && parts.raw.ends_with('@') => {
+                parts.text.push('[');
+                parts.raw.push('[');
+                while let Some(q) = chars.next() {
+                    if q == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            parts.text.push(escaped);
+                            parts.raw.push('\\');
+                            parts.raw.push(escaped);
+                        }
+                        continue;
+                    }
+                    parts.text.push(q);
+                    parts.raw.push(q);
+                    if q == ']' {
+                        break;
+                    }
+                }
+            }
             ',' | ';' => parts.finish(&mut out),
             // The name of a group ends here; its members follow.
             ':' if parts.angle.is_none() => parts = Parts::default(),
@@ -192,14 +225,25 @@ fn phrase(name: &str) -> String {
 }
 
 /// Whether text can stand as an address as it is: nothing in it could end the address or start another.
+/// A domain literal after the `@` may hold colons (`ada@[IPv6:2001:db8::1]`).
 fn is_addr_spec(s: &str) -> bool {
     let mut quoted = false;
+    let mut literal = false;
+    let mut prev = '\0';
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         if c.is_control() {
             return false;
         }
-        if quoted {
+        if literal {
+            match c {
+                ']' => literal = false,
+                c if c.is_whitespace() || "[<>(),;\\\"".contains(c) => return false,
+                _ => {}
+            }
+        } else if !quoted && c == '[' && prev == '@' {
+            literal = true;
+        } else if quoted {
             match c {
                 '"' => quoted = false,
                 '\\' if chars.next().is_none_or(char::is_control) => return false,
@@ -210,8 +254,9 @@ fn is_addr_spec(s: &str) -> bool {
         } else if c.is_whitespace() || "<>(),;:\\".contains(c) {
             return false;
         }
+        prev = c;
     }
-    !quoted
+    !quoted && !literal
 }
 
 /// An address that is safe between angle brackets: kept when well formed, else stripped of every
@@ -302,6 +347,17 @@ mod tests {
     }
 
     #[test]
+    fn domain_literals_are_one_unit() {
+        // RFC 5322 §3.4.1: an IPv6 literal's colons don't end a group name.
+        assert_eq!(parse_address_list("ada@[IPv6:2001:db8::1]"), [a("", "ada@[IPv6:2001:db8::1]")]);
+        assert_eq!(parse_address_list("Team: ada@[IPv6:2001:db8::1], bob@example.org;"), [a("", "ada@[IPv6:2001:db8::1]"), a("", "bob@example.org")]);
+        assert_eq!(parse_address_list("ada@[192.0.2.1]"), [a("", "ada@[192.0.2.1]")]);
+        assert_eq!(parse_address_list("<@relay.example.org:ada@[IPv6:2001:db8::1]>"), [a("", "ada@[IPv6:2001:db8::1]")]);
+        let named = parse_address_list("Ada <ada@[IPv6:2001:db8::1]>");
+        assert_eq!(parse_address_list(&format_address_list(&named)), named);
+    }
+
+    #[test]
     fn names_without_addresses_and_local_mailboxes() {
         assert_eq!(parse_address_list("undisclosed recipients"), [a("undisclosed recipients", "")]);
         assert_eq!(parse_address_list("postmaster"), [a("", "postmaster")]);
@@ -325,8 +381,17 @@ mod tests {
 
     #[test]
     fn an_address_alone_reads_back_as_an_address() {
-        for email in ["ada@example.org", "postmaster", "=?UTF-8?Q?x?=", "\"a b\"", "\"john doe\"@example.org", "ünï@example.org", "a=?b@example.org"]
-        {
+        for email in [
+            "ada@example.org",
+            "postmaster",
+            "=?UTF-8?Q?x?=",
+            "\"a b\"",
+            "\"john doe\"@example.org",
+            "ünï@example.org",
+            "a=?b@example.org",
+            "ada@[IPv6:2001:db8::1]",
+            "ada@[192.0.2.1]",
+        ] {
             let list = [a("", email)];
             assert_eq!(parse_address_list(&format_address_list(&list)), list, "{email}");
         }
@@ -347,7 +412,7 @@ mod tests {
         }
 
         #[test]
-        fn address_soup_parses(s in "[a-c@<>\"(),;:\\\\ =?.]{0,40}") {
+        fn address_soup_parses(s in "[a-c@<>\"(),;:\\\\ =?.\\[\\]]{0,40}") {
             let _ = parse_address_list(&s);
         }
 
