@@ -484,6 +484,10 @@ pub struct PlotSizes {
     pub height: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
+    /// The height of a plot under a property row: the row's value graph.
+    pub row: f32,
+    /// The height of a plot under a property row that reads one curve against zero: the row's speed graph.
+    pub row_short: f32,
 }
 
 /// Canvas drag handle sizes, in logical pixels.
