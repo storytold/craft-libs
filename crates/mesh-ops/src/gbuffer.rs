@@ -710,7 +710,10 @@ impl UvGBuffer {
                             let weights = |strict: bool| -> [f32; 2] {
                                 let inv = 1.0 / area.abs();
                                 let (mut b1, mut b2) = (w1 * inv, w2 * inv);
-                                let mut opposite_zero = false;
+                                // A strict hit exactly on the edge from vertex 1 to vertex 2 keeps
+                                // the weight of vertex 0 at zero, as a projected hit does.
+                                // A stepped value is exact when it is zero (see `stepped` above).
+                                let mut opposite_zero = strict && stepped[0].0 == 0.0;
                                 if !strict {
                                     // Project the center onto the closest edge segment or corner
                                     // among the edges whose line the center lies outside.
@@ -752,7 +755,13 @@ impl UvGBuffer {
                                     }
                                 }
                                 let (mut b1, mut b2) = (b1 as f32, b2 as f32);
-                                if opposite_zero && 1.0 - b1 - b2 != 0.0 {
+                                // A strict hit keeps the smaller weight as rounded when its
+                                // complement would move it by more than 2^-20 of itself, as near
+                                // vertex 1 or vertex 2 of a long edge; the loop below then keeps
+                                // the weight of vertex 0 nonnegative.
+                                let smaller = b1.min(b2);
+                                let keeps_small = !strict || ((1.0 - b1.max(b2)) - smaller).abs() <= smaller * 2.0_f32.powi(-20);
+                                if opposite_zero && keeps_small && 1.0 - b1 - b2 != 0.0 {
                                     // On the edge from vertex 1 to vertex 2 the larger weight is
                                     // rounded and the smaller one is its exact complement in
                                     // `f32`, so the weight of vertex 0 is exactly zero.
@@ -878,21 +887,37 @@ impl UvGBuffer {
     }
 }
 
+/// `x + y + z` per component with the TwoSum errors of both additions added back.
+fn compensated_sum(x: DVec3, y: DVec3, z: DVec3) -> DVec3 {
+    let two_sum = |a: DVec3, b: DVec3| {
+        let s = a + b;
+        let v = s - a;
+        (s, (a - (s - v)) + (b - v))
+    };
+    let (s1, e1) = two_sum(x, y);
+    let (s2, e2) = two_sum(s1, z);
+    s2 + (e1 + e2)
+}
+
 /// Interpolate triangle `t` at barycentrics (weights of vertices 1 and 2).
 pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     let [a, b, c] = mesh.tri(t as usize)?;
     let b0 = 1.0 - b1 - b2;
-    let p = |v: &[Vec3]| -> Option<Vec3> { Some(*v.get(a)? * b0 + *v.get(b)? * b1 + *v.get(c)? * b2) };
     // Positions are interpolated in `f64` with the same three `f32` weights, and the weighted sum
     // is divided by the weights' sum, which rounding in `f32` can move off one. A weight the
     // rasterizer took as zero stays zero and each product is exact, so finite corners and
     // nonnegative weights give a finite position.
+    // The three products are exact in `f64` and are added with TwoSum compensation, so a small
+    // contribution between two that cancel is kept in any vertex order.
     let w = DVec3::new(f64::from(b0), f64::from(b1), f64::from(b2));
-    let weighted = mesh.positions.get(a)?.as_dvec3() * w.x + mesh.positions.get(b)?.as_dvec3() * w.y + mesh.positions.get(c)?.as_dvec3() * w.z;
+    let weighted =
+        compensated_sum(mesh.positions.get(a)?.as_dvec3() * w.x, mesh.positions.get(b)?.as_dvec3() * w.y, mesh.positions.get(c)?.as_dvec3() * w.z);
     let sum = w.element_sum();
     let pos = if sum != 0.0 { weighted / sum } else { weighted }.as_vec3();
-    let raw_nrm = p(&mesh.normals)?;
-    let (nrm, raw_nrm) = raw_nrm.try_normalize().map_or((Vec3::Y, Vec3::Y), |n| (n, raw_nrm));
+    // The shading normal is summed and normalized in `f64`, so a large finite normal whose `f32`
+    // squared length overflows is still normalized. Normals that cancel fall back to +Y.
+    let raw64 = mesh.normals.get(a)?.as_dvec3() * w.x + mesh.normals.get(b)?.as_dvec3() * w.y + mesh.normals.get(c)?.as_dvec3() * w.z;
+    let (nrm, raw_nrm) = raw64.try_normalize().map_or((Vec3::Y, DVec3::Y), |n| (n.as_vec3(), raw64));
     // In `f64` the edges between any two finite `f32` positions and their cross product neither
     // overflow nor round to zero.
     let (pa, pb, pc) = (mesh.positions.get(a)?.as_dvec3(), mesh.positions.get(b)?.as_dvec3(), mesh.positions.get(c)?.as_dvec3());
@@ -923,14 +948,17 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     let cross = DVec3::new(plane(1, 2), plane(2, 0), plane(0, 1));
     let geo_nrm = cross.try_normalize().map_or(nrm, |n| n.as_vec3());
     let tan = *mesh.tangents.get(a)? * b0 + *mesh.tangents.get(b)? * b1 + *mesh.tangents.get(c)? * b2;
-    let uv = *mesh.uvs.get(a)? * b0 + *mesh.uvs.get(b)? * b1 + *mesh.uvs.get(c)? * b2;
+    let uv3 = |v: Vec2| DVec3::new(f64::from(v.x), f64::from(v.y), 0.0);
+    let uv = compensated_sum(uv3(*mesh.uvs.get(a)?) * w.x, uv3(*mesh.uvs.get(b)?) * w.y, uv3(*mesh.uvs.get(c)?) * w.z);
+    let uv = if sum != 0.0 { uv / sum } else { uv };
+    let uv = Vec2::new(uv.x as f32, uv.y as f32);
     // Take the tangent component perpendicular to the returned normal.
     let tan3 = tan.truncate();
     // n × (t × r) in f64, with r the interpolated normal before its `f32` normalization, is zero for
     // a tangent parallel to r and keeps a small perpendicular part without the cancellation of
     // t - n (n · t). The outer cross makes the result perpendicular to the returned normal n.
     let t64 = tan3.as_dvec3();
-    let rej = nrm.as_dvec3().cross(t64.cross(raw_nrm.as_dvec3()));
+    let rej = nrm.as_dvec3().cross(t64.cross(raw_nrm));
     let tdir = rej.try_normalize().map(|d| d.as_vec3());
     let tdir = tdir.unwrap_or_else(|| nrm.any_orthonormal_vector());
     let w = mesh.tangents.get(a).map(|t| if t.w < 0.0 { -1.0 } else { 1.0 }).unwrap_or(1.0);
@@ -1852,7 +1880,7 @@ mod tests {
 
     #[test]
     fn strict_hit_near_a_corner_keeps_its_small_weight() {
-        // The center lies on the edge from vertex 0 to vertex 2, so close to vertex 1 that its
+        // The center lies on the edge from vertex 1 to vertex 2, so close to vertex 1 that its
         // weight for vertex 1 rounds to 1 in `f32`; vertex 2 keeps its weight of about 2^-26.
         let m = mesh_with_uvs([[0.0, 0.0], [0.5, 0.5 - 2.0_f32.powi(-25)], [0.5, 2.5]]);
         let m = Mesh { positions: vec![Vec3::ZERO, Vec3::Y, Vec3::new(2.0_f32.powi(26), 0.0, 0.0)], ..m };
@@ -1928,6 +1956,80 @@ mod tests {
         let s = surface_at(&m, 0, 0.2, 0.2).unwrap();
         let expected = (-0.2_f32 * big) as f64 * f64::from(1.0_f32 - 0.2 - 0.2) + (0.6_f32 * big) as f64 * 0.2_f32 as f64 + 0.2_f32 as f64;
         assert!(expected > 0.1 && (f64::from(s.pos.x) - expected).abs() < 1e-3, "{:?} {expected}", s.pos);
+    }
+
+    #[test]
+    fn strict_hit_on_the_far_edge_keeps_the_opposite_weight_zero() {
+        // The center lies exactly on the edge from vertex 1 to vertex 2, with weights (0, 0.6, 0.4).
+        let mut m = mesh_with_uvs([[0.5, 1.5], [-1.0, 0.5], [2.75, 0.5]]);
+        m.positions = vec![Vec3::new(2.0_f32.powi(100), 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert_eq!(1.0 - b1 - b2, 0.0, "{b1} {b2}");
+        assert!((b1 - 0.6).abs() < 1e-6 && (b2 - 0.4).abs() < 1e-6, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert_eq!(s.pos.x, 0.0, "{:?}", s.pos);
+    }
+
+    #[test]
+    fn small_contribution_between_cancelling_corners_is_kept() {
+        // Weights (0.5, 0.25, 0.25): vertices 0 and 2 contribute 2^59 and -2^59 to x and u, and
+        // vertex 1 contributes 0.5, in either vertex order.
+        let (a, b, c) = (2.0_f32.powi(60), 2.0_f32, -(2.0_f32.powi(61)));
+        for order in [[a, b, c], [a, c, b]] {
+            let m = Mesh {
+                positions: order.map(|x| Vec3::new(x, 0.0, 0.0)).to_vec(),
+                normals: vec![Vec3::Z; 3],
+                tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+                uvs: order.map(|x| Vec2::new(x, 0.0)).to_vec(),
+                indices: vec![0, 1, 2],
+                ..Mesh::default()
+            };
+            let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+            assert_eq!(s.pos.x, 0.5, "{order:?} {:?}", s.pos);
+            assert_eq!(s.uv.x, 0.5, "{order:?} {:?}", s.uv);
+        }
+        // Weights that sum past one in `f64` keep a constant f32::MAX coordinate finite.
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::new(f32::MAX, 0.0); 3],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let s = surface_at(&m, 0, 0.01, 0.03).unwrap();
+        assert_eq!(s.uv.x, f32::MAX, "{:?}", s.uv);
+    }
+
+    #[test]
+    fn strict_hit_near_the_end_of_a_long_edge_keeps_its_small_weight() {
+        // The center lies on the edge from vertex 1 to vertex 2, 0.625 from vertex 1 along an
+        // edge 2^24 long, so the weight of vertex 2 is about 3.7e-8 and u interpolates to 0.5.
+        let m = mesh_with_uvs([[-0.125, 1.5], [-0.125, 0.5], [2.0_f32.powi(24), 0.5]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b2 > 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!((s.uv.x - 0.5).abs() < 1e-3, "{:?}", s.uv);
+    }
+
+    #[test]
+    fn large_finite_shading_normals_are_normalized() {
+        // The interpolated normal is 2^80 * X: finite, but its `f32` squared length overflows.
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::X * 2.0_f32.powi(80); 3],
+            tangents: vec![Vec4::new(0.0, 1.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert_eq!(s.nrm, Vec3::X);
+        assert!((s.tangent.truncate() - Vec3::Y).length() < 1e-6, "{}", s.tangent);
     }
 
     #[test]
