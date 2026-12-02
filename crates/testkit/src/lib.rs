@@ -39,6 +39,8 @@
 pub mod deadline;
 pub mod guards;
 pub mod hostile;
+#[cfg(all(feature = "log", not(target_arch = "wasm32")))]
+pub mod log;
 pub mod sample_damage;
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -8,6 +8,9 @@ rust-version.workspace = true
 description = "System PDF print spooler for the Craft apps: CUPS and Windows"
 autotests = false
 
+[package.metadata.craft]
+reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf"]
+
 [lib]
 # The lib's test target is the crate's one test executable: its trials and, with `screen-testing`, the
 # screen tests in tests/it.
@@ -44,6 +47,9 @@ log = "0.4"
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# The print-only copy of embedded fonts needs PDF object editing.
+craft-pdf = { workspace = true, features = ["content"] }
+craft-jpeg = { workspace = true }
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
 # and the job (Windows.Data.Pdf drawn with Direct2D into the XPS print API, options as a
 # PrintTicket) are safe wrappers over Win32 and WinRT (BSD-3-Clause). Its default `pdfium`
@@ -58,8 +64,10 @@ workspace = true
 # PrintCapabilities (winprint.rs#3, storytold/pdfcraft#2430). Pinned to an immutable revision;
 # review before bumping. The settings chosen in a driver's own dialog become a ticket through
 # `PrintTicket::from_dev_mode` (winprint.rs#24, pinned at its merge commit on winprint.rs's
-# `main`).
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "8ae097ef941b432b0e7671b1ec3a506800e65e57", default-features = false }
+# `main`). A driver that does not render XPS (v3) gets each page's fonts in that page and
+# rasterizes at no more than 300 dpi, and `max_render_dpi` caps the dpi pages are drawn at
+# (storytold/winprint.rs#31, #4864).
+winprint = { git = "https://github.com/storytold/winprint.rs", rev = "eb3383e2914b331451b2a8a5828493aca90eb5eb", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.
@@ -77,7 +85,11 @@ wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "HtmlElement", "Element", "Node", "Document", "Window", "CssStyleDeclaration"] }
 
 [dev-dependencies]
+craft-jpeg = { workspace = true }
+craft-pdf = { workspace = true, features = ["content"] }
+craft-testkit = { workspace = true, features = ["log"] }
 craft-ui = { workspace = true, features = ["suite"] }
+skrifa = { workspace = true }
 tempfile = "3"
 roxmltree = "0.21"
 miniz_oxide = "0.9"

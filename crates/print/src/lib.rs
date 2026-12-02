@@ -14,8 +14,15 @@ pub mod browser;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
+#[cfg(any(test, windows))]
+mod font_names;
+#[cfg(any(test, windows))]
+mod grayscale;
+#[cfg(any(test, windows))]
+mod image_tiles;
 pub mod spool;
 
+pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
 #[cfg(any(test, windows))]
@@ -28,8 +35,11 @@ pub(crate) mod tests;
 pub(crate) mod ticket;
 #[cfg(windows)]
 pub(crate) mod windows;
+mod windows_paper;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
+
+pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_paper_catalog};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
 /// Callers perform ICC conversion and compose page pixels/vector strokes. Other platforms
@@ -80,6 +90,17 @@ pub struct Printer {
     pub two_sided: Option<bool>,
 }
 
+/// A paper size a printer's driver offers, as the driver names it, with its sides in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrinterPaper {
+    /// The driver's display name, else the standard name of the size, else its size in points.
+    pub name: String,
+    /// The width the driver lists, in points.
+    pub width: f64,
+    /// The height the driver lists, in points.
+    pub height: f64,
+}
+
 /// Two-sided printing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Duplex {
@@ -122,12 +143,13 @@ pub struct Job {
     /// The caller has already made the pages grey (storytold/pdfcraft#5806): `grayscale` is then
     /// asked of the driver where it has a grey option, but a driver that has none, or doesn't keep
     /// it, still prints the job instead of refusing it. Off, a driver that drops `grayscale` is
-    /// refused, since the pages would come out in colour. Windows only; CUPS never refuses.
+    /// refused, since the pages would come out in colour. This setting applies on Windows.
     pub grey_pages: bool,
     /// The job's name in the print queue.
     pub title: String,
     /// The printer driver's own job options (a PPD keyword and the chosen value), such as the
-    /// paper tray or paper type; see [`printer_options`]. CUPS only.
+    /// paper tray or paper type; see [`printer_options`]. CUPS only. Direct IPP supports the
+    /// `media` option for a queue's named size or an explicit `Custom.WIDTHxHEIGHT` size.
     pub options: Vec<(String, String)>,
     /// The settings chosen in the Windows printer driver's own dialog ([`driver_settings_dialog`]),
     /// for this job only: media type, print quality and the driver's other options. The job's
@@ -162,6 +184,27 @@ impl DriverSettings {
     pub fn dev_mode(&self) -> &rgb::DevMode {
         &self.dev_mode
     }
+
+    /// The colour and two-sided choices these settings hold, so an app can show them in its own
+    /// controls (its Grayscale box and two-sided choice), also for settings it kept from an
+    /// earlier dialog.
+    pub fn choices(&self) -> DriverChoices {
+        DriverChoices { grayscale: dev_mode::grey(&self.dev_mode), duplex: dev_mode::duplex(&self.dev_mode) }
+    }
+}
+
+/// What the user chose in the driver's own dialog for options a job also sets itself
+/// ([`driver_settings_dialog_choices`], [`DriverSettings::choices`]). An app shows them in its
+/// own controls, so the job asks for what the dialog shows: while [`Job::grayscale`] is on, the
+/// job prints grey whatever colour the dialog's settings hold, and a `Some` [`Job::duplex`] wins
+/// over the dialog's two-sided setting. `None`: the dialog's settings leave that option to the
+/// driver's others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DriverChoices {
+    /// `Some(true)`: grey (monochrome); `Some(false)`: colour.
+    pub grayscale: Option<bool>,
+    /// The two-sided setting.
+    pub duplex: Option<Duplex>,
 }
 
 /// The job's [`Job::driver_settings`] when they were chosen for the printer named exactly
@@ -439,6 +482,18 @@ pub fn ppd_text(bytes: &[u8]) -> String {
     }
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn local_ppd(printer: &str) -> Option<String> {
+    use std::io::Read as _;
+    if !is_ppd_keyword(printer) {
+        return None;
+    }
+    const PPD_CAP: u64 = 16 << 20;
+    let mut bytes = Vec::new();
+    std::fs::File::open(format!("/etc/cups/ppd/{printer}.ppd")).ok()?.take(PPD_CAP).read_to_end(&mut bytes).ok()?;
+    Some(ppd_text(&bytes))
+}
+
 /// The driver's job options for a printer (CUPS: its PPD, with the queue's current defaults);
 /// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
 /// when the user asks, not every frame.
@@ -449,13 +504,7 @@ pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
         if !is_ppd_keyword(printer) {
             return Vec::new();
         }
-        const PPD_CAP: u64 = 16 << 20;
-        let ppd = std::fs::File::open(format!("/etc/cups/ppd/{printer}.ppd")).ok().and_then(|f| {
-            use std::io::Read as _;
-            let mut bytes = Vec::new();
-            f.take(PPD_CAP).read_to_end(&mut bytes).ok().map(|_| bytes)
-        });
-        let mut options = ppd.map(|b| parse_ppd(&ppd_text(&b))).unwrap_or_default();
+        let mut options = local_ppd(printer).map(|ppd| parse_ppd(&ppd)).unwrap_or_default();
         let current = queue_defaults(std::process::Command::new("lpoptions").args(["-p", printer, "-l"]), QUEUES_LIMIT);
         apply_queue_defaults(&mut options, &current);
         options
@@ -506,16 +555,24 @@ pub const HAS_DRIVER_SETTINGS_DIALOG: bool = cfg!(windows);
 /// window handle), for this job only. The dialog opens on the job's [`Job::driver_settings`] when
 /// they were chosen for this printer and the driver still reads them, without what the job
 /// decides itself (see [`Job::driver_settings`]), else on the settings the driver gives a new
-/// job, with the job's copies and collation. `Ok(true)`: the user chose OK and
-/// `job.driver_settings` holds the new settings. `Ok(false)`: the user canceled, or the dialog
-/// returned the settings it opened on unchanged (some drivers return OK from Cancel), and the job
-/// is unchanged. The settings are kept in the job only; unlike [`open_printer_preferences`],
-/// craft-print does not save them as the printer's defaults.
+/// job, with the job's copies and collation, and grey when [`Job::grayscale`] is on. `Ok(true)`:
+/// the user chose OK and `job.driver_settings` holds the new settings. `Ok(false)`: the user
+/// canceled, or the dialog returned the settings it opened on unchanged (some drivers return OK
+/// from Cancel), and the job is unchanged. The settings are kept in the job only; unlike
+/// [`open_printer_preferences`], craft-print does not save them as the printer's defaults.
+/// [`driver_settings_dialog_choices`] also returns the colour and two-sided choices made in it.
 ///
 /// The paper, orientation and scaling the job's ticket sets are its own, whatever the dialog
 /// shows. An error says which step failed: the printer, reading the driver's settings, or the
 /// dialog itself (a driver without one). Other platforms return an error.
 pub fn driver_settings_dialog(job: &mut Job, parent: Option<isize>) -> Result<bool, Error> {
+    driver_settings_dialog_choices(job, parent).map(|chosen| chosen.is_some())
+}
+
+/// [`driver_settings_dialog`], returning the colour and two-sided choices of the new settings
+/// (`Some`, when the user chose OK and the job's settings changed) for the app to show in its own
+/// Grayscale and two-sided controls; `None` when the job is unchanged.
+pub fn driver_settings_dialog_choices(job: &mut Job, parent: Option<isize>) -> Result<Option<DriverChoices>, Error> {
     #[cfg(windows)]
     {
         dialog_via(job, windows::default_printer(), windows::settings_seed, |printer, seed| rgb::settings_dialog(printer, Some(seed), parent))
@@ -536,7 +593,7 @@ pub(crate) fn dialog_via(
     default: Option<String>,
     seed: impl FnOnce(&Job, &str) -> Result<Seed, Error>,
     dialog: impl FnOnce(&str, &rgb::DevMode) -> rgb::Result<Option<rgb::DevMode>>,
-) -> Result<bool, Error> {
+) -> Result<Option<DriverChoices>, Error> {
     let printer = match &job.printer {
         Some(printer) => printer.clone(),
         None => default.filter(|p| !p.is_empty()).ok_or_else(|| Error::Spool("there is no default printer; choose a printer".into()))?,
@@ -546,12 +603,14 @@ pub(crate) fn dialog_via(
         // Some drivers return OK from Cancel with the settings they were given, so settings that
         // come back unchanged leave the job as it is, unless they replace earlier settings the
         // driver can no longer read.
-        Ok(Some(dev_mode)) if dev_mode == seed.dev_mode && !seed.replaces_unreadable => Ok(false),
+        Ok(Some(dev_mode)) if dev_mode == seed.dev_mode && !seed.replaces_unreadable => Ok(None),
         Ok(Some(dev_mode)) => {
-            job.driver_settings = Some(DriverSettings::new(printer, dev_mode));
-            Ok(true)
+            let settings = DriverSettings::new(printer, dev_mode);
+            let chosen = settings.choices();
+            job.driver_settings = Some(settings);
+            Ok(Some(chosen))
         }
-        Ok(None) => Ok(false),
+        Ok(None) => Ok(None),
         Err(e) => Err(Error::Spool(format!("the printer driver's settings dialog could not be shown: {e}"))),
     }
 }
@@ -792,6 +851,27 @@ pub fn xps_driver(printer: &str) -> Option<bool> {
     }
 }
 
+/// The paper names and physical sizes offered by this queue, in points. Query off the UI thread:
+/// reading a Windows driver's PrintCapabilities or querying CUPS may wait on the device.
+/// Returns an empty list if no media with known dimensions can be discovered.
+/// On CUPS, callers that submit a media choice by keyword or need custom-size bounds can use
+/// `cups::media_catalog` to retain the queue's option keys and default selection.
+pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
+    #[cfg(windows)]
+    {
+        windows::papers_named(printer)
+    }
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        cups::media_catalog(printer).sizes.into_iter().map(|m| PrinterPaper { name: m.label, width: m.width, height: m.height }).collect()
+    }
+    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
+    {
+        let _ = printer;
+        Vec::new()
+    }
+}
+
 /// The Print dialog's printers from lpstat's two answers: the spooler's queues (`-p -d`), then
 /// the driverless destinations of `available` (`-e`) that have no queue — CUPS builds a temporary
 /// queue when `lp` sends them a job. Each destination once, queues first; the default still comes
@@ -889,6 +969,11 @@ impl Cancel {
         }
     }
 
+    #[cfg(any(test, windows))]
+    pub(crate) fn check_cancelled(&self) -> Result<(), Error> {
+        if self.0.load(std::sync::atomic::Ordering::Acquire) == CANCELLED { Err(Error::Spool(CANCELLED_MESSAGE.into())) } else { Ok(()) }
+    }
+
     /// The last point before anything reaches the spooler: the job is being sent from here on,
     /// unless it was cancelled.
     #[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
@@ -909,9 +994,9 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, Error> {
 
 /// [`submit`] with Windows sheet-processing progress: `(processed, sheets)` before the first
 /// sheet and after each sheet is successfully added to the native print job. Counts refer to
-/// source PDF sheets, regardless of copies or duplex, except for collated copies on a driver
-/// that can't collate: every copy's sheets are sent, in one job or a job per copy, and counted
-/// together. CUPS reports no progress.
+/// source PDF sheets, except when craft-print arranges copies on a driver without collation
+/// control. In that case the callback counts the pages actually sent, including any blank
+/// backs needed between duplex sheets. CUPS reports no progress.
 ///
 /// The callback runs synchronously on the thread calling this function, need not be `Send`,
 /// and should return promptly. It is never retained. All sheets processed is not terminal
@@ -927,6 +1012,16 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
 /// PrintTicket provider, on macOS and Linux before `lp` starts. A cancelled job returns an error
 /// and nothing is sent.
 pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
+    send_to_spooler(pdf, job, progress, cancel).inspect_err(log_job_error)
+}
+
+// Log where the application receives the terminal result. The isolated Windows helper runs
+// before the application logger starts. Its parent records the error returned over IPC.
+fn log_job_error(error: &Error) {
+    log::warn!("Print job failed: {error}");
+}
+
+fn send_to_spooler(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         let _ = progress;

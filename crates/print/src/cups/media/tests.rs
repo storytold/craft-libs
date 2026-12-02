@@ -1,0 +1,68 @@
+use super::{MediaCatalog, lpoptions_media, ppd_media};
+use craft_ui::testing::trial;
+
+#[trial]
+fn ppd_media_preserves_the_driver_keys_dimensions_and_labels() {
+    let catalog = ppd_media(
+        r#"
+*DefaultPageSize: VendorCard
+*PageSize VendorCard/Carte photo: "driver code"
+*PaperDimension VendorCard: "140.5 216"
+*PaperDimension VendorCard: "144 216"
+*PaperDimension SameDimensions/Other tray: "140.5 216"
+*PaperDimension Broken: "612 junk"
+*VariablePaperSize: True
+*ParamCustomPageSize Width: 1 points 57 1200
+*ParamCustomPageSize Height: 2 points 80 5000
+"#,
+    );
+    assert_eq!(catalog.default.as_deref(), Some("VendorCard"));
+    let [card, alternate] = catalog.sizes.as_slice() else { panic!("expected both driver choices") };
+    assert_eq!(card.label, "Carte photo");
+    assert_eq!(alternate.label, "Other tray");
+    assert_eq!((card.width, card.height), (alternate.width, alternate.height));
+    assert!(card.width < 144.0, "the first dimension offered for one keyword wins");
+    let [custom] = catalog.custom_ranges.as_slice() else { panic!("expected one custom range") };
+    let media = custom.lp_media(card.width, card.height).unwrap();
+    let args = crate::lp_args(&crate::Job { options: vec![("media".into(), media)], ..Default::default() });
+    assert!(args.windows(2).any(|pair| pair == ["-o", "media=Custom.140.5x216"]));
+    assert!(custom.lp_media(custom.max_width, custom.max_height).is_some());
+    assert!(custom.lp_media(custom.min_width - 1.0, custom.min_height).is_none());
+    assert!(custom.lp_media(f64::NAN, custom.min_height).is_none());
+}
+
+#[trial]
+fn lpoptions_only_keeps_page_choices_with_reliable_sizes() {
+    let mut catalog = MediaCatalog::default();
+    let default = lpoptions_media(
+        "InputSlot/Tray: *Lower Upper\nPageSize/Media Size: *Letter B5 ISOB5 iso_a4_210x297mm Custom.63x90mm Custom.WIDTHxHEIGHT Unknown\n",
+        &mut catalog,
+    );
+    catalog.set_default(default);
+    assert_eq!(catalog.default.as_deref(), Some("Letter"));
+    let [letter, jis, iso, a4, custom] = catalog.sizes.as_slice() else { panic!("expected the choices whose size is known") };
+    assert!(jis.width > iso.width, "JIS and ISO B5 have different dimensions");
+    assert!(custom.width < a4.width && a4.width < letter.width);
+    assert!(catalog.custom_ranges.is_empty(), "a placeholder does not advertise any bounds");
+}
+
+#[trial]
+fn choices_from_the_same_queue_survive_partial_media_listings() {
+    let mut catalog = ppd_media("*PaperDimension Letter/Office stock: \"610 790\"");
+    let default = lpoptions_media("PageSize: Letter *Custom.144x216", &mut catalog);
+    catalog.set_default(default);
+    let [letter, card] = catalog.sizes.as_slice() else { panic!("both driver and user forms should be listed") };
+    assert_eq!((letter.label.as_str(), letter.width, letter.height), ("Office stock", 610.0, 790.0));
+    assert_eq!(catalog.default.as_deref(), Some(card.key.as_str()));
+
+    // A driverless queue lists a basic form through lpoptions and an extra form over IPP.
+    let mut catalog = MediaCatalog::default();
+    lpoptions_media("PageSize: Letter", &mut catalog);
+    let mut ipp = MediaCatalog::default();
+    ipp.add("LETTER", "Letter", (612.0, 792.0));
+    ipp.add("oe_card_4x6in", "Card", (288.0, 432.0));
+    ipp.set_default(Some("oe_card_4x6in"));
+    catalog.include_ipp(ipp);
+    assert_eq!(catalog.sizes.iter().map(|size| size.key.as_str()).collect::<Vec<_>>(), ["Letter", "oe_card_4x6in"]);
+    assert_eq!(catalog.default.as_deref(), Some("oe_card_4x6in"));
+}

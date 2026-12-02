@@ -3,13 +3,11 @@
 //! `windows.rs`.
 
 use crate::Error;
+use crate::windows_paper::PAPER_TOLERANCE;
 use crate::{Duplex, Job};
 
 pub(crate) const NS_PSF: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
 pub(crate) const NS_PSK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
-
-/// Paper sizes, in micrometres, this close are the same paper (a quarter of a millimetre).
-pub(crate) const PAPER_TOLERANCE: u32 = 250;
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -25,6 +23,39 @@ pub(crate) fn micrometres(points: f64) -> Option<u32> {
 #[cfg(windows)]
 pub(crate) fn points(micrometres: u32) -> f64 {
     f64::from(micrometres) * 72.0 / 25_400.0
+}
+
+/// A `PageMediaSize` option of a driver's PrintCapabilities, as the driver gives it: its sides in
+/// micrometres (zero for a side the driver keeps elsewhere), its display name, and the standard
+/// name of the size when the option is a schema keyword.
+#[cfg(any(windows, test))]
+pub(crate) struct MediaOffer<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) display_name: Option<&'a str>,
+    pub(crate) standard_name: Option<String>,
+}
+
+/// The papers of a driver's media options, in the driver's order and in points to 0.01. An option
+/// under 1 inch or over 200 inches on a side (or with a side the driver doesn't give) isn't a
+/// paper a user picks. The name is the driver's display name, else the standard name, else the
+/// size; the same name and size, to a tenth of a point, is listed once.
+#[cfg(any(windows, test))]
+pub(crate) fn paper_catalog<'a>(offers: impl IntoIterator<Item = MediaOffer<'a>>) -> Vec<crate::PrinterPaper> {
+    let mut papers: Vec<crate::PrinterPaper> = Vec::new();
+    for offer in offers {
+        let width = f64::from(offer.width) * 72.0 / 25_400.0;
+        let height = f64::from(offer.height) * 72.0 / 25_400.0;
+        if !(72.0..=14_400.0).contains(&width) || !(72.0..=14_400.0).contains(&height) {
+            continue;
+        }
+        let name = offer.display_name.map(str::to_string).or(offer.standard_name).unwrap_or_else(|| format!("{width:.1} x {height:.1} pt"));
+        let (width, height) = ((width * 100.0).round() / 100.0, (height * 100.0).round() / 100.0);
+        if !papers.iter().any(|p| p.name == name && (p.width - width).abs() < 0.1 && (p.height - height).abs() < 0.1) {
+            papers.push(crate::PrinterPaper { name, width, height });
+        }
+    }
+    papers
 }
 
 /// The PrintTicket the job asks for: the job's options, the orientation, and no scaling (the
@@ -161,12 +192,43 @@ pub(crate) fn driver_settings_xml(converted: &str, job: &Job) -> Result<String, 
 }
 
 /// The job's options for the printer driver's dialog to open on: its copies and collation from
-/// [`ticket_xml_with`]. The orientation and scaling come from the sheets when the job is printed.
-/// The job's two-sided and grayscale choices are left out: the settings the dialog returns are
-/// kept, and a value of the job's in them would apply as the dialog's own once the job leaves
-/// that choice open.
-pub(crate) fn dialog_xml(job: &Job) -> Result<String, Error> {
-    without_schema_names(&ticket_xml_with(job, false, false, Grey::Monochrome), |name| !matches!(name, "JobCopiesAllDocuments" | "DocumentCollate"))
+/// [`ticket_xml_with`], and its grey (`grey`, [`grey_option`]) when it asks for grayscale, so the
+/// dialog shows the colour the job prints in and the settings it returns hold grey too. The
+/// orientation and scaling come from the sheets when the job is printed. The job's two-sided
+/// choice is left out: the settings the dialog returns are kept, and a value of the job's in them
+/// would apply as the dialog's own once the job leaves that choice open. Grey in them does too,
+/// as a grey the user kept in the dialog; the app shows it in its own control
+/// ([`crate::DriverChoices`]).
+pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
+    without_schema_names(&ticket_xml_with(job, false, false, grey), |name| {
+        !(matches!(name, "JobCopiesAllDocuments" | "DocumentCollate") || (job.grayscale && name == "PageOutputColor"))
+    })
+}
+
+/// With settings chosen in the driver's dialog, a grayscale job is refused when the driver offers
+/// grey (`capabilities_xml`) and `validated`, its ticket after the dialog's settings and the job's
+/// were merged, prints in colour: a vendor's own colour mode in the dialog's settings won over the
+/// job's grey. Pages the caller already made grey ([`Job::grey_pages`]) do not excuse it, as they
+/// do for a driver with no grey option ([`verify_job_options`]), since the driver can print grey
+/// and the app's Grayscale box says it does.
+pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job) -> Result<(), Error> {
+    if !job.grayscale || offered(capabilities_xml).grey != Some(true) {
+        return Ok(());
+    }
+    let document = crate::xml::parse(validated).map_err(spool_error)?;
+    let grey = document
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageOutputColor"))
+        .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))))
+        .is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"));
+    if grey {
+        Ok(())
+    } else {
+        Err(spool_error(
+            "the printer's driver kept the colour chosen in its dialog over this job's grayscale; nothing was sent (choose grey in the printer's Properties, or turn grayscale off)",
+        ))
+    }
 }
 
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
@@ -451,21 +513,14 @@ pub(crate) fn offered(capabilities_xml: &str) -> Offered {
     }
 }
 
-/// Whether a `pages`-page job asks for collated copies.
+/// Whether the requested copies have a meaningful collation order.
 #[cfg(windows)]
-pub(crate) fn collated_copies(job: &Job, pages: usize) -> bool {
-    job.collate && job.copies.clamp(1, 999) > 1 && pages > 1
-}
-
-/// Whether collated copies are made by repeating the document in one job with one copy on the
-/// ticket: the job asks for them and the driver can't collate.
-#[cfg(windows)]
-pub(crate) fn repeats_collated(job: &Job, pages: usize, offered: Offered) -> bool {
-    collated_copies(job, pages) && offered.collate == Some(false)
+pub(crate) fn ordered_copies(job: &Job, pages: usize) -> bool {
+    job.copies > 1 && pages > 1
 }
 
 /// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on
-/// both sides; `None` when the copies can't share one job and are printed as a job each: a
+/// both sides; `None` when the copies can't safely share one job: a
 /// duplex option other than the schema's (the blank backs would be guessed), several pages per
 /// sheet, binding (booklets and offset stacking included) or stapling, which would treat every
 /// copy as one document.
@@ -506,12 +561,9 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
 /// A driver that offers an option ([`Offered`]) and returned a ticket without the requested
 /// value dropped it, and the job is refused. A driver without the feature is accepted where it
 /// can only do what was asked: one-sided on a driver with no two-sided feature, grayscale on one
-/// with no colour option, uncollated copies on one that can't collate. Two-sided on a simplex
-/// driver is refused, and so are collated copies on a driver that can't collate: Windows doesn't
-/// document collating for such a driver (the standard XPS filters make the copies, and leave
-/// collated copies to the device only when its GPD or PPD has a Collate command). The job then
-/// asks for one copy and repeats the document instead ([`repeats_collated`]), in one job or a
-/// job per copy ([`one_job_sides`]). An unknown offer (`None`) is checked strictly. Explicit
+/// with no colour option. For a driver without collation control, Windows submission orders
+/// the output itself and checks the ticket for a single copy. Other multi-page, multi-copy
+/// tickets must preserve the requested order. An unknown offer (`None`) is checked strictly. Explicit
 /// duplex must appear with the requested option in at least one of the job or document features;
 /// if both appear, both must match. The exception is an explicit one-sided request when the
 /// driver is known to have no duplex feature. Malformed XML and unretained options are errors.
@@ -529,15 +581,7 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
         return Err(refused("copy count"));
     }
     if copies > 1 && pages > 1 && !option("DocumentCollate").is_some_and(|n| named(n, if job.collate { "Collated" } else { "Uncollated" })) {
-        match (job.collate, offered.collate) {
-            (false, Some(false)) => {}
-            (true, Some(false)) => {
-                return Err(spool_error(
-                    "the printer's driver can't collate copies; nothing was sent (turn collation off, or print one copy at a time)",
-                ));
-            }
-            _ => return Err(refused("collation")),
-        }
+        return Err(refused("collation"));
     }
     if let Some(duplex) = job.duplex {
         let wanted = match duplex {
@@ -829,11 +873,14 @@ fn value_start(xml: &str, attribute: std::ops::Range<usize>) -> Option<usize> {
     let quote = text.get(equals..)?.find(['"', '\''])?;
     Some(attribute.start + equals + quote + 1)
 }
-/// The widest unprintable margin of the paper, in micrometres, from PrintCapabilities computed
-/// for the job's ticket (`PageImageableSize`). The largest of the four, so content centred inside
-/// it is clear of every edge whichever way the driver measures. `None` when the driver doesn't say.
-#[cfg(windows)]
-pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+/// The driver-reported printable rectangle and sheet dimensions, in micrometres.
+pub(crate) struct ImageableMetrics {
+    pub(crate) size: (u32, u32),
+    pub(crate) origin: (u32, u32),
+    pub(crate) extent: (u32, u32),
+}
+
+pub(crate) fn imageable_metrics(capabilities_xml: &str) -> Option<ImageableMetrics> {
     let document = crate::xml::parse(capabilities_xml).ok()?;
     let imageable = document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "PageImageableSize"))?;
     let width = integer(&document, imageable, "Property", "ImageableSizeWidth")?;
@@ -841,6 +888,13 @@ pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
     let area = imageable.children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "ImageableArea"))?;
     let (x, y) = (integer(&document, area, "Property", "OriginWidth")?, integer(&document, area, "Property", "OriginHeight")?);
     let (w, h) = (integer(&document, area, "Property", "ExtentWidth")?, integer(&document, area, "Property", "ExtentHeight")?);
+    Some(ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) })
+}
+
+/// Largest unprintable edge of the job's paper, so centred content clears all four.
+#[cfg(windows)]
+pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+    let ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) } = imageable_metrics(capabilities_xml)?;
     let right = width.checked_sub(x)?.checked_sub(w)?;
     let bottom = height.checked_sub(y)?.checked_sub(h)?;
     Some(x.max(y).max(right).max(bottom))

@@ -399,18 +399,53 @@ fn settings_that_are_not_a_ticket_are_refused() {
 
 #[trial]
 fn the_driver_dialog_opens_on_the_jobs_copies_and_collation() {
-    let job = Job { copies: 3, collate: false, duplex: Some(Duplex::LongEdge), grayscale: true, ..Job::default() };
-    let xml = dialog_xml(&job).unwrap();
+    let job = Job { copies: 3, collate: false, duplex: Some(Duplex::LongEdge), ..Job::default() };
+    let xml = dialog_xml(&job, Grey::Monochrome).unwrap();
     assert_eq!(schema_names(&xml), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate"]);
     for value in [">3<", "psk:Uncollated"] {
         assert!(xml.contains(value), "missing {value}");
     }
-    // The job's two-sided and grayscale choices stay out of the settings the dialog returns,
-    // so they do not outlast the job's own choice.
-    for value in ["TwoSided", "Grayscale", "Monochrome"] {
+    // The job's two-sided choice stays out of the settings the dialog returns, so it does not
+    // outlast the job's own choice; a colour job says nothing about colour.
+    for value in ["TwoSided", "PageOutputColor"] {
         assert!(!xml.contains(value), "{value} is the job's");
     }
-    assert_eq!(schema_names(&dialog_xml(&Job::default()).unwrap()), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate"]);
+    assert_eq!(schema_names(&dialog_xml(&Job::default(), Grey::Monochrome).unwrap()), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate"]);
+}
+
+/// storytold/pdfcraft#8986: a grayscale job's driver dialog opened on the driver's colour, and
+/// the colour mode kept in its settings won over the job's grey. It opens on the grey the driver
+/// lists.
+#[trial]
+fn a_grayscale_jobs_driver_dialog_opens_on_grey() {
+    let gray = Job { grayscale: true, duplex: Some(Duplex::LongEdge), ..Job::default() };
+    for (grey, option) in [(Grey::Monochrome, "psk:Monochrome"), (Grey::Grayscale, "psk:Grayscale")] {
+        let xml = dialog_xml(&gray, grey).unwrap();
+        assert_eq!(schema_names(&xml), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate", "psk:PageOutputColor"]);
+        assert!(xml.contains(option), "{option}");
+        assert!(!xml.contains("TwoSided"), "two-sided stays the job's");
+    }
+}
+
+/// storytold/pdfcraft#8986: with the dialog's settings, a driver that offers grey and returns a
+/// grayscale job's ticket in colour is refused, even for pages already made grey, which a driver
+/// with no grey option still prints.
+#[trial]
+fn a_colour_the_dialogs_settings_kept_over_a_grayscale_job_is_refused() {
+    let gray = Job { grayscale: true, grey_pages: true, ..Job::default() };
+    let asked = ticket_xml(&gray, false);
+    let color = asked.replace("psk:Monochrome", "psk:Color");
+    let dropped = without(&asked, "PageOutputColor");
+    let offers_grey = capabilities_xml(true, COLOR, COLLATE);
+    assert!(verify_chosen_grey(&asked, &offers_grey, &gray).is_ok());
+    assert!(verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray).is_ok());
+    for xml in [&color, &dropped] {
+        let refused = verify_chosen_grey(xml, &offers_grey, &gray);
+        assert!(matches!(&refused, Err(Error::Spool(m)) if m.contains("nothing was sent")), "{refused:?}");
+        assert!(verify_job_options(xml, &gray, 3, offered(&offers_grey)).is_ok(), "the job check alone lets grey pages through");
+        assert!(verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray).is_ok(), "no grey to ask the driver for");
+        assert!(verify_chosen_grey(xml, &offers_grey, &Job::default()).is_ok(), "a colour job leaves colour to the dialog");
+    }
 }
 
 /// A `name` with more than 255 spaces around its `=`, and an `xsi` attribute with a name over
@@ -583,4 +618,39 @@ fn two_partially_known_papers_that_agree_are_told_apart_by_their_names() {
     assert_eq!(matching_paper(&unnamed, 612.0, 1008.0), None, "nothing to tell them apart by");
     let same_name = [paper(215_900, 0, Some("Legal"), true), paper(215_900, 0, Some("Legal"), true)];
     assert_eq!(matching_paper(&same_name, 612.0, 1008.0), None, "two of the same name are ambiguous too");
+}
+
+/// The papers a driver lists reach an app as its own display names, in points, once each, and a
+/// size no printer takes is not offered (storytold/craft-libs#4863).
+#[trial]
+fn a_drivers_media_options_become_its_paper_list() {
+    let offer = |width, height, display_name, standard_name: Option<&str>| MediaOffer {
+        width,
+        height,
+        display_name,
+        standard_name: standard_name.map(str::to_string),
+    };
+    let papers = paper_catalog([
+        offer(210_000, 297_000, Some("A4 (210 x 297 mm)"), Some("ISOA4")),
+        offer(215_900, 279_400, None, Some("NorthAmericaLetter")),
+        offer(210_000, 297_000, Some("A4 (210 x 297 mm)"), Some("ISOA4")),
+        offer(100_000, 150_000, None, None),
+        offer(0, 297_000, Some("A side the driver keeps elsewhere"), None),
+        offer(10_000, 20_000, Some("A strip"), None),
+        offer(6_000_000, 297_000, Some("A banner over 200 inches"), None),
+    ]);
+    let names: Vec<&str> = papers.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names[..2], ["A4 (210 x 297 mm)", "NorthAmericaLetter"], "the display name first, else the standard one, in the driver's order");
+    assert_eq!(papers.len(), 3, "the repeated A4, the zero side, the strip and the banner are not papers");
+    assert!(papers[2].name.contains("pt"), "a size with no name is named by its size: {}", papers[2].name);
+    assert!(papers[0].width < papers[0].height && (papers[0].width - 595.28).abs() < 0.01, "points: {:?}", papers[0]);
+    assert!(paper_catalog([]).is_empty());
+}
+
+/// The same name at the same size is one paper, while the same name at another size is another.
+#[trial]
+fn a_paper_the_driver_lists_twice_is_listed_once() {
+    let offer = |width| MediaOffer { width, height: 297_000, display_name: Some("Custom"), standard_name: None };
+    assert_eq!(paper_catalog([offer(210_000), offer(210_020)]).len(), 1, "a hundredth of a millimetre apart is the same size");
+    assert_eq!(paper_catalog([offer(210_000), offer(215_000)]).len(), 2, "a different size under the same name is kept");
 }
