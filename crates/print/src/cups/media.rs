@@ -370,6 +370,60 @@ pub fn media_catalog_at(endpoints: &[Server], destination: &Destination) -> Resu
     Err(error)
 }
 
+#[derive(Default)]
+struct IppMedia {
+    catalog: MediaCatalog,
+    minimum: Option<(f64, f64)>,
+    maximum: Option<(f64, f64)>,
+    redundant_bounds: bool,
+    has_size_collections: bool,
+}
+
+impl IppMedia {
+    fn add_keyword(&mut self, value: &str) {
+        if !media_keyword(value) {
+            return;
+        }
+        if value.starts_with("custom_min_") {
+            self.redundant_bounds |= self.minimum.is_some();
+            self.minimum = pwg_size(value);
+        } else if value.starts_with("custom_max_") {
+            self.redundant_bounds |= self.maximum.is_some();
+            self.maximum = pwg_size(value);
+        } else if let Some(size) = choice_size(value) {
+            self.catalog.add(value, value, size);
+        }
+    }
+
+    fn add_collection(&mut self, bounds: Option<CustomMediaRange>) {
+        self.has_size_collections = true;
+        if let Some(bounds) = bounds
+            && self.catalog.custom_ranges.len() < MAX_MEDIA
+            && !self.catalog.custom_ranges.contains(&bounds)
+        {
+            self.catalog.custom_ranges.push(bounds);
+        }
+    }
+
+    fn finish(mut self, default: Option<&str>) -> MediaCatalog {
+        self.catalog.set_default(default);
+        // Only use keyword bounds when there is no structured size list. Combining
+        // endpoints across separate rolls would permit sizes no roll accepts.
+        if !self.has_size_collections
+            && !self.redundant_bounds
+            && let (Some((min_width, min_height)), Some((max_width, max_height))) = (self.minimum, self.maximum)
+        {
+            self.catalog.custom_ranges.extend(CustomMediaRange::new((min_width, max_width), (min_height, max_height)));
+        }
+        self.catalog
+    }
+}
+
+fn ipp_size_range(x: (i32, i32), y: (i32, i32)) -> Option<CustomMediaRange> {
+    let points = |(min, max)| (f64::from(min) * POINTS_PER_MM / 100.0, f64::from(max) * POINTS_PER_MM / 100.0);
+    if x.0 == x.1 && y.0 == y.1 { None } else { CustomMediaRange::new(points(x), points(y)) }
+}
+
 fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
     let malformed = || Error::Spool("the print server sent a malformed media reply".into());
     let mut reader = Reader { bytes: reply, pos: 0 };
@@ -379,11 +433,8 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
     if !status_ok(status) {
         return Err(refused(status));
     }
-    let mut catalog = MediaCatalog::default();
+    let mut media = IppMedia::default();
     let (mut group, mut attribute, mut default) = (0, "", None);
-    let (mut minimum, mut maximum) = (None, None);
-    let mut redundant_bounds = false;
-    let mut has_size_collections = false;
     loop {
         let [tag] = reader.array().ok_or_else(malformed)?;
         match tag {
@@ -402,13 +453,7 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
                 }
                 let bounds = size_collection(&mut reader).ok_or_else(malformed)?;
                 if group == GROUP_PRINTER && attribute == "media-size-supported" {
-                    has_size_collections = true;
-                    if let Some(bounds) = bounds
-                        && catalog.custom_ranges.len() < MAX_MEDIA
-                        && !catalog.custom_ranges.contains(&bounds)
-                    {
-                        catalog.custom_ranges.push(bounds);
-                    }
+                    media.add_collection(bounds);
                 }
             }
             0x10..=0x33 | 0x35..=0x36 | 0x38..=0x49 => {
@@ -420,17 +465,7 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
                     let value = std::str::from_utf8(value).map_err(|_| malformed())?;
                     match attribute {
                         "media-default" => default = Some(value),
-                        "media-supported" if media_keyword(value) => {
-                            if value.starts_with("custom_min_") {
-                                redundant_bounds |= minimum.is_some();
-                                minimum = pwg_size(value);
-                            } else if value.starts_with("custom_max_") {
-                                redundant_bounds |= maximum.is_some();
-                                maximum = pwg_size(value);
-                            } else if let Some(size) = choice_size(value) {
-                                catalog.add(value, value, size);
-                            }
-                        }
+                        "media-supported" => media.add_keyword(value),
                         _ => {}
                     }
                 }
@@ -438,14 +473,7 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
             _ => return Err(malformed()),
         }
     }
-    catalog.set_default(default);
-    if !has_size_collections
-        && !redundant_bounds
-        && let (Some((min_width, min_height)), Some((max_width, max_height))) = (minimum, maximum)
-    {
-        catalog.custom_ranges.extend(CustomMediaRange::new((min_width, max_width), (min_height, max_height)));
-    }
-    Ok(catalog)
+    Ok(media.finish(default))
 }
 
 /// Read one IPP collection (RFC 8010 §3.1.6). Only direct x/y members describe this size.
@@ -494,12 +522,7 @@ fn size_collection(reader: &mut Reader<'_>) -> Option<Option<CustomMediaRange>> 
             _ => return None,
         }
     }
-    let points = |(min, max)| (f64::from(min) * POINTS_PER_MM / 100.0, f64::from(max) * POINTS_PER_MM / 100.0);
-    Some(width.zip(height).and_then(
-        |(x, y)| {
-            if ambiguous || (x.0 == x.1 && y.0 == y.1) { None } else { CustomMediaRange::new(points(x), points(y)) }
-        },
-    ))
+    Some(width.zip(height).filter(|_| !ambiguous).and_then(|(x, y)| ipp_size_range(x, y)))
 }
 
 #[cfg(test)]

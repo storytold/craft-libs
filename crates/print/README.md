@@ -22,7 +22,7 @@ submits jobs with copies, collation, duplex and color.
   `lpoptions` with the installed `ipptool` client over TLS at the scheduler selected by
   `lpstat -H`. If the tool cannot complete the query, the client-visible choices remain
   available. `cups::media_catalog_at` queries an explicitly selected IPP endpoint.
-  The catalog lists fixed choices in points. When the binary IPP reply describes several
+  The catalog lists fixed choices in points. When structured IPP media describes several
   roll widths, each retains its own allowed lengths. A fixed key or `MediaCatalog::custom_media`
   can be sent as `Job::options`'s `media` value through `lp`. Submitting a media choice
   from this catalog requires the `lp` transport.
