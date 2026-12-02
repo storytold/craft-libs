@@ -18,7 +18,7 @@ path = "src/main.rs"
 [dependencies]
 craft-command.workspace = true
 craft-plugin-abi.workspace = true
-craft-plugin-host.workspace = true
+craft-plugin-host = { workspace = true, features = ["wasmi"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.2.15"
 notify = "8"
