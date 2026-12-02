@@ -3,20 +3,30 @@
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Document, HtmlIFrameElement};
 
+mod safari;
+
 /// The hidden iframe the last print loaded its PDF into.
 const PRINT_FRAME_ID: &str = "craft-print-frame";
 
-/// Prints `pdf` through one hidden iframe; the wasm `Spool` backend calls it.
+/// Presents `pdf` for browser printing; the wasm `Spool` backend calls it.
 ///
-/// The PDF opens as an object URL in a hidden iframe whose own `print()` runs once it has
-/// loaded: the browser's print dialog on the PDF, without a download or a popup window the
-/// browser might block. Closing or cancelling the print dialog releases the frame and URL when
-/// the viewer sends `afterprint`. If a protected viewer blocks access to that event, the next
-/// print releases the previous frame. Setup and printing failures release the frame and URL.
+/// Desktop Safari offers to open the PDF in a separate tab for the user to print with Safari's
+/// native command. Its embedded viewer can print blank pages or repeat a cancelled document.
+/// Other browsers open their print dialog on the PDF in a hidden iframe. Closing or cancelling
+/// the dialog releases the frame and URL when the viewer sends `afterprint`; the next print
+/// releases them when that event isn't available.
 pub fn print_pdf(pdf: &[u8]) -> Result<(), String> {
     let js = |e: JsValue| format!("{e:?}");
     let window = web_sys::window().ok_or("no window")?;
     let document = window.document().ok_or("no document")?;
+    if safari::uses_top_level_viewer(&window) {
+        let url = pdf_url(pdf).map_err(js)?;
+        return safari::offer_pdf(&window, &document, &url)
+            .inspect_err(|_| {
+                let _ = web_sys::Url::revoke_object_url(&url);
+            })
+            .map_err(js);
+    }
 
     if let Some(old) = print_frame(&document) {
         cleanup(&old, &old.src());
@@ -31,11 +41,7 @@ pub fn print_pdf(pdf: &[u8]) -> Result<(), String> {
         iframe.style().set_property(property, value).map_err(js)?;
     }
     let body = document.body().ok_or("no body")?;
-    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(pdf));
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type("application/pdf");
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
+    let url = pdf_url(pdf).map_err(js)?;
     if let Err(e) = body.append_child(&iframe) {
         cleanup(&iframe, &url);
         return Err(js(e));
@@ -64,6 +70,14 @@ pub fn print_pdf(pdf: &[u8]) -> Result<(), String> {
     }
     let _ = on_load.into_js_value();
     Ok(())
+}
+
+fn pdf_url(pdf: &[u8]) -> Result<String, JsValue> {
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(pdf));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/pdf");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)?;
+    web_sys::Url::create_object_url_with_blob(&blob)
 }
 
 fn print_frame(document: &Document) -> Option<HtmlIFrameElement> {
