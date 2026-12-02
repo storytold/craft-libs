@@ -241,6 +241,22 @@ fn grow_past_the_cap_traps_and_changes_nothing() {
     assert_eq!(out, (Ok(1), 3 * PAGE as usize, Err(Trap::OutOfMemory), 3 * PAGE as usize));
 }
 
+/// A grow past both the module's maximum and the host cap is the module's -1, not a trap, so a
+/// guest allocator can report a failed grow. A grow past the cap but inside the maximum still traps.
+#[test]
+fn growth_past_both_the_module_maximum_and_the_cap_returns_minus_one() {
+    let out = on_all(|e| {
+        let mut b = budget();
+        b.memory_bytes = 4 * PAGE; // the module's maximum is 16 pages, so 20 pages is past both
+        let mut inst = loaded(e, "oom-small-max", "command", &b);
+        let past_both = invoke(inst.as_mut(), 0, 20, &b);
+        let len_after_refusal = inst.mem_len();
+        let past_cap_inside_max = invoke(inst.as_mut(), 0, 8, &b);
+        (past_both, len_after_refusal, past_cap_inside_max)
+    });
+    assert_eq!(out, (Ok(-1), PAGE as usize, Err(Trap::OutOfMemory)));
+}
+
 #[test]
 fn the_same_grow_succeeds_under_a_bigger_cap() {
     let out = on_all(|e| {
