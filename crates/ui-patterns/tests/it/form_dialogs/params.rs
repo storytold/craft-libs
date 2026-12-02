@@ -1173,6 +1173,27 @@ fn a_beside_row_sits_beside_its_section_with_room_and_under_it_without() {
     assert!(above(alpha, pic), "without room it falls under");
 }
 
+// A framed group insets its rows inside its frame; the rows after its end stand back at the form's edge.
+#[trial]
+fn a_framed_groups_rows_stand_inside_its_frame_and_the_rows_after_its_end_do_not() {
+    let form = || {
+        vec![
+            // Check boxes start at their row's edge: no caption column moves them.
+            Param::new("before", "Before", ParamKind::bool(false)),
+            Param::framed("Point"),
+            Param::new("inside", "Inside", ParamKind::bool(false)),
+            Param::section_end("end"),
+            Param::new("after", "After", ParamKind::bool(false)),
+        ]
+    };
+    let room = Vec2::new(900.0, 600.0);
+    let [before, inside] = placed(form(), room, "Before", "Inside");
+    let [_, after] = placed(form(), room, "Inside", "After");
+    assert!(inside.left() > before.left(), "the frame insets its rows from the form's edge");
+    assert!(above(before, inside) && above(inside, after), "the rows keep their order");
+    assert!(after.left() < inside.left(), "a row after the group's end stands outside the frame");
+}
+
 /// A dialog with one colour row.
 fn tinted(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new("tint", "Tint", vec![Param::new("tint", "Tint", ParamKind::color(None))]).values(Bind::bound(fields))

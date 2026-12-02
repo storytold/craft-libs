@@ -4,7 +4,7 @@ use super::words::BarWords;
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
-    Politeness, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PadEdges, Politeness, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::RowAlign;
 use crate::layout_components::Row;
@@ -276,6 +276,15 @@ impl<'a> Bar<'a> {
             }
         })
         .output
+    }
+
+    /// Stands the bar between a picture and what lies under it in the picture's own panel, as a monitor's controls row
+    /// does: the kind's pad at its sides only, so the row sits close under the picture and over the time strip below
+    /// it, and the picture keeps the height.
+    #[must_use]
+    pub fn under_picture(mut self) -> Self {
+        self.props = self.props.pad_edges(PadEdges::Inline);
+        self
     }
 
     /// Makes each member its own Tab stop, in reading order, as media controls are; the arrows no longer move between
