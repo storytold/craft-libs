@@ -1744,7 +1744,10 @@ fn a_palette_stays_while_the_root_shows_a_floating_pane() {
         })
     };
     let hidden = |out: &Out| out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && *command == ViewportCommand::Visible(false));
-    for _ in 0..4 {
+    let first = frame(false, false);
+    assert_ne!(builder_titled(&first, "tool").1.visible, Some(false), "the palette opens visible");
+    assert!(!hidden(&first), "the palette shows before the pane opens");
+    for _ in 0..3 {
         assert!(!hidden(&frame(false, false)), "the palette shows before the pane opens");
     }
     for _ in 0..4 {
