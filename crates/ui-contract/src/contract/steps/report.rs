@@ -205,9 +205,13 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         [toggle] if !popups_by_part => Some(toggle.part),
         _ => None,
     };
+    let live_state = flags
+        .contains(Flags::RECORDING)
+        .then(|| core.env.words::<crate::runtime::words::CommonWords>().recording.clone());
     let own = Own {
         id,
         component: facts.name,
+        state: live_state.as_ref().map(Label::as_str),
         role,
         rect: if core.env.facts_of(id).is_some() && core.visible.is_positive() { core.visible } else { core.rect },
         label: resolved.label,
@@ -381,6 +385,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
         &Own {
             id: core.id,
             component: facts.name,
+            state: None,
             role,
             rect: core.rect,
             label: "",

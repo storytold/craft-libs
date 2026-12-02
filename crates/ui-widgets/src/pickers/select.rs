@@ -344,7 +344,7 @@ fn borderless(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> SurfaceLook {
     let (rest, hover) = (cx.color(fill), cx.color(colors.state.hover));
     let fill = Stateful::new(rest).off(States::new(rest, hover, hover, rest));
     // The edge takes the fill's colour in every state, so it shows only with focus.
-    let edge = fill.clone().when(Flags::FOCUSED, cx.color(colors.line.focus));
+    let edge = fill.clone().when(Flags::FOCUSED, cx.color(colors.line.focus)).when(Flags::RECORDING, cx.recording_edge());
     SurfaceLook::new(fill).radius(cx.surface(SurfaceKind::Well).radius).border(edge, cx.tokens.stroke.thin).border_replaces_edge()
 }
 
