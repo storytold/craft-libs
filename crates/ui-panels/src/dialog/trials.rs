@@ -1193,3 +1193,44 @@ fn an_armed_answer_waits_until_its_prompt_was_seen() {
     press(&mut fixture);
     assert_eq!(closed.get(), Some(CloseReason::Activated), "after the delay the answer takes the click");
 }
+
+/// photocraft#18850: a resizable dialog with a default size, shown by an app whose panels already took the window's
+/// height (its flow has no room left), stands its side buttons in one column in a window tall enough for them. Its
+/// measuring run took the room from that flow, 0 high, and stood the buttons in a row.
+#[trial]
+fn a_sized_dialog_shown_after_the_apps_panels_keeps_its_side_buttons_in_a_column() {
+    let open = std::rc::Rc::new(Cell::new(true));
+    let shown = std::rc::Rc::clone(&open);
+    let mut fixture = Fixture::new(move |ui| {
+        // The app's panels take the whole height first.
+        ui.allocate_space(Vec2::new(ui.available_width(), ui.available_height()));
+        let mut now = shown.get();
+        if now {
+            Dialog::new("Options")
+                .opened(Bind::bound(&mut now))
+                .resizable(true)
+                .overlay(|overlay| overlay.size(Vec2::new(700.0, 400.0)))
+                .button_place(ButtonPlace::Side)
+                .buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Prev", DialogRole::Other),
+                    FooterButton::new("Next", DialogRole::Other),
+                ])
+                .show(ui, |ui, _| {
+                    for line in 0..30 {
+                        Text::new(format!("Line {line}")).show(ui);
+                    }
+                });
+        }
+        shown.set(now);
+    });
+    fixture.window(TALL_WIDE);
+    fixture.settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let (ok, cancel, prev, next) = (rect("OK"), rect("Cancel"), rect("Prev"), rect("Next"));
+    assert!(ok.max.y <= cancel.min.y && cancel.max.y <= prev.min.y && prev.max.y <= next.min.y, "OK, Cancel, Prev, Next top to bottom: {ok:?} {cancel:?} {prev:?} {next:?}");
+    for button in [cancel, prev, next] {
+        assert!(same_column(ok, button), "one column, one width: {ok:?} {button:?}");
+    }
+}
