@@ -255,9 +255,12 @@ pub enum LeastWidth {
     DockColumn,
     /// `size.length.strip`: a mixer's channel strip.
     Strip,
-    /// `size.dialog.wrap`: a command palette's box, as wide as a dialog paragraph's line, so it keeps one width
-    /// while its results change instead of following its widest row.
+    /// `size.palette.width`: a command palette's box, so it keeps one width while its results change instead of
+    /// following its widest row.
     Palette,
+    /// `size.dialog.wrap`: as wide as a dialog paragraph's line (a message prompt, whose own sentences may run
+    /// longer, to `size.dialog.message`).
+    Line,
     /// `size.popover_max`: the most width of a popover that names it, its content eliding or wrapping to it.
     Popover,
 }
@@ -275,7 +278,8 @@ impl LeastWidth {
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
             LeastWidth::Strip => tokens.size.length.strip,
-            LeastWidth::Palette => tokens.size.dialog.wrap,
+            LeastWidth::Palette => tokens.size.palette.width,
+            LeastWidth::Line => tokens.size.dialog.wrap,
             LeastWidth::Popover => tokens.size.popover_max,
         }
     }
@@ -288,6 +292,8 @@ impl LeastWidth {
 pub enum WrapWidth {
     /// `size.dialog.wrap`: a dialog's paragraphs.
     Dialog,
+    /// `size.dialog.message`: a message prompt's sentences.
+    Message,
     /// `size.dock.column`: a page's column of settings beside a preview (a Print page), as wide as a dock column.
     Column,
     /// No line length of its own: the content wraps at the room the container is offered, so it widens a container
@@ -301,6 +307,7 @@ impl WrapWidth {
     pub fn points(self, tokens: &craft_theme::Tokens) -> f32 {
         match self {
             WrapWidth::Dialog => tokens.size.dialog.wrap,
+            WrapWidth::Message => tokens.size.dialog.message,
             WrapWidth::Column => tokens.size.dock.column,
             WrapWidth::Room => f32::INFINITY,
         }

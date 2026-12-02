@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Link;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, PromptLook, StackDialog, dialog_id};
 use craft_ui::display::{Picture, PictureSize, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbSize;
@@ -306,28 +306,26 @@ impl UpdatePromptDialog {
         } else {
             None
         };
-        let shown = Dialog::prompt(words.available_title.clone())
-            .buttons(buttons)
-            .initial_focus(initial)
-            .close_on_enter(enabled)
-            .opened(Bind::bound(&mut self.open))
-            .show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    subject.head(ui, &words, icon, &version_line);
-                    if let Some(status) = status {
-                        Notice::new(Tone::Warn, status.clone()).show(ui);
+        let prompt = Dialog::prompt(words.available_title.clone());
+        // An app whose prompts are message boxes keeps the release sentence to the message line.
+        let prompt = if env.get::<PromptLook>() == PromptLook::Message { prompt.message_line() } else { prompt };
+        let shown = prompt.buttons(buttons).initial_focus(initial).close_on_enter(enabled).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                subject.head(ui, &words, icon, &version_line);
+                if let Some(status) = status {
+                    Notice::new(Tone::Warn, status.clone()).show(ui);
+                }
+                match &busy_label {
+                    Some(label) => busy(ui, label),
+                    None => {
+                        Text::new(message.clone()).show(ui);
                     }
-                    match &busy_label {
-                        Some(label) => busy(ui, label),
-                        None => {
-                            Text::new(message.clone()).show(ui);
-                        }
-                    }
-                    if safe_web_link(&release.html_url) {
-                        Link::new(words.whats_new.clone()).url(release.html_url.clone()).show(ui);
-                    }
-                });
+                }
+                if safe_web_link(&release.html_url) {
+                    Link::new(words.whats_new.clone()).url(release.html_url.clone()).show(ui);
+                }
             });
+        });
         (shown.output, choices)
     }
 }

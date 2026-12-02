@@ -33,6 +33,7 @@
         "button": 84.0,
         "button_height": 30.0,
         "least": 380.0,
+        "message": 440.0,
         "side_button": 96.0,
         "wide": 820.0,
         "wrap": 440.0
@@ -93,6 +94,9 @@
         },
         "link": 0.0,
         "margin": 50.0
+      },
+      "palette": {
+        "width": 440.0
       },
       "pane": {
         "gap": 3.0,
