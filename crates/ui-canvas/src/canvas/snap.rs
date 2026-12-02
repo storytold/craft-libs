@@ -103,6 +103,21 @@ impl Snap {
         }
     }
 
+    /// [`rect_of`](Self::rect_of) by the rect's edges only, to the lines that run along an axis in `along`
+    /// ([`SnapTargets::snap_rect_edges_of`]).
+    pub fn rect_edges_of(
+        &self,
+        rect: craft_behavior::kurbo::Rect,
+        mods: Mods,
+        kinds: craft_behavior::geometry::SnapKinds,
+        along: &[Axis],
+    ) -> (Vec2, Vec<SnapLine>) {
+        match self.reach(mods, false) {
+            Some(tolerance) => self.targets.snap_rect_edges_of(rect, tolerance, kinds, along),
+            None => (Vec2::ZERO, Vec::new()),
+        }
+    }
+
     /// The snapping distance in document units for this pass, or `None` when snapping is off, the canvas has not given
     /// this snap its pass (`at`) or the suspend key suspends it (unless `reads_key`): the one gate of
     /// `apply`, `point` and `rect`, and the reach a gesture's snapped lines were found with.

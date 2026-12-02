@@ -112,12 +112,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     let mods = crate::runtime::pointer::frame_raw(&ctx).mods;
                     let key = self.source.key(at);
                     let column = if Self::selects_cells(comp) { layout.column_at(local(start.origin), offset) } else { None };
-                    // A plain press on a selected row of a multiple selection leaves the selection whole, so a drag
+                    // By default a plain press on a selected row of a multiple selection leaves the selection whole, so a drag
                     // carries all of it; the release as a click narrows it to the row. In a single selection that
                     // allows an empty one, the release as a click empties it. A plain press on a row outside the
                     // selection picks it when it ends as a click, so a drag carries the row and leaves the selection
                     // as it was. A later click of a multi-click on a held row keeps the selection the earlier click
-                    // left (`keeps_pick`).
+                    // left (`keeps_pick`). Opt-in drag policies act at DragStart, leaving these click rules intact.
                     let holds = match Self::select_mode(comp) {
                         SelectMode::Multi => true,
                         SelectMode::Single => props.allow_empty,
@@ -141,7 +141,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     // A secondary press on a row of the selection leaves the selection whole: its menu acts on all of it.
                     let keep = !primary && matches!(Self::select_mode(comp), SelectMode::Multi) && self.holds(at);
                     match column {
-                        Some(column) => self.cell_press(comp, layout, at, column, mods.shift, mods.cmd),
+                        Some(column) => self.cell_press(comp, layout, at, column, mods),
                         None if again => {}
                         None if hold => self.drags.collapse = Some(key.clone()),
                         None if keep => {}
@@ -327,7 +327,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
         let menu_at = if released.release == Some(craft_behavior::PointerButton::Secondary)
             && cx.core.response.hovered()
-            && hover.find(|hit| hit.part.is_some() && hit.sense.contains(Sense::CONTEXT_CLICK) && !hit.sense.contains(Sense::PICKS_ITEM)).is_none()
+            && hover
+                .find(|hit| {
+                    hit.part.is_some()
+                        && hit.sense.contains(Sense::CONTEXT_CLICK)
+                        && !hit.sense.contains(Sense::PICKS_ITEM)
+                        && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
+                })
+                .is_none()
         {
             released.pos.filter(|pos| rect.contains(xf.map_or(*pos, |map| map.to_layer(*pos))))
         } else {
@@ -345,7 +352,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if !props.primary_picks && !self.holds(at) && self.toggle_cell(props, layout, at, offset, local(pos)).is_none() {
                 let column = if Self::selects_cells(comp) { layout.column_at(local(pos), offset) } else { None };
                 match column {
-                    Some(column) => self.cell_press(comp, layout, at, column, false, false),
+                    Some(column) => self.cell_press(comp, layout, at, column, released.pick_mods),
                     None => self.pick_by(comp, at, false, false, PickBy::Pointer(released.pick_mods)),
                 }
             }

@@ -51,6 +51,9 @@ pub struct FakeLayers {
     /// The linked smart objects whose file is not there, which only the app knows: the Smart Object
     /// filter's Missing.
     pub missing: Vec<u32>,
+    /// The [order revision](LayerTree::order_revision) the tree reports; `None` keys the display order by the tracked
+    /// revision.
+    pub order: Option<u64>,
 }
 
 impl FakeLayers {
@@ -409,6 +412,10 @@ impl LayerTree for FakeLayers {
 
     fn effects_open(&self, id: &u32) -> bool {
         self.layer(id).is_some_and(|layer| layer.effects_open)
+    }
+
+    fn order_revision(&self) -> Option<u64> {
+        self.order
     }
 
     fn info(&self, id: &u32) -> LayerInfo {
