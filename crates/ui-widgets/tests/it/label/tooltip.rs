@@ -209,7 +209,8 @@ fn texts_added_by_tab(show: impl Fn(&mut Ui) + 'static) -> Vec<String> {
 /// rest and on the keyboard.
 #[trial]
 fn a_component_with_parts_takes_no_parts_cut_text_as_its_tooltip() {
-    let track = |ui: &mut Ui| Track { common: Common::new() }.label("A1").show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(240.0, 32.0)));
+    let track =
+        |ui: &mut Ui| Track { common: Common::new() }.label("A1").show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(240.0, 32.0)));
     let rested = texts_added_by_hover(move |ui| {
         let rect = track(ui).rect;
         Rect::from_min_max(Pos2::new(rect.center().x + rect.width() / 6.0, rect.top()), rect.max)
