@@ -8,7 +8,7 @@
 //! reader plays that as silence, so the audio after a damaged frame keeps its place.
 
 use super::source::Src;
-use crate::flac_decode::{Decoder, HeaderFields, StreamInfo, crc16_update};
+use crate::flac_decode::{DecodeError, Decoder, HeaderFields, StreamInfo, crc16_update};
 use crate::{AudioError, Result};
 
 /// Metadata blocks read before the audio; real files have a handful.
@@ -121,6 +121,17 @@ enum End {
     Damaged(Option<(u64, HeaderFields)>, u64),
 }
 
+/// How decoding a frame from a run of bytes came out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decode {
+    /// The frame decodes, passes its CRC-16 and ends here.
+    Ends(u64),
+    /// The frame needs more bytes than were read, and the file has more.
+    Short,
+    /// The frame does not decode.
+    Fails,
+}
+
 /// Builds the frame index, reading the file in windows.
 struct Indexer<'s, 'a> {
     src: &'s Src<'a>,
@@ -214,8 +225,8 @@ impl<'s, 'a> Indexer<'s, 'a> {
         let mut first_after = None;
         let mut crc = 0u16;
         let mut p = s;
-        // Whether the frame has been decoded to find its end; once is enough.
-        let mut decoded = false;
+        // How decoding the frame from the bound's bytes came out; once is enough.
+        let mut decoded = None;
         loop {
             if p == self.size {
                 if crc == 0 {
@@ -227,12 +238,25 @@ impl<'s, 'a> Indexer<'s, 'a> {
                 && let Some(next) = self.header_at(p)?
             {
                 if crc == 0 {
-                    return Ok(End::Whole(p, Some(next)));
+                    // A header after bytes that pass the CRC-16 ends the frame when it is the next
+                    // frame's. Any other header may sit in the samples where the CRC happens to be
+                    // zero, so the frame ends there only if its decode does not need more bytes.
+                    if self.coded(&next) == successor {
+                        return Ok(End::Whole(p, Some(next)));
+                    }
+                    match self.decoded_end(s, p - s, p - s)? {
+                        Decode::Ends(e) if e == p => return Ok(End::Whole(p, Some(next))),
+                        Decode::Ends(e) => return Ok(End::Whole(e, None)),
+                        Decode::Short => {}
+                        Decode::Fails => return Ok(End::Whole(p, Some(next))),
+                    }
                 }
                 // The next frame's header, by its number. The frame's samples may hold a copy of
                 // it, so the frame is damaged only if it does not decode past it with its CRC-16.
                 if self.coded(&next) == successor {
-                    if !decoded && let Some(e) = self.decoded_end(s, h)? {
+                    if decoded.is_none()
+                        && let Decode::Ends(e) = self.decoded_end(s, self.bound(h), self.bound(h))?
+                    {
                         return Ok(End::Whole(e, None));
                     }
                     return Ok(End::Damaged(Some((p, next)), p));
@@ -242,11 +266,12 @@ impl<'s, 'a> Indexer<'s, 'a> {
             if p >= limit {
                 // The frame may end before other data longer than the bound (a tag at the end of
                 // the file), which its decode finds.
-                if !decoded {
-                    decoded = true;
-                    if let Some(e) = self.decoded_end(s, h)? {
+                if decoded.is_none() {
+                    let d = self.decoded_end(s, self.bound(h), self.bound(h))?;
+                    if let Decode::Ends(e) = d {
                         return Ok(End::Whole(e, None));
                     }
+                    decoded = Some(d);
                 }
                 if first_after.is_some() {
                     return Ok(End::Damaged(first_after, p));
@@ -267,18 +292,29 @@ impl<'s, 'a> Indexer<'s, 'a> {
         }
     }
 
-    /// Where the frame `h` at `s` ends by decoding it, if it decodes and passes its CRC-16 within
-    /// the bound.
-    fn decoded_end(&mut self, s: u64, h: &HeaderFields) -> Result<Option<u64>> {
-        let bytes = self.src.read_upto(s, usize::try_from(self.bound(h)).unwrap_or(usize::MAX))?;
-        self.spend(bytes.len() as u64)?;
-        Ok(self.dec.decode_frame(&bytes).ok().map(|frame| s + frame.size as u64))
+    /// Where the frame at `s` ends by decoding it from `n` bytes, doubled while the frame
+    /// needs more, up to `most`.
+    fn decoded_end(&mut self, s: u64, mut n: u64, most: u64) -> Result<Decode> {
+        loop {
+            let bytes = self.src.read_upto(s, usize::try_from(n).unwrap_or(usize::MAX))?;
+            self.spend(bytes.len() as u64)?;
+            let short = (bytes.len() as u64) < self.size - s;
+            match self.dec.decode_frame(&bytes) {
+                Ok(frame) => return Ok(Decode::Ends(s + frame.size as u64)),
+                Err(DecodeError::Truncated) if short && n < most => n = n.saturating_mul(2).min(most),
+                Err(DecodeError::Truncated) if short => return Ok(Decode::Short),
+                Err(_) => return Ok(Decode::Fails),
+            }
+        }
     }
 
     /// The last frame, when the bytes to the end of the file do not pass its CRC-16: other data
-    /// may follow it (an ID3v1 or APE tag), so the frame is decoded to find its length.
-    fn tail(&mut self, s: u64, h: &HeaderFields, first_after: Option<(u64, HeaderFields)>, decoded: bool) -> Result<End> {
-        if !decoded && let Some(e) = self.decoded_end(s, h)? {
+    /// may follow it (an ID3v1 or APE tag), so the frame is decoded to find its length, from as
+    /// many of the bytes to the end of the file as it needs.
+    fn tail(&mut self, s: u64, h: &HeaderFields, first_after: Option<(u64, HeaderFields)>, decoded: Option<Decode>) -> Result<End> {
+        if decoded != Some(Decode::Fails)
+            && let Decode::Ends(e) = self.decoded_end(s, self.bound(h), self.size - s)?
+        {
             return Ok(End::Whole(e, None));
         }
         Ok(End::Damaged(first_after, self.size))
@@ -424,31 +460,63 @@ mod tests {
         assert_eq!(buf.channels, vec![samples(&frames)]);
     }
 
+    /// The body of frame `n`: verbatim silence, except frame `long`, which is fixed order 0 with
+    /// one Rice partition of parameter 0 and every sample -32768, so each residual takes 65,536
+    /// bits and the frame is far longer than its samples would be verbatim.
+    fn rice(n: usize, long: usize) -> Vec<u8> {
+        if n != long {
+            let mut body = vec![0x02];
+            body.extend_from_slice(&[0; 2 * BLOCK]);
+            return body;
+        }
+        let mut bits = vec![false; 10];
+        for _ in 0..BLOCK {
+            bits.extend(std::iter::repeat_n(false, 65_535));
+            bits.push(true);
+        }
+        let mut body = vec![0x10];
+        body.extend(bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i))));
+        body
+    }
+
     /// A Rice-coded frame longer than its samples would be verbatim is not taken for damage.
     #[test]
     fn a_frame_longer_than_verbatim_is_kept() {
-        // Frame 1: fixed order 0, one Rice partition with parameter 0, every sample -32768, so
-        // each residual takes 65,536 bits.
-        let rice = |n: usize| {
-            if n != 1 {
-                // Verbatim silence.
-                let mut body = vec![0x02];
-                body.extend_from_slice(&[0; 2 * BLOCK]);
-                return body;
-            }
-            let mut bits = vec![false; 10];
-            for _ in 0..BLOCK {
-                bits.extend(std::iter::repeat_n(false, 65_535));
-                bits.push(true);
-            }
-            let mut body = vec![0x10];
-            body.extend(bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i))));
-            body
-        };
-        let (info, buf) = crate::decode(&stream(3, rice), None).unwrap();
+        let (info, buf) = crate::decode(&stream(3, |n| rice(n, 1)), None).unwrap();
         assert_eq!(info.damaged, 0);
         let ch = &buf.channels[0];
         assert_eq!(ch.len(), 3 * BLOCK);
         assert!(ch[BLOCK..2 * BLOCK].iter().all(|&s| s == -1.0));
+    }
+
+    /// A last frame longer than verbatim is kept when a tag follows it.
+    #[test]
+    fn a_long_last_frame_before_a_tag_is_kept() {
+        let mut bytes = stream(2, |n| rice(n, 1));
+        let mut tag = b"TAG".to_vec();
+        tag.resize(128, 0);
+        bytes.extend(tag);
+        let (info, buf) = crate::decode(&bytes, None).unwrap();
+        assert_eq!(info.damaged, 0);
+        let ch = &buf.channels[0];
+        assert_eq!(ch.len(), 2 * BLOCK);
+        assert!(ch[BLOCK..].iter().all(|&s| s == -1.0));
+    }
+
+    /// A header in a frame's samples, at a point where the bytes before it happen to pass the
+    /// CRC-16, does not cut the frame short.
+    #[test]
+    fn a_header_where_the_crc_is_zero_does_not_end_the_frame() {
+        let mut frames = ramps(3);
+        // Frame 1's second sample is the CRC-16 of the bytes before it, so the CRC of the frame
+        // up to its third sample is zero; a header of another frame follows there.
+        let mut start = header(1);
+        start.push(0x02);
+        start.extend_from_slice(&frames[1][0].to_be_bytes());
+        frames[1][1] = crc16_update(0, &start) as i16;
+        embed(&mut frames[1], &header(0));
+        let (info, buf) = crate::decode(&file(&frames), None).unwrap();
+        assert_eq!(info.damaged, 0);
+        assert_eq!(buf.channels, vec![samples(&frames)]);
     }
 }
