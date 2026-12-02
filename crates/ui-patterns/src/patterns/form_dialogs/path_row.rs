@@ -68,6 +68,9 @@ pub struct PathRow<'a> {
     /// Browse is disabled and this tells why.
     #[prop(into)]
     browse_reason: Option<Label>,
+    /// Optional UTF-16 budget for edits to the text field. Defaults remain unbounded; picker answers stay whole paths.
+    #[prop]
+    max_utf16_units: Option<usize>,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -77,12 +80,12 @@ struct Ticket(Option<PickId>);
 impl<'a> PathRow<'a> {
     /// A row over the path `value`, its field named `name`.
     pub fn new(name: impl Into<Label>, value: Bind<'a, String>) -> Self {
-        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None }
+        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None, max_utf16_units: None }
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, max_utf16_units } = self;
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;
@@ -97,6 +100,9 @@ impl<'a> PathRow<'a> {
                 picked = answer.first_path().map(|path| path.to_string_lossy().into_owned());
             }
             let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(Sizing::FillWidth).id_salt("path");
+            if let Some(limit) = max_utf16_units {
+                field = field.max_utf16_units(limit);
+            }
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }

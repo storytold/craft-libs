@@ -36,3 +36,20 @@ fn browse_shows_its_whole_label_inside_a_narrow_column() {
         assert!(field.rect.right() <= button.rect.left(), "{width}: the field {:?} ends before the button {:?}", field.rect, button.rect);
     }
 }
+
+/// The opt-in UTF-16 budget must not restore the text field's default scalar limit for ordinary paths.
+#[trial]
+fn ordinary_path_edits_remain_unbounded_without_an_opt_in_budget() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(String::new()));
+    let written = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        PathRow::new("Path", Bind::bound(&mut *written.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Path").expect("path field");
+    let path = "x".repeat(300);
+    fixture.click(&field).type_text(&path).settle();
+    assert_eq!(&*value.borrow(), &path);
+}

@@ -1777,6 +1777,29 @@ fn an_unchanged_ime_commit_preserves_a_selection_inside_the_preedit() {
     }
 }
 
+/// A commit may equal the preedit before the budget is applied but remove all or part of it afterwards.
+#[trial]
+fn an_ime_commit_cut_by_the_utf16_budget_maps_the_reported_selection_past_the_preedit() {
+    for (limit, marked, expected) in [(4, "😀", "aYc"), (5, "😀Z", "a😀Yc")] {
+        for backwards in [false, true] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(limit), ..TextOptions::default() }, false);
+            *value.borrow_mut() = "abc".into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            let at = select(&fixture, id, 1, 1);
+            fixture.frame(at).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: marked.into(), active_range_chars: None })]).settle();
+            let start = 1 + marked.chars().count();
+            let (anchor, focus) = if backwards { (start + 1, start) } else { (start, start + 1) };
+            let mut events = vec![Event::Ime(egui::ImeEvent::Commit(marked.into()))];
+            events.extend(select(&fixture, id, anchor, focus));
+            events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "the reported b stays selected, limit {limit}, backwards {backwards}");
+        }
+    }
+}
+
 #[trial]
 fn a_selection_keeps_out_text_inserted_at_its_end() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);

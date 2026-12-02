@@ -1356,7 +1356,8 @@ impl Param {
         self
     }
 
-    /// The UTF-16 code-unit budget of a text row. The field limits insertions and `accepts` refuses longer text.
+    /// The UTF-16 code-unit budget of a text row, including its editable field when it has Browse.
+    /// The field limits insertions and `accepts` refuses longer text; host picker answers are never truncated into another path.
     #[must_use]
     pub fn max_utf16_units(mut self, units: usize) -> Self {
         self.options.get_or_insert_default().max_utf16_units = Some(units);

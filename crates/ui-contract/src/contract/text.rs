@@ -559,15 +559,16 @@ fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft
             Some(Splice { start, removed, inserted: text.chars().count() })
         }
         EditorInput::Text(typed) => {
-            if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
-                return None;
-            }
             let (start, removed) = composing.unwrap_or_else(|| {
                 let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
                 (lo, hi - lo)
             });
             let end = if composing.is_some() { start } else { start + removed };
             let accepted = adapter::utf16_insert(draft, start..end, typed, limit);
+            // Only an accepted commit identical to the displayed preedit leaves reported selection offsets unchanged.
+            if state.preedit.as_ref().is_some_and(|p| p.text == accepted) {
+                return None;
+            }
             Some(Splice { start, removed, inserted: accepted.chars().count() })
         }
         _ => None,
