@@ -34,3 +34,51 @@ fn a_field_keeps_its_side_label_while_its_tooltip_shows() {
     assert!(shown.len() >= 2, "the tooltip shows beside the label: {texts:?}");
     assert!(shown.contains(&label), "the label stays where it was while the tooltip shows: {label:?} in {texts:?}");
 }
+
+/// The host needs both the clamped edit and its validation report to show its own alert.
+#[trial]
+fn opacity_and_fill_report_typed_values_past_their_range() {
+    use craft_layers::ui::rows::LayerPropertyEdit;
+    use egui::{Key, Modifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for caption in ["Opacity", "Fill"] {
+        for (typed, kept) in [("150", 100.0), ("-5", 0.0)] {
+            let modes = FakeLayers::sample().blend_modes(false, "normal");
+            let mut properties = LayerProperties::new("normal");
+            properties.opacity = 50.0;
+            properties.fill = 50.0;
+            properties.editable = true;
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&events);
+            let mut fixture = Fixture::new(move |ui| {
+                ui.set_width(320.0);
+                seen.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+            });
+            fixture.settle();
+            let field = fixture.by_label(caption).expect("the percent field");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            let seen = events.borrow();
+            let alerts: Vec<_> = seen
+                .iter()
+                .filter_map(|event| match event {
+                    LayerPropertyEdit::OutOfRange(alert) => Some(alert),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(alerts.len(), 1, "{caption} reports the invalid commit once: {seen:?}");
+            assert_eq!(alerts[0].typed, typed.parse::<f64>().unwrap());
+            assert_eq!(alerts[0].kept, kept);
+            assert!(
+                seen.iter().any(|event| match event {
+                    LayerPropertyEdit::Opacity(edit) if caption == "Opacity" => edit.value() == Some(&kept),
+                    LayerPropertyEdit::Fill(edit) if caption == "Fill" => edit.value() == Some(&kept),
+                    _ => false,
+                }),
+                "the clamped value still reaches the host: {seen:?}"
+            );
+        }
+    }
+}
