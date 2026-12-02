@@ -199,6 +199,11 @@ struct Conversion {
 }
 
 impl Conversion {
+    /// Fixed Size inches show four places; the other units keep their existing precision.
+    fn decimals(self) -> usize {
+        if self.unit == UnitKind::Inches { 4 } else { *self.unit.decimals().end() }
+    }
+
     /// `pixels` in the field's unit.
     fn shown(&self, pixels: f64) -> f64 {
         self.unit.from_pixels(pixels, self.extent, self.pixels_per_inch, self.points_per_inch).unwrap_or(pixels)
@@ -266,7 +271,7 @@ impl Cells<'_> {
                     // Fixed Size with the host's units: typed text may carry any unit, read through the document.
                     // Its right-click is the unit menu, so the field opens no edit menu of its own.
                     let reader = Env::of(ui).units().document_reader(c.unit, c.extent, c.pixels_per_inch, c.points_per_inch);
-                    field.codec(NumberCodec::new(reader, *c.unit.decimals().end())).own_context_menu()
+                    field.codec(NumberCodec::new(reader, c.decimals())).unit_kind(c.unit).own_context_menu()
                 } else {
                     field.unit_kind(c.unit)
                 };
@@ -282,7 +287,7 @@ impl Cells<'_> {
         let edited = edited?;
         let Some(c) = conversion else { return Some(edited) };
         // A field that shows a rounded value commits the rounded value when it is left: that is no change.
-        let places = i32::try_from(*c.unit.decimals().end()).unwrap_or(0);
+        let places = i32::try_from(c.decimals()).unwrap_or(0);
         if (edited - shown).abs() < 0.5 * 10f64.powi(-places) {
             return None;
         }
