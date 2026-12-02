@@ -35,7 +35,7 @@ impl Outcome for BrushSizeOutput {
 }
 
 /// The brush Size row of Brush Tip Shape and of the Brush Preset picker's head: the label and a number field (px,
-/// whole pixels, 1 to the maximum) on one line, a log slider below.
+/// whole pixels, 1 to the maximum; a typed fraction is cut off, 2.5 is 2) on one line, a log slider below.
 ///
 /// The field and the slider show one value: a slider drag rounds to whole pixels and stays one gesture while the
 /// binding takes the rounded value; a typed value is a `Set`. Escape during a drag cancels. With
@@ -66,8 +66,13 @@ impl<'a> BrushSizeField<'a> {
             Some(original) => diameter.reset(original.clamp(1.0, max)),
             None => diameter,
         };
-        let shown =
-            SliderField::new(label, diameter, 1.0..=max).scale(SliderScale::Log).step(1.0).unit_kind(UnitKind::Pixels).enabled(max > 1.0).show(ui);
+        let shown = SliderField::new(label, diameter, 1.0..=max)
+            .scale(SliderScale::Log)
+            .step(1.0)
+            .truncate_typed()
+            .unit_kind(UnitKind::Pixels)
+            .enabled(max > 1.0)
+            .show(ui);
         BrushSizeOutput { response: shown.edit.response.clone(), edit: shown.edit, out_of_range: shown.out_of_range }
     }
 }

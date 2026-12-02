@@ -74,7 +74,7 @@ pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
 #[doc(hidden)]
 pub use request::lead_position;
-pub use request::request_rename;
+pub use request::{cancel_rename, request_rename};
 
 use drag::Drags;
 use header::Header;
@@ -216,7 +216,7 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     layout: Option<Arc<C::ItemLayout>>,
     /// The layout's column count this pass, which a row pick's whole-row cells span.
     columns: u32,
-    /// The layout of the last pass, which `Collection::item_layout_from` may reuse.
+    /// The layout of the last pass, which `Collection::item_layout_in_room` may reuse.
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
@@ -274,6 +274,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     page_reveal: Option<usize>,
     /// The row this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<usize>,
+    /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
+    /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
+    reveal_around: Option<usize>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
@@ -341,6 +344,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             drags: Drags::default(),
             page_reveal: None,
             revealing: None,
+            reveal_around: None,
             lead_at_read: None,
             renaming_at_read: None,
             pressed: None,

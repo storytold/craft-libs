@@ -194,6 +194,7 @@ struct ShownPage {
     id: String,
     title: Label,
     custom: bool,
+    resettable: bool,
     footnote: Option<Label>,
     groups: Vec<ShownGroup>,
 }
@@ -260,6 +261,7 @@ fn shown_page(matcher: &Matcher, listed: &Listed, page: &PageSpec<'_>) -> ShownP
         id: page.id.to_owned(),
         title: Label::from(page.title.to_owned()),
         custom: page.custom,
+        resettable: page.resettable,
         footnote: page.footnote.map(|note| Label::from(note.to_owned())),
         groups,
     }
@@ -368,7 +370,7 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
     if let Some(note) = &page.footnote {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
-    if !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone()) {
+    if page.resettable && !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone()) {
         out.reset = Some(page.id.clone());
     }
 }
@@ -450,7 +452,7 @@ fn show_card<H: PreferencesModel + ?Sized>(
         if let Some(note) = &page.footnote {
             Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
-        if !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone()) {
+        if page.resettable && !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone()) {
             out.reset = Some(page.id.clone());
         }
     });
