@@ -279,6 +279,17 @@ fn recent_list(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     RecentList::new(&files).now(Some(NOW)).empty("No recent files").show(ui).into()
 }
 
+/// `RecentFile::unavailable` and `RecentFile::location`: a file that cannot be opened, with its reason, and a file
+/// with the app's own words in place of its folder.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_unavailable(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut files = plain_files();
+    let gone = RecentFile::new("/home/user/Pictures/Gone.psd", "Gone.psd").opened(NOW - HOUR).unavailable("Moved or deleted");
+    files.insert(1, gone);
+    files.insert(2, RecentFile::new("/home/user/Shared/Plan.psd", "Plan.psd").opened(NOW - HOUR).location("Shared with me"));
+    RecentList::new(&files).now(Some(NOW)).show(ui).into()
+}
+
 /// A host-supplied section title and a search field in the section's trailing header region.
 #[story(RecentList<'static>, covers = [], drive = Drive::Never)]
 fn recent_list_with_header_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
