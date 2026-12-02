@@ -1,3 +1,4 @@
+pub(crate) mod bar_lane;
 pub(crate) mod body;
 pub(crate) mod fill;
 pub(crate) mod line_fill;

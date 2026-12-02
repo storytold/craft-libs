@@ -1020,23 +1020,44 @@ impl BodyHooks<'_> {
         // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. The content is
         // laid out as overflowing along every axis it scrolls, beside the bars; when its overflow leaves another view
         // (content that fits), the sweep is taken back and the content runs once more at that view. Content that
-        // overflows, whose children are the costly ones to run twice, runs once.
+        // overflows, whose children are the costly ones to run twice, runs once. Content that overflows beside the
+        // vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
+        // run when it fits there: wrapped text that the lane pushed onto another line shows no bar.
         let overflows = crate::contract::MAX_EXTENT;
-        (self.last_extent, self.view_moves) = ((overflows, overflows), None);
+        (self.last_extent, self.view_moves, self.lane_overflows) = ((overflows, overflows), None, None);
         if scroll_of(&self.props).is_some() {
             let ctx = at.ui.ctx().clone();
-            let (overflow, _) = crate::contract::draft(
+            let (outcome, _) = crate::contract::draft(
                 &ctx,
                 || {
                     self.sweeps(pass, at, (layer, rect), &values);
-                    self.view_moves.take()
+                    (self.view_moves.take(), self.lane_overflows.take())
                 },
-                Option::is_none,
+                |(moves, lane)| moves.is_none() && lane.is_none(),
             );
+            let overflow = match outcome {
+                (Some(extent), _) => Some(extent),
+                (None, Some((x, _))) => {
+                    // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
+                    // leaves the view with the lane and runs again beside it.
+                    self.last_extent = (x, 0.0);
+                    crate::contract::draft(
+                        &ctx,
+                        || {
+                            self.sweeps(pass, at, (layer, rect), &values);
+                            self.lane_overflows = None;
+                            self.view_moves.take()
+                        },
+                        Option::is_none,
+                    )
+                    .0
+                }
+                (None, None) => None,
+            };
             if let Some(extent) = overflow {
                 self.last_extent = extent;
                 self.sweeps(pass, at, (layer, rect), &values);
-                self.view_moves = None;
+                (self.view_moves, self.lane_overflows) = (None, None);
             }
         } else {
             self.sweeps(pass, at, (layer, rect), &values);
@@ -1872,6 +1893,11 @@ impl BodyHooks<'_> {
         let leaves = (overflow_inset(scroll, extent, at.size(), bar), view_within(scroll, extent, at, self.strip));
         if !run.real && leaves != laid_for {
             self.view_moves = Some((extent.x, extent.y));
+        }
+        // Content laid out beside the vertical bar's lane that overflows by less than a view may fit at the full width.
+        let shown = laid_for.1.height();
+        if !run.real && leaves == laid_for && laid_for.0.x > 0.0 && extent.y - shown < shown {
+            self.lane_overflows = Some((extent.x, extent.y));
         }
         // Along an axis it scrolls the body took what the view shows; along the other it took its content.
         *bars = overflow_inset(scroll, extent, at.size(), bar);
