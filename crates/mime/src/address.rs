@@ -87,8 +87,14 @@ fn without_route(angle: &str) -> &str {
             escaped = false;
             continue;
         }
-        if c == '\\' && (comment > 0 || quoted) {
+        if c == '\\' && (comment > 0 || quoted || literal) {
             escaped = true;
+            continue;
+        }
+        if literal {
+            if c == ']' {
+                literal = false;
+            }
             continue;
         }
         if quoted {
@@ -127,6 +133,7 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
     let mut out = Vec::new();
     let mut parts = Parts::default();
     let mut chars = s.chars();
+    let mut unclosed_literal = false;
     while let Some(c) = chars.next() {
         match c {
             '"' => {
@@ -204,6 +211,11 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
             // Only when it closes: an unterminated `[` is read as ordinary text, so a following
             // `, ` still separates the next recipient instead of being swallowed into the literal.
             '[' if parts.angle.is_none() && parts.raw.ends_with('@') => {
+                if unclosed_literal {
+                    parts.text.push('[');
+                    parts.raw.push('[');
+                    continue;
+                }
                 let mut probe = chars.clone();
                 let mut closed = false;
                 while let Some(q) = probe.next() {
@@ -221,6 +233,7 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                 parts.text.push('[');
                 parts.raw.push('[');
                 if !closed {
+                    unclosed_literal = true;
                     continue;
                 }
                 while let Some(q) = chars.next() {
@@ -408,6 +421,15 @@ mod tests {
         assert_eq!(parse_address_list("<@relay.example.org (via (fast: lane) backup):ada@example.org>"), [a("", "ada@example.org")]);
         // An unterminated literal does not swallow the recipients after it.
         assert_eq!(parse_address_list("ada@[192.0.2.1, bob@example.org"), [a("", "ada@[192.0.2.1"), a("", "bob@example.org")]);
+        // A quoted pair inside a route literal does not close it early.
+        assert_eq!(parse_address_list("<@[a\\]:b]:ada@example.org>"), [a("", "ada@example.org")]);
+        // A parenthesis inside a route literal is literal content, not a comment.
+        assert_eq!(parse_address_list("<@[relay(foo]:ada@example.org>"), [a("", "ada@example.org")]);
+        // A second unterminated literal after the first still separates its recipients.
+        assert_eq!(
+            parse_address_list("ada@[192.0.2.1, bob@[10.0.0.1, cy@example.org"),
+            [a("", "ada@[192.0.2.1"), a("", "bob@[10.0.0.1"), a("", "cy@example.org")]
+        );
     }
 
     #[test]
