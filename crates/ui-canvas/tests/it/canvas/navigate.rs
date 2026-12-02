@@ -1969,6 +1969,62 @@ fn a_wheel_zoom_runs_the_other_way_under_invert_wheel_zoom() {
     assert!(upright.y > 0.0 && flipped == upright, "a plain line pans the same way: {upright:?} and {flipped:?}");
 }
 
+/// A canvas under a strip that takes presses (a toolbar), with its view kept in `view`; the strip's rect is returned
+/// through `strip`.
+fn canvas_under_a_strip(view: &Rc<Cell<CanvasView>>, strip: &Rc<Cell<egui::Rect>>) -> Fixture {
+    let (view, strip) = (Rc::clone(view), Rc::clone(strip));
+    Fixture::new(move |ui| {
+        let top = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0));
+        ui.allocate_rect(top, egui::Sense::click_and_drag());
+        strip.set(top);
+        let mut given = view.get();
+        given.rect = ui.available_rect_before_wrap();
+        let shown = Canvas::new("Canvas").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |_, _| {});
+        view.set(shown.output.view.unwrap_or(given));
+    })
+}
+
+/// A middle drag that starts outside the canvas (in a toolbar) and moves over it does not pan it: the canvas never got
+/// the press, and the pan owner is picked on the press.
+#[trial]
+fn a_middle_drag_started_outside_the_canvas_does_not_pan_it() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let strip = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let mut fixture = canvas_under_a_strip(&view, &strip);
+    fixture.settle();
+    let start = view.get();
+    let at = strip.get().center();
+    middle(&mut fixture, at, true);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(at + Vec2::new(0.0, 40.0 * step as f32))]);
+    }
+    let over = at + Vec2::new(0.0, 160.0);
+    assert!(start.rect.contains(over), "the drag ends over the canvas");
+    middle(&mut fixture, over, false);
+    assert_eq!(view.get().center, start.center, "a drag the canvas never got the press of does not pan it");
+}
+
+/// A middle drag that starts on the canvas keeps panning it while the pointer leaves it for the toolbar, until the
+/// release: the owner picked on the press holds through the drag.
+#[trial]
+fn a_middle_drag_started_on_the_canvas_keeps_panning_it_outside() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let strip = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let mut fixture = canvas_under_a_strip(&view, &strip);
+    fixture.settle();
+    let start = view.get();
+    let at = start.rect.center();
+    middle(&mut fixture, at, true);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(0.0, 24.0))]);
+    let inside = view.get().center;
+    assert_ne!(inside, start.center, "the drag pans the canvas it started on");
+    let outside = strip.get().center();
+    assert!(!start.rect.contains(outside), "the pointer leaves the canvas");
+    fixture.frame(vec![pointer::moved(outside)]);
+    assert_ne!(view.get().center, inside, "the canvas keeps panning with the pointer outside it");
+    middle(&mut fixture, outside, false);
+}
+
 #[trial]
 fn middle_content_pan_belongs_to_the_innermost_canvas_and_respects_slop() {
     let initial = CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0);
