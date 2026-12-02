@@ -530,7 +530,8 @@ fn attenuation(l: &Light, p: [f32; 3], to_l: [f32; 3], dist: f32) -> f32 {
     };
     let _ = p;
     if l.kind == 1 {
-        let cos_a = dot(scale(to_l, -1.0), l.dir).clamp(-1.0, 1.0);
+        // Validation accepts an axis within 0.001 of unit length; the cone test normalizes it.
+        let cos_a = dot(scale(to_l, -1.0), norm(l.dir)).clamp(-1.0, 1.0);
         k *= if cos_a >= l.cos_inner {
             1.0
         } else if cos_a <= l.cos_outer {
@@ -684,7 +685,7 @@ fn shadow_only(s: &Scene, m: &Material, f: &Frag, alpha: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{mix_levels, norm_dir, shadow_coord, shadow_factor, sub_f64, to_light};
+    use super::{attenuation, mix_levels, norm_dir, shadow_coord, shadow_factor, sub_f64, to_light};
     use crate::scene::{Light, ShadowMap};
 
     #[test]
@@ -767,6 +768,18 @@ mod tests {
         let (d, len) = to_light(&l, [-2e38, 0.0, 0.0]);
         assert_eq!(d, [1.0, 0.0, 0.0]);
         assert!(len.is_infinite() || len > 3e38, "{len}");
+    }
+
+    #[test]
+    fn a_spot_axis_short_of_unit_length_lights_a_receiver_on_its_axis() {
+        // Validation accepts an axis of length 0.9995; a receiver on the axis is inside a narrow cone.
+        let unit = Light { kind: 1, pos: [0.0; 3], cos_inner: 0.9999, cos_outer: 0.9999, ..point_light([0.0; 3], 0, 0.0) };
+        let short = Light { dir: [0.0, 0.0, 0.9995], ..unit };
+        let p = [0.0, 0.0, 10.0];
+        for l in [unit, short] {
+            let (to_l, dist) = to_light(&l, p);
+            assert_eq!(attenuation(&l, p, to_l, dist), 1.0, "axis {:?}", l.dir);
+        }
     }
 
     #[test]

@@ -426,7 +426,7 @@ impl Header {
             let x = rect.min.x.clamp(view.min.x, view.max.x);
             Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, view.max.x), rect.y_range())
         };
-        let help = pcx.words::<HeaderWords>().tip.clone();
+        let words = pcx.words::<HeaderWords>();
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
             flow = rest;
@@ -440,7 +440,11 @@ impl Header {
             }
             let part = pcx.part(HEADER.at(hash), shown(rect)).sense(sense);
             let part = if hosted { part } else { part.focusable() };
-            part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer().tooltip(spec.tip.clone().unwrap_or_else(|| help.clone()));
+            let part = part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer();
+            // The default tooltip names only what this cell does: a hosted cell neither sorts nor moves.
+            if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
+                part.tooltip(tip);
+            }
             let mut grip_rect = None;
             if spec.resizable {
                 let edge = if rtl {

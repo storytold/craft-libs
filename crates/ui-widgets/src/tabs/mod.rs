@@ -8,7 +8,7 @@ pub(crate) mod tab;
 
 pub use rules::{
     CloseSide, DialogTabLook, DocumentTabLook, FitMode, OverflowMenu, OverflowPlace, PanelTabLook, ShownWeight, TabAlign, TabCloseLook, TabKind,
-    TabSpacing, TabWidth, close_side,
+    TabSpacing, TabWidth, TextTabLook, close_side,
 };
 pub use tab::{Tab, TabOutput, TabPartEvent, TabRole, TabStyle};
 pub use words::TabWords;
@@ -20,3 +20,6 @@ pub(crate) mod strip;
 pub use document::{DocumentTab, DocumentTabs, DocumentTabsEvent, DocumentTabsOutput, TabCloses};
 pub use strip::{StripEnd, StripLayout, TabEntryKeys, TabRoles, TabStrip, TabStripOutput, TabStripStyle, TornOff};
 pub use words::StripWords;
+
+mod underline;
+pub use underline::{SlidingUnderline, UnderlineFrame};

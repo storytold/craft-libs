@@ -1235,9 +1235,10 @@ impl<'a> PrintDialog<'a> {
                             });
                         }
                         PrintLayout::Document => {
-                            Row::new().fill_width().show(ui, |ui, _| {
-                                Stack::new().fill_width().scroll(Scroll::both()).show(ui, |ui, _| printer_setup(ui, values, form.requests()));
-                                Stack::new().fill_width().show(ui, |ui, _| preview_step = sheet_column(ui, &mut moved));
+                            ui.columns_const(|[left, right]| {
+                                let (options, preview) = if env.direction.is_rtl() { (right, left) } else { (left, right) };
+                                Stack::new().fill_width().scroll(Scroll::both()).show(options, |ui, _| printer_setup(ui, values, form.requests()));
+                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, &mut moved));
                             });
                         }
                         PrintLayout::Sections => {

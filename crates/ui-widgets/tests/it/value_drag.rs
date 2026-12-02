@@ -86,7 +86,7 @@ fn a_typed_value_past_the_slider_range_is_kept_and_pins_the_thumb() {
     let value = Rc::new(RefCell::new(100.0));
     let shown = value.clone();
     let mut fixture = Fixture::new(move |ui| {
-        SliderField::new("Level", Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).typed_range(0.0..=200.0).show(ui);
+        SliderField::new("Level", Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).numeric_range(0.0..=200.0).show(ui);
     });
     fixture.motion(MotionMode::Off).settle();
     let track = fixture.by_role(Role::SLIDER).first().expect("slider").rect;
