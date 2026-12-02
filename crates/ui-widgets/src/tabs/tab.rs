@@ -127,7 +127,7 @@ pub struct TabStyle {
     /// The icon before the label, in the label's ink.
     #[style(icon)]
     icon: IconLook,
-    /// Under the selected text tab's label.
+    /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
     underline: StyleColor,
     /// The bar along the selected tab's top edge: the accent in high contrast, none otherwise and on text tabs.
     indicator: Option<StyleColor>,
@@ -395,12 +395,14 @@ impl Component for Tab<'_> {
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = Rgba::TRANSPARENT;
         let strong = key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold;
+        // Text tabs under `TextTabLook::Accent`: a semibold selected label over an accent underline.
+        let accent_text = key.kind == TabKind::Text && cx.env::<super::TextTabLook>() == super::TextTabLook::Accent;
         // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
         // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
         let role = if ribbon {
             TypeRole::BodyStrong
         } else if text_only {
-            key.text_role.unwrap_or(if key.large { TypeRole::BodyStrong } else { TypeRole::Body })
+            key.text_role.unwrap_or(if key.large || accent_text { TypeRole::BodyStrong } else { TypeRole::Body })
         } else if key.large {
             TypeRole::Body
         } else if strong {
@@ -408,7 +410,9 @@ impl Component for Tab<'_> {
         } else {
             TypeRole::Label
         };
-        let idle_role = if ribbon { TypeRole::Body } else { role };
+        // A ribbon tab, and an accent text tab without its own role, rest in the regular weight but measure at the
+        // semibold one, so showing a tab does not move its neighbours.
+        let idle_role = if ribbon || (accent_text && key.text_role.is_none()) { TypeRole::Body } else { role };
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
@@ -501,7 +505,7 @@ impl Component for Tab<'_> {
             idle_role,
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, colors.text.faint)),
             icon: IconLook::new(sizes.icon, label_ink),
-            underline: c(colors.text.normal),
+            underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
             indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
             divider: key.kind.trailing_divider(),
             pill,
