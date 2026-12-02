@@ -1320,7 +1320,7 @@ impl Mesh {
         candidates: &[u8],
         candidate_ends: &std::collections::HashSet<WireEnds>,
     ) -> Result<Vec<u8>> {
-        let mut marked_triangles = Vec::new();
+        let mut marked_triangles = try_zeroed(triangles.len(), "marked candidate triangles")?;
         for (k, t) in triangles.iter().enumerate() {
             let hidden = self.diagonals.get(k).copied().unwrap_or(0);
             if [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
@@ -1328,8 +1328,7 @@ impl Mesh {
                 .enumerate()
                 .any(|(i, edge)| hidden >> i & 1 != 0 && candidate_ends.contains(&self.wire_ends(edge)))
             {
-                try_reserve_in("marked candidate triangles", || marked_triangles.try_reserve(1))?;
-                marked_triangles.push(k);
+                marked_triangles[k] = 1;
             }
         }
         let mut visible_diagonals = try_zeroed(triangles.len(), "visible diagonals")?;
@@ -1355,11 +1354,10 @@ impl Mesh {
                 }
             }
             let listed_triangles = || {
-                material.iter().flat_map(|range| {
-                    let start = marked_triangles.partition_point(|&k| k < range.start);
-                    let end = marked_triangles.partition_point(|&k| k < range.end);
-                    marked_triangles[start..end].iter().copied()
-                })
+                material
+                    .iter()
+                    .flat_map(|range| range.start.min(triangles.len())..range.end.min(triangles.len()))
+                    .filter(|&k| marked_triangles[k] != 0)
             };
             let mut twins = std::collections::HashMap::<WireEnds, u8>::new();
             for k in listed_triangles() {
