@@ -15,6 +15,7 @@ pub(crate) mod bar;
 pub(crate) mod gear;
 pub(crate) mod mode_select;
 pub(crate) mod panel;
+pub(crate) mod star_gear;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 pub(crate) mod stroke_cells;
@@ -25,6 +26,7 @@ pub use bar::{ShapeBar, ShapeBarOutput};
 pub use gear::{BoxConstraintsOutput, BoxConstraintsPopover};
 pub use mode_select::VectorModeSelect;
 pub use panel::{ChipSetup, ShapePaint, ShapePanel, ShapePanelOutput};
+pub use star_gear::{StarGearOptions, StarGearOutput, StarGearPopover};
 pub use stroke_cells::{StrokeCells, StrokeCellsOutput};
 pub use words::ShapeWords;
 
