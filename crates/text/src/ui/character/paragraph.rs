@@ -251,7 +251,8 @@ impl<'a> ParagraphControls<'a> {
         };
 
         let mut edits: Vec<EditEvent<ParagraphChange>> = Vec::new();
-        let shown = Stack::new().label(self.label).show(ui, |ui, _| {
+        // The controls are as wide as the room their fill-width fields lay out in.
+        let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             edits.extend(toggle_row(ui, Some(&words.alignment), &aligns));
             if direction_row != DirectionRow::Hidden {
                 edits.extend(toggle_row(ui, Some(&words.direction), &directions));

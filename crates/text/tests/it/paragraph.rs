@@ -114,6 +114,31 @@ fn text_dialog_results_keep_the_opt_in_command_key_on_cancel_and_accept() {
     assert_eq!(accepted_key.as_deref(), Some(key.as_str()));
 }
 
+/// A container measured around the controls and then shown at the measured width, as a pop-out shows its body: the
+/// controls' group spans the room, so the indent and spacing fields that fill it are inside the group and not cut at
+/// its edge.
+#[trial]
+fn paragraph_fields_stay_inside_the_controls_in_a_measured_container() {
+    const WIDTH: f32 = 290.0;
+    const EDGE: f32 = 0.5;
+    let values = ParagraphValues::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let controls = |ui: &mut Ui| {
+            ParagraphControls::new("Paragraph", &values).show(ui);
+        };
+        let _ = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| controls(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIDTH, 2000.0));
+        Stack::new().id_salt("measured").fill_width().show_at(ui, room, |ui, _| controls(ui));
+    });
+    fixture.room(Vec2::new(800.0, 2000.0)).settle();
+    let group = fixture.by_label("Paragraph").expect("the controls' group is shown").rect;
+    assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
+    for label in ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"] {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
+    }
+}
+
 /// The host's rows between the alignment rows and the indents count in the controls' measured height: a container
 /// measured around the controls is as tall as it shows, so a flyout sized by that measure reaches Hyphenate.
 #[trial]
