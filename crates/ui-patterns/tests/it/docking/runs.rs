@@ -909,6 +909,27 @@ fn a_host_view_shown_apart_in_a_dock_column_replays_the_column_and_the_tree() {
     fixture.release_at(over + Vec2::new(12.0, 6.0));
 }
 
+/// A group an iconic column shows in its flyout draws in the flyout, though the host would show its view apart: the
+/// flyout is a popup of its own, and a view drawn after the tree would lie beneath it. A click on the view's button
+/// reaches the button.
+#[trial]
+fn a_host_view_in_an_open_flyout_draws_in_the_flyout() {
+    let side = Column::new(vec![Group::new(vec![CANVAS], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let mut panels = Canvased { apart: true, unversioned_canvas: false };
+    let mut open = Some(CANVAS);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).flyout(Bind::bound(&mut open)).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(SETTLE);
+    let button = fixture.by_label("Document").expect("the flyout shows the host view").rect;
+    let (_, click, _) = fixture.ctx().widgets_at(egui::ViewportId::ROOT, button.center()).expect("a finished pass");
+    let reached = click.and_then(|id| fixture.ctx().read_response(id)).map(|response| response.rect);
+    assert_eq!(reached, Some(button), "a click on the view's button reaches it, above the flyout's surface");
+}
+
 /// Two host views shown apart side by side, with no stop of the tree between them, reserve their places at the same
 /// point of the Tab order: filled one after the other, they keep the order they were reserved in, the order they show
 /// in the tree.

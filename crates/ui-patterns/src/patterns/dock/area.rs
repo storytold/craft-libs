@@ -756,6 +756,8 @@ struct Look {
     minimized: bool,
     section: Option<bool>,
     in_window: bool,
+    /// The group shows in an iconic column's flyout, a popup of its own: it draws there, never apart from the tree.
+    flyout: bool,
 }
 
 /// What a group's header shows besides its panels' bodies: the tab titles, the panel menu's rows and whether the host
@@ -1339,7 +1341,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         match node {
             Node::Tabs { panels: members, active, .. } => {
-                self.group(ui, body, members, *active, Look { minimized: false, section: None, in_window: false }, GroupAt::Show(rect));
+                self.group(
+                    ui,
+                    body,
+                    members,
+                    *active,
+                    Look { minimized: false, section: None, in_window: false, flyout: false },
+                    GroupAt::Show(rect),
+                );
             }
             Node::Stack { entries, .. } => {
                 let sections: Vec<StackSection> = entries
@@ -1355,7 +1364,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     for (entry, height) in entries.iter().zip(&heights) {
                         let section = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), *height));
                         top += height;
-                        let look = Look { minimized: !entry.open, section: Some(entry.open), in_window: false };
+                        let look = Look { minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false };
                         self.group(ui, inner, std::slice::from_ref(&entry.panel), 0, look, GroupAt::Show(section));
                     }
                 });
@@ -1571,7 +1580,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let (strip, view) = if grip > 0.0 { rect.split_top_bottom_at_y(rect.top() + grip.min(rect.height())) } else { (Rect::NOTHING, rect) };
         // A docked group whose host view shows apart from the tree: the tree reserves its rect and the area shows the
         // view after the tree (`Pass::group_apart`), so a pointer the view follows runs the view and not the tree.
-        let apart = !look.in_window && panels.borrow().group_view_apart(members, active);
+        let apart = !look.in_window && !look.flyout && panels.borrow().group_view_apart(members, active);
         let slot = self.dock.with(("apart", PanelKey::of(anchor)));
         let apart_depth = self.apart_depth;
         if apart && reports {
@@ -1736,9 +1745,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         });
     }
 
-    /// A group of a column, docked or in a floating window (`in_window`).
-    fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool) -> Option<f32> {
-        let look = Look { minimized: group.minimized, section: None, in_window };
+    /// A group of a column, docked or in a floating window (`in_window`), in its column or in an iconic column's
+    /// flyout (`flyout`).
+    fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool, flyout: bool) -> Option<f32> {
+        let look = Look { minimized: group.minimized, section: None, in_window, flyout };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
 
@@ -1870,9 +1880,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         at.cell.key(&mut key);
         at.within.key(&mut key);
         key.feed_hash(&(at.edge, at.bar, at.card));
-        // A window's column shows every group in its window; a docked column leaves a group shown apart to the area.
-        let docked = at.bar != ColumnBar::Window;
-        let apart = |group: &Group<P>| docked && self.panels.group_view_apart(&group.panels, group.active);
+        // A window's column shows every group in its window, and an iconic column in its flyout; an expanded docked
+        // column leaves a group shown apart to the area.
+        let inline = at.bar == ColumnBar::Window || column.iconic;
+        let apart = |group: &Group<P>| !inline && self.apart(group);
         self.feed_versions(&mut key, column_shows(column, [at.open.as_ref(), self.scene.rail_footer], apart))?;
         Some(key.finish())
     }
@@ -1901,7 +1912,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.feed_node(key, first, open)?;
                 self.feed_node(key, second, open)
             }
-            Node::Tabs { panels, active, .. } if self.panels.group_view_apart(panels, *active) => Some(()),
+            Node::Tabs { panels, active, .. } if self.panels.group_view_apart(panels, (*active).min(panels.len().saturating_sub(1))) => Some(()),
             Node::Tabs { panels, active, .. } => self.feed_versions(key, panels.get((*active).min(panels.len().saturating_sub(1))).into_iter()),
             Node::Stack { entries, .. } => self.feed_versions(
                 key,
@@ -1909,13 +1920,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             ),
             Node::Dock { columns, .. } => {
                 for column in columns {
-                    let apart = |group: &Group<P>| self.panels.group_view_apart(&group.panels, group.active);
+                    let apart = |group: &Group<P>| !column.iconic && self.apart(group);
                     self.feed_versions(key, column_shows(column, [open, self.scene.rail_footer], apart))?;
                 }
                 Some(())
             }
             _ => None,
         }
+    }
+
+    /// Whether the docked group `group` shows its host view apart from the tree (`DockPanels::group_view_apart`), asked
+    /// with its selected tab clamped as `group` clamps it when it shows the group.
+    fn apart(&self, group: &Group<P>) -> bool {
+        self.panels.group_view_apart(&group.panels, group.active.min(group.panels.len().saturating_sub(1)))
     }
 
     /// Feeds the host's version of each of `panels` ([`DockPanels::content`]); `None` where one has none.
@@ -2011,7 +2028,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         let mut height = 0.0;
         for group in &column.groups {
-            height += self.group_of(ui, body, group, GroupAt::Measure(width), in_window).unwrap_or(0.0);
+            height += self.group_of(ui, body, group, GroupAt::Measure(width), in_window, false).unwrap_or(0.0);
         }
         Some(height)
     }
@@ -2070,7 +2087,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(place) => shown.card(place),
                     None => shown,
                 };
-                shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window))
+                shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, true))
             };
             if let Some(panel) = footer {
                 let height = IconicSizes::of(ui.ctx()).icons_height(column) + scene.sizes.bar;
@@ -2131,7 +2148,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 None => shown,
             };
             let output = shown.show_groups_at(ui, cell, |group, rect, ui, body| {
-                self.group_of(ui, body, group, GroupAt::Show(rect), in_window);
+                self.group_of(ui, body, group, GroupAt::Show(rect), in_window, false);
             });
             if crate::runtime::measure::effect(ui.ctx(), "dock::divider_report") {
                 let dividers = output.dividers.into_iter().map(|(divider, rect, node)| DockSource::new(SourceKind::Divider(divider), rect, node));
