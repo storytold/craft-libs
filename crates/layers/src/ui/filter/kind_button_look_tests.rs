@@ -14,10 +14,12 @@ const PIXEL: &str = "Filter for pixel layers";
 const LINKED: &str = "Filter for smart objects linked locally";
 
 fn rig(mode: Mode, by: FilterBy) -> (Fixture, Rc<RefCell<LayerFilter>>) {
-    let filter = Rc::new(RefCell::new(LayerFilter { by, ..LayerFilter::default() }));
+    let mut initial = LayerFilter::default();
+    initial.by = by;
+    let filter = Rc::new(RefCell::new(initial));
     let shown = Rc::clone(&filter);
     let mut fixture = Fixture::new(move |ui| {
-        LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        let _ = LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).show(ui);
     });
     fixture.theme(mode, Contrast::Standard).settle();
     (fixture, filter)
@@ -29,8 +31,9 @@ fn plate(shapes: &[Shape], rect: Rect) -> (Color32, Stroke) {
     let mut stroke = Stroke::NONE;
     for shape in shapes {
         if let Shape::Rect(shape) = shape
-            && (shape.rect.min - rect.min).length() < 0.1
-            && (shape.rect.max - rect.max).length() < 0.1
+            // A well's fill snaps to physical pixels; its state outline uses the logical bounds.
+            && (shape.rect.min - rect.min).length() < 0.75
+            && (shape.rect.max - rect.max).length() < 0.75
         {
             if shape.fill.a() > 0 {
                 fill = shape.fill;
@@ -58,9 +61,9 @@ fn kind_filter_paints_neutral_pressed_and_selected_plates_in_both_modes() {
 
         // Hover matches this bar's dropdown, rather than the generic ghost toggle's accent style.
         let dropdown = fixture.by_label("Filter type").expect("filter dropdown");
-        fixture.frame(vec![moved(dropdown.rect.center())]).settle();
+        fixture.frame(vec![moved(dropdown.rect.center())]).advance(1.0).settle();
         let dropdown_hover = paint(&mut fixture, "Filter type", vec![]);
-        fixture.frame(vec![moved(pixel.rect.center())]).settle();
+        fixture.frame(vec![moved(pixel.rect.center())]).advance(1.0).settle();
         assert_eq!(paint(&mut fixture, PIXEL, vec![]), dropdown_hover);
 
         // Read the down frame itself: selection feedback must not wait for release or an animation.
@@ -100,7 +103,7 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
         fixture.frame(vec![moved(first.center())]).settle();
         let pressed = paint(&mut fixture, names[0], vec![press(first.center())]);
         assert!(pressed.0.a() > 0 && pressed.1.color.a() > 0, "both filter types show the down plate");
-        fixture.frame(vec![moved(outside)]).frame(vec![release(outside)]).settle();
+        fixture.frame(vec![moved(outside)]).frame(vec![release(outside)]).advance(1.0).settle();
         assert!(filter.borrow().kinds.is_empty() && filter.borrow().smart.is_empty(), "a drag out does not toggle");
         assert_eq!(paint(&mut fixture, names[0], vec![]), (Color32::TRANSPARENT, Stroke::NONE));
 
