@@ -285,6 +285,65 @@ fn queued_installs_run_one_runner_in_request_order() {
     assert_eq!(rig.store.calls(), [Call::Install("Amiri".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
 }
 
+/// Takes the install runners among `deferred`'s jobs.
+fn runners(deferred: &Deferred) -> Vec<Task> {
+    let jobs = std::mem::take(&mut *deferred.0.lock().unwrap_or_else(PoisonError::into_inner));
+    jobs.into_iter().filter(|(name, _)| name != FACE_JOBS).map(|(_, job)| job).collect()
+}
+
+/// The question comes even with downloads allowed, and Cancel downloads nothing.
+#[trial]
+fn install_all_shown_asks_first() {
+    let mut rig = setup("batch-ask");
+    rig.allow();
+    rig.click("Install all shown");
+    assert!(rig.present("Install 3 families?"), "Ubuntu is installed, so it isn't asked about");
+    rig.click("Cancel");
+    assert!(!rig.present("Install 3 families?"));
+    assert!(rig.store.calls().is_empty());
+}
+
+/// Accepting turns downloads on, and installs only what the list shows and isn't installed.
+#[trial]
+fn install_all_shown_keeps_to_the_list() {
+    let mut rig = setup("batch-shown");
+    rig.type_into("Search", "Hack");
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    assert!(rig.panel.borrow().downloads_allowed());
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+    assert!(rig.present("1 family installed."));
+}
+
+/// A family that fails doesn't end the others; its card offers Retry and the result counts it.
+#[trial]
+fn install_all_shown_goes_on_after_a_failure() {
+    let mut rig = setup("batch-failure");
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    assert!(rig.has_installed("Hack"));
+    assert!(rig.present("Retry"));
+    assert!(rig.present("1 family installed. 2 families couldn't be installed."));
+}
+
+/// Stop leaves out the families still waiting: their jobs never reach the store.
+#[trial]
+fn stopping_install_all_shown_leaves_out_the_waiting_families() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("batch-stop", Arc::new(MemorySections::default()), deferred.clone());
+    rig.click("Install all shown");
+    rig.key(Key::Enter);
+    assert!(rig.present("0 of 3 families done."));
+    rig.click("Stop installing");
+    for runner in runners(&deferred) {
+        runner();
+    }
+    rig.fx.settle();
+    assert!(rig.store.calls().is_empty());
+    assert!(rig.present("3 families left out."));
+    assert!(rig.present("Install all shown"));
+}
+
 impl Rig {
     /// The names of the family cards on screen.
     fn cards(&self) -> Vec<String> {

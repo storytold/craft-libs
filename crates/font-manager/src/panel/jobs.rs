@@ -1,7 +1,7 @@
 //! Installs, removals, preview downloads and copies to the OS user font folder, run through the Host's jobs, one at a
 //! time.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,10 +22,10 @@ pub fn spawn(host: Option<&Arc<Host>>, name: &str, task: Task) {
     }
 }
 
-/// The jobs waiting, and whether a runner is draining them.
+/// The jobs waiting, by ID, and whether a runner is draining them.
 #[derive(Default)]
 struct Queue {
-    tasks: VecDeque<Task>,
+    tasks: VecDeque<(u64, Task)>,
     draining: bool,
 }
 
@@ -148,19 +148,20 @@ impl Jobs {
     }
 
     /// Runs `request` through `installer`, then rescans `catalog` after an install or removal. An install also records
-    /// the family's choice and copies it into the OS user font folder when that is the choice.
-    pub fn start(&mut self, host: Option<&Arc<Host>>, installer: Arc<dyn Installer>, catalog: Arc<Catalog>, request: Request) {
+    /// the family's choice and copies it into the OS user font folder when that is the choice. Returns the job's ID, or
+    /// `None` when the index has no such family.
+    pub fn start(&mut self, host: Option<&Arc<Host>>, installer: Arc<dyn Installer>, catalog: Arc<Catalog>, request: Request) -> Option<u64> {
         let id = self.next;
         self.next += 1;
         let share = if let Request::Install(_, _, share) = &request { *share } else { None };
         let (source, family, kind, file, total) = match &request {
             Request::Install(index, i, _) | Request::Preview(index, i) => {
-                let Some(f) = index.families().get(*i) else { return };
+                let f = index.families().get(*i)?;
                 let kind = if matches!(request, Request::Install(..)) { Kind::Install } else { Kind::Preview };
                 (f.source.clone(), f.family.clone(), kind, None, f.size())
             }
             Request::InstallFile(index, i, path) => {
-                let Some(f) = index.families().get(*i) else { return };
+                let f = index.families().get(*i)?;
                 let size = f.files.iter().find(|x| &x.path == path).map_or(0, |x| x.size);
                 (f.source.clone(), f.family.clone(), Kind::Install, Some(path.clone()), size)
             }
@@ -211,7 +212,7 @@ impl Jobs {
         });
         let start_runner = {
             let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            queue.tasks.push_back(task);
+            queue.tasks.push_back((id, task));
             !std::mem::replace(&mut queue.draining, true)
         };
         if start_runner {
@@ -228,17 +229,39 @@ impl Jobs {
                             next
                         };
                         match next {
-                            Some(task) => task(),
+                            Some((_, task)) => task(),
                             None => break,
                         }
                     }
                 }),
             );
         }
+        Some(id)
     }
 
-    /// Takes the progress reports, and returns the jobs that ended.
-    pub fn poll(&mut self) -> Vec<(Running, Result<Finished, StoreError>)> {
+    /// Takes the jobs of `ids` that haven't begun out of the queue, and returns their IDs. One that has begun goes on.
+    pub fn withdraw(&mut self, ids: &BTreeSet<u64>) -> Vec<u64> {
+        let mut withdrawn = Vec::new();
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner).tasks.retain(|(id, _)| {
+            let keep = !ids.contains(id);
+            if !keep {
+                withdrawn.push(*id);
+            }
+            keep
+        });
+        for id in &withdrawn {
+            self.running.remove(id);
+        }
+        withdrawn
+    }
+
+    /// The jobs that have not ended.
+    pub fn running(&self) -> impl Iterator<Item = &Running> {
+        self.running.values()
+    }
+
+    /// Takes the progress reports, and returns the jobs that ended, with their IDs.
+    pub fn poll(&mut self) -> Vec<(u64, Running, Result<Finished, StoreError>)> {
         let mut done = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -249,7 +272,7 @@ impl Jobs {
                 }
                 Msg::Done(id, result) => {
                     if let Some(job) = self.running.remove(&id) {
-                        done.push((job, result));
+                        done.push((id, job, result));
                     }
                 }
             }

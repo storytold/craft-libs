@@ -4,6 +4,7 @@
 mod i18n;
 
 pub(crate) mod app;
+pub(crate) mod batch;
 pub(crate) mod browse;
 pub(crate) mod details;
 pub(crate) mod faces;

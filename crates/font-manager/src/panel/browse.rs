@@ -132,6 +132,12 @@ craft_ui::words! {
         not_curated: "fontsBrowse.notCurated" = "Not curated";
         not_curated_tip: "fontsBrowse.notCuratedTip" = "This family comes from a source you added. Craft doesn't review it.";
         card_sample: "fontsBrowse.cardSample" = "Sample";
+        batch_install: "fontsBrowse.batchInstall" = "Install all shown";
+        batch_stop: "fontsBrowse.batchStop" = "Stop installing";
+        batch_status: template "fontsBrowse.batchStatus" = "{done} of {total} families done.";
+        batch_installed: count "fontsBrowse.batchInstalled" = "{n} family installed." | "{n} families installed.";
+        batch_failed: count "fontsBrowse.batchFailed" = "{n} family couldn't be installed." | "{n} families couldn't be installed.";
+        batch_left_out: count "fontsBrowse.batchLeftOut" = "{n} family left out." | "{n} families left out.";
     }
 }
 
@@ -164,7 +170,7 @@ impl Texts<'_> {
         self.panel.styles.text(n as u64, &self.format.integer(n as u64))
     }
 
-    fn families(&self, n: usize) -> String {
+    pub(crate) fn families(&self, n: usize) -> String {
         self.panel.families.text(n as u64, &self.format.integer(n as u64))
     }
 }
@@ -422,7 +428,7 @@ impl FontsPanel {
             }
         };
         self.source_problems(ui, texts, &index, host);
-        Text::new(Label::from(texts.families(self.results.len()))).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        self.batch_bar(ui, texts, &index);
         if self.results.is_empty() {
             self.empty(ui, browse, &browse.no_match, &browse.no_match_hint, true);
             return None;
