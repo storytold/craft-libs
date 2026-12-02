@@ -124,6 +124,13 @@ The virtual driver comes with Ubuntu's cups-filters package. The private configu
 [CUPS file devices](https://openprinting.github.io/cups/doc/man-cups-files.conf.html) and the
 [Ubuntu cups-filters PDF driver](https://packages.ubuntu.com/noble-updates/amd64/cups-filters/filelist).
 
+The installed PPD confirms the fixture's A4 default. A separate client probe on CUPS
+2.4.7 found that `lpoptions -l` failed to retrieve that PPD even with an explicit `-h`
+for the private socket. Both invocations also tried `::1:631` after reading the advertised
+localhost printer URI. The PPD was available over HTTP on the private socket itself.
+On the shared catalog candidate, both `media_catalog` and its explicit IPP counterpart
+reported A4 as the default and Letter at 612 × 792 pt. [Ubuntu catalog probe](https://github.com/storytold/vectorcraft/actions/runs/46970123364)
+
 ### Windows v4 virtual queue, 2026-12-02
 
 Library revision `18ef25250134ae260d7d5073a320d1c762daaa7b`, Windows 11 Pro build 26200,
