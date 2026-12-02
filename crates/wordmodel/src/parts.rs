@@ -139,7 +139,7 @@ impl PermRange {
 /// was made ([`crate::Document::free_perm_ids`]): one past the highest id in use, then the ones
 /// after it; once none is left above it, the ids below it that no marker has, lowest first. It
 /// never gives an id twice, and gives none once every id is taken.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PermIds {
     /// The next id above the highest in use, while there is one.
     above: Option<u32>,
