@@ -10,7 +10,7 @@ use crate::contract::{
     Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{Completer, IconSpec, LineBreaks, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
-use crate::runtime::env::{Label, Message};
+use crate::runtime::env::{EnvView, Label, Message};
 use crate::style::{FieldLook, Span, TypeRole};
 use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
@@ -97,6 +97,8 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     face: TypeRole,
     reports_empty_backspace: bool,
     empty_backspace: bool,
+    /// Reads the scope's format choices for the codec from the env, in measure and parts (a hex field's `HexPrefix`).
+    pub(super) settle: Option<fn(&mut C, &EnvView<'_>)>,
 }
 
 impl<'a> TextField<'a, PlainText> {
@@ -149,6 +151,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             width_chars: None,
             reports_empty_backspace: false,
             empty_backspace: false,
+            settle: None,
         }
         .label(label)
     }
@@ -470,6 +473,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     /// face the text is drawn in (the monospace face of a [`mono`](Self::mono) field), so a content-sized field shows
     /// all of it; the placeholder, which the editor draws in the proportional face, is measured in the field's role.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if let Some(settle) = self.settle {
+            settle(&mut self.codec, &cx.env);
+        }
         let sample: Cow<'_, str> = match cx.value() {
             Some(value) => self.codec.sample(value),
             None => Cow::Borrowed(""),
@@ -536,6 +542,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        if let Some(settle) = self.settle {
+            settle(&mut self.codec, &cx.env);
+        }
         let value = cx.value();
         let clear = self.clear_shown(value).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         let trailing = self.trailing(clear, cx.env.get());

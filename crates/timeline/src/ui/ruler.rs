@@ -563,12 +563,11 @@ impl TimelineRuler<'_> {
         if self.look == RulerLook::Lane { 0.0 } else { style.markers }
     }
 
-    /// How far below the top the ruler's own rows start. The timeline look's work-area band shares the bottom of the
-    /// marker row, as production's bar ran under its flags, so the markers make the ruler no taller than their row
-    /// less the band; the monitor's rows start under the marker row.
+    /// How far below the top the ruler's own rows start: under the marker row. (Folding the work-area band into the
+    /// marker row, e6c838c97, put the bar's middle under a range marker's hit area, so a double-click there opened the
+    /// marker: sequence_ui::review_marker_double_click_over_work_area_preserves_project_and_history.)
     fn rows_top(&self, style: &TimelineRulerStyle) -> f32 {
-        let row = self.marker_row(style);
-        if self.look == RulerLook::Timeline { (row - style.band).max(0.0) } else { row }
+        self.marker_row(style)
     }
 
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,

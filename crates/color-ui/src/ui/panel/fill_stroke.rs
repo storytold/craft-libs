@@ -124,7 +124,7 @@ impl Body<'_> {
         let color = self.color();
         let words = self.words;
         let edit = Field::new(words.hex_color.clone())
-            .side(HexField::hash_label())
+            .side(HexField::hash_label(ui))
             .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui))
             .inner;
         for event in edit.into_iter().flat_map(|edit| edit.events) {

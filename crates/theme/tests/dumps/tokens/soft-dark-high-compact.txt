@@ -173,6 +173,7 @@ size.bar.options_narrow = 28
 size.bar.column = 20
 size.panel_header = 28
 size.popup_min = 192
+size.popover_max = 272
 size.thumb.sm = 18
 size.thumb.md = 24
 size.thumb.lg = 48

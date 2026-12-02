@@ -18,14 +18,16 @@ pub(crate) const GROOVE: PartKey = PartKey::new("groove");
 /// How wide a tab knob is, in its heights: the old Classic slider thumb, 10 by 16.
 const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
 
-/// The size of a thumb on a value track, from the theme's knob shape: a round knob is the control's glyph across; a
-/// tab is the control's icon side tall and narrower than that.
-pub(crate) fn knob_size(cx: &StyleCx<'_>) -> Vec2 {
+/// The size of a thumb on a value track along `axis`, from the theme's knob shape: a round knob is the control's glyph
+/// across; a tab is the control's icon side long across the track and narrower than that along it, so a vertical
+/// track's tab lies across it as a fader's cap does.
+pub(crate) fn knob_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
     match cx.tokens.shape.knob {
         KnobShape::Round => Vec2::splat(cx.glyph()),
         KnobShape::Tab => {
-            let height = cx.control().icon;
-            Vec2::new(height * TAB_WIDTH_IN_HEIGHTS, height)
+            let across = cx.control().icon;
+            let along = across * TAB_WIDTH_IN_HEIGHTS;
+            if axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
         }
     }
 }

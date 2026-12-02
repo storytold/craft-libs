@@ -1300,6 +1300,10 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
             }
+            // A compact row (in a pair or a shared line) takes the room its value needs, so the line stays one line.
+            if line.compact {
+                select = select.sizing(Sizing::Content);
+            }
             if searchable {
                 select = select.searchable();
             }
