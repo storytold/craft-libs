@@ -146,6 +146,46 @@ fn the_footer_stays_in_the_room_and_a_room_height_sizes_the_browser_to_its_prese
     assert!(footer.bottom() <= 240.0, "a long library scrolls within the room height: {footer:?}");
 }
 
+/// Where the footer of a browser sized to its presets (`room_height`) stands, over twelve presets capped at ten rows,
+/// searched for `query`, with `min_rows` set when given.
+fn kept_rig(query: &str, min_rows: Option<u16>) -> Rect {
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| {
+            let mut rows = vec![PresetRow::group(GROUP, "Group", 0)];
+            rows.extend((1..=12).map(|key| PresetRow::item(key, format!("Preset {key:02}"), 1)));
+            rows
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    state.filter = String::from(query);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(250.0, 600.0))), |ui| {
+            let mut browser = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .room_height(600.0)
+                .max_rows(10)
+                .footer(craft_ui::patterns::presets::PresetFooterOptions::new().new_group(true));
+            if let Some(rows) = min_rows {
+                browser = browser.min_rows(rows);
+            }
+            let _ = browser.show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 640.0)).settle();
+    fixture.by_label("New Group").expect("the footer's New Group button shows").rect
+}
+
+/// FilmCraft's Preset Manager (ex-B1): a search that leaves one preset keeps the list's height under `min_rows`, so
+/// the dialog around it keeps its size; without it the list takes its rows' height.
+#[trial]
+fn min_rows_keeps_the_lists_height_as_a_search_hides_presets() {
+    let (all, one) = (kept_rig("", Some(10)), kept_rig("Preset 02", Some(10)));
+    assert!((all.top() - one.top()).abs() < 0.5, "the footer stays where it stood: {all:?} then {one:?}");
+    let (all, one) = (kept_rig("", None), kept_rig("Preset 02", None));
+    assert!(one.top() < all.top() - 20.0, "without min_rows the list shrinks to its rows: {all:?} then {one:?}");
+}
+
 type Events = Rc<RefCell<Vec<PresetEvent<u32>>>>;
 
 /// Presets 1 to 4 in `view` under `SelectMode::Multi`, the selection kept by the test and given with `Bind::given`.
