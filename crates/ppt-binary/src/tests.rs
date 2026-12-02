@@ -570,9 +570,13 @@ fn many_character_runs_are_not_quadratic() {
     let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[shape])]);
     let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
     let bytes = build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)]);
-    let t = std::time::Instant::now();
+    crate::convert::RUN_STARTS_READ.with(|n| n.set(0));
     let p = import(&bytes).unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+    // The conversion's work, not its wall time: a scan of the run starts per character compares
+    // about N² / 2 of them; a binary search compares about log2 N per lookup.
+    let read = crate::convert::RUN_STARTS_READ.with(std::cell::Cell::get);
+    let log2 = usize::BITS - N.leading_zeros();
+    assert!(read < 8 * N * log2 as usize, "compared {read} run starts for {N} characters");
     let runs = &p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs[0].runs;
     assert_eq!(runs.iter().filter(|r| r.kind == RunKind::Break).count(), N / 2);
 }
