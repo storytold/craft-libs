@@ -368,15 +368,38 @@ fn group<C: AsRef<[P]>>(contours: &[C], limits: &Limits, keep_largest: bool) -> 
     let even = |i: usize| depth[i] % 2 == 0;
     // A hole belongs to the innermost containing contour that is itself an outer contour: with
     // overlapping paths the smallest container can be a hole, which has no outline to take it.
+    // Of containers that tie on size, the parent is the first in input order that strictly holds
+    // none of the others, as the cutoff in [`largest`] ranks them.
+    let size = |a: usize| (nest.area[a], nest.bounds[a]);
     let mut parent = try_vec(n, "contour parents")?;
+    let mut cuts = Vec::new();
     for i in 0..n {
-        parent.push(if even(i) {
-            None
-        } else {
-            nest.containers(i, even, &mut work)?
-                .into_iter()
-                .min_by(|&a, &b| size_order((nest.area[a], nest.bounds[a]), (nest.area[b], nest.bounds[b])))
-        });
+        if even(i) {
+            parent.push(None);
+            continue;
+        }
+        let found = nest.containers(i, even, &mut work)?;
+        let Some(&least) = found.iter().min_by(|&&a, &&b| size_order(size(a), size(b))) else {
+            parent.push(None);
+            continue;
+        };
+        let mut tied = found;
+        tied.retain(|&a| size_order(size(a), size(least)).is_eq());
+        let mut pick = tied[0];
+        'next: for &a in &tied {
+            for &b in &tied {
+                if a == b {
+                    continue;
+                }
+                work.add((nest.cs[a].len() as u64).saturating_mul(nest.cs[b].len() as u64).saturating_mul(6))?;
+                if holds(&nest.cs[a], &nest.cs[b], &mut cuts, &mut work)? && !holds(&nest.cs[b], &nest.cs[a], &mut cuts, &mut work)? {
+                    continue 'next;
+                }
+            }
+            pick = a;
+            break;
+        }
+        parent.push(Some(pick));
     }
     let mut outlines: Vec<Outline> = try_vec(n, "outlines")?;
     let mut slot = try_filled(n, usize::MAX, "outline slots")?;
@@ -536,7 +559,8 @@ impl OutlineMesh {
 /// Errors: `Invalid` for a parameter outside the range [`ExtrudeParams`] gives, an outline that
 /// [`crate::triangulate::triangulate`] rejects, a bevel so wide that it turns a cap's contour
 /// inside out or makes it cross itself or a hole, a point outside the `f32` range, neighboring
-/// points that round to one `f32` position, contours that meet once rounded to `f32`, a depth
+/// points that round to one `f32` position, contours that meet once rounded to `f32`, outlines
+/// that are apart and meet once rounded to `f32`, a depth
 /// that rounds to 0 in `f32`, a bevel step that rounds to no width in `f32`, a band triangle
 /// that rounds to no area in `f32`, input past
 /// [`crate::triangulate::MAX_OUTLINE_VERTICES`] (the points of every outline),
@@ -631,6 +655,7 @@ fn build(outlines: &[Outline], p: &ExtrudeParams, limits: &Limits, split: bool, 
     for o in outlines {
         plans.push(plan(o, p, limits, &mut work)?);
     }
+    check_apart(outlines, &mut work)?;
     let slot = |s: OutlineSurface| if split { s.index() } else { 0 };
     let mut counts = [(0usize, 0usize); 4];
     for plan in &plans {
@@ -653,6 +678,66 @@ fn build(outlines: &[Outline], p: &ExtrudeParams, limits: &Limits, split: bool, 
         emit(&mut out, split, plan, p, limits, &mut work, lift)?;
     }
     Ok(out)
+}
+
+/// Whether closed contours `a` and `b` touch: an edge of one crosses an edge of the other, or a
+/// point of one lies on an edge of the other.
+fn edges_meet(a: &[P], b: &[P]) -> bool {
+    let (n, m) = (a.len(), b.len());
+    let on = |p: P, c: &[P]| (0..c.len()).any(|k| on_edge(c[k], c[(k + 1) % c.len()], p));
+    a.iter().any(|&p| on(p, b))
+        || b.iter().any(|&p| on(p, a))
+        || (0..n).any(|i| (0..m).any(|j| segments_cross(a[i], a[(i + 1) % n], b[j], b[(j + 1) % m])))
+}
+
+/// Whether the filled areas of outlines `a` and `b` meet: a contour of one touches a contour of
+/// the other, or a point of one lies inside the other's outer contour and outside its holes.
+fn outlines_meet(a: &Outline, b: &Outline) -> bool {
+    fn contours(o: &Outline) -> impl Iterator<Item = &Vec<P>> {
+        std::iter::once(&o.outer).chain(&o.holes)
+    }
+    let filled = |p: P, o: &Outline| point_in(p, &o.outer) && !o.holes.iter().any(|h| point_in(p, h));
+    contours(a).any(|x| contours(b).any(|y| edges_meet(x, y)))
+        || a.outer.first().is_some_and(|&p| filled(p, b))
+        || b.outer.first().is_some_and(|&p| filled(p, a))
+}
+
+/// Rejects outlines that are apart in the input and meet once rounded to `f32`, where their walls
+/// would share positions. Outlines that already meet or overlap in the input are left as they
+/// are. Outlines are visited in order of their lowest stored x, and a pair is tested only when
+/// their stored bounding boxes overlap.
+fn check_apart(outlines: &[Outline], work: &mut Work) -> Result<()> {
+    let round = |c: &[P]| try_collect(c.iter().map(|p| p.map(|v| f64::from(v as f32))), "stored contour");
+    let stored = |o: &Outline| -> Result<Outline> {
+        let mut holes = try_vec(o.holes.len(), "stored holes")?;
+        for h in &o.holes {
+            holes.push(round(h)?);
+        }
+        Ok(Outline { outer: round(&o.outer)?, holes })
+    };
+    let size = |o: &Outline| o.holes.iter().fold(o.outer.len() as u64, |s, h| s.saturating_add(h.len() as u64));
+    let bounds = try_collect(outlines.iter().map(|o| contour_bounds(&o.outer).map(|p| p.map(|v| f64::from(v as f32)))), "outline bounds")?;
+    let mut order = try_collect(0..outlines.len(), "outline order")?;
+    order.sort_unstable_by(|&a, &b| bounds[a][0][0].total_cmp(&bounds[b][0][0]).then(a.cmp(&b)));
+    for (k, &a) in order.iter().enumerate() {
+        let [alo, ahi] = bounds[a];
+        for &b in &order[k + 1..] {
+            let [blo, bhi] = bounds[b];
+            work.add(1)?;
+            if blo[0] > ahi[0] {
+                break;
+            }
+            if alo[1] > bhi[1] || blo[1] > ahi[1] {
+                continue;
+            }
+            let (oa, ob) = (&outlines[a], &outlines[b]);
+            work.add(size(oa).saturating_mul(size(ob)).saturating_mul(4))?;
+            if !outlines_meet(oa, ob) && outlines_meet(&stored(oa)?, &stored(ob)?) {
+                return Err(GeomError::Invalid("outlines that are apart meet once rounded to f32".into()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Adds one outline's walls, bevels and caps to `out`, moved `lift` towards -z.
@@ -886,10 +971,18 @@ fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]
         let j = (i + 1) % n;
         let en = c.edge_n[i];
         let (ni, nj) = (vn(i, en), vn(j, en));
-        let ai = m.push(pos[k][i], nrm(ni, pa))?;
-        let aj = m.push(pos[k][j], nrm(nj, pa))?;
-        let bj = m.push(pos[k + 1][j], nrm(nj, pb))?;
-        let bi = m.push(pos[k + 1][i], nrm(ni, pb))?;
+        // The outward normal of edge i-j in ring `r` as the mesh stores it, in f32. A smoothed
+        // normal that points away from that face takes the face's normal instead.
+        let toward_face = |r: usize, v: P| -> P {
+            let [a, b] = [pos[r][i], pos[r][j]].map(|p| [f64::from(p[0] as f32), f64::from(p[1] as f32)]);
+            let f = [b[1] - a[1], a[0] - b[0]];
+            let l = f[0].hypot(f[1]);
+            if l > 0.0 && v[0] * f[0] + v[1] * f[1] < 0.0 { [f[0] / l, f[1] / l] } else { v }
+        };
+        let ai = m.push(pos[k][i], nrm(toward_face(k, ni), pa))?;
+        let aj = m.push(pos[k][j], nrm(toward_face(k, nj), pa))?;
+        let bj = m.push(pos[k + 1][j], nrm(toward_face(k + 1, nj), pb))?;
+        let bi = m.push(pos[k + 1][i], nrm(toward_face(k + 1, ni), pb))?;
         for [a, b, c] in [[ai, aj, bj], [ai, bj, bi]] {
             let [a, b, c] = [a, b, c].map(|v| m.positions[v as usize].map(f64::from));
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -1599,6 +1692,63 @@ mod tests {
             assert_eq!(group_largest_contours(&contours, &one).unwrap(), [Outline { outer: square.clone(), holes: vec![] }]);
             let r = group_largest_contours(&contours, &Limits { max_outline_work: 1, ..one });
             assert!(over(&r, "outline work"), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn outlines_that_meet_only_in_f32_are_an_error() {
+        // In f32 the left edge of the second rectangle, at X + 17, stores at X + 16, on the
+        // first rectangle's right edge.
+        let x = 100_000_000.0;
+        let rect = |lo: f64, hi: f64| Outline { outer: vec![[lo, 0.0], [hi, 0.0], [hi, 16.0], [lo, 16.0]], holes: vec![] };
+        let p = ExtrudeParams { bevel: BevelStyle::None, bevel_depth: 0.0, hole_bevel: 1.0, depth: 10.0 };
+        let e = extrude(&[rect(x, x + 16.0), rect(x + 17.0, x + 33.0)], &p, &Limits::default());
+        assert!(matches!(&e, Err(GeomError::Invalid(why)) if why.contains("apart meet")), "{e:?}");
+        // Rectangles that already touch in the input, and ones that stay apart in f32, extrude.
+        assert!(extrude(&[rect(x, x + 16.0), rect(x + 16.0, x + 32.0)], &p, &Limits::default()).is_ok());
+        assert!(extrude(&[rect(x, x + 16.0), rect(x + 24.0, x + 40.0)], &p, &Limits::default()).is_ok());
+        // An island in a hole whose left wall, at X + 16, the island's left edge at X + 17
+        // rounds onto.
+        let framed = Outline {
+            outer: vec![[x, -16.0], [x + 64.0, -16.0], [x + 64.0, 32.0], [x, 32.0]],
+            holes: vec![vec![[x + 16.0, -8.0], [x + 16.0, 24.0], [x + 48.0, 24.0], [x + 48.0, -8.0]]],
+        };
+        let e = extrude(&[framed.clone(), rect(x + 17.0, x + 33.0)], &p, &Limits::default());
+        assert!(matches!(&e, Err(GeomError::Invalid(why)) if why.contains("apart meet")), "{e:?}");
+        assert!(extrude(&[framed, rect(x + 24.0, x + 40.0)], &p, &Limits::default()).is_ok());
+    }
+
+    #[test]
+    fn a_hole_goes_to_the_innermost_of_tied_parents() {
+        // A is the unit square; Q and B clip its top-left corner by 2^-30 and 2^-29, which keeps
+        // the bounding box and the rounded area. Two larger squares hold the chain, and D sits
+        // inside B, so A, Q, B and D have depths 2, 3, 4 and 5, and both A and B can take D.
+        let square = |lo: f64, hi: f64| vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+        let clipped = |e: f64| vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [e, 1.0], [0.0, 1.0 - e]];
+        let (a, q, b, d) = (square(0.0, 1.0), clipped(2f64.powi(-30)), clipped(2f64.powi(-29)), square(0.25, 0.75));
+        let outlines = group_contours(&[a.clone(), b.clone(), q, d.clone(), square(-2.0, 3.0), square(-1.0, 2.0)], &Limits::default()).unwrap();
+        let holes_of = |c: &[P]| outlines.iter().find(|o| o.outer.len() == c.len() && c.iter().all(|p| o.outer.contains(p))).map(|o| o.holes.len());
+        assert_eq!(holes_of(&b), Some(1), "{outlines:?}");
+        assert_eq!(holes_of(&a), Some(1), "{outlines:?}");
+        assert!(outlines.iter().any(|o| o.holes.iter().any(|h| h.len() == d.len() && d.iter().all(|p| h.contains(p)))));
+    }
+
+    #[test]
+    fn a_smoothed_wall_normal_follows_the_stored_face() {
+        // The corner at (X, 0) is smooth and its miter points toward -x, but both ends of the
+        // next edge store with x = X in f32, so that wall faces +x.
+        let x = 100_000_000.0;
+        let o = Outline { outer: vec![[x - 10.0, 3.0], [x, 0.0], [x + 3.0, 0.5], [x + 16.0, 5.0], [x - 16.0, 5.0]], holes: vec![] };
+        let p = ExtrudeParams { bevel: BevelStyle::None, bevel_depth: 0.0, hole_bevel: 1.0, depth: 10.0 };
+        let m = extrude(std::slice::from_ref(&o), &p, &Limits::default()).unwrap();
+        for t in m.indices.chunks(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|v| m.positions[v as usize].map(f64::from));
+            let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+            let f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            for &k in t {
+                let n = m.normals[k as usize].map(f64::from);
+                assert!(n[0] * f[0] + n[1] * f[1] + n[2] * f[2] >= 0.0, "vertex {k} normal {n:?} points into face {f:?}");
+            }
         }
     }
 }
