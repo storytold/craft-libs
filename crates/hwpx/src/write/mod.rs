@@ -10,7 +10,7 @@ pub(crate) mod restyle;
 /// What a save did and left out. Only what was left out is told: each line is logged with
 /// `log::warn!` when the save ends (see [`SaveReport::log`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SaveReport {
+pub struct SaveReport {
     pub modified: usize,
     pub inserted: usize,
     pub deleted: usize,
@@ -27,7 +27,7 @@ pub(crate) struct SaveReport {
 
 impl SaveReport {
     /// Log what was left out, one warning each.
-    pub(crate) fn log(&self) {
+    pub fn log(&self) {
         for s in &self.skipped {
             log::warn!("HWPX save: {s}");
         }
