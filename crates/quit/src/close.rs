@@ -21,8 +21,21 @@ pub fn on_menu_event(ctx: &Context, id: &str) -> bool {
     if id != QUIT_MENU_ID {
         return false;
     }
+    ctx.data_mut(|d| d.insert_temp(quit_id(), true));
     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
     true
+}
+
+#[cfg(feature = "ui")]
+fn quit_id() -> egui::Id {
+    egui::Id::new("craft-quit.quit-asked")
+}
+
+/// True once after [`on_menu_event`] asked the root window to close for Quit: an app with several
+/// document windows quits the app, rather than closing the main window's document, for this close.
+#[cfg(feature = "ui")]
+pub fn take_quit_asked(ctx: &Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(quit_id())).unwrap_or(false)
 }
 
 /// Holds a window close while the app asks about unsaved documents. Call in `logic` when the
@@ -299,5 +312,16 @@ mod tests {
         let child_commands = out.viewport_output.get(&child).map(|o| o.commands.as_slice()).unwrap_or_default();
         assert!(root_commands.contains(&ViewportCommand::Close), "root unsaved handling decides whether the app exits");
         assert!(!child_commands.contains(&ViewportCommand::Close), "Quit must not just close the current child");
+    }
+
+    #[test]
+    fn the_app_learns_once_that_a_root_close_is_a_quit() {
+        let ctx = Context::default();
+        assert!(!take_quit_asked(&ctx), "a close box is not a quit");
+        let _ = ctx.run_ui(RawInput::default(), |ui| {
+            on_menu_event(ui.ctx(), QUIT_MENU_ID);
+        });
+        assert!(take_quit_asked(&ctx));
+        assert!(!take_quit_asked(&ctx), "reported once");
     }
 }

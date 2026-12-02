@@ -23,7 +23,7 @@ pub mod web;
 
 pub use close::{CloseAnswer, CloseGuard, CloseScope, GuardStep, QUIT_MENU_ID};
 #[cfg(feature = "ui")]
-pub use close::{intercept_close, on_menu_event};
+pub use close::{intercept_close, on_menu_event, take_quit_asked};
 
 /// Quit through the platform's own path, where leaving by closing the window is not safe.
 ///
