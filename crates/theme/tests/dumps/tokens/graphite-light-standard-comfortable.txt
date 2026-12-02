@@ -5,6 +5,7 @@ surface.canvas_pattern = #f1f1f3ff
 surface.page = #f1f1f3ff
 surface.panel = #ffffffff
 surface.chrome = #ffffffff
+surface.lane = #ffffffff
 surface.raised = #ffffffff
 surface.sunken = #ffffffff
 surface.control = #f7f7f7ff

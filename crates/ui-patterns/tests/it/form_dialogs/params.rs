@@ -1572,6 +1572,33 @@ fn a_row_beside_the_previous_one_shares_its_line() {
     assert!(beside.is_some_and(|gap| gap.abs() < 3.0), "a beside row shares the line: {beside:?}");
 }
 
+/// A line of rows beside each other (two selects and an uncaptioned field, a search's criterion) in a dialog with
+/// room to spare stands on one line: the line asks the dialog for its one-line width, as a paragraph asks for its
+/// width up to the dialog's wrap width, instead of wrapping at the width the dialog's other rows settle on.
+#[trial]
+fn a_line_of_rows_beside_each_other_keeps_one_line_in_a_dialog_with_room() {
+    let options = |names: &[&str]| -> Vec<(String, Label)> { names.iter().map(|name| ((*name).to_owned(), (*name).to_owned().into())).collect() };
+    let rows = vec![
+        Param::new("scope", "Find in", ParamKind::radio(options(&["Project", "Timeline"]), None)).options_after_caption(),
+        Param::new("column", "", ParamKind::choice(options(&["Name", "Media Type"]), None)),
+        Param::new("operator", "", ParamKind::choice(options(&["Contains", "Does Not Contain"]), None)).beside_previous(),
+        Param::new("text", "Find", ParamKind::text("")).hide_caption().beside_previous(),
+        Param::new("match", "Match", ParamKind::radio(options(&["All", "Any"]), None)).options_after_caption(),
+        Param::new("case", "Case Sensitive", ParamKind::bool(false)).beside_previous(),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        ParamDialog::new("find", "Find", rows.clone()).values(Bind::bound(&mut fields)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    let field = fixture.by_label("Find").expect("the criterion field").rect;
+    let operator = fixture.texts().iter().find(|text| text.text == "Contains").map(|text| text.rect).expect("the operator");
+    assert!(
+        operator.center().y > field.top() && operator.center().y < field.bottom(),
+        "the field stands on the selects' line: {field:?} beside {operator:?}"
+    );
+}
+
 /// The texts of a document form (`LabelScheme::Inline`) over `params`, with their rects.
 fn inline_texts(params: Vec<Param>) -> Vec<(String, egui::Rect)> {
     let values = Rc::new(RefCell::new(DialogFields::new()));

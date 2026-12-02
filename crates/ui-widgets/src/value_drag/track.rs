@@ -24,12 +24,16 @@ const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
 pub(crate) fn knob_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
     match cx.tokens.shape.knob {
         KnobShape::Round => Vec2::splat(cx.glyph()),
-        KnobShape::Tab => {
-            let across = cx.control().icon;
-            let along = across * TAB_WIDTH_IN_HEIGHTS;
-            if axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
-        }
+        KnobShape::Tab => tab_size(cx, axis),
     }
+}
+
+/// The size of a tab on a value track along `axis`: the control's icon side long across the track and narrower than
+/// that along it. A fader's cap is a tab in every theme.
+pub(crate) fn tab_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
+    let across = cx.control().icon;
+    let along = across * TAB_WIDTH_IN_HEIGHTS;
+    if axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
 }
 
 /// A slider's thumb: the theme's knob, rounded by the pill radius (round unless the theme squares pills). Disabled it

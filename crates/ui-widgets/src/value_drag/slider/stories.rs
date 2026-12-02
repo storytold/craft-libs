@@ -124,6 +124,18 @@ fn slider_accent_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// A slider of an app that sets `TrackFill::Plain` at its root: the groove alone, the thumb the one mark of the value.
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Plain track")]
+fn slider_plain_track(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(TrackFill::Plain);
+        },
+        |ui| value_row(ui, data, "Sensitivity", 60.0),
+    )
+}
+
 /// With the direction set to right to left the label moves to the right; the slider keeps its geometry.
 #[story(Slider<'static>, covers = [], drive = Drive::Step, group = "Right to left", title = "Opacity")]
 fn slider_right_to_left(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
