@@ -522,6 +522,26 @@ fn toggle_button_text_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// An app whose labelled toggles are flat while off ([`TextToggleLook::flat`](super::TextToggleLook::flat)): an off
+/// toggle is its label alone until the pointer is over it, an on one the solid accent tile (FilmCraft's effect editors).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Labelled toggles flat while off")]
+fn toggle_button_text_look_flat(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid).flat());
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                for (key, on) in [("Solo", true), ("Bypass", false), ("Limiter", false)] {
+                    ToggleButton::new(key, data.bind(key, on)).id_salt(key).show(ui);
+                }
+            })
+        },
+    );
+    shown.into()
+}
+
 #[story(ToggleButton<'static>, covers = [Default])]
 fn toggle_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.choice("size", ControlSize::Md, &SIZES);

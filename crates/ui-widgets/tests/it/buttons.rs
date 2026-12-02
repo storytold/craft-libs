@@ -1733,3 +1733,36 @@ fn a_labelled_toggle_takes_its_own_on_look_while_an_icon_toggle_keeps_the_scopes
     assert_ne!(text_own, text_shared, "the labelled toggle shows on in its own look");
     assert_eq!(icon_own, icon_shared, "the icon toggle keeps the scope's on look");
 }
+
+/// An app whose labelled toggles are flat while off (`TextToggleLook::flat`): an off labelled toggle paints no plate or
+/// edge, where a secondary one paints its face, and an on one keeps its on plate.
+#[trial]
+fn a_flat_labelled_toggle_paints_no_face_while_off_and_its_plate_while_on() {
+    let paint = |look: TextToggleLook, on: bool| {
+        let mut frames = Frames::new();
+        let rect = RefCell::new(Rect::NOTHING);
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| *rect.borrow_mut() = ToggleButton::new("Solo", Bind::given(on)).show(ui).response.rect,
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let within = rect.borrow().expand(2.0);
+        shapes
+            .iter()
+            .filter(|shape| match shape {
+                egui::Shape::Rect(r) => within.contains_rect(r.rect) && (r.fill.a() > 0 || (r.stroke.width > 0.0 && r.stroke.color.a() > 0)),
+                _ => false,
+            })
+            .count()
+    };
+    let solid = TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid);
+    assert!(paint(solid, false) > 0, "a secondary labelled toggle paints its face while off");
+    assert_eq!(paint(solid.flat(), false), 0, "a flat one paints its label alone while off");
+    assert!(paint(solid.flat(), true) > 0, "a flat one paints its on plate while on");
+}
