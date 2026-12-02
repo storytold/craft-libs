@@ -8,6 +8,7 @@ use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLay
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
+use craft_ui::style::TypeRole;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer;
@@ -421,25 +422,29 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     assert_eq!(actions.get(), 1);
 }
 
-/// The size of a status card saying `text`, keeping room for a recording's phase words when `reserve` is set.
-fn status_card_size(text: &'static str, reserve: bool) -> Vec2 {
+/// The size of a status card saying `text` in `role`, keeping room for a recording's countdown digit (Display) and its
+/// phase words (Heading) when `reserve` is set.
+fn status_card_size(text: &'static str, role: TypeRole, reserve: bool) -> Vec2 {
     let shown = Rc::new(Cell::new(Vec2::ZERO));
     let seen = Rc::clone(&shown);
     let mut fixture = Fixture::new(move |ui| {
-        let card = craft_ui::display::StatusCard::new(text);
-        let card = if reserve { card.reserve(["● Recording", "Post-roll"]) } else { card };
+        let card = craft_ui::display::StatusCard::new(text).role(role);
+        let card = if reserve { card.reserve(TypeRole::Display, ["3"]).reserve(TypeRole::Heading, ["● Recording", "Post-roll"]) } else { card };
         seen.set(card.show(ui).rect.size());
     });
     fixture.settle();
     shown.get()
 }
 
-/// A status card that keeps room for the texts it says in turn holds one size as its text changes (a countdown's digit,
-/// then its post-roll), at least as wide as the widest of them alone; with no reserve it hugs its text.
+/// A status card that keeps room for the texts it says in turn, each in its own role, holds one size as its text
+/// changes (a countdown's large digit, then its smaller post-roll words): as wide as its widest phase and as tall as its
+/// tallest; with no reserve it hugs its text.
 #[trial]
 fn a_status_card_with_reserved_texts_holds_one_size() {
-    let digit = status_card_size("3", true);
-    assert_eq!(digit, status_card_size("Post-roll", true), "the card keeps one size from the countdown to the post-roll");
-    assert!(digit.x >= status_card_size("● Recording", false).x, "it is as wide as its widest phase alone: {digit:?}");
-    assert!(status_card_size("3", false).x < digit.x, "a card with no reserve hugs its digit");
+    let digit = status_card_size("3", TypeRole::Display, true);
+    assert_eq!(digit, status_card_size("Post-roll", TypeRole::Heading, true), "the card keeps one size from the countdown to the post-roll");
+    assert!(digit.x >= status_card_size("● Recording", TypeRole::Heading, false).x, "it is as wide as its widest phase alone: {digit:?}");
+    assert!(digit.y >= status_card_size("3", TypeRole::Display, false).y, "it is as tall as its tallest phase alone: {digit:?}");
+    assert!(status_card_size("Post-roll", TypeRole::Heading, false).y < digit.y, "the words alone make a shorter card than the reserved digit");
+    assert!(status_card_size("3", TypeRole::Display, false).x < digit.x, "a card with no reserve hugs its digit");
 }

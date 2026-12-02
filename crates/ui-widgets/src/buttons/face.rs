@@ -427,7 +427,9 @@ pub(crate) struct IconFace {
 /// sets the glyph's side and, in a rail, the quieter ink it rests in. An explicitly full-radius variant keeps its
 /// resolved maximal corners; the other variants use the control corners.
 pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
-    icon_face_on(cx, &active_parts(cx, cx.env::<ActiveLook>()))
+    // A lead slot's button is only its glyph, with no room for a plate: it shows on by lighting the glyph.
+    let look = if cx.glyph_role() == GlyphRole::Lead { ActiveLook::Ink } else { cx.env::<ActiveLook>() };
+    icon_face_on(cx, &active_parts(cx, look))
 }
 
 /// The on plate, edge and ink of `look`.
@@ -450,10 +452,13 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         GlyphRole::Tool => (icon.md, None),
         GlyphRole::ToolRail => (icon.lg, Some(text.muted)),
         GlyphRole::PanelRail => (cx.glyph(), Some(text.faint)),
-        GlyphRole::Compact => (icon.glyph_sm, None),
+        GlyphRole::Compact | GlyphRole::Lead => (icon.glyph_sm, None),
         _ => (cx.glyph(), None),
     };
-    let side = if cx.glyph_role() == GlyphRole::Compact { side } else { super::small_icon(cx, side) };
+    let fixed = matches!(cx.glyph_role(), GlyphRole::Compact | GlyphRole::Lead);
+    let side = if fixed { side } else { super::small_icon(cx, side) };
+    // A lead slot's button is its glyph's square: the slot before a field's label is a glyph wide.
+    let square = if cx.glyph_role() == GlyphRole::Lead { side } else { super::row_height(cx, cx.control().height) };
     let mut ink = off.text.clone();
     if let Some(rest) = rest {
         ink.off.rest = cx.color(rest);
@@ -461,7 +466,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let radius = tile_corners(cx, &off);
     IconFace {
         surface: on_surface(cx, &off, on).radius(radius),
-        metrics: Metrics::new().min_size(Vec2::splat(super::row_height(cx, cx.control().height))),
+        metrics: Metrics::new().min_size(Vec2::splat(square)),
         glyph: IconLook::new(side, ink.on(on.text.off)),
     }
 }
@@ -629,10 +634,11 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) 
     Vec2::new(row.x.max(detail.x), row.y + gap + detail.y)
 }
 
-/// `icon` in `color`, unless the spec names a colour of its own.
+/// `icon` in `color`, unless the spec names a colour of its own or asks for the accent ink: an icon that reads as a
+/// state readout (a keyframe at the playhead) keeps the accent in every state of the control around it.
 pub(super) fn tinted<'a>(icon: &IconSpec<'a>, color: StyleColor) -> IconSpec<'a> {
     let icon = icon.clone();
-    if icon.color.is_some() { icon } else { icon.color(color) }
+    if icon.color.is_some() || icon.ink == crate::style::Ink::Accent { icon } else { icon.color(color) }
 }
 
 /// The slots of the parts a face shows, placed in an area by the spec's alignment.

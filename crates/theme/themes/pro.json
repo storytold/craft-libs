@@ -72,7 +72,8 @@
   "apps": {
     "filmcraft": {
       "shape": {
-        "button_radius": 4.0
+        "button_radius": 4.0,
+        "knob": "tab"
       },
       "light": {
         "accent.soft": "#c7d2e6",

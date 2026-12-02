@@ -57,8 +57,8 @@ pub use clips::{
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
-    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove, HandleSide,
-    auto_range, nice_step,
+    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphInks, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove,
+    HandleSide, auto_range, nice_step,
 };
 pub use keyframes::{
     AnimationToggle, KeyGroup, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeNavigator,
@@ -90,7 +90,7 @@ pub use slip::{SlipFrame, SlipMonitor, SlipWords};
 pub use stack::{HeaderColumns, HeaderLayout, SOURCE_PATCH, SwitchFaces, TrackRow, TrackStack};
 pub use timecode::{
     TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow, TimecodeRowKind,
-    TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
+    TimecodeScale, TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
 pub use transition::{
     TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents,

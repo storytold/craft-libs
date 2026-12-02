@@ -271,7 +271,7 @@ impl Component for RangeSlider<'_> {
             handle: track::handle(cx),
             ring: ThumbRing::new(cx),
             thumb_width: cx.tokens.size.handle.sm,
-            thumb_height: track::knob_size(cx).y,
+            thumb_height: track::knob_size(cx, craft_behavior::Axis::X).y,
             length,
             bar_height: cx.tokens.size.handle.sm,
             series: std::array::from_fn(|i| cx.track_fill(cx.color(cx.tokens.color.data.series[i]))),

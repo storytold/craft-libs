@@ -758,7 +758,12 @@ fn show_controls(
                 // filled triangles either side of the diamond, as FilmCraft's navigator and `KeyframeNavigator`
                 let left = IconSpec::svg(IconId::new("key_previous")).mirror(Mirror::Never);
                 let right = IconSpec::svg(IconId::new("key_next")).mirror(Mirror::Never);
-                let diamond = IconSpec::svg(IconId::new(if state.at_key { "key_linear_filled" } else { "diamond" }));
+                // A key at the playhead reads as the accent readout the values read in, as `KeyframeNavigator`'s.
+                let diamond = if state.at_key {
+                    IconSpec::svg(IconId::new("key_linear_filled")).ink(craft_ui::style::Ink::Accent)
+                } else {
+                    IconSpec::svg(IconId::new("diamond"))
+                };
                 if let (true, Some(rect)) = (animated, places.previous)
                     && clicked(&step(row, "prevKeyframe", &keys.previous, left, state.has_previous).show_at(ui, rect))
                 {

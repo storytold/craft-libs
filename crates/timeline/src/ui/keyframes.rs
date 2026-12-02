@@ -19,7 +19,7 @@ use craft_ui::primitives::{IconSpec, Mirror};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::context_menu;
@@ -743,7 +743,9 @@ impl KeyframeNavigator {
                 let step = button.show(ui);
                 out.previous = clicked(&step);
             }
-            let diamond = IconId::new(if at_key { "key_linear_filled" } else { "diamond" });
+            // A key at the playhead reads as the accent readout the values read in; else the outline.
+            let diamond =
+                if at_key { IconSpec::svg(IconId::new("key_linear_filled")).ink(Ink::Accent) } else { IconSpec::svg(IconId::new("diamond")) };
             let mut button = IconButton::new(diamond).label(named(&words.add_remove_of, &words.add_remove)).tooltip(words.add_remove.clone());
             if let Some(key) = &key {
                 button = button.automation_key(craft_ui::runtime::access::part_key(key, "addKeyframe"));

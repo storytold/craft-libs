@@ -244,8 +244,23 @@ pub enum GraphLayout {
     #[default]
     Full,
     /// No bottom bar and a fixed mode: a key drag moves the value only, a handle drag keeps its value and sets the
-    /// influence, and the wheel does not zoom.
+    /// influence, and the wheel does not zoom. A property row's graph: the range widens to hold the curves and keeps
+    /// that height while shown, the plot draws no grid or value labels (the row's list cell names the range), and its
+    /// keys are dots.
     Inline,
+}
+
+/// The inks of a [`GraphEditor`]'s curves, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GraphInks {
+    /// The dimensions in red, green, blue and yellow, as a motion editor's axes; a speed curve as the first.
+    #[default]
+    Axes,
+    /// The dimensions in blue, green, red and yellow, and a speed curve in yellow, as a video editor's property
+    /// graphs draw them (FilmCraft's).
+    Video,
 }
 
 /// A bottom-bar button, or a key on the plot.
@@ -442,10 +457,10 @@ pub struct GraphEditorStyle {
     marquee_fill: StyleColor,
     marquee_edge: StyleColor,
     bar_fill: StyleColor,
-    red: StyleColor,
-    green: StyleColor,
-    blue: StyleColor,
-    yellow: StyleColor,
+    /// The inks of the dimensions in order (`GraphInks`).
+    dimensions: [StyleColor; 4],
+    /// The ink of a speed curve (`GraphInks`).
+    speed: StyleColor,
     label: TextLook,
     /// The height of the bottom bar and the side of its buttons.
     button: f32,
@@ -466,9 +481,9 @@ pub struct GraphEditorStyle {
 }
 
 impl GraphEditorStyle {
-    /// The colour of the `index`-th dimension: red, green, blue, yellow, again.
+    /// The colour of the `index`-th dimension, in the order `GraphInks` sets, again.
     fn dimension(&self, index: usize) -> Color32 {
-        [self.red, self.green, self.blue, self.yellow][index % 4].egui()
+        self.dimensions[index % 4].egui()
     }
 }
 
@@ -821,10 +836,14 @@ impl Component for GraphEditor<'_> {
             marquee_fill: cx.color(c.accent.soft),
             marquee_edge: cx.color(c.accent.border),
             bar_fill: cx.color(c.surface.panel),
-            red: cx.color(c.data.red),
-            green: cx.color(c.data.green),
-            blue: cx.color(c.data.blue),
-            yellow: cx.color(c.data.yellow),
+            dimensions: match cx.env::<GraphInks>() {
+                GraphInks::Video => [cx.color(c.data.blue), cx.color(c.data.green), cx.color(c.data.red), cx.color(c.data.yellow)],
+                _ => [cx.color(c.data.red), cx.color(c.data.green), cx.color(c.data.blue), cx.color(c.data.yellow)],
+            },
+            speed: match cx.env::<GraphInks>() {
+                GraphInks::Video => cx.color(c.data.yellow),
+                _ => cx.color(c.data.red),
+            },
             label: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.faint))),
             button: cx.control().height,
             plot: tokens.size.plot.height,
@@ -1044,13 +1063,16 @@ impl Component for GraphEditor<'_> {
         let color = cx.resolve(&style.label.color);
         let mut labels = Vec::new();
         let mut line = (shown_range.0 / step).ceil() * step;
-        while line <= shown_range.1 && labels.len() < craft_ui::primitives::MAX_LINES {
+        let gridded = self.layout == GraphLayout::Full;
+        while gridded && line <= shown_range.1 && labels.len() < craft_ui::primitives::MAX_LINES {
             let y = frame.y_of(line);
             grid.y.major.push(f64::from(y));
             labels.push((y, numbers.number(line, decimals..=decimals)));
             line += step;
         }
-        painter.grid_lines(&grid, &GridInk::new());
+        if gridded {
+            painter.grid_lines(&grid, &GridInk::new());
+        }
         for (y, text) in labels {
             let layout = draw.layout(&TextRun::new(text).role(style.label.role).color(color), f32::INFINITY);
             // A label sits on its line, kept inside the plot: the top line's would stand above it.
@@ -1081,7 +1103,7 @@ impl Component for GraphEditor<'_> {
         for curve in self.curves {
             let ink = curve.color.unwrap_or_else(|| {
                 next_color += 1;
-                style.dimension(next_color - 1)
+                if range.mode == GraphMode::Speed { style.speed.egui() } else { style.dimension(next_color - 1) }
             });
             let points: Vec<Pos2> = curve.samples.iter().map(|&(time, value)| Pos2::new(x_of(time), frame.y_of(value))).collect();
             painter.outline_in(&[PaintShape::Path(points)], ink);
@@ -1098,9 +1120,16 @@ impl Component for GraphEditor<'_> {
                         draw.fill(&PaintShape::Circle(end, style.key_side / 2.0), style.handle);
                     }
                 }
-                let square = PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(style.key_side)), CornerRadius::ZERO);
-                draw.fill(&square, style.key.resolve(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, if on { 1.0 } else { 0.0 })));
-                painter.outline_in(&[square], ink);
+                // An inline graph's keys are dots in the key ink; a full editor's are squares edged in the curve's.
+                let mark = if self.layout == GraphLayout::Inline {
+                    PaintShape::Circle(centre, style.key_side / 2.0)
+                } else {
+                    PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(style.key_side)), CornerRadius::ZERO)
+                };
+                draw.fill(&mark, style.key.resolve(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, if on { 1.0 } else { 0.0 })));
+                if self.layout == GraphLayout::Full {
+                    painter.outline_in(&[mark], ink);
+                }
             }
         }
         if let Some(sweep) = self.sweep {
