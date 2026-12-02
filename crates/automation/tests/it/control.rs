@@ -517,14 +517,17 @@ fn the_challenge_client_sends_no_proof_to_a_listener_without_the_token() {
         let fake = "ab".repeat(32);
         let reply = json!({"id": first["id"], "ok": true, "result": {"serverNonce": fake, "serverProof": fake}});
         out.write_all(format!("{reply}\n").as_bytes()).expect("written");
-        (first, read_json(&mut reader))
+        // What follows the challenge, read as bytes: `Ok(0)` is the client closing; a timeout or another error is not.
+        let mut rest = String::new();
+        let after = reader.read_line(&mut rest).map(|n| (n, rest)).map_err(|e| e.kind());
+        (first, after)
     });
     let refused = ControlClient::connect_challenged(addr, TOKEN);
     let (first, second) = impostor.join().expect("impostor ran");
     assert!(matches!(refused, Err(ConnectError::Refused(_))), "{:?}", refused.err());
     assert_eq!(first["method"], CHALLENGE_METHOD);
     assert!(!first.to_string().contains(TOKEN), "the challenge carries no token");
-    assert_eq!(second, None, "nothing follows the refused challenge");
+    assert_eq!(second, Ok((0, String::new())), "the client closes the connection and sends nothing after the challenge");
 }
 
 /// Sends one state of a states file and saves its capture as `<label>-<id>.png`: the client sample of
