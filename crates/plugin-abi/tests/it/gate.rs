@@ -53,6 +53,11 @@ fn gate(bytes: &[u8]) -> PolicyReport {
     check_package(bytes, &HostPolicy::native())
 }
 
+/// A host that accepts every legacy ABI.
+fn legacy_gate(bytes: &[u8]) -> PolicyReport {
+    check_package(bytes, &HostPolicy::native().with_legacy(&[LegacyAbi::Effectcraft, LegacyAbi::Photocraft, LegacyAbi::Vectorcraft]))
+}
+
 fn assert_only(report: &PolicyReport, expected: &[Violation]) {
     assert_eq!(report.violations, expected, "full report: {report:#?}");
 }
@@ -83,7 +88,7 @@ fn rejects_memory_maximum_above_host_cap_and_above_manifest_limit() {
     // and a lowered cap must reject it.
     let bytes = package("accept", &manifest_json());
     assert!(check_package(&bytes, &HostPolicy::web()).is_accepted());
-    let tiny = HostPolicy { memory_cap_mb: 0, simd128: false };
+    let tiny = HostPolicy { memory_cap_mb: 0, simd128: false, legacy: &[] };
     assert_only(&check_package(&bytes, &tiny), &[Violation::MemoryMaxTooLarge { max_bytes: 16 * 65_536, limit_bytes: 0 }]);
 
     let mut m = manifest_json();
@@ -368,24 +373,52 @@ fn malformed_bytes_never_panic_and_are_reported() {
 }
 
 #[test]
-fn legacy_modules_are_detected_by_export_prefix_and_bypass_the_gate() {
+fn legacy_modules_are_detected_by_export_prefix_and_have_no_manifest() {
     for (name, abi) in [("legacy_ec", LegacyAbi::Effectcraft), ("legacy_pc", LegacyAbi::Photocraft), ("legacy_vc", LegacyAbi::Vectorcraft)] {
         // No manifest, no max on memory, no craft exports: all would be violations on the native path.
-        let report = gate(&fixture(name));
+        let report = legacy_gate(&fixture(name));
         assert_eq!(report.legacy, Some(abi), "{name}");
         assert!(report.is_accepted(), "{name}: {report:#?}");
         assert_eq!(report.manifest, None);
     }
-    let mixed = gate(&fixture("legacy_mixed"));
+    let mixed = legacy_gate(&fixture("legacy_mixed"));
     assert_only(&mixed, &[Violation::MixedLegacyPrefixes]);
     assert_eq!(mixed.legacy, None);
+}
+
+/// Legacy is opt-in. The default policy refuses every legacy ABI, and one allowed ABI does not
+/// open the others.
+#[test]
+fn legacy_modules_are_refused_unless_the_host_allows_that_abi() {
+    for (name, abi) in [("legacy_ec", LegacyAbi::Effectcraft), ("legacy_pc", LegacyAbi::Photocraft), ("legacy_vc", LegacyAbi::Vectorcraft)] {
+        let bytes = fixture(name);
+        assert_only(&gate(&bytes), &[Violation::LegacyNotAllowed(abi)]);
+        let only_ec = check_package(&bytes, &HostPolicy::native().with_legacy(&[LegacyAbi::Effectcraft]));
+        assert_eq!(only_ec.is_accepted(), abi == LegacyAbi::Effectcraft, "{name}: {only_ec:#?}");
+    }
+}
+
+/// The legacy path does not skip the import rule. A module that imports WASI and has a legacy
+/// export is refused exactly as the same module is refused without the prefix.
+#[test]
+fn a_legacy_prefix_does_not_skip_the_import_rule() {
+    for prefix in ["ec_", "pc_", "vc_"] {
+        let wat = format!(
+            r#"(module (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))
+                 (import "craft_host" "anything" (func))
+                 (memory (export "memory") 1) (func (export "{prefix}whatever")))"#
+        );
+        let report = legacy_gate(&wat::parse_str(wat).unwrap());
+        assert!(!report.is_accepted(), "{prefix}: {report:#?}");
+        assert_eq!(report.violations.iter().filter(|v| matches!(v, Violation::ExtraImport { .. })).count(), 2, "{prefix}: {report:#?}");
+    }
 }
 
 #[test]
 fn mixed_legacy_prefixes_still_report_the_resource_caps() {
     let bytes =
         wat::parse_str(r#"(module (memory (export "memory") 1) (table 1 funcref) (func (export "ec_run")) (func (export "pc_run")))"#).unwrap();
-    let report = gate(&bytes);
+    let report = legacy_gate(&bytes);
     assert_eq!(report.legacy, None);
     assert_only(&report, &[Violation::MixedLegacyPrefixes, Violation::TableMaxMissing { index: 0 }]);
 }
@@ -394,8 +427,9 @@ fn mixed_legacy_prefixes_still_report_the_resource_caps() {
 #[test]
 fn legacy_modules_still_meet_the_size_table_and_memory_caps() {
     for prefix in ["ec_", "pc_", "vc_"] {
-        let legacy =
-            |extra: &str| gate(&wat::parse_str(format!(r#"(module (memory (export "memory") 1) {extra} (func (export "{prefix}run")))"#)).unwrap());
+        let legacy = |extra: &str| {
+            legacy_gate(&wat::parse_str(format!(r#"(module (memory (export "memory") 1) {extra} (func (export "{prefix}run")))"#)).unwrap())
+        };
         // Control: a small module within the caps loads.
         let ok = legacy("(table 10 10 funcref)");
         assert!(ok.legacy.is_some() && ok.is_accepted(), "{prefix}: {ok:#?}");
@@ -411,18 +445,18 @@ fn legacy_modules_still_meet_the_size_table_and_memory_caps() {
         // The size cap runs before the legacy return.
         let mut huge = wat::parse_str(format!(r#"(module (memory (export "memory") 1) (func (export "{prefix}run")))"#)).unwrap();
         huge = with_section(huge, "padding", &vec![0u8; MAX_PACKAGE_BYTES]);
-        let report = gate(&huge);
+        let report = legacy_gate(&huge);
         assert!(report.violations.contains(&Violation::PackageTooLarge { bytes: huge.len() }), "{prefix}");
     }
 }
 
 #[test]
 fn native_module_is_not_mistaken_for_legacy() {
-    let report = gate(&package("accept", &manifest_json()));
+    let report = legacy_gate(&package("accept", &manifest_json()));
     assert_eq!(report.legacy, None);
     // A prefix match must be on the export name start, not a substring.
     let wat = r#"(module (memory (export "memory") 1) (func (export "spec_run")) (func (export "myec_x")))"#;
-    let report = gate(&wat::parse_str(wat).unwrap());
+    let report = legacy_gate(&wat::parse_str(wat).unwrap());
     assert_eq!(report.legacy, None);
     assert!(!report.is_accepted());
 }
@@ -447,10 +481,10 @@ fn memory_with_page_size(log2: u32, max: u8) -> Vec<u8> {
 #[test]
 fn hostile_memory_page_size_exponents_never_panic() {
     for log2 in [200u32, 128, 127, 64] {
-        let report = gate(&memory_with_page_size(log2, 4));
+        let report = legacy_gate(&memory_with_page_size(log2, 4));
         assert!(report.violations.iter().any(|v| matches!(v, Violation::Malformed(_))), "log2 {log2}: {report:#?}");
     }
-    let report = gate(&memory_with_page_size(63, 4));
+    let report = legacy_gate(&memory_with_page_size(63, 4));
     assert!(report.violations.iter().any(|v| matches!(v, Violation::MemoryMaxTooLarge { .. })), "{report:#?}");
 }
 
@@ -460,13 +494,13 @@ fn legacy_modules_still_meet_the_feature_allow_list() {
     for prefix in ["ec_", "pc_", "vc_"] {
         let src = |body: &str| format!(r#"(module (memory (export "memory") 1) {body} (func (export "{prefix}run")))"#);
         // Control: plain legacy module loads.
-        assert!(gate(&wat::parse_str(src("")).unwrap()).is_accepted(), "{prefix}");
-        let simd = gate(&wat::parse_str(src("(func (result v128) v128.const i64x2 0 0)")).unwrap());
+        assert!(legacy_gate(&wat::parse_str(src("")).unwrap()).is_accepted(), "{prefix}");
+        let simd = legacy_gate(&wat::parse_str(src("(func (result v128) v128.const i64x2 0 0)")).unwrap());
         assert!(simd.violations.contains(&Violation::Feature(F::Simd128)), "{prefix}: {simd:#?}");
-        let mem64 = gate(&wat::parse_str(format!(r#"(module (memory (export "memory") i64 1 2) (func (export "{prefix}run")))"#)).unwrap());
+        let mem64 = legacy_gate(&wat::parse_str(format!(r#"(module (memory (export "memory") i64 1 2) (func (export "{prefix}run")))"#)).unwrap());
         assert!(mem64.violations.contains(&Violation::Feature(F::Memory64)), "{prefix}: {mem64:#?}");
         // A body that does not validate is reported, not shipped to the shim.
-        let bad = gate(&wat::parse_str(src("(func (result i32) i32.const 1 i32.const 2)")).unwrap());
+        let bad = legacy_gate(&wat::parse_str(src("(func (result i32) i32.const 1 i32.const 2)")).unwrap());
         assert!(bad.violations.iter().any(|v| matches!(v, Violation::InvalidModule(_))), "{prefix}: {bad:#?}");
     }
 }
