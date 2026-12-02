@@ -606,7 +606,7 @@ impl<'a> StyleCx<'a> {
 
     /// The look of a scroll bar.
     pub fn scroll_bar(&self) -> ScrollBarLook {
-        self.scroll_bar_of(ScrollBarKind::Floating)
+        super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
     }
 
     /// The look of a scroll bar of `kind`.

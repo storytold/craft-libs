@@ -132,12 +132,22 @@ pub enum ActiveLook {
 pub struct TextToggleLook {
     /// The labelled toggles' own on look; none takes the scope's [`ActiveLook`].
     pub look: Option<ActiveLook>,
+    /// The labelled toggles are flat while off, their label alone with no plate or edge until the pointer is over them,
+    /// as a ribbon's are (FilmCraft's); they are secondary buttons otherwise.
+    pub flat: bool,
 }
 
 impl TextToggleLook {
     /// Labelled toggles that show on as `look`.
     pub const fn new(look: ActiveLook) -> Self {
-        TextToggleLook { look: Some(look) }
+        TextToggleLook { look: Some(look), flat: false }
+    }
+
+    /// The same look, flat while off.
+    #[must_use]
+    pub const fn flat(mut self) -> Self {
+        self.flat = true;
+        self
     }
 }
 

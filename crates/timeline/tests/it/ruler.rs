@@ -863,7 +863,6 @@ fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
     let mut dialog = dialog(keyed);
     let tree = dialog.fixture.tree();
     let apply = tree.find_key("marker.apply");
-    eprintln!("DIAG a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves: apply {} ok {}", apply.len(), tree.find_key("marker.ok").len());
     assert_eq!(apply.len(), 1, "one node is keyed marker.apply");
     assert!(tree.find_key("marker.ok").is_empty(), "OK carries one key");
     let target = dialog.fixture.target(apply[0]).expect("the keyed OK has bounds");
