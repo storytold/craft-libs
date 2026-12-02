@@ -975,6 +975,19 @@ mod tests {
         }
     }
 
+    #[cfg(any(
+        feature = "h264-decode",
+        feature = "hevc-decode",
+        feature = "vp9-decode",
+        feature = "av1-decode",
+        feature = "mpeg2-decode",
+        feature = "prores",
+        feature = "dnx",
+        feature = "apv-decode",
+        feature = "ffv1",
+        feature = "vp8-decode",
+        feature = "mjpeg"
+    ))]
     fn mean_absolute_error(expected: &VideoFrame, actual: &VideoFrame) -> f64 {
         fn normalized(plane: &Plane, row: u32, column: usize) -> f64 {
             let max = (1u32 << plane.bit_depth()).saturating_sub(1) as f64;
@@ -1003,6 +1016,19 @@ mod tests {
         error / samples as f64
     }
 
+    #[cfg(any(
+        feature = "h264-decode",
+        feature = "hevc-decode",
+        feature = "vp9-decode",
+        feature = "av1-decode",
+        feature = "mpeg2-decode",
+        feature = "prores",
+        feature = "dnx",
+        feature = "apv-decode",
+        feature = "ffv1",
+        feature = "vp8-decode",
+        feature = "mjpeg"
+    ))]
     fn bt601_reference(frame: &VideoFrame) -> VideoFrame {
         assert_eq!(frame.family(), ColorFamily::Rgb);
         let width = frame.width();
