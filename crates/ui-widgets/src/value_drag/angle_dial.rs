@@ -2,12 +2,12 @@
 //! arrow and Page keys, the wheel and AccessKit step the angle, round the range when it wraps. Its degree field is a
 //! `NumberField` the caller shows beside it, bound to the same value.
 
+use crate::contract::MemoProps;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
     Remember as _, Role, Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
-use crate::contract::MemoProps;
 use crate::runtime::env::{EnvValue, UnitKind};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};

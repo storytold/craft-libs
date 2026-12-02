@@ -62,8 +62,17 @@ impl<'a> SelectableText<'a> {
 
     /// Selectable text of styled `spans` named `label`, selected, copied and named as one text.
     pub fn spans(label: impl Into<Label>, spans: Vec<Span<'a>>) -> Self {
-        SelectableText { common: Common::new(), spans, wrap: Wrap::Line, mono: false, shade: Shade::Normal, tone: None, role: TypeRole::Body, field_inset: false }
-            .label(label)
+        SelectableText {
+            common: Common::new(),
+            spans,
+            wrap: Wrap::Line,
+            mono: false,
+            shade: Shade::Normal,
+            tone: None,
+            role: TypeRole::Body,
+            field_inset: false,
+        }
+        .label(label)
     }
 
     /// The text wraps over several lines.
