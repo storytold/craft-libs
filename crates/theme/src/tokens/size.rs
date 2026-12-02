@@ -169,6 +169,9 @@ pub struct Gaps {
     pub card_column: f32,
     /// Between the rows of a grid of cards.
     pub card_row: f32,
+    /// After each label in a widely spaced strip of text tabs (`TabSpacing::Wide` in craft-ui-widgets): the room the
+    /// label's underline runs on into before the next tab.
+    pub wide_tab: f32,
 }
 
 /// Inner padding, in logical pixels.

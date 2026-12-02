@@ -44,6 +44,9 @@ pub(super) struct Sizes {
     pub(super) tight: f32,
     /// The room `space_above` adds: `space.gap.row`.
     pub(super) gap_row: f32,
+    /// The room a job card ([`ProgressLayout::Card`]) leaves above itself, parting it from the card or row before:
+    /// `space.gap.item`.
+    pub(super) card_gap: f32,
     pub(super) label_line: f32,
     pub(super) detail_line: f32,
     /// The room a text cell keeps free at each side of its text.
@@ -96,6 +99,7 @@ impl Sizes {
             thumb_row: if tight { row } else { tokens.size.control.md + tokens.space.pad.regular },
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
+            card_gap: tokens.space.gap.item,
             label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
             cell_inset: control.pad_x,
@@ -522,11 +526,18 @@ impl ListRow<'_> {
         if self.muted.contains(column) { &style.cell_muted } else { &style.cell }
     }
 
+    /// The empty room above the row's content: `space_above`'s gap, and a job card's.
+    pub(super) fn room_above(&self, sizes: &Sizes) -> f32 {
+        let above = if self.space_above { sizes.gap_row } else { 0.0 };
+        above + if self.progress_layout == ProgressLayout::Card { sizes.card_gap } else { 0.0 }
+    }
+
     pub(super) fn place(&self, sizes: &Sizes, widths: &Widths, rect: Rect, rtl: bool) -> Placed {
-        if !self.space_above {
+        let above = self.room_above(sizes);
+        if above <= 0.0 {
             return self.place_in(&self.cells, sizes, widths, rect, rtl);
         }
-        let below = |rect: Rect| Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + sizes.gap_row).min(rect.bottom())), rect.max);
+        let below = |rect: Rect| Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + above).min(rect.bottom())), rect.max);
         let cells: Vec<_> = self.cells.iter().map(|(column, rect)| (column.clone(), below(*rect))).collect();
         self.place_in(&cells, sizes, widths, below(rect), rtl)
     }
@@ -725,6 +736,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         thumb_row: 28.0,
         tight: 2.0,
         gap_row: 0.0,
+        card_gap: 0.0,
         label_line: 16.0,
         detail_line: 12.0,
         cell_inset: 6.0,
