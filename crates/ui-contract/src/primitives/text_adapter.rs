@@ -53,9 +53,18 @@ pub(crate) struct Preedit {
     pub text: String,
 }
 
+impl Preedit {
+    /// Character `at` of the text shown with the composing text in it, in the draft: a position inside the composing
+    /// text goes to its place.
+    pub(crate) fn draft_at(&self, at: usize) -> usize {
+        if at > self.at { at.saturating_sub(self.text.chars().count()).max(self.at) } else { at }
+    }
+}
+
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
+    pub edit_target: Option<egui::IdSalt>,
     pub draft: Option<String>,
     /// The value when the run began (a `K::Value`).
     pub start: Option<Arc<dyn Any + Send + Sync>>,
@@ -74,6 +83,9 @@ pub(crate) struct TextState {
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
     pub rows: Option<Rows>,
+    pub access_edits: Option<Arc<crate::runtime::access::text::AccessEdits>>,
+    /// `access_edits` as it was when the current edit run started, restored when the run is rejected.
+    pub access_start: Option<Arc<crate::runtime::access::text::AccessEdits>>,
     pub caret: Option<usize>,
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
@@ -98,10 +110,16 @@ pub(crate) fn text_id(id: Id, key: PartKey) -> Id {
     crate::runtime::memory::sub(id, ("text", key))
 }
 
-/// The keys the text part keeps, from its options.
-pub(crate) fn keys_of(base: KeyUse, options: &TextOptions) -> KeyUse {
-    // A part whose Tab inserts, rewrites or reports keeps Tab, so the focus service never moves focus on it.
-    let keys = if options.tab != TabKey::Moves {
+/// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).
+pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> KeyUse {
+    // A part whose Tab inserts or reports keeps Tab, so the focus service never moves focus on it. A part whose Tab
+    // rewrites keeps it only while it holds a draft to rewrite; with nothing typed, Tab moves focus on.
+    let keeps_tab = match options.tab {
+        TabKey::Moves => false,
+        TabKey::Rewrites => drafting,
+        TabKey::Inserts | TabKey::Reports => true,
+    };
+    let keys = if keeps_tab {
         base.with_keep(KeepKeys::Tab)
     } else if options.multiline() {
         base.with_keep(KeepKeys::BlockArrows)
@@ -162,6 +180,8 @@ pub(crate) struct AdapterIn<'a> {
     /// The part keeps the selection it had for the surface that holds the focus: its own edit menu, or a menu bar or
     /// menu the keyboard goes back to the part from, whose picks act on it.
     pub keeps_selection: bool,
+    /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
+    pub press: Option<Pos2>,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -186,6 +206,8 @@ pub(crate) struct AdapterOut {
     pub clicked: bool,
     /// The screen y of the first row's baseline; `None` while the text is empty.
     pub baseline: Option<f32>,
+    /// Where the laid-out text's origin sits on screen, after the multi-line scroll.
+    pub origin: Pos2,
 }
 
 /// The rows of a laid-out text as AccessKit lines, with the byte where each starts in the text.
@@ -193,6 +215,8 @@ pub(crate) struct AdapterOut {
 pub(crate) struct Rows {
     pub lines: Vec<Line>,
     starts: Vec<usize>,
+    /// The text the rows were laid out over: the text AccessKit last read.
+    text: String,
 }
 
 impl Rows {
@@ -208,7 +232,17 @@ impl Rows {
             let runs = runs.into_iter().map(|run| Run { bytes: run.bytes, rtl: run.rtl, positions: run.positions, widths: run.widths }).collect();
             lines.push(Line { text: row, rect: rect.translate(origin.to_vec2()), runs });
         }
-        Rows { lines, starts }
+        Rows { lines, starts, text: text.to_owned() }
+    }
+
+    /// The character index of `pos` in the text the rows were laid out over.
+    pub(crate) fn reported_chars(&self, pos: TextPos) -> usize {
+        self.chars(&self.text, pos)
+    }
+
+    /// The text the rows were laid out over.
+    pub(crate) fn reported_text(&self) -> &str {
+        &self.text
     }
 
     /// The position of character `chars` of `text`.
@@ -317,7 +351,8 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
 
 /// Inserts `insert` over the selection `(a, b)` (characters) of `text`; returns the caret after it.
 fn replace(text: &mut String, selection: (usize, usize), insert: &str) -> usize {
-    let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
+    let len = text.chars().count();
+    let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
     text.replace_range(start..end, insert);
     lo + insert.chars().count()
@@ -327,6 +362,79 @@ fn replace(text: &mut String, selection: (usize, usize), insert: &str) -> usize 
 fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str) {
     let caret = replace(text, selection, insert);
     text_edit::select(ctx, widget, caret, caret);
+}
+
+/// `text` with the selection of the text widget `widget` replaced by `insert` as typed text replaces it, the caret put
+/// after it. A widget with no selection takes `insert` at the end of the text.
+pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str) -> String {
+    let end = text.chars().count();
+    let mut text = text.to_owned();
+    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert);
+    text
+}
+
+/// Applies the IME engine's edits `edits` to the draft `text`; returns whether the text changed.
+pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String, widget: Id, edits: Vec<EditorInput>) -> bool {
+    let mut changed = false;
+    let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
+    for edit in edits {
+        match edit {
+            EditorInput::Preedit { text: composing, .. } => {
+                state.preedit = (!composing.is_empty())
+                    .then(|| Preedit { at: state.preedit.as_ref().map_or_else(|| selection(text).1, |p| p.at), text: composing.to_string() });
+            }
+            EditorInput::ImeCommit => {}
+            EditorInput::Text(typed) => {
+                let at = state.preedit.take().map_or_else(|| selection(text), |p| (p.at, p.at));
+                replace_selection(ctx, widget, text, at, &typed);
+                changed = true;
+            }
+            // The input method deletes around the caret, or around the marked text while it composes: the characters the
+            // reported range covers whole, before the selection's start and after its end. The selection and the
+            // marked text keep their place in what is left.
+            EditorInput::DeleteSurrounding { before, after, unit, .. } => {
+                let (caret, anchor) = selection(text);
+                let (lo, hi) = state.preedit.as_ref().map_or((caret.min(anchor), caret.max(anchor)), |p| (p.at, p.at));
+                let (lo_byte, hi_byte) = (byte_of(text, lo), byte_of(text, hi));
+                let gone_before = unit.chars_before(before, &text[..lo_byte]);
+                let gone_after = unit.chars_after(after, &text[hi_byte..]);
+                if gone_before + gone_after == 0 {
+                    continue;
+                }
+                // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
+                // `[hi, hi + gone_after)` after it. What lies between them is the selection itself, which the deletion
+                // leaves where it is.
+                let (before_from, after_to) = (lo - gone_before, hi + gone_after);
+                let end = byte_of(text, after_to);
+                text.replace_range(hi_byte..end, "");
+                let start = byte_of(text, before_from);
+                text.replace_range(start..lo_byte, "");
+                // A place in the text moves through both stretches: one before them stays, one in a stretch lands where
+                // that stretch began, and one beyond them loses the characters taken. Every place from `lo` to `hi`
+                // keeps its place, so the selection, and the marked text held at `lo`, still cover the same characters.
+                let shift = |at: usize| {
+                    if at <= before_from {
+                        at
+                    } else if at < lo {
+                        before_from
+                    } else if at <= hi {
+                        at - gone_before
+                    } else if at < after_to {
+                        hi - gone_before
+                    } else {
+                        at - (gone_before + gone_after)
+                    }
+                };
+                if let Some(preedit) = &mut state.preedit {
+                    preedit.at = shift(preedit.at);
+                }
+                text_edit::select(ctx, widget, shift(anchor), shift(caret));
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
 }
 
 /// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed.
@@ -347,21 +455,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     if !input.focused {
         return changed;
     }
-    for edit in edits {
-        match edit {
-            EditorInput::Preedit { text: composing, .. } => {
-                state.preedit = (!composing.is_empty())
-                    .then(|| Preedit { at: state.preedit.as_ref().map_or_else(|| selection(text).1, |p| p.at), text: composing.to_string() });
-            }
-            EditorInput::ImeCommit => {}
-            EditorInput::Text(typed) => {
-                let at = state.preedit.take().map_or_else(|| selection(text), |p| (p.at, p.at));
-                replace_selection(ctx, widget, text, at, &typed);
-                changed = true;
-            }
-            _ => {}
-        }
-    }
+    changed |= apply_ime(ctx, state, text, widget, edits);
     while let Some(command) = input.intents.take_edit() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
@@ -373,7 +467,9 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                 if a != b {
                     let (lo, hi) = (a.min(b), a.max(b));
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
+                    let before = text.clone();
                     replace_selection(ctx, widget, text, (lo, hi), "");
+                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
             }
@@ -386,12 +482,18 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             }
             EditCommand::Paste => {
                 if let Some(pasted) = keys::pasted_text(ctx, input.id) {
-                    if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
-                        replace_selection(ctx, widget, text, (0, text.chars().count()), pasted.trim());
+                    let before = text.clone();
+                    let (range, pasted) = if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
+                        ((0, text.chars().count()), pasted.trim().to_owned())
                     } else {
                         let pasted = if input.options.multiline() { pasted.to_string() } else { pasted.replace(['\n', '\r'], " ") };
-                        replace_selection(ctx, widget, text, selection(text), &pasted);
-                    }
+                        (selection(text), pasted)
+                    };
+                    let inserted = pasted.chars().count();
+                    replace_selection(ctx, widget, text, range, &pasted);
+                    let end = before.chars().count();
+                    let (lo, hi) = (range.0.min(range.1).min(end), range.0.max(range.1).min(end));
+                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
                     changed = true;
                 }
             }
@@ -435,6 +537,11 @@ pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
     text_edit::select(ctx, id, anchor, caret);
 }
 
+/// Forgets the Undo/Redo history of the text widget `id`.
+pub(crate) fn clear_history(ctx: &Context, id: Id) {
+    text_edit::clear_history(ctx, id);
+}
+
 /// `TextOptions::arrows_from_end`: before the widget reads a plain Left or Right, a selection of the whole text
 /// collapses to its end.
 fn arrows_from_end(ctx: &Context, widget: Id, len: usize) {
@@ -452,6 +559,30 @@ fn held_mods(ctx: &Context) -> Mods {
 }
 
 /// Runs the text widget for one pass.
+/// After egui's text edit ran: a focused widget keeps the runtime's rule that egui never surrenders its focus (egui's
+/// text edit asks for the focus again on its own click, which hands its surrender back to the app's rule, so a click in
+/// the field's padding would take the focus the runtime keeps, 8.3), and a primary press in the room around the text (the
+/// field's padding) on a field that was focused (`placing`) places the caret at the nearest character, as a press on the
+/// text would: egui's widget takes only presses on itself.
+fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown, placing: bool) {
+    if !shown.focused {
+        return;
+    }
+    crate::runtime::egui::focus::hold(ctx, widget);
+    if let Some(at) = input.press.filter(|at| !input.rect.contains(*at))
+        && placing
+    {
+        let near = at.clamp(input.rect.min, input.rect.max);
+        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
+        // Shift extends the selection from its anchor, as it does on the text: only a plain press moves the anchor too.
+        let anchor = match selection(ctx, widget).filter(|_| held_mods(ctx).shift) {
+            Some((_, anchor)) => anchor,
+            None => caret,
+        };
+        select(ctx, widget, anchor, caret);
+    }
+}
+
 pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
     let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
     let focused_before = input.focused;
@@ -511,8 +642,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     }
     let draft_takes = state.draft.is_some() && !dialog_escape && !(focused_before && keys::focus_in_modal_dialog(ctx));
     // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
-    // in a dialog that Escape closes, the Escape stays the dialog's.
-    let leaves = !input.options.clear_on_escape && !closes_dialog && crate::runtime::env::Env::of(input.ui).escape_leaves_fields;
+    // in a dialog that Escape closes, modal or modeless, the Escape stays the dialog's and the field keeps the focus.
+    let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
+    let leaves = !input.options.clear_on_escape && !in_closing_dialog && crate::runtime::env::Env::of(input.ui).escape_leaves_fields;
     let takes_escape = keep_on_escape
         || if input.options.clear_on_escape { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !input.options.clear_on_escape;
@@ -542,7 +674,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let mut tab = None;
     if input.focused && state.preedit.is_none() {
         match input.options.tab {
-            TabKey::Rewrites if !input.read_only => {
+            TabKey::Rewrites if !input.read_only && state.draft.is_some() => {
                 if egui_input::take_tab(ctx).is_some() {
                     state.end = Some(End::Rewrite { refuses: true });
                 }
@@ -561,6 +693,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         let text_env = super::text::TextEnv { tokens: &env.tokens, direction: env.direction, ink: input.ink, fonts: crate::fonts::stack_facts(ctx) };
         super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
     });
+    let before_widget = display.clone();
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,
@@ -572,8 +705,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         multiline: input.options.multiline(),
         password: input.options.mask,
         hint: input.placeholder,
+        muted_hint: input.options.look != crate::style::FieldLook::Normal,
         mono: input.options.mono,
         role: input.options.role,
+        size: input.options.size,
+        top: input.options.top,
         ink: input.ink,
         filter,
         char_limit: input.options.limit,
@@ -587,13 +723,16 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         baseline,
         scroll,
         line_break: line_break(input.options.submit_key),
+        colors: input.options.color_ranges.as_deref(),
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
     let shown = text_edit::show(input.ui, &env, edit);
+    record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
+    keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
     {
@@ -660,7 +799,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     let layout = TextLayout::new(shown.galley, false, full);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline }
+    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline, origin: shown.galley_pos }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.
@@ -709,8 +848,11 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             multiline,
             password: false,
             hint: None,
+            muted_hint: false,
             mono: false,
             role: run.role,
+            size: None,
+            top: false,
             ink,
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
@@ -724,6 +866,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             baseline: None,
             scroll: 0.0,
             line_break: line_break(SubmitKey::default()),
+            colors: None,
         },
     );
     crate::runtime::pointer::record_text_widget(&ctx, widget, owner);
@@ -740,4 +883,18 @@ fn line_break(submit_key: SubmitKey) -> egui::Modifiers {
         SubmitKey::Enter => egui::Modifiers::SHIFT,
         SubmitKey::CommandEnter => egui::Modifiers::NONE,
     }
+}
+
+/// Adds the widget's own typed `changes` (characters) to the mapping from the reported text; does nothing while a
+/// composition is open.
+fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextState, before: &str, after: &str, changes: &[(usize, usize, usize)]) {
+    if changes.is_empty() || state.preedit.is_some() {
+        return;
+    }
+    let Some(report) = crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(owner)) else { return };
+    let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
+    let changes: Vec<_> =
+        changes.iter().map(|&(start, removed, inserted)| crate::runtime::access::text::Splice::replacement(start, removed, inserted)).collect();
+    saved.record(&report, before, after, &changes);
+    state.access_edits = Some(Arc::new(saved));
 }

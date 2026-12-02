@@ -1,8 +1,10 @@
 //! List rows: the rename draft, the row menu and the trailing parts a row reveals.
 
 use craft_behavior::{EditEvent, Mixed, keyed};
+use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{CollectionEvent, Props as _, RowHeight, ShowCollection as _, request_rename};
 use craft_ui::list::{List, ListRow, RowEvent};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Vec2};
 use std::cell::RefCell;
@@ -73,6 +75,159 @@ fn access_click_activates_a_single_click_list_row() {
     assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(1))));
 }
 
+#[trial]
+fn accessibility_click_respects_current_toggle_availability() {
+    use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    use craft_ui::testing::access::Declared;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::cell::Cell;
+
+    const CHECK: ColumnKey = ColumnKey::new("include");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    struct Source {
+        row_enabled: bool,
+        toggle_enabled: bool,
+    }
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            1
+        }
+        fn key(&self, _: usize) -> usize {
+            0
+        }
+        fn enabled(&self, _: usize) -> bool {
+            self.row_enabled
+        }
+    }
+    impl ItemSource<usize> for Source {
+        fn toggle_enabled(&self, _: usize, _: &ColumnKey) -> bool {
+            self.toggle_enabled
+        }
+    }
+
+    let enabled = Rc::new(Cell::new((true, true, true)));
+    let gates = enabled.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (list_enabled, row_enabled, toggle_enabled) = gates.get();
+        let source = Source { row_enabled, toggle_enabled };
+        let columns = vec![ColumnSpec::toggle(CHECK, "", ToggleColumn::default()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let out = List::new("Plates").enabled(list_enabled).columns(columns).show_items(ui, &source, &mut |_, icx| {
+            ListRow::new("Cyan").cells(icx.cells()).toggle(ToggleCell::check(CHECK, ToggleState::Off, "Show {row}"))
+        });
+        held.borrow_mut().extend(out.events);
+    });
+    for (list_enabled, row_enabled, toggle_enabled, denied) in
+        [(false, true, true, "disabled list"), (true, false, true, "disabled row"), (true, true, false, "locked toggle")]
+    {
+        enabled.set((true, true, true));
+        fixture.settle();
+        let cell = fixture.by_label("Show Cyan").expect("the toggle");
+        assert!(fixture.tree().declares_key(cell.node, Declared::Click));
+        seen.borrow_mut().clear();
+        enabled.set((list_enabled, row_enabled, toggle_enabled));
+        fixture.access(AccessActionKind::Click, &cell).settle();
+        assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Toggle(_))), "accessibility toggled a {denied}");
+        let cell = fixture.by_label("Show Cyan").expect("disabled toggle remains visible to accessibility");
+        assert!(!fixture.tree().declares_key(cell.node, Declared::Click), "{denied} still offers accessibility Click");
+    }
+    enabled.set((true, true, true));
+    fixture.settle();
+    let cell = fixture.by_label("Show Cyan").expect("the enabled toggle");
+    seen.borrow_mut().clear();
+    fixture.access(AccessActionKind::Click, &cell).settle();
+    assert_eq!(seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Toggle(_))).count(), 1);
+}
+
+#[trial]
+fn accessibility_actions_respect_a_section_headings_availability() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::Declared;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::borrow::Cow;
+    use std::cell::Cell;
+
+    const ROWS: [&str; 2] = ["Inks", "Cyan"];
+    struct Source {
+        heading_enabled: bool,
+    }
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            ROWS.len()
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn is_section(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stop(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stops_before(&self, at: usize) -> usize {
+            usize::from(at > 0)
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 0 || self.heading_enabled
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(ROWS[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+
+    let enabled = Rc::new(Cell::new((true, true)));
+    let gates = enabled.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (list_enabled, heading_enabled) = gates.get();
+        let source = Source { heading_enabled };
+        let out = List::new("Plates").enabled(list_enabled).show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    let acted = |event: &CollectionEvent<usize, RowEvent>| {
+        matches!(
+            event,
+            CollectionEvent::Activate(_) | CollectionEvent::Open(_) | CollectionEvent::Selection { .. } | CollectionEvent::LeadMoved { .. }
+        )
+    };
+    for (list_enabled, heading_enabled, denied) in [(false, true, "disabled list"), (true, false, "disabled section")] {
+        enabled.set((true, true));
+        fixture.settle();
+        let heading = fixture.by_label("Inks").expect("the heading");
+        assert!(fixture.tree().declares_key(heading.node, Declared::Click));
+        seen.borrow_mut().clear();
+        enabled.set((list_enabled, heading_enabled));
+        fixture.access(AccessActionKind::Click, &heading).settle();
+        fixture.access(AccessActionKind::Expand, &heading).settle();
+        assert!(!seen.borrow().iter().any(acted), "accessibility acted on the heading of a {denied}: {:?}", seen.borrow());
+        let heading = fixture.by_label("Inks").expect("disabled heading remains visible to accessibility");
+        assert!(!fixture.tree().declares_key(heading.node, Declared::Click), "the heading of a {denied} still offers accessibility Click");
+    }
+    enabled.set((true, true));
+    fixture.settle();
+    let row = fixture.by_label("Cyan").expect("the row");
+    seen.borrow_mut().clear();
+    enabled.set((false, true));
+    fixture.access(AccessActionKind::Click, &row).settle();
+    assert!(!seen.borrow().iter().any(acted), "accessibility acted on a row of a disabled list: {:?}", seen.borrow());
+    enabled.set((true, true));
+    fixture.settle();
+    let heading = fixture.by_label("Inks").expect("the enabled heading");
+    seen.borrow_mut().clear();
+    fixture.access(AccessActionKind::Click, &heading).settle();
+    fixture.access(AccessActionKind::Expand, &heading).settle();
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(0))), "Click activates the enabled heading");
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Open(_))), "Expand opens the enabled heading");
+}
+
 /// The rects of the three rows of a list shown with `rows`.
 fn row_rects(rows: RowHeight) -> Vec<egui::Rect> {
     let mut fixture = Fixture::new(move |ui| {
@@ -93,6 +248,109 @@ fn text_rows_are_shorter_than_control_rows() {
         assert!(text.height() < control.height(), "a text row is shorter: {text:?} against {control:?}");
     }
     assert!(text[2].top() - text[0].top() < control[2].top() - control[0].top(), "text rows follow each other closer");
+}
+
+/// The rects of the three rows of a list shown in `place`.
+fn placed_rects(place: ControlPlace) -> Vec<egui::Rect> {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(place);
+            },
+            |ui| {
+                let keys = [0_usize, 1, 2];
+                let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+                List::new("Places").natural_height(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 300.0));
+    fixture.settle();
+    NAMES.iter().map(|name| fixture.by_label(name).expect("the row's node").rect).collect()
+}
+
+/// A page's own list of places in the side menu's place stands its rows taller than the same list elsewhere, as the
+/// menu's buttons stand, so Open's places and Export's tasks read as places.
+#[trial]
+fn a_list_in_a_side_menu_has_taller_place_rows() {
+    let (standard, side) = (placed_rects(ControlPlace::Standard), placed_rects(ControlPlace::SideMenu));
+    for (standard, side) in standard.iter().zip(&side) {
+        assert!(side.height() > standard.height(), "a side-menu row is taller: {side:?} against {standard:?}");
+    }
+}
+
+/// The rect of a list row with a thumbnail of `size` and the thumbnail's rect (the rect it paints into, inside its
+/// frame), with the tokens' small, medium and large thumbnail sides, the thumbnail padding and a thumbnail row's least
+/// height.
+fn thumb_row(size: craft_ui::list::ThumbSize) -> (egui::Rect, egui::Rect, [f32; 3], f32, f32) {
+    use craft_ui::runtime::env::Env;
+    use std::cell::Cell;
+    let painted = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let read = Rc::new(Cell::new(([0.0_f32; 3], 0.0_f32, 0.0_f32, 0.0_f32)));
+    let (held, tokens) = (painted.clone(), read.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let all = env.tokens.tokens();
+        let thumb = &all.size.thumb;
+        let least = all.size.control.md + all.space.pad.regular;
+        tokens.set(([thumb.sm, thumb.md, thumb.lg], all.space.gap.stack, least, all.stroke.thin));
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let held = held.clone();
+            ListRow::new(NAMES[*key]).thumb(size, move |_, rect| held.set(rect))
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    let row = fixture.by_label(NAMES[0]).expect("the row's node").rect;
+    let (sides, pad, least, frame) = read.get();
+    (row, painted.get().expand(frame), sides, pad, least)
+}
+
+/// A custom thumbnail size is the row's height, and the row's square thumbnail grows with it point for point.
+#[trial]
+fn a_custom_thumbnail_size_sets_the_row_height_and_its_thumbnail() {
+    use craft_ui::list::{ThumbPoints, ThumbSize};
+    let (small, large) = (ThumbPoints::new(40), ThumbPoints::new(64));
+    let (row, thumb, ..) = thumb_row(ThumbSize::Custom(small));
+    let (taller, larger, ..) = thumb_row(ThumbSize::Custom(large));
+    assert_eq!(row.height(), f32::from(small.get()), "the row is as high as its size: {row:?}");
+    assert_eq!(taller.height(), f32::from(large.get()), "the row is as high as its size: {taller:?}");
+    assert!(row.contains_rect(thumb) && thumb.height() < row.height(), "the thumbnail lies inside its row: {row:?} {thumb:?}");
+    assert_eq!(thumb.width(), thumb.height(), "the thumbnail is square: {thumb:?}");
+    assert_eq!(larger.height() - thumb.height(), taller.height() - row.height(), "the thumbnail grows as the row does: {thumb:?} {larger:?}");
+}
+
+/// A custom thumbnail size outside its range is clamped into it, so a row is drawn at the nearest size it takes.
+#[trial]
+fn a_custom_thumbnail_size_is_clamped_to_its_range() {
+    use craft_ui::list::{ThumbPoints, ThumbSize};
+    assert_eq!(ThumbPoints::new(0).get(), ThumbPoints::MIN, "below the range is the least size");
+    assert_eq!(ThumbPoints::from(u16::MAX).get(), ThumbPoints::MAX, "above the range is the largest size");
+    let (least, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(1)));
+    let (most, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(u16::MAX)));
+    assert_eq!(most.height(), f32::from(ThumbPoints::MAX), "the tallest row is the largest size: {most:?}");
+    let (at_least, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(ThumbPoints::MIN)));
+    assert_eq!(least.height(), at_least.height(), "a size below the range draws as the least size: {least:?}");
+    let (small, ..) = thumb_row(ThumbSize::Small);
+    assert!(least.height() < small.height(), "the least size is shorter than a small thumbnail's row: {least:?} {small:?}");
+}
+
+/// The named thumbnail sizes keep their rows: without a thumbnail a row is a plain row's height, and with one it is the
+/// token side with the thumbnail padding, at least a thumbnail row's least height.
+#[trial]
+fn the_named_thumbnail_sizes_keep_their_row_heights() {
+    use craft_ui::list::ThumbSize;
+    let plain = row_rects(RowHeight::Control)[0];
+    let (none, ..) = thumb_row(ThumbSize::None);
+    assert_eq!(none.height(), plain.height(), "no thumbnail keeps a plain row: {none:?} {plain:?}");
+    for (at, size) in [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large].into_iter().enumerate() {
+        let (row, thumb, sides, pad, least) = thumb_row(size);
+        assert_eq!(row.height(), (sides[at] + pad).max(least), "{size:?} keeps its row height: {row:?}");
+        assert_eq!(thumb.height(), sides[at], "{size:?} keeps its token side: {thumb:?}");
+    }
 }
 
 /// The text the rename field of `row` opens with.
@@ -373,6 +631,23 @@ fn an_empty_event_log_says_so_in_the_collections_empty_text() {
     assert!(fixture.by_role(Role::STATUS).is_empty(), "no notice");
 }
 
+/// DeckCraft's Custom Shows with no shows: a content-sized list with no rows takes its empty text's width, not the
+/// whole room, so a dialog sized from its rows stays inside the window.
+#[trial]
+fn an_empty_content_sized_list_takes_its_empty_texts_width_not_the_room() {
+    use craft_ui::contract::{Role, Sizing};
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: [u64; 0] = [];
+        let source = keyed(&keys, |key: &u64| *key);
+        let _ =
+            List::new("Shows").sizing(Sizing::Content).empty("No shows").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+    });
+    fixture.settle();
+    let list = fixture.by_role(Role::LIST).into_iter().next().expect("the list");
+    let room = fixture.ctx().content_rect().width();
+    assert!(list.rect.width() < room / 2.0, "the empty list keeps to its text: {} in {room}", list.rect.width());
+}
+
 /// A single click on a finding activates it, so the app goes to what it is about.
 #[trial]
 fn a_click_on_a_finding_activates_it() {
@@ -504,6 +779,82 @@ fn hosted_fields_take_their_own_height_up_to_the_row() {
         assert!((field.height() - row.height()).abs() < 0.5, "{name} takes the row's height: {field:?} in {row:?}");
         assert!(field.top() >= row.top() - 0.5 && field.bottom() <= row.bottom() + 0.5, "{name} stays in its row");
         assert!((field.center().y - row.center().y).abs() < 0.5, "{name} is centred on its row");
+    }
+}
+
+/// A hosted component with no node of its own that shows a button from `paint`, beside a side label when `labelled`.
+#[derive(craft_ui::contract::Component)]
+struct Cells {
+    #[common]
+    common: craft_ui::contract::Common,
+    button: String,
+    labelled: bool,
+}
+
+impl craft_ui::contract::Component for Cells {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::None;
+    const SHOWS_LABEL: bool = false;
+    type Style = super::label::kit::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: CellsStyleKey) -> super::label::kit::PlainStyle {
+        super::label::kit::PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(60.0, 20.0)
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &craft_ui::contract::Cx<'_, Self>) {
+        let text = std::mem::take(&mut self.button);
+        let label = format!("Side of {text}");
+        let button = craft_ui::buttons::Button::new(text);
+        if self.labelled {
+            let side = craft_ui::contract::SideLabel::new().role(craft_ui::contract::FieldLabelRole::Describes);
+            ui.labelled("button", cx.content_rect, label.into(), side, button);
+        } else {
+            ui.child("button", cx.content_rect, button);
+        }
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A button that a row's hosted component without a node shows from its `paint`, alone or with a side label, sits
+/// under that row's node with the label, as a hosted button does.
+#[trial]
+fn a_button_painted_by_a_hosted_component_without_a_node_sits_under_its_row() {
+    use craft_ui::buttons::Button;
+    let row = |key: usize| {
+        let cells = |button: String, labelled| Cells { common: craft_ui::contract::Common::new(), button, labelled };
+        ListRow::new(NAMES[key])
+            .trailing_field(Button::new(format!("Plain {key}")), |_| {})
+            .trailing_field(cells(format!("Painted {key}"), false), |_| {})
+            .trailing_field(cells(format!("Labelled {key}"), true), |_| {})
+    };
+    let (fixture, _) = rows_rig(Vec2::new(800.0, 200.0), row);
+    let tree = fixture.tree();
+    let above = |name: &str| {
+        let mut nodes = Vec::new();
+        let mut at = fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).node;
+        while let Some(parent) = tree.parent_of_key(at) {
+            nodes.push(parent);
+            at = parent;
+        }
+        nodes
+    };
+    for (key, row) in NAMES.iter().enumerate() {
+        let row = fixture.by_label(row).expect("the row shows").node;
+        for name in [format!("Plain {key}"), format!("Painted {key}"), format!("Labelled {key}"), format!("Side of Labelled {key}")] {
+            let nodes = above(&name);
+            assert!(nodes.contains(&row), "{name} is under row {key}: {nodes:?}");
+        }
     }
 }
 
@@ -916,6 +1267,116 @@ fn a_toggle_column_holds_one_toggle_with_room_on_each_side() {
     assert!(cell.width() < 2.0 * cell.height(), "the toggle column holds one toggle: {cell:?}");
 }
 
+/// Each cell node of a row lies in its own column: a leading and a trailing toggle cell, the label cell, a text cell
+/// and a status cell each take their column's span of the row, not the whole row.
+#[trial]
+fn each_cell_node_of_a_row_takes_its_columns_bounds() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_theme::variant::Tone;
+    use craft_ui::contract::{ColumnSpec, Role, ToggleColumn};
+    use craft_ui::list::{CellStatus, ToggleCell};
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const SIZE: ColumnKey = ColumnKey::new("size");
+    const WARNINGS: ColumnKey = ColumnKey::new("warnings");
+    const LOCK: ColumnKey = ColumnKey::new("lock");
+    let cells = Rc::new(RefCell::new(Vec::new()));
+    let held = cells.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![
+            ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()),
+            ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(SIZE, "Size", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(WARNINGS, "Warnings", ColumnWidth::fill(1.0)),
+            ColumnSpec::toggle(LOCK, "", ToggleColumn::sweepable()),
+        ];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").columns(columns).show_items(ui, &source, &mut |_, icx| {
+            held.replace(icx.cells().to_vec());
+            ListRow::new("Layer 1")
+                .cells(icx.cells())
+                .toggle(ToggleCell::eye(EYE, true))
+                .cell(SIZE, "12 KB")
+                .cell_status(WARNINGS, CellStatus::new(Tone::Warn, "2 warnings"))
+                .toggle(ToggleCell::lock(LOCK, false))
+        });
+    });
+    fixture.room(Vec2::new(600.0, 200.0));
+    fixture.settle();
+    let cells = cells.borrow();
+    let column = |key: &ColumnKey| cells.iter().find(|(column, _)| column == key).map(|(_, rect)| *rect).expect("the row lists the column");
+    let nodes = fixture.by_role(Role::CELL);
+    assert_eq!(nodes.len(), 5, "one cell node per column: {nodes:?}");
+    for node in &nodes {
+        let tree = fixture.tree();
+        let key = match tree.name_of(node.node) {
+            Some("12 KB") => SIZE,
+            Some("2 warnings") => WARNINGS,
+            Some("Layer 1") => match tree.children_of(node.node).first().and_then(|child| tree.name_of(*child)) {
+                Some(name) if name.contains("Lock") => LOCK,
+                Some(_) => EYE,
+                None => NAME,
+            },
+            other => panic!("an unexpected cell node {other:?}"),
+        };
+        let span = column(&key);
+        assert!(
+            (node.rect.left() - span.left()).abs() < 0.5 && (node.rect.right() - span.right()).abs() < 0.5,
+            "the {key:?} cell spans its column: {:?}, the column {span:?}",
+            node.rect
+        );
+    }
+}
+
+/// Each toggle cell of a row has one node, under its cell node and inside the cell: a leading eye reads as a switch
+/// and a trailing check as a check box, each with its state and a click.
+#[trial]
+fn each_toggle_cell_of_a_row_has_one_node_with_its_state_and_click() {
+    use craft_behavior::{ColumnKey, ColumnWidth, Mixed};
+    use craft_ui::contract::{ColumnSpec, Role, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    use craft_ui::testing::access::Declared;
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const KEEP: ColumnKey = ColumnKey::new("keep");
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![
+            ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()),
+            ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)),
+            ColumnSpec::toggle(KEEP, "", ToggleColumn::default()),
+        ];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key).with_toggled(|_, column| *column == EYE);
+        let _ = List::new("Layers").columns(columns).show_items(ui, &source, &mut |_, icx| {
+            let keep = ToggleCell::check(KEEP, ToggleState::Off, "Keep {row}");
+            ListRow::new("Layer 1").cells(icx.cells()).toggle(ToggleCell::eye(EYE, true)).toggle(keep)
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0));
+    fixture.settle();
+    let tree = fixture.tree();
+    let toggles: Vec<_> = tree
+        .keys()
+        .into_iter()
+        .filter(|key| matches!(tree.role_of(*key), Some(role) if role == Role::SWITCH || role == Role::CHECK_BOX || role == Role::BUTTON))
+        .collect();
+    let found: Vec<_> = toggles.iter().map(|key| (tree.role_of(*key), tree.name_of(*key))).collect();
+    assert_eq!(toggles.len(), 2, "one node per toggle cell: {found:?}");
+    for key in toggles {
+        let name = tree.name_of(key).unwrap_or_default().to_owned();
+        assert!(name.contains("Layer 1"), "each toggle node is named after its row: {found:?}");
+        let (role, state) = if name == "Keep Layer 1" { (Role::CHECK_BOX, false) } else { (Role::SWITCH, true) };
+        assert_eq!(tree.role_of(key), Some(role), "{name} has its cell's role");
+        assert_eq!(tree.toggled_of(key), Some(Mixed::Same(state)), "{name} carries its state");
+        assert!(tree.declares_key(key, Declared::Click), "{name} takes a click");
+        let cell = tree.parent_of_key(key).unwrap_or_else(|| panic!("{name} has a parent"));
+        assert_eq!(tree.role_of(cell), Some(Role::CELL), "{name} sits under its cell node");
+        let (inner, outer) = (tree.bounds_of(key).unwrap_or(egui::Rect::NOTHING), tree.bounds_of(cell).unwrap_or(egui::Rect::NOTHING));
+        assert!(outer.expand(0.5).contains_rect(inner), "{name} lies inside its cell: {inner:?} in {outer:?}");
+    }
+}
+
 /// A toggle cell's glyph rests in `text.muted` and reads in `text.normal` under the pointer.
 #[trial]
 fn a_toggle_glyph_rests_muted_and_reads_normal_under_the_pointer() {
@@ -966,6 +1427,148 @@ fn a_toggle_glyph_rests_muted_and_reads_normal_under_the_pointer() {
         !hovered.is_empty() && hovered.iter().all(|tint| *tint == normal),
         "the eye reads in text.normal {normal:?} under the pointer: {hovered:?}"
     );
+}
+
+/// A dimmed row (a shape inside a hidden group) rests its on toggle in `text.faint` with its name, not in the
+/// `text.muted` of an ordinary row's toggle.
+#[trial]
+fn a_dimmed_rows_toggle_glyph_rests_faint() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{RowInk, ToggleCell};
+    use craft_ui::runtime::env::Env;
+    use egui::Color32;
+    use std::cell::Cell;
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let seen = Rc::new(Cell::new((egui::Rect::NOTHING, Color32::TRANSPARENT)));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let text = Env::of(ui).tokens.tokens().color.text;
+        let [r, g, b, a] = text.faint.0;
+        let columns = vec![ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            held.set((icx.cell(&EYE).unwrap_or(egui::Rect::NOTHING), Color32::from_rgba_unmultiplied(r, g, b, a)));
+            ListRow::new(NAMES[*key]).cells(icx.cells()).toggle(ToggleCell::eye(EYE, true)).ink(RowInk::Dimmed)
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let (cell, faint) = seen.get();
+    let mut tints: Vec<Color32> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if cell.contains(mesh.calc_bounds().center()) => Some(mesh.vertices.iter().map(|vertex| vertex.color)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|color| color.a() > 0)
+        .collect();
+    tints.dedup();
+    assert!(!tints.is_empty() && tints.iter().all(|tint| *tint == faint), "the dimmed row's eye rests in text.faint {faint:?}: {tints:?}");
+}
+
+/// Two rows whose eye cell is on and whose lock cell is off; the source does not flip the first row's cells.
+struct LockedFirst;
+
+const LOCKED_EYE: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("eye");
+
+impl craft_behavior::DisplayOrder<usize> for LockedFirst {
+    fn len(&self) -> usize {
+        2
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+}
+
+impl craft_behavior::ItemSource<usize> for LockedFirst {
+    fn toggled(&self, _: usize, column: &craft_behavior::ColumnKey) -> bool {
+        *column == LOCKED_EYE
+    }
+
+    fn toggle_enabled(&self, at: usize, _: &craft_behavior::ColumnKey) -> bool {
+        at != 0
+    }
+}
+
+/// A toggle cell the source does not flip paints its glyph in `text.disabled` at rest, under the pointer and under a
+/// press, shows no off glyph under the pointer, and its node reads disabled; the cells of a row that flips keep
+/// `text.muted`, their off glyph under the pointer and enabled nodes.
+#[trial]
+fn a_toggle_cell_that_does_not_flip_paints_disabled_and_ignores_the_pointer() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, Role, ToggleColumn};
+    use craft_ui::list::ToggleCell;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::testing::pointer;
+    use egui::Color32;
+    use std::cell::Cell;
+    const LOCK: ColumnKey = ColumnKey::new("lock");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    // The eye and lock cells of each row.
+    let seen = Rc::new(Cell::new(([[egui::Rect::NOTHING; 2]; 2], Color32::TRANSPARENT, Color32::TRANSPARENT)));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let text = Env::of(ui).tokens.tokens().color.text;
+        let color = |[r, g, b, a]: [u8; 4]| Color32::from_rgba_unmultiplied(r, g, b, a);
+        let columns = vec![
+            ColumnSpec::toggle(LOCKED_EYE, "", ToggleColumn::sweepable()),
+            ColumnSpec::toggle(LOCK, "", ToggleColumn::sweepable()),
+            ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0)),
+        ];
+        let _ = List::new("Layers").columns(columns).show_items(ui, &LockedFirst, &mut |key, icx| {
+            let (mut cells, ..) = held.get();
+            cells[*key] = [LOCKED_EYE, LOCK].map(|column| icx.cell(&column).unwrap_or(egui::Rect::NOTHING));
+            held.set((cells, color(text.disabled.0), color(text.muted.0)));
+            ListRow::new(NAMES[*key]).cells(icx.cells()).toggle(ToggleCell::eye(LOCKED_EYE, true)).toggle(ToggleCell::lock(LOCK, false))
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let tints = |shapes: &[egui::Shape], cell: egui::Rect| -> Vec<Color32> {
+        let mut tints: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if cell.contains(mesh.calc_bounds().center()) => Some(mesh.vertices.iter().map(|vertex| vertex.color)),
+                _ => None,
+            })
+            .flatten()
+            .filter(|color| color.a() > 0)
+            .collect();
+        tints.dedup();
+        tints
+    };
+    let ([[locked, locked_lock], [open, open_lock]], disabled, muted) = seen.get();
+    let shapes = fixture.frame_shapes();
+    let (rest, open_rest) = (tints(&shapes, locked), tints(&shapes, open));
+    let mut hover = |cell: egui::Rect| {
+        fixture.frame(vec![pointer::moved(cell.center())]);
+        fixture.frame(Vec::new());
+        tints(&fixture.frame_shapes(), cell)
+    };
+    let (locked_off, open_off) = (hover(locked_lock), hover(open_lock));
+    let hovered = hover(locked);
+    fixture.frame(vec![pointer::press(locked.center())]);
+    let pressed = tints(&fixture.frame_shapes(), locked);
+    fixture.frame(vec![pointer::release(locked.center())]);
+    for (when, found) in [("at rest", &rest), ("under the pointer", &hovered), ("under a press", &pressed)] {
+        assert!(!found.is_empty() && found.iter().all(|tint| *tint == disabled), "the locked eye reads text.disabled {disabled:?} {when}: {found:?}");
+    }
+    assert!(!open_rest.is_empty() && open_rest.iter().all(|tint| *tint == muted), "the open eye rests in text.muted {muted:?}: {open_rest:?}");
+    assert!(locked_off.is_empty(), "the locked row's off lock shows no glyph under the pointer: {locked_off:?}");
+    assert!(!open_off.is_empty(), "the open row's off lock shows its glyph under the pointer");
+    let tree = fixture.tree();
+    let switches: Vec<_> = tree.keys().into_iter().filter(|key| tree.role_of(*key) == Some(Role::SWITCH)).collect();
+    let states = |row: &str| -> Vec<bool> {
+        switches.iter().filter(|key| tree.name_of(**key).is_some_and(|name| name.contains(row))).map(|key| tree.is_disabled_key(*key)).collect()
+    };
+    assert_eq!(states(NAMES[0]), [true, true], "the locked row's toggle nodes read disabled");
+    assert_eq!(states(NAMES[1]), [false, false], "the open row's toggle nodes read enabled");
 }
 
 /// Every filled rect among `shapes`, nested lists included.
@@ -1216,6 +1819,43 @@ fn a_revealed_row_past_unbuilt_rows_taller_than_the_estimate_shows_wholly_in_one
     assert!(in_view(&fixture, "Photo 00"), "the first row scrolls back wholly into view");
 }
 
+/// A row that comes back just above the first row in view (an undo that restores it) and is revealed in the same pass
+/// shows: the reveal names it as the anchor, so the anchor rule does not keep the row that was first in view in place
+/// and push the revealed row out above the view.
+#[trial]
+fn a_row_restored_above_the_view_and_revealed_stays_in_view() {
+    use std::cell::{Cell, RefCell};
+    const ROWS: usize = 40;
+    let keys = Rc::new(RefCell::new((0..ROWS).filter(|&at| at != 20).collect::<Vec<usize>>()));
+    let reveal = Rc::new(Cell::new(None::<usize>));
+    let (shown, asked) = (keys.clone(), reveal.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = shown.borrow().clone();
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut list = List::new("Slides");
+        if let Some(key) = asked.take() {
+            list = list.reveal(key);
+        }
+        list.show_items(ui, &source, &mut |key, _| ListRow::new(format!("Slide {key:02}")));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let view = |fixture: &Fixture| fixture.by_label("Slides").expect("the list's node").rect;
+    let in_view = |fixture: &Fixture, name: &str| fixture.by_label(name).is_some_and(|row| view(fixture).contains_rect(row.rect));
+    // A reveal from below puts Slide 21 at the top of the view.
+    reveal.set(Some(ROWS - 1));
+    fixture.idle(2);
+    reveal.set(Some(21));
+    fixture.idle(2);
+    let top = fixture.by_label("Slide 21").expect("the revealed row").rect;
+    assert!((top.top() - view(&fixture).top()).abs() <= 2.0 && !in_view(&fixture, "Slide 19"), "Slide 21 is first in view");
+
+    keys.borrow_mut().insert(20, 20);
+    reveal.set(Some(20));
+    fixture.idle(3);
+    assert!(in_view(&fixture, "Slide 20"), "the restored and revealed row shows");
+}
+
 /// One disclosure glyph: a section's disclosure and a row's trailing disclosure each paint one filled triangle, the
 /// same size, and no stroked chevron.
 #[trial]
@@ -1285,6 +1925,39 @@ fn a_thumbnails_frame_is_square_and_lies_outside_its_picture() {
     let inner = frame.rect.shrink(frame.stroke.width);
     assert!(inner.contains_rect(picture) && picture.contains_rect(inner.shrink(0.01)), "the picture fills the frame's inside: {frame:?} {picture:?}");
     assert!(row.contains_rect(frame.rect), "the row holds the frame: {row:?} {frame:?}");
+}
+
+/// Custom slide proportions survive list layout; unusable ratios take the same square geometry as a square thumbnail.
+#[trial]
+fn custom_thumbnail_ratios_keep_their_geometry_and_invalid_ratios_are_square() {
+    use craft_ui::list::{ThumbAspect, ThumbSize};
+    let ratios = [1.37, 2.71, 0.63, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0];
+    let pictures = Rc::new(RefCell::new(vec![egui::Rect::NOTHING; ratios.len() + 1]));
+    let painted = pictures.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..=ratios.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Slide sizes").show_items(ui, &source, &mut |key, _| {
+            let at = *key;
+            let aspect = ratios.get(at).copied().map(ThumbAspect::from_ratio).unwrap_or(ThumbAspect::SQUARE);
+            let painted = painted.clone();
+            ListRow::new(format!("Slide size {at}")).thumb_aspect(ThumbSize::Large, aspect, move |_, rect| painted.borrow_mut()[at] = rect)
+        });
+    });
+    fixture.room(Vec2::new(600.0, 1800.0));
+    fixture.settle();
+    let pictures = pictures.borrow();
+    let square = pictures[ratios.len()];
+    assert!(square.is_positive());
+    for (at, ratio) in ratios.into_iter().enumerate() {
+        let picture = pictures[at];
+        assert!(fixture.by_label(&format!("Slide size {at}")).expect("the row").rect.contains_rect(picture));
+        if ratio.is_finite() && ratio > 0.0 {
+            assert!((picture.width() / picture.height() - ratio).abs() < 0.001, "the picture keeps its custom aspect");
+        } else {
+            assert!((picture.width() - square.width()).abs() < 0.01 && (picture.height() - square.height()).abs() < 0.01);
+        }
+    }
 }
 
 /// A row whose label comes from styled spans draws its match, and nothing else of the label, on the highlight, and the
@@ -1950,4 +2623,133 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
     let ((roomy_height, roomy_indent), (tight_height, tight_indent)) = (thumb_row_geometry(ThumbRows::Roomy), thumb_row_geometry(ThumbRows::Tight));
     assert!(tight_height < roomy_height, "the tight row ({tight_height}) is lower than the roomy one ({roomy_height})");
     assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
+}
+
+/// How far a row two levels down starts after the one a level down, under `indent` (a leaf inside a group steps one
+/// level past its parent's disclosure column, so two leaves one level apart differ by exactly one indent step).
+fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Folders").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).depth(*key));
+    });
+    if let Some(indent) = indent {
+        fixture.root_value(indent);
+    }
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let label_x = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its label").rect.left();
+    label_x(NAMES[2]) - label_x(NAMES[1])
+}
+
+/// A list whose scope sets `TreeIndent` indents a level by that many points, whatever the size set's own step; with no
+/// value (or `TreeIndent::new(0.0)`) a level keeps the size set's step, so no other list changes.
+#[trial]
+fn a_scope_tree_indent_sets_how_far_a_level_steps_in() {
+    use craft_ui::list::TreeIndent;
+    let own = tree_indent_step(None);
+    let unset = tree_indent_step(Some(TreeIndent::new(0.0)));
+    let set = tree_indent_step(Some(TreeIndent::new(10.0)));
+    assert!((unset - own).abs() < 0.01, "a zero value keeps the size set's step ({} with none, {} with zero)", own, unset);
+    assert!((set - 10.0).abs() < 0.01, "a level steps in by the value the scope sets: {set}");
+    assert!(own > set, "the size set's own step ({own}) is wider than the 10 pt the scope sets");
+}
+
+/// A host's step must be a real length: `+inf` (or NaN) is no step, so a level keeps the size set's, and a depth-0 row's
+/// `0 * step` never turns into a NaN that fails the row's own fit.
+#[trial]
+fn a_tree_indent_that_is_not_a_finite_length_keeps_the_size_sets_step() {
+    use craft_ui::list::TreeIndent;
+    let own = tree_indent_step(None);
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -4.0] {
+        let step = tree_indent_step(Some(TreeIndent::new(bad)));
+        assert_eq!(step, own, "TreeIndent({bad}) is no step, so a level keeps the size set's {own}");
+    }
+}
+
+/// Invalid indentation must not make a roomy depth-zero row lose an optional control: `0 * +inf` would be NaN.
+#[trial]
+fn a_roomy_root_row_keeps_its_optional_control_with_infinite_tree_indent() {
+    use craft_ui::buttons::Button;
+    use craft_ui::list::TreeIndent;
+
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Folders")
+            .show_items(ui, &source, &mut |_, _| ListRow::new("Root folder").depth(0).optional_field(Button::new("Folder options"), |_| {}));
+    });
+    fixture.room(Vec2::new(600.0, 120.0)).root_value(TreeIndent::new(f32::INFINITY)).settle();
+    assert!(fixture.by_label("Root folder").is_some(), "the depth-zero row is present");
+    assert!(fixture.by_label("Folder options").is_some(), "the optional control fits on the roomy root row");
+}
+
+/// A section heading with children offers Expand while closed and Collapse while open, and neither while its list or
+/// its own row is disabled.
+#[trial]
+fn a_disabled_section_heading_offers_no_expand_or_collapse() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::Declared;
+    use std::borrow::Cow;
+    use std::cell::Cell;
+
+    const ROWS: [&str; 2] = ["Inks", "Cyan"];
+    struct Source {
+        heading_enabled: bool,
+        open: bool,
+    }
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            if self.open { ROWS.len() } else { 1 }
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn open(&self, at: usize) -> bool {
+            at == 0 && self.open
+        }
+        fn is_section(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stop(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stops_before(&self, at: usize) -> usize {
+            usize::from(at > 0)
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 0 || self.heading_enabled
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(ROWS[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+
+    let state = Rc::new(Cell::new((true, true, false)));
+    let shown = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (list_enabled, heading_enabled, open) = shown.get();
+        let source = Source { heading_enabled, open };
+        let _ = List::new("Plates").enabled(list_enabled).show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+    });
+    for (open, offered, other) in [(false, Declared::Expand, Declared::Collapse), (true, Declared::Collapse, Declared::Expand)] {
+        state.set((true, true, open));
+        fixture.settle();
+        let heading = fixture.by_label("Inks").expect("the heading");
+        assert_eq!(fixture.tree().expanded_of(heading.node), Some(open), "the heading reports its open state");
+        assert!(fixture.tree().declares_key(heading.node, offered), "an enabled heading offers {offered:?} (open: {open})");
+        assert!(!fixture.tree().declares_key(heading.node, other), "an enabled heading offers no {other:?} (open: {open})");
+        for (list_enabled, heading_enabled, denied) in [(false, true, "disabled list"), (true, false, "disabled section")] {
+            state.set((list_enabled, heading_enabled, open));
+            fixture.settle();
+            let heading = fixture.by_label("Inks").expect("a disabled heading stays in the accessibility tree");
+            assert_eq!(fixture.tree().expanded_of(heading.node), Some(open), "the heading of a {denied} still reports its open state");
+            for action in [Declared::Expand, Declared::Collapse] {
+                assert!(!fixture.tree().declares_key(heading.node, action), "the heading of a {denied} still offers {action:?} (open: {open})");
+            }
+        }
+    }
 }

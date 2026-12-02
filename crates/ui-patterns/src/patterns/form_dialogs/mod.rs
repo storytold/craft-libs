@@ -8,7 +8,7 @@ pub(crate) mod rows;
 
 pub use fields::{DialogFields, FieldValue};
 pub use param::{CustomContext, CustomRow, Enable, NumberUnit, Param, ParamKind, encode, open_fields, set_color_field};
-pub use rows::{ParamRows, ParamRowsOutput};
+pub use rows::{ParamRows, ParamRowsOutput, RadioLayout};
 pub use words::ParamWords;
 
 pub(crate) mod dialog;
@@ -69,8 +69,8 @@ pub use new_document::{
 pub(crate) mod about;
 
 pub use about::{
-    AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLink, AboutOutput, AboutTab, AboutWords, CommitShare, Contributor,
-    ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
+    AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput, AboutTab, AboutWords, CommitShare,
+    Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
 };
 
 mod color_choice;

@@ -35,3 +35,7 @@ pub(crate) mod tool_keys;
 pub(crate) mod tool_story;
 
 pub(crate) mod tools;
+
+pub(crate) mod wheel_turn;
+
+pub(crate) mod zoom_scheme;

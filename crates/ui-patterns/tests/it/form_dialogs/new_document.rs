@@ -3,7 +3,7 @@
 
 use craft_behavior::MotionMode;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, SaveKey, Show as _, clicked};
+use craft_ui::contract::{Bind, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
@@ -191,10 +191,10 @@ fn the_orientation_turns_the_built_in_cards() {
     };
 
     turn(&mut fixture, "Portrait");
-    pick(&mut fixture, "Art & Illustration", "Postcard");
+    pick(&mut fixture, "Art & Illustration", "1080p");
     let (width, height) = page(&shared);
-    assert!(height > width, "Portrait turns the landscape Postcard: {width} x {height}");
-    pick(&mut fixture, "Art & Illustration", "Comic Book");
+    assert!(height > width, "Portrait turns the landscape 1080p: {width} x {height}");
+    pick(&mut fixture, "Art & Illustration", "720p");
     let (width, height) = page(&shared);
     assert!(height > width, "the orientation stays for the next card: {width} x {height}");
 
@@ -202,7 +202,7 @@ fn the_orientation_turns_the_built_in_cards() {
     pick(&mut fixture, "Art & Illustration", "Poster");
     let (width, height) = page(&shared);
     assert!(width > height, "Landscape turns the portrait Poster: {width} x {height}");
-    pick(&mut fixture, "Art & Illustration", "Postcard");
+    pick(&mut fixture, "Art & Illustration", "1080p");
     let (width, height) = page(&shared);
     assert!(width > height, "a landscape card stays wider than tall: {width} x {height}");
 }
@@ -430,6 +430,101 @@ fn preset_cards_in_the_page_look_paint_paper_and_no_outline() {
     assert!(!rects.iter().any(|rect| rect.stroke.width > 0.0 && above_title(&rect.rect)), "no page outline");
 }
 
+/// An app that sets `PresetCardLook::PageTile` gets each preset card on a resting tile, a veil of the scrim that
+/// darkens the dialog under it, with the page's paper on it; the selected card takes the hover fill.
+#[trial]
+fn preset_cards_in_the_page_tile_look_rest_on_a_tile() {
+    use craft_behavior::PixelSize;
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::testing::Frames;
+    use std::cell::Cell;
+
+    let to_color = |[r, g, b, a]: [u8; 4]| egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    let colors = Cell::new((egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT));
+    let mut frames = Frames::new();
+    frames.screen(Vec2::new(1440.0, 900.0));
+    let mut options = DocumentOptions::default();
+    let mut show = |ui: &mut egui::Ui| {
+        {
+            let env = Env::of(ui);
+            let tokens = &env.tokens.tokens().color;
+            colors.set((to_color(tokens.surface.scrim.0), to_color(tokens.state.hover.0)));
+        }
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(PresetCardLook::PageTile);
+            },
+            |ui| drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(PixelSize::new(1200, 900)).show(ui)),
+        );
+    };
+    for _ in 0..30 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    let tree = frames.tree();
+    let cards: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().filter(|key| tree.name_of(*key).is_some_and(|label| !label.is_empty())).collect();
+    let card_of = |selected: bool| {
+        cards.iter().find(|key| tree.selected_of(**key) == Some(selected)).and_then(|key| tree.bounds_of(*key)).expect("a visible preset card")
+    };
+    let (card, chosen) = (card_of(false), card_of(true));
+    let shapes = frames.frame_shapes(&mut show);
+    let (scrim, hover) = colors.get();
+    let rects: Vec<_> = shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+    let covers = |card: egui::Rect, fill: &dyn Fn(egui::Color32) -> bool| {
+        rects.iter().any(|rect| fill(rect.fill) && rect.rect.contains_rect(card.shrink(1.0)) && card.expand(1.0).contains_rect(rect.rect))
+    };
+    let veil = |fill: egui::Color32| fill.a() > 0 && fill.a() < scrim.a() && fill.to_opaque() == scrim.to_opaque();
+    assert!(
+        covers(card, &veil),
+        "a veil of the scrim {scrim:?} covers the card {card:?}: {:?}",
+        rects.iter().filter(|rect| card.expand(1.0).contains_rect(rect.rect)).map(|rect| (rect.rect, rect.fill)).collect::<Vec<_>>()
+    );
+    assert!(covers(chosen, &|fill| fill == hover), "the selected card {chosen:?} takes the hover fill {hover:?}");
+    assert!(rects.iter().any(|rect| rect.fill == egui::Color32::WHITE && card.contains_rect(rect.rect)), "the paper is on the tile");
+}
+
+/// Strong preset names belong to the look an app picks: an app that sets no look keeps the outline look's body-type
+/// name, and `PresetCardLook::OutlineStrong` sets the names in the strong body type.
+#[trial]
+fn preset_names_are_strong_only_in_the_strong_look() {
+    use craft_behavior::PixelSize;
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::testing::Frames;
+
+    let wide = PixelSize::new(1200, 900);
+    // The width of the Clipboard preset's name in the look `look` asks for; `None` sets no look, as an app that picks
+    // none does.
+    let name_width = |look: Option<PresetCardLook>| {
+        let mut frames = Frames::new();
+        frames.screen(Vec2::new(1440.0, 900.0));
+        // A fixture's context has the suite's fonts without the facts text layout reads of them, so a semibold role
+        // paints in the regular face there and both looks measure alike. Loading them as an app does (`fonts::load`)
+        // records that the semibold family exists, so the strong look's name is wider than the outline look's.
+        craft_ui::fonts::load(&frames.ctx, craft_ui::fonts::deflated_default_definitions());
+        let mut options = DocumentOptions::default();
+        let mut show = |ui: &mut Ui| match look {
+            Some(look) => with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(wide).show(ui)),
+            ),
+            None => drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(wide).show(ui)),
+        };
+        for _ in 0..30 {
+            frames.frame(Vec::new(), &mut show);
+        }
+        frames.texts().iter().find(|line| line.text == "Clipboard").expect("the preset title is painted").rect.width()
+    };
+    let (unset, outline, strong) = (name_width(None), name_width(Some(PresetCardLook::Outline)), name_width(Some(PresetCardLook::OutlineStrong)));
+    assert!((unset - outline).abs() < 0.5, "an app that picks no look keeps the outline look's name: {unset} against {outline}");
+    assert!(strong > outline, "the strong look sets the preset's name more strongly than the outline look: {strong} against {outline}");
+}
+
 /// A Web card turns Artboards on and a Photo card turns it off again; Artboards the user ticked stays on.
 #[trial]
 fn web_cards_turn_artboards_on_and_only_take_back_their_own() {
@@ -470,6 +565,69 @@ fn pixel_aspect_lists_the_custom_entries_and_shows_an_unknown_id_as_square() {
     assert!(shows(&fixture, "DVCPRO HD 1080 (1.5)") && shows(&fixture, "Mine"), "the built-in ratios, then the app's");
 }
 
+/// A recent document of `width` x `height` pixels at 72 ppi.
+fn recent(width: u32, height: u32) -> DocumentOptions {
+    let mut options = DocumentOptions::default();
+    options.size = craft_behavior::PixelSize::new(width, height);
+    options.pixels_per_inch = 72.0;
+    options.unit = craft_ui::runtime::env::UnitKind::Pixels;
+    options
+}
+
+/// The painted size lines of `sizes` (w, h at 72 ppi), in that order.
+fn size_lines(fixture: &Fixture, sizes: &[(u32, u32)]) -> Vec<egui::Rect> {
+    sizes
+        .iter()
+        .map(|(w, h)| {
+            let line = format!("{w} × {h} px @ 72 ppi");
+            fixture.texts().iter().find(|painted| painted.text == line).unwrap_or_else(|| panic!("a card reads {line}")).rect
+        })
+        .collect()
+}
+
+#[trial]
+fn recent_items_heads_recent_and_lays_four_cards_to_a_row() {
+    let sizes = [(301, 201), (302, 202), (303, 203), (304, 204), (305, 205), (306, 206)];
+    let mut spans = Vec::new();
+    for items in [false, true] {
+        let mut options = DocumentOptions::default();
+        let mut listed: Vec<DocumentOptions> = sizes.iter().map(|(w, h)| recent(*w, *h)).collect();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = NewDocumentDialog::new(Bind::bound(&mut options)).recent(Bind::bound(&mut listed)).recent_items(items).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let rects = size_lines(&fixture, &sizes);
+        let first_row = rects.iter().take_while(|rect| (rect.top() - rects[0].top()).abs() < 1.0).count();
+        spans.push(rects[first_row - 1].right() - rects[0].left());
+        if items {
+            assert!(shows(&fixture, "YOUR RECENT ITEMS (6)"), "the heading counts the six recent documents");
+            assert_eq!(first_row, 4, "four cards to a row: {rects:?}");
+            assert!(!shows(&fixture, "HDTV 1080p"), "no default card next to recent documents");
+        } else {
+            assert!(shows(&fixture, "BLANK DOCUMENT PRESETS (8)"), "six recent documents and the two defaults");
+            assert!(first_row >= 3, "the preset cards fill the row without the option: {rects:?}");
+        }
+    }
+    // Either way the cards fill the same pane, so the rows span about the same width from tab to tab.
+    assert!((spans[1] - spans[0]).abs() <= spans[0] * 0.15, "row spans {spans:?}");
+}
+
+#[trial]
+fn recent_items_lists_the_defaults_until_there_is_a_recent_document() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut none: Vec<DocumentOptions> = Vec::new();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options))
+            .recent(Bind::bound(&mut none))
+            .recent_defaults(vec![craft_ui::patterns::form_dialogs::DocumentPreset::new("default", "Default Size", 2100, 1500, 300.0)])
+            .recent_items(true)
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(shows(&fixture, "YOUR RECENT ITEMS (1)"), "the default card alone");
+    assert!(shows(&fixture, "Default Size"));
+}
+
 #[trial]
 fn the_new_document_layout_places_presets_and_details_below_the_tabs() {
     let mut options = DocumentOptions::default();
@@ -488,6 +646,37 @@ fn the_new_document_layout_places_presets_and_details_below_the_tabs() {
     assert!((mode.top() - depth.top()).abs() < 1.0, "color mode and depth share a row");
     assert!(mode.right() <= depth.left(), "depth follows color mode");
     assert!(save.bottom() <= create.top(), "Save Preset is above the footer");
+}
+
+/// The details column: compact value fields with their unit lists after them, Height, Orientation and Artboards on one
+/// row, a name field with no caption over it, and Create and Close side by side under the column.
+#[trial]
+fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rect = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
+    let (width, unit) = (rect(&fixture, "Width"), rect(&fixture, "Width Unit"));
+    assert!(width.width() < unit.width(), "the width's number is narrower than its unit list: {width:?} {unit:?}");
+    assert!(width.right() <= unit.left(), "the unit list follows the number: {width:?} {unit:?}");
+    let (height, artboards) = (rect(&fixture, "Height"), rect(&fixture, "Artboards"));
+    assert!((height.top() - artboards.top()).abs() < 1.0, "Artboards shares the Height row");
+    assert!(height.right() <= artboards.left(), "Artboards follows Height");
+    assert!(!shows(&fixture, "Name"), "the name field has no caption");
+    assert!(fixture.by_label("Name").is_some(), "the name field keeps its name");
+
+    let details = rect(&fixture, "Preset Details");
+    // The painted words: the title band's close box carries no text.
+    let word = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|t| t.text == text).unwrap_or_else(|| panic!("{text} is painted")).rect;
+    let (create, close) = (word(&fixture, "Create"), word(&fixture, "Close"));
+    let presets = fixture.texts().iter().find(|t| t.text.starts_with("BLANK DOCUMENT PRESETS")).expect("the presets caption").rect;
+    assert!(presets.right() <= details.left(), "the presets stand left of the details");
+    assert!((create.top() - close.top()).abs() < 1.0, "Create and Close share a row: {create:?} {close:?}");
+    assert!(create.left() >= details.left() && close.left() >= details.left(), "the buttons stand under the details column");
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
+    assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }
 
 /// The fields run Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect Ratio; the
@@ -523,7 +712,278 @@ fn section_captions_paint_in_capitals_and_keep_their_text() {
     assert!(fixture.by_label("Preset Details").is_some(), "the accessible name keeps the text as written");
 }
 
-/// The preset cards fill the left column's width, and each card's title and size line are painted whole and centred
+/// The Color Profile lists of a two-mode app: RGB with one other profile, CMYK with none.
+fn two_mode_profiles() -> Vec<craft_ui::patterns::form_dialogs::ColorProfiles> {
+    use craft_ui::patterns::form_dialogs::ColorProfiles;
+    vec![ColorProfiles::new(ColorMode::Rgb, "sRGB", vec!["display-p3".to_owned()]), ColorProfiles::new(ColorMode::Cmyk, "Coated", Vec::new())]
+}
+
+/// The painted texts among `texts`, top to bottom.
+fn top_to_bottom(fixture: &Fixture, texts: &[&str]) -> Vec<String> {
+    let mut found: Vec<_> = fixture.texts().iter().filter(|painted| texts.contains(&painted.text.as_str())).collect();
+    found.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    found.dedup_by(|a, b| a.text == b.text);
+    found.into_iter().map(|painted| painted.text.clone()).collect()
+}
+
+#[trial]
+fn unmanaged_profile_lists_dont_color_manage_second_and_keeps_it_across_modes() {
+    let held = Rc::new(RefCell::new(DocumentOptions::default()));
+    let shared = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shared.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).unmanaged_profile("none").show(ui);
+        *shared.borrow_mut() = options;
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let row = fixture.by_label("Color Profile").expect("the Color Profile row");
+    fixture.click(&row).idle(10);
+    assert_eq!(
+        top_to_bottom(&fixture, &["Working: sRGB", "Don't Color Manage", "display-p3"]),
+        ["Working: sRGB", "Don't Color Manage", "display-p3"]
+    );
+    let entry = fixture.by_label("Don't Color Manage").expect("the entry");
+    fixture.click(&entry).idle(10);
+    assert_eq!(held.borrow().profile.as_deref(), Some("none"), "the entry sets the app's id");
+    // CMYK has no other profile, and the entry stays picked.
+    let mode = fixture.by_label("Color Mode").expect("the Color Mode row");
+    fixture.click(&mode).idle(10);
+    let cmyk = fixture.by_label("CMYK Color").expect("the CMYK entry");
+    fixture.click(&cmyk).idle(10);
+    assert_eq!(held.borrow().color_mode, ColorMode::Cmyk);
+    assert_eq!(held.borrow().profile.as_deref(), Some("none"), "a mode change keeps Don't Color Manage");
+    assert!(shows(&fixture, "Don't Color Manage"), "the row shows it");
+}
+
+#[trial]
+fn without_unmanaged_profile_there_is_no_dont_color_manage() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let row = fixture.by_label("Color Profile").expect("the Color Profile row");
+    fixture.click(&row).idle(10);
+    assert!(shows(&fixture, "display-p3"), "the list is open");
+    assert!(!shows(&fixture, "Don't Color Manage"));
+}
+
+/// Advanced Options starts open under Background Contents; folding it hides Color Profile and Pixel Aspect Ratio and keeps
+/// the profile picked under it, and unfolding shows them again.
+#[trial]
+fn advanced_options_folds_color_profile_and_pixel_aspect_and_keeps_the_profile() {
+    let mut picked = DocumentOptions::default();
+    picked.profile = Some("display-p3".to_owned());
+    let held = Rc::new(RefCell::new(picked));
+    let shared = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shared.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).show(ui);
+        *shared.borrow_mut() = options;
+    });
+    // Without motion the fold finishes at once, rather than mid-animation when the assertions run.
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let background = fixture.by_label("Background Contents").expect("the Background Contents field").rect;
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    assert_eq!(tree.expanded_of(advanced.node), Some(true), "Advanced Options starts open");
+    assert!(background.bottom() <= advanced.rect.top(), "Advanced Options follows Background Contents");
+    assert!(fixture.by_label("Color Profile").is_some() && fixture.by_label("Pixel Aspect Ratio").is_some(), "open, it shows its fields");
+
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(false), "a click folds it");
+    assert!(fixture.by_label("Color Profile").is_none() && fixture.by_label("Pixel Aspect Ratio").is_none(), "folded, its fields are hidden");
+    assert_eq!(held.borrow().profile.as_deref(), Some("display-p3"), "folding keeps the profile");
+
+    // Past the double-click time, so the second click is a click of its own; the header is found again in case the fold
+    // moved it.
+    fixture.advance(1.0).frame(Vec::new());
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(true), "a second click unfolds it");
+    assert!(fixture.by_label("Color Profile").is_some(), "unfolded, Color Profile shows again");
+    assert!(shows(&fixture, "display-p3"), "with the profile still picked");
+}
+
+/// The names of the standard category `id`, in card order.
+fn standard_names(id: &str) -> Vec<&'static str> {
+    let categories = craft_ui::patterns::form_dialogs::PresetCategory::standard();
+    categories.iter().find(|category| category.id == id).expect("a standard category").presets.iter().map(|preset| preset.name).collect()
+}
+
+/// The standard preset `name` of category `id`.
+fn standard_preset(id: &str, name: &str) -> craft_ui::patterns::form_dialogs::DocumentPreset {
+    let categories = craft_ui::patterns::form_dialogs::PresetCategory::standard();
+    let category = categories.into_iter().find(|category| category.id == id).expect("a standard category");
+    category.presets.into_iter().find(|preset| preset.name == name).expect("a standard preset")
+}
+
+#[trial]
+fn photo_print_and_art_list_the_blank_document_presets() {
+    assert_eq!(
+        standard_names("photo"),
+        [
+            "Default Size",
+            "Landscape, 3 x 2",
+            "Landscape, 6 x 4",
+            "Landscape, 7 x 5",
+            "Landscape, 10 x 8",
+            "Portrait, 2 x 3",
+            "Portrait, 4 x 6",
+            "Portrait, 5 x 7",
+            "Portrait, 8 x 10"
+        ]
+    );
+    assert_eq!(standard_names("print"), ["Letter", "Legal", "Tabloid", "A4", "A6", "A5", "A3", "B5", "B4", "B3", "C4", "C5", "C6", "DL"]);
+    assert_eq!(standard_names("art"), ["1000 pixel grid", "2000 pixel grid", "Poster", "Postcard", "1080p", "720p"]);
+    // ISO 216 / ISO 269 sizes in millimetres, at 300 ppi.
+    let mm = |side: f64| (side / 25.4 * 300.0).round() as u32;
+    for (name, width, height) in [
+        ("A3", 297.0, 420.0),
+        ("A4", 210.0, 297.0),
+        ("A5", 148.0, 210.0),
+        ("A6", 105.0, 148.0),
+        ("B3", 353.0, 500.0),
+        ("B4", 250.0, 353.0),
+        ("B5", 176.0, 250.0),
+        ("C4", 229.0, 324.0),
+        ("C5", 162.0, 229.0),
+        ("C6", 114.0, 162.0),
+        ("DL", 110.0, 220.0),
+    ] {
+        let preset = standard_preset("print", name);
+        assert_eq!((preset.width, preset.height, preset.pixels_per_inch), (mm(width), mm(height), 300.0), "{name}");
+    }
+    let photo = standard_preset("photo", "Portrait, 8 x 10");
+    assert_eq!((photo.width, photo.height), (2400, 3000));
+    let postcard = standard_preset("art", "Postcard");
+    assert_eq!((postcard.width, postcard.height, postcard.pixels_per_inch), (1200, 1800, 300.0), "4 x 6 in, portrait");
+    let video = standard_preset("art", "720p");
+    assert_eq!((video.width, video.height, video.pixels_per_inch), (1280, 720, 72.0));
+}
+
+#[trial]
+fn the_pixel_grids_keep_their_pixels_at_the_print_resolution() {
+    use craft_ui::runtime::env::UnitKind;
+    let grid = standard_preset("art", "1000 pixel grid");
+    assert!(grid.is_print() && !grid.in_inches());
+    for (print, screen) in [(300.0, 72.0), (200.0, 96.0)] {
+        let options = grid.options(print, screen);
+        assert_eq!(
+            (options.size.width, options.size.height, options.pixels_per_inch, options.unit),
+            (1000, 1000, print, UnitKind::Pixels),
+            "{print} ppi"
+        );
+    }
+    // A print preset keeps its inches at the print resolution; a screen preset its pixels at the screen resolution.
+    let postcard = standard_preset("art", "Postcard").options(200.0, 96.0);
+    assert_eq!((postcard.size.width, postcard.size.height, postcard.pixels_per_inch, postcard.unit), (800, 1200, 200.0, UnitKind::Inches));
+    let video = standard_preset("art", "720p").options(200.0, 96.0);
+    assert_eq!((video.size.width, video.size.height, video.pixels_per_inch, video.unit), (1280, 720, 96.0, UnitKind::Pixels));
+}
+
+#[trial]
+fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let art = fixture.by_label("Art & Illustration").expect("the Art & Illustration tab");
+    fixture.click(&art).idle(10);
+    assert!(shows(&fixture, "1000 × 1000 px @ 300 ppi"), "the grid's card is in pixels");
+    assert!(shows(&fixture, "4 × 6 in @ 300 ppi"), "the postcard's card is in inches");
+}
+
+/// The tab titles left to right, as painted.
+fn tab_order(fixture: &Fixture) -> Vec<String> {
+    let names = ["Recent", "Saved", "Photo", "Print", "Art & Illustration", "Web", "Mobile", "Film & Video"];
+    let mut tabs: Vec<_> = fixture.texts().iter().filter(|painted| names.contains(&painted.text.as_str())).collect();
+    tabs.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+    tabs.dedup_by(|a, b| a.text == b.text);
+    tabs.into_iter().map(|painted| painted.text.clone()).collect()
+}
+
+#[trial]
+fn saved_after_recent_lists_saved_second() {
+    // The strip shows the first tabs; the rest wait behind its overflow button.
+    for (after_recent, expected) in [(false, ["Recent", "Photo", "Print"]), (true, ["Recent", "Saved", "Photo"])] {
+        let mut options = DocumentOptions::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = NewDocumentDialog::new(Bind::bound(&mut options)).saved_after_recent(after_recent).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        assert_eq!(tab_order(&fixture)[..3], expected, "saved_after_recent({after_recent})");
+    }
+}
+
+#[trial]
+fn grey_create_on_empty_saved_greys_create_only_there() {
+    for grey in [false, true] {
+        let mut options = DocumentOptions::default();
+        let created = Rc::new(RefCell::new(0));
+        let count = created.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            // Saved after Recent, so its tab is in the strip to click.
+            let shown = NewDocumentDialog::new(Bind::bound(&mut options)).saved_after_recent(true).grey_create_on_empty_saved(grey).show(ui);
+            *count.borrow_mut() += usize::from(shown.result.is_some());
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let create_disabled = |fixture: &Fixture| fixture.tree().is_disabled_key(fixture.by_label("Create").expect("Create").node);
+        assert!(!create_disabled(&fixture), "Recent keeps Create on");
+        let saved = fixture.by_label("Saved").expect("the Saved tab");
+        fixture.click(&saved).idle(10);
+        assert!(shows(&fixture, "No saved presets yet."), "the Saved tab is empty");
+        assert_eq!(create_disabled(&fixture), grey, "Create on an empty Saved tab, grey_create_on_empty_saved({grey})");
+        if grey {
+            let create = fixture.by_label("Create").expect("Create");
+            fixture.click(&create).idle(10);
+            assert_eq!(*created.borrow(), 0, "a greyed Create creates nothing");
+            // A saved preset gives the tab something to create from.
+            save_preset(&mut fixture, "Poster");
+            assert!(!create_disabled(&fixture), "a saved preset turns Create back on");
+        } else {
+            let create = fixture.by_label("Create").expect("Create");
+            fixture.click(&create).idle(10);
+            assert_eq!(*created.borrow(), 1, "without the option Create creates from the details");
+        }
+    }
+}
+
+/// The dialog's Enter shortcut cannot create or close while its Create action is disabled.
+#[trial]
+fn enter_respects_create_disabled_on_empty_saved() {
+    use std::cell::Cell;
+
+    for grey in [false, true] {
+        let mut options = DocumentOptions::default();
+        let entered = Rc::new(Cell::new((false, false)));
+        let events = Rc::clone(&entered);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = NewDocumentDialog::new(Bind::bound(&mut options)).saved_after_recent(true).grey_create_on_empty_saved(grey).show(ui);
+            let (closed, created) = events.get();
+            events.set((closed || shown.closed.is_some(), created || shown.result.is_some()));
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let saved = fixture.by_label("Saved").expect("the Saved tab");
+        fixture.click(&saved).idle(10);
+        assert!(shows(&fixture, "No saved presets yet."), "the Saved tab is empty");
+
+        // Test the dialog shortcut, not Enter on a focused tab or field.
+        fixture.ctx().memory_mut(|memory| {
+            if let Some(focus) = memory.focused() {
+                memory.surrender_focus(focus);
+            }
+        });
+        fixture.key(Key::Enter, Modifiers::NONE).idle(10);
+        assert_eq!(entered.get(), (!grey, !grey), "Enter closes and creates only when Create is enabled");
+    }
+}
+
+/// The preset cards fill the left pane's width, and each card's title and size line are painted whole and centred
 /// under the page outline.
 #[trial]
 fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
@@ -535,7 +995,7 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
     let column_gap = Rc::new(Cell::new(0.0f32));
     let shared = Rc::clone(&column_gap);
     let mut fixture = Fixture::new(move |ui| {
-        shared.set(Gap::Row.points(ui));
+        shared.set(Gap::Section.points(ui));
         let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
@@ -548,7 +1008,9 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
     let details = fixture.by_label("Preset Details").expect("the details column").rect;
     let column_end = details.left() - column_gap.get();
     let last = first_row.last().expect("a row has cards").rect;
-    assert!((column_end - last.right()).abs() <= 1.0, "the row's last card ends at the left column's end ({column_end}): {last:?}");
+    // The cards stand in the sunken pane's padding, so the row ends a pad short of the column, far less than a card.
+    let slack = column_end - last.right();
+    assert!(slack >= 0.0 && slack < last.width() / 4.0, "the row's last card ends near the left column's end ({column_end}): {last:?}");
     for card in &first_row {
         let lines: Vec<_> = fixture.texts().iter().filter(|text| card.rect.contains_rect(text.rect)).collect();
         assert!(lines.iter().any(|text| text.text.contains('\u{d7}')), "the card shows its size line: {:?}", card.rect);
