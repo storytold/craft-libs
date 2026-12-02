@@ -778,3 +778,22 @@ fn an_inline_field_paints_no_box_until_it_holds_focus() {
     assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
     assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
 }
+
+/// Replacement spends only the selected UTF-16 units and leaves both suffix and caret intact.
+#[trial]
+fn utf16_budget_preserves_selected_replacement_and_caret() {
+    let text = Rc::new(RefCell::new("abTAIL".to_owned()));
+    let value = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *value.borrow_mut())).max_utf16_units(6).show(ui);
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::Home, Modifiers::NONE);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE);
+    fixture.key(Key::ArrowRight, Modifiers::SHIFT).key(Key::ArrowRight, Modifiers::SHIFT);
+    fixture.frame(vec![egui::Event::Paste("😀Z".to_owned())]);
+    assert_eq!(&*text.borrow(), "ab😀IL");
+    fixture.type_text("Q");
+    assert_eq!(&*text.borrow(), "ab😀IL");
+    fixture.key(Key::Backspace, Modifiers::NONE).type_text("x");
+    assert_eq!(&*text.borrow(), "abxIL");
+}

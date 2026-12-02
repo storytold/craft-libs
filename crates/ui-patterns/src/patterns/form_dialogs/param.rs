@@ -623,6 +623,8 @@ pub(crate) struct RowOptions {
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
     max_chars: Option<usize>,
+    /// An optional UTF-16 insertion budget for a text row.
+    max_utf16_units: Option<usize>,
     /// Whether a text row shows its text in the monospace face ([`Param::mono`]).
     mono: bool,
     /// Whether a text row selects its text when it takes the focus ([`Param::select_on_focus`]).
@@ -1354,6 +1356,13 @@ impl Param {
         self
     }
 
+    /// The UTF-16 code-unit budget of a text row. The field limits insertions and `accepts` refuses longer text.
+    #[must_use]
+    pub fn max_utf16_units(mut self, units: usize) -> Self {
+        self.options.get_or_insert_default().max_utf16_units = Some(units);
+        self
+    }
+
     /// Shows a [`ParamKind::Text`] row's text in the monospace face.
     #[must_use]
     pub fn mono(mut self) -> Self {
@@ -1664,6 +1673,7 @@ impl Param {
         match (&self.kind, value) {
             (ParamKind::Text { .. }, FieldValue::Text(text)) => {
                 self.options.as_deref().and_then(|options| options.max_chars).is_none_or(|max| text.chars().count() <= max)
+                    && self.options.as_deref().and_then(|options| options.max_utf16_units).is_none_or(|max| text.encode_utf16().count() <= max)
             }
             (ParamKind::Radio { .. } | ParamKind::Choice { .. } | ParamKind::Blend { .. }, FieldValue::Text(id)) => self.option_enabled(id),
             _ => true,
@@ -1744,6 +1754,10 @@ impl RowOptions {
     /// The most characters a text row takes; `None` for the field's own limit.
     pub(crate) fn max_chars(&self) -> Option<usize> {
         self.max_chars
+    }
+
+    pub(crate) fn max_utf16_units(&self) -> Option<usize> {
+        self.max_utf16_units
     }
 
     /// Whether a text row shows its text in the monospace face.

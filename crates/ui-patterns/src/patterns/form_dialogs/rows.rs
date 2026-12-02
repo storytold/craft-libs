@@ -1583,6 +1583,9 @@ impl<'p> Pass<'p> {
                     if let Some(max) = options.max_chars() {
                         field = field.limit(Some(max));
                     }
+                    if let Some(max) = options.max_utf16_units() {
+                        field = field.max_utf16_units(max);
+                    }
                     if options.mono() {
                         field = field.mono();
                     }

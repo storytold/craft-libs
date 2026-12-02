@@ -1817,3 +1817,23 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }
+
+/// The opt-in row forwards its insertion budget and automation observes the same UTF-16 length.
+#[trial]
+fn text_row_utf16_budget_limits_ui_and_automation() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "utf16", DialogFields::new(), |fields| {
+        let params = vec![Param::new("name", "Name", ParamKind::text("")).max_utf16_units(6)];
+        ParamDialog::new("utf16", "UTF-16 name", params).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    let field = fixture.by_label("Name").expect("name field");
+    fixture.click(&field).type_text("😀😀😀Z").settle();
+    let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+    assert_eq!(fields.text("name"), Some("😀😀😀"));
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "name", json!("😀😀😀Z")).is_err());
+    host.borrow_mut().set_json_field(&ctx, id, "name", json!("abcdef")).expect("six UTF-16 units");
+}

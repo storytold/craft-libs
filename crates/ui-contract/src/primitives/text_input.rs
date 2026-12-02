@@ -66,6 +66,8 @@ pub struct TextOptions {
     pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
+    /// An additional insertion budget in UTF-16 code units. Supplementary characters take two units and stay whole.
+    pub max_utf16_units: Option<usize>,
     /// Characters show as dots.
     pub mask: bool,
     /// A parsable draft applies as typed whatever the codec says.
@@ -181,6 +183,7 @@ impl Default for TextOptions {
             lines: None,
             wraps: false,
             limit: None,
+            max_utf16_units: None,
             mask: false,
             live: false,
             edit_target: None,
