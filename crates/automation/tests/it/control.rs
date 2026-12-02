@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use craft_automation::client::ControlClient;
+use craft_automation::client::{ConnectError, ControlClient};
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error};
 use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
@@ -487,6 +487,44 @@ fn a_challenge_authenticated_connection_is_served() {
     writeln!(stream, "{}", json!({"id": 3, "method": "test.ping"})).expect("written");
     assert_eq!(read_json(&mut reader).expect("a reply"), json!({"id": 3, "ok": true, "result": "pong"}));
     handler.join().expect("handler ran");
+}
+
+/// `ControlClient::connect_challenged` signs in with the challenge handshake and is served; a client holding
+/// another token is refused.
+#[trial]
+fn the_challenge_client_signs_in_and_another_token_is_refused() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let mut client = ControlClient::connect_challenged(server.addr, TOKEN).expect("signed in");
+    assert_eq!(client.call("test.ping", json!({})), Ok(json!("pong")));
+    handler.join().expect("handler ran");
+    let other = TOKEN.replace('0', "1");
+    assert!(matches!(ControlClient::connect_challenged(server.addr, &other), Err(ConnectError::Refused(_))));
+}
+
+/// A listener that doesn't hold the token (another program on a port an app left) gets nothing derived from it: the
+/// challenge client refuses its proof and closes the connection without sending its own.
+#[trial]
+fn the_challenge_client_sends_no_proof_to_a_listener_without_the_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let addr = listener.local_addr().expect("an address");
+    let impostor = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("a connection");
+        stream.set_read_timeout(Some(HANG)).expect("timeout");
+        let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
+        let mut out = stream;
+        let first = read_json(&mut reader).expect("the challenge");
+        let fake = "ab".repeat(32);
+        let reply = json!({"id": first["id"], "ok": true, "result": {"serverNonce": fake, "serverProof": fake}});
+        out.write_all(format!("{reply}\n").as_bytes()).expect("written");
+        (first, read_json(&mut reader))
+    });
+    let refused = ControlClient::connect_challenged(addr, TOKEN);
+    let (first, second) = impostor.join().expect("impostor ran");
+    assert!(matches!(refused, Err(ConnectError::Refused(_))), "{:?}", refused.err());
+    assert_eq!(first["method"], CHALLENGE_METHOD);
+    assert!(!first.to_string().contains(TOKEN), "the challenge carries no token");
+    assert_eq!(second, None, "nothing follows the refused challenge");
 }
 
 /// Sends one state of a states file and saves its capture as `<label>-<id>.png`: the client sample of
