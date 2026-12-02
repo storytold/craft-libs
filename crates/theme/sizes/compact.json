@@ -32,9 +32,15 @@
       "dialog": {
         "button": 84.0,
         "button_height": 24.0,
+        "columns": 560.0,
         "least": 380.0,
+<<<<<<< HEAD
         "list": 380.0,
+=======
+        "message": 440.0,
+>>>>>>> port/area/fw-2
         "side_button": 96.0,
+        "wide": 820.0,
         "wrap": 440.0
       },
       "dock": {
@@ -93,6 +99,9 @@
         },
         "link": 0.0,
         "margin": 40.0
+      },
+      "palette": {
+        "width": 440.0
       },
       "pane": {
         "gap": 2.0,

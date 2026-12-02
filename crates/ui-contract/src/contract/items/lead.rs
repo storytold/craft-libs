@@ -296,7 +296,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Whether a part of the row `row` that presses (a tab's close button) lies under `pos`, in the collection `id`.
     fn over_pressing_part(&self, ctx: &Context, id: Id, row: usize, pos: Pos2) -> bool {
-        let item = members::item_id(id, &self.source.key(row));
+        let item = members::item_id(ctx, id, &self.source.key(row));
         pointer::shapes_at(ctx, pos)
             .into_iter()
             .any(|(owner, part)| owner == item && part.is_some_and(|part| pointer::part_senses(ctx, owner, part, Sense::CLICK)))

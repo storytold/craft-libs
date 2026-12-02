@@ -385,6 +385,8 @@ pub struct ClipLook {
     through_mark: StyleColor,
     /// The outline of the bow-tie, so it reads over a light clip.
     through_outline: StyleColor,
+    /// The Razor's line across the track where a press would cut.
+    cut: StyleColor,
     /// The dashes of the through-edit line and the gaps between them.
     dash: (f32, f32),
     /// The value lines the lane hosts.
@@ -406,6 +408,7 @@ impl ClipLook {
             wash: cx.color(tokens.color.text.on_strong),
             through_mark: cx.color(tokens.color.text.on_strong),
             through_outline: cx.color(tokens.color.surface.canvas),
+            cut: cx.color(tokens.color.text.on_strong),
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
             // As light as the name: the accent would vanish on a clip of the accent's own hue.
@@ -417,7 +420,7 @@ impl ClipLook {
                 let disabled = cx.color(tokens.color.text.disabled);
                 Stateful::new(on_strong).off(States::new(on_strong, on_strong, on_strong, disabled))
             },
-            neutral: cx.color(tokens.color.surface.raised),
+            neutral: cx.color(tokens.color.data.clip_neutral),
             neutral_name: {
                 let normal = cx.color(tokens.color.text.normal);
                 let disabled = cx.color(tokens.color.text.disabled);
@@ -591,8 +594,9 @@ pub enum ClipFill {
     /// Each clip in its colour label, as a track row shows it.
     #[default]
     Label,
-    /// Every clip on the raised surface with its name in the normal text colour: a lane that stands for where a clip
-    /// sits rather than which clip it is (an inspector's lane header, a transition's mini timeline).
+    /// Every clip in the neutral clip colour (`data.clip_neutral`) with its name in the normal text colour: a lane that
+    /// stands for where a clip sits rather than which clip it is (an inspector's lane header, a transition's mini
+    /// timeline).
     Neutral,
     /// Each labelled clip in its colour label, a clip with no label in the caption clip colour (`data.clip_caption`,
     /// `data.clip_caption_selected` while selected): a caption track's row.
@@ -689,6 +693,11 @@ pub struct ClipLane<'a> {
     /// lane's and sweeps a box.
     #[prop]
     edges_inside: bool,
+    /// The track's output is off (its eye): in a [`ClipFill::Caption`] lane the captions keep their fill and stay
+    /// editable, and their text reads in the disabled ink, as production dimmed a hidden caption track's text. Other
+    /// lanes are not changed by it.
+    #[prop]
+    output_off: bool,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
     /// What the lane on its own reported in its pass.
@@ -725,6 +734,7 @@ impl<'a> ClipLane<'a> {
             panel_key: None,
             clip_word: "clip",
             edges_inside: false,
+            output_off: false,
             editing: true,
             events: ClipLaneEvents::default(),
             edit: None,
@@ -1291,7 +1301,13 @@ impl<'a> ClipLane<'a> {
                 if let Some(content) = &self.content {
                     (content.0)(&ui.content_painter(cx), face, *body, clip);
                 }
-                let name_color = if *ghost { cx.resolve(name_look) } else { cx.resolve_part(CLIP.at(clip.id.0), name_look) };
+                let name_color = if self.output_off && self.fill == ClipFill::Caption {
+                    cx.resolve(&Stateful::new(name_look.off.disabled))
+                } else if *ghost {
+                    cx.resolve(name_look)
+                } else {
+                    cx.resolve_part(CLIP.at(clip.id.0), name_look)
+                };
                 // The name stands in the clip's name band, from the part of the clip in view.
                 let band = face.name_band;
                 let room = Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()));
@@ -1320,14 +1336,41 @@ impl<'a> ClipLane<'a> {
         for (owner, info, band) in self.value_lines(&geometry) {
             ValueLine::new(owner, info, band).paint(ui, axis, &look.lines, cx);
         }
-        if !self.transitions.is_empty() {
-            self.spans().paint(ui, Self::transition_row(lane, look), axis, look, cx);
-        }
+        // The selected edit points' brackets lie under the transitions, which shade them, as production painted them
+        // first (filmcraft: crates/ui-egui/src/panels/timeline.rs:752); the bracket a press would grab stays on top.
         let draw = ui.draw();
         for point in self.edit_points {
             geometry.brackets(&draw, point.clip, point.edge, point.kind, look);
         }
+        if !self.transitions.is_empty() {
+            self.spans().paint(ui, Self::transition_row(lane, look), axis, look, cx);
+        }
+        let draw = ui.draw();
         self.paint_hover_bracket(&draw, &geometry, look, cx);
+        self.paint_cut_line(&draw, &geometry, look, cx);
+    }
+
+    /// The Razor's line across the track at the time a press on the clip under the pointer would cut (the frame its
+    /// press snaps to), while no press runs.
+    fn paint_cut_line<C: Component>(&self, draw: &Draw<'_>, geometry: &Lane<'_>, look: &ClipLook, cx: &Cx<'_, C>) {
+        if self.tool != TimelineTool::Razor {
+            return;
+        }
+        for clip in &self.clips {
+            for key in [CLIP, CLIP_START, CLIP_END] {
+                let Some(result) = cx.part_if_declared(key.at(clip.id.0)) else { continue };
+                if !result.hovered || result.press.phase.button_down() {
+                    continue;
+                }
+                let Some(pos) = cx.hover_pos(key.at(clip.id.0)) else { continue };
+                let left = geometry.lane.left();
+                let (at, _) = geometry.snapped(geometry.rate_snap(geometry.axis.tick_at(pos.x, left)), &[]);
+                let x = geometry.axis.x_of(at, left);
+                let line = PaintShape::Path(vec![pos2(x, geometry.lane.top()), pos2(x, geometry.lane.bottom())]);
+                draw.stroke(&line, StrokeWidth::Hairline, look.cut);
+                return;
+            }
+        }
     }
 
     /// The mark of each listed through edit whose cut is in view: the clip whose start the cut is, and the bounds of

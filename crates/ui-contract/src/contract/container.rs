@@ -246,8 +246,7 @@ pub enum LeastWidth {
     DialogSideButton,
     /// `size.rail.width` per column: a tool rail of this many columns, as wide as the shell slot that holds it.
     Rail(std::num::NonZeroU8),
-    /// `size.dialog.least` and `size.dialog.wrap` together: a wide dialog, as wide as a dialog's least content beside a
-    /// paragraph's line (an About dialog whose tabs hold credit tables).
+    /// `size.dialog.wide`: a wide dialog (an About dialog whose tabs hold credit tables).
     WideDialog,
     /// `size.dialog.list`: a dialog whose body is a list the user picks from (a preset manager), so it keeps one width
     /// while a search or filter changes the rows it shows instead of following its widest row.
@@ -259,9 +258,12 @@ pub enum LeastWidth {
     DockColumn,
     /// `size.length.strip`: a mixer's channel strip.
     Strip,
-    /// `size.dialog.wrap`: a command palette's box, as wide as a dialog paragraph's line, so it keeps one width
-    /// while its results change instead of following its widest row.
+    /// `size.palette.width`: a command palette's box, so it keeps one width while its results change instead of
+    /// following its widest row.
     Palette,
+    /// `size.dialog.wrap`: as wide as a dialog paragraph's line (a message prompt, whose own sentences may run
+    /// longer, to `size.dialog.message`).
+    Line,
     /// `size.popover_max`: the most width of a popover that names it, its content eliding or wrapping to it.
     Popover,
 }
@@ -275,12 +277,13 @@ impl LeastWidth {
             LeastWidth::DialogButton => tokens.size.dialog.button,
             LeastWidth::DialogSideButton => tokens.size.dialog.side_button,
             LeastWidth::Rail(columns) => tokens.size.rail.width * f32::from(columns.get()),
-            LeastWidth::WideDialog => tokens.size.dialog.least + tokens.size.dialog.wrap,
+            LeastWidth::WideDialog => tokens.size.dialog.wide,
             LeastWidth::ListDialog => tokens.size.dialog.list,
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
             LeastWidth::Strip => tokens.size.length.strip,
-            LeastWidth::Palette => tokens.size.dialog.wrap,
+            LeastWidth::Palette => tokens.size.palette.width,
+            LeastWidth::Line => tokens.size.dialog.wrap,
             LeastWidth::Popover => tokens.size.popover_max,
         }
     }
@@ -293,6 +296,8 @@ impl LeastWidth {
 pub enum WrapWidth {
     /// `size.dialog.wrap`: a dialog's paragraphs.
     Dialog,
+    /// `size.dialog.message`: a message prompt's sentences.
+    Message,
     /// `size.dock.column`: a page's column of settings beside a preview (a Print page), as wide as a dock column.
     Column,
     /// No line length of its own: the content wraps at the room the container is offered, so it widens a container
@@ -306,6 +311,7 @@ impl WrapWidth {
     pub fn points(self, tokens: &craft_theme::Tokens) -> f32 {
         match self {
             WrapWidth::Dialog => tokens.size.dialog.wrap,
+            WrapWidth::Message => tokens.size.dialog.message,
             WrapWidth::Column => tokens.size.dock.column,
             WrapWidth::Room => f32::INFINITY,
         }

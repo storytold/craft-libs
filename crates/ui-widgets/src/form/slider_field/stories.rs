@@ -13,7 +13,7 @@ const CAP: f64 = 80.0;
 
 #[story(SliderField<'static>, covers = [], drive = Drive::Type("150"))]
 fn slider_field_soft_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    SliderField::new("Gain", data.bind("gain", 75.0), PERCENT).typed_range(0.0..=200.0).show(ui).into()
+    SliderField::new("Gain", data.bind("gain", 75.0), PERCENT).numeric_range(0.0..=200.0).show(ui).into()
 }
 
 /// The caption and number field over the slider.

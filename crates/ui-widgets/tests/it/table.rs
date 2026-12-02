@@ -661,6 +661,36 @@ fn a_content_sized_body_holding_a_fill_column_table_is_as_wide_as_its_widest_row
     assert!(table_rect(&fixture).right() >= column_rect(&fixture, "Status").right() - 0.5, "the columns stay inside the table");
 }
 
+/// Guards a `Fill`-column table's width in a dialog sized from its content (Link Media's): the dialog's other row is
+/// narrow and the table's widest row is wider than the dialog's least width, so the dialog takes the table at its rows'
+/// width and the widest path shows whole. A table that counted its `Fill` columns at their least width would hold the
+/// dialog at its least width and cut the path.
+#[trial]
+fn a_content_sized_dialog_widens_to_its_fill_column_tables_widest_row() {
+    use craft_ui::contract::{LeastWidth, Show as _, ShowContainer as _};
+    use craft_ui::display::Text;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::env::Env;
+    const PATH: &str = "/media/projects/wedding/footage/day two/ceremony/camera b/clip_0042.mov";
+    let least = Rc::new(Cell::new(0.0_f32));
+    let seen = Rc::clone(&least);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.size.dialog.least);
+        Stack::new().least_width(LeastWidth::Dialog).show(ui, |ui, _| {
+            Text::new("Search in").show(ui);
+            let columns = vec![ColumnSpec::new(NAME, "File Path", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Status", ColumnWidth::fill(1.0))];
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| {
+                ListRow::new(if *key == 0 { PATH } else { "a.mov" }).cells(icx.cells()).cell(SIZE, "Missing")
+            });
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let painted = fixture.texts().iter().find(|text| text.text == PATH).expect("the long path is painted");
+    assert!(!painted.elided, "the widest path shows whole: {:?}", painted.rect);
+    assert!(table_rect(&fixture).width() > least.get(), "the table widened the dialog past its least width {}", least.get());
+}
+
 fn column_rect(fixture: &Fixture, label: &str) -> Rect {
     fixture
         .by_role(Role::COLUMN_HEADER)

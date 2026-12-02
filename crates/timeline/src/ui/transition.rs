@@ -500,8 +500,10 @@ impl<'a> TransitionSpans<'a> {
                 continue;
             }
             // A hatched box outlined in the clip outline's light ink, an audio one crossed by one diagonal; the name in
-            // a corner tag only where it fits whole.
-            draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.raised));
+            // a corner tag only where it fits whole. The box shades what is under it (the clips, an edit point's
+            // bracket) with the scrim rather than hiding it, as production's translucent black.
+            // filmcraft: crates/ui-egui/src/panels/timeline/clips.rs:332 `draw_transition`.
+            draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.scrim));
             super::clips::stripes(&draw, rect, look);
             if info.kind == TransitionKind::Audio {
                 draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, look.outline);

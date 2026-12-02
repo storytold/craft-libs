@@ -19,7 +19,8 @@ pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
 pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
-    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_selection, requested_value, write_run, write_selection, write_text,
+    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_insert, requested_selection, requested_value, write_run, write_selection,
+    write_text,
 };
 pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
 
@@ -37,9 +38,20 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 }
 
 /// Whether a widget on `layer` sits behind the open modal of `viewport`: a modal layer is open there and `layer` is
-/// not above it. The access tree and [`bounds`] both ask this, so automation never gets a rect the tree hides.
+/// not above it, by egui's modal and area order of the last finished pass, which hold every layer the tree showed in
+/// that pass, so automation never gets a rect the tree hides. That order puts a transformed body's sublayer directly
+/// above the layer it is a sublayer of, so the body is judged as that layer, as [`hide_behind_modal`] judges it.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
-    crate::runtime::commands::modal_root(ctx, viewport).is_some() && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+    modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+}
+
+/// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
+/// access tree ([`hide_behind_modal`]) and [`bounds`] both ask this.
+fn modal_open(ctx: &Context, viewport: ViewportId) -> bool {
+    // egui's modal is the last pass's: an overlay modal that closed in this pass no longer counts, so the pass a
+    // dialog closes in reports the window behind it.
+    crate::runtime::commands::modal_root(ctx, viewport).is_some()
+        || ctx.memory(|memory| memory.top_modal_layer()).is_some_and(|layer| !crate::runtime::overlay::modal_closed_this_pass(ctx, layer))
 }
 
 /// The AccessKit id of a node, as a host test holds it.
@@ -303,8 +315,9 @@ pub(crate) fn note_written(ctx: &Context, id: Id) {
 /// The pass-end step: the children of each node the runtime wrote follow the order the runtime emitted them in,
 /// which is reading order. Children the runtime never emitted follow them in egui's order. A folded text widget
 /// that holds key focus reports its owner's node as focused, unless the runtime reported another node this pass
-/// (the active item of a list the field drives).
-pub(crate) fn order_children(ctx: &Context) {
+/// (the active item of a list the field drives). Returns the ids of the nodes the runtime wrote, for
+/// [`hide_behind_modal`] once the overlay has ordered the pass's layers.
+pub(crate) fn order_children(ctx: &Context) -> IdSet {
     let viewport = pass::current_viewport(ctx);
     let emitted = pass_state::with::<Reported, _>(ctx, |reported| {
         reported.ended = Some(viewport);
@@ -323,25 +336,31 @@ pub(crate) fn order_children(ctx: &Context) {
         Some(node) => memory::put(ctx, focused_node_key(viewport), FocusedNode(node)),
         None => drop(memory::take::<FocusedNode>(ctx, focused_node_key(viewport))),
     }
-    hide_behind_modal(ctx, viewport, &emitted.written);
-    for parent in emitted.written {
-        ctx.accesskit_node_builder(parent, |node| {
+    for parent in &emitted.written {
+        ctx.accesskit_node_builder(*parent, |node| {
             let mut children = node.children().to_vec();
             children.sort_by_key(|id| emitted.order.get(&id.0).copied().unwrap_or(usize::MAX));
             node.set_children(children);
         });
     }
+    emitted.written
 }
 
-/// While a modal layer is open in `viewport`, hides the nodes the runtime wrote on layers below it: what sits behind
-/// a modal is inert for assistive technology, as it is for the pointer and the keys.
-fn hide_behind_modal(ctx: &Context, viewport: ViewportId, written: &IdSet) {
+/// While a modal layer is open in the running viewport, hides the nodes in `written` that the runtime wrote on layers
+/// below it: what sits behind a modal is inert for assistive technology, as it is for the pointer and the keys. Runs
+/// after the overlay's pass end, so a layer is judged against the pass's own top modal and layer order: a dialog that
+/// first shows over a modal, or as the modal under it finishes, is in the tree in its first frame.
+pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
+    let viewport = pass::current_viewport(ctx);
     // Without a modal nothing is behind one; this spares reading every written node's response.
-    if crate::runtime::commands::modal_root(ctx, viewport).is_none() {
+    if !modal_open(ctx, viewport) {
         return;
     }
     for id in written {
-        let behind = ctx.read_response(*id).is_some_and(|response| behind_modal(ctx, viewport, response.layer_id));
+        let Some(layer) = ctx.read_response(*id).map(|response| response.layer_id) else { continue };
+        // A layer the overlay does not order (an app panel) is judged by egui's modal gate.
+        let behind =
+            crate::runtime::overlay::below_pass_modal(ctx, layer).unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
         if behind {
             hide(ctx, *id);
         }

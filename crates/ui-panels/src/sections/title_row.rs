@@ -17,7 +17,7 @@ use crate::runtime::env::{EnvValue, Label};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{CursorIcon, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
-use craft_theme::{ControlSize, Stateful, States};
+use craft_theme::{ControlSize, Stateful, States, Variant};
 use egui::{Id, Rect, Response, Ui, Vec2};
 
 #[cfg(feature = "suite")]
@@ -287,6 +287,10 @@ pub struct TitleRow<'a> {
     /// stands apart from a panel's title by the room it keeps round its title.
     #[style_key]
     section: bool,
+    /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
+    /// shows its edge at rest. A dialog's title row frames its close action.
+    #[prop]
+    framed_actions: bool,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
@@ -331,6 +335,7 @@ impl<'a> TitleRow<'a> {
             gate_mixed: false,
             align: TitleAlign::Start,
             section: false,
+            framed_actions: false,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
@@ -517,7 +522,10 @@ impl Component for TitleRow<'_> {
         let mut rects = Vec::new();
         for _ in 0..commands + self.actions.len() {
             let (part, rest) = flow.take_end(cx.style.action.min(side));
-            rects.push(part);
+            // A framed action part is a square centered on the row, so its edge reads as a square on a tall header. The
+            // first parts taken from the end edge are the actions; command parts keep the row's height.
+            let framed = self.framed_actions && rects.len() < self.actions.len();
+            rects.push(if framed { Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height()))) } else { part });
             flow = rest;
         }
         self.menu_rect = None;
@@ -606,7 +614,9 @@ impl Component for TitleRow<'_> {
                 HeaderAction::Menu => ("more", words.menu.clone()),
                 HeaderAction::Float => ("float", words.float.clone()),
             };
-            ui.face(ACTION.at(at as u64), IconButton::new(IconId::new(icon)).size(ControlSize::Sm).label(label));
+            let button = IconButton::new(IconId::new(icon)).label(label);
+            let button = if self.framed_actions { button.size(ControlSize::Md).variant(Variant::SECONDARY) } else { button.size(ControlSize::Sm) };
+            ui.face(ACTION.at(at as u64), button);
         }
         let Some(placed) = self.placed else { return };
         let role = cx.style.text.role;
