@@ -43,7 +43,7 @@ fn stack(ui: &mut Ui, tracks: &[TrackInfo<'_>]) -> StoryOutput {
     let source = Tracks::new(tracks);
     let none: [crate::model::ClipInfo<'_>; 0] = [];
     let header = HeaderColumns::measure(ui, tracks, None, 0.0);
-    let out = TrackStack::new("Tracks", &header, &words).tracks(tracks).show_items(ui, &source, &mut |key, icx| {
+    let out = TrackStack::new("Tracks", &header.for_tracks(tracks), &words).tracks(tracks).show_items(ui, &source, &mut |key, icx| {
         let at = tracks.iter().position(|t| t.id == *key).unwrap_or(0);
         let lane = crate::ui::clips::ClipLane::new(&none);
         TrackRow::new(&tracks[at], icx.cells().to_vec(), lane, false, false)
