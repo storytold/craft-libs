@@ -90,7 +90,8 @@ impl Outcome for CropBarOutput {
 /// - A scrub or a step of a ratio field refits live; Escape puts the ratio back.
 /// - Delete Crop Preset… is disabled when no user preset is given; New Crop Preset… when [`CropSettings::preset_name`]
 ///   is `None`; Original Ratio and Front Image without a document.
-/// - Fill's first entry reads Transparent while Delete Cropped Pixels is off and Background while it is on.
+/// - Fill's first entry reads Transparent while Delete Cropped Pixels is off and Background while it is on, except
+///   with [`no_background`](Self::no_background), where it reads Transparent either way.
 /// - Straighten is greyed while the document is [upright](CropDocument::upright).
 /// - With [`delete_forced`](Self::delete_forced) the Delete Cropped Pixels check box is greyed and checked, and
 ///   [`CropSettings::delete_pixels`] is left as it is (the document's mode decides, not the user's option).
@@ -123,6 +124,10 @@ pub struct CropBar<'a> {
     /// The document always deletes cropped pixels: Delete Cropped Pixels shows greyed and checked.
     #[prop]
     delete_forced: bool,
+    /// The document has no Background layer: Fill's first entry reads Transparent also while Delete Cropped Pixels is
+    /// on.
+    #[prop]
+    no_background: bool,
 }
 
 impl<'a> CropBar<'a> {
@@ -138,12 +143,14 @@ impl<'a> CropBar<'a> {
             selection_entry: false,
             selection_chosen: false,
             delete_forced: false,
+            no_background: false,
         }
     }
 
     /// Shows the bar's children.
     pub fn show(self, ui: &mut Ui) -> CropBarOutput {
-        let Self { settings, document, user_presets, straighten, help, can_reset, selection_entry, selection_chosen, delete_forced } = self;
+        let Self { settings, document, user_presets, straighten, help, can_reset, selection_entry, selection_chosen, delete_forced, no_background } =
+            self;
         let env = Env::of(ui);
         let words = env.words::<CropBarWords>();
         let units = env.units();
@@ -191,7 +198,8 @@ impl<'a> CropBar<'a> {
             let mut forced = true;
             let delete = if delete_forced { Bind::bound(&mut forced) } else { Bind::bound(&mut settings.delete_pixels) };
             Checkbox::new(delete).enabled(!delete_forced).label(words.delete_pixels.clone()).show(ui);
-            let background = if settings.delete_pixels || delete_forced { words.fill_background.clone() } else { words.fill_transparent.clone() };
+            let deletes = settings.delete_pixels || delete_forced;
+            let background = if deletes && !no_background { words.fill_background.clone() } else { words.fill_transparent.clone() };
             let fills = [Entry::new(CropFill::Background, background), Entry::new(CropFill::ContentAware, words.fill_content_aware.clone())];
             Field::new(words.fill_name.clone()).id_salt("fill").show(ui, |ui, _| {
                 let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).show(ui);
