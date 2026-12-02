@@ -125,14 +125,21 @@ pub(super) fn item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>
 }
 
 /// Runs `f` with a reader of [`item_hash`] for keys of the collection `id` that does not record the keys it reads, for
-/// the rows a pass places but does not build. Each read looks the key up in the collection's held keys in place
-/// ([`read_item_hash`]), so `f` may read the collection's memory between reads and hashes only the keys it asks for.
+/// the rows a pass places but does not build. The collection's held keys are taken out of memory once for all the reads
+/// `f` makes, so `f` hashes only the keys it asks for and does not read key places through [`item_id`] or
+/// [`item_hash`]; it may read the collection's other memory.
 pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static, R>(
     ctx: &Context,
     id: Id,
     f: impl FnOnce(&dyn Fn(&K) -> u64) -> R,
 ) -> R {
-    f(&|key| read_item_hash(ctx, id, key))
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    crate::runtime::memory::MemoryStage::peek_with::<KeySlots, _>(ctx, stored, |slots| {
+        f(&|key| {
+            let hash = key_hash(key);
+            slotted(hash, slots.place(hash, key))
+        })
+    })
 }
 
 /// [`item_hash`] without recording `key`: the place `key` would take among the keys of its hash, read from the

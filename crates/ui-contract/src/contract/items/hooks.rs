@@ -1346,6 +1346,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let ctx = ui.ctx();
         // The rows out of view are read without recording their keys: only the rows a pass builds take places.
+        // The held keys are taken out of memory once for all the rows, and only the rows the layout asks for are hashed.
         let source = &*self.source;
         super::members::with_item_hashes(ctx, id, |hash| {
             let hash = |at: usize| hash(&source.key(at));

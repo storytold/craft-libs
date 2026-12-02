@@ -377,6 +377,8 @@ impl Collection for CraftedList {
     type Item<'r> = ProbeRow;
     type ItemEvent = Dismissed;
 
+    const MEMBERS: bool = true;
+
     fn items(&self) -> &CollectionProps {
         &self.items
     }
@@ -391,11 +393,12 @@ impl Collection for CraftedList {
 }
 
 /// The second key of a shared hash and a key whose own hash is that of the shared hash and place 1 get separate
-/// access nodes.
+/// access nodes, and the members collection reports each row at the node `item_node_in` gives for its key.
 #[trial]
 fn a_key_that_hashes_as_another_keys_place_keeps_its_own_node() {
     let mut frames = Frames::new();
     let nodes = RefCell::new(Vec::new());
+    let reported = RefCell::new(Vec::new());
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     Crafted::Shared(0).hash(&mut hasher);
     let shared = hasher.finish();
@@ -406,10 +409,14 @@ fn a_key_that_hashes_as_another_keys_place_keeps_its_own_node() {
             list.id_salt("crafted").show_items(ui, &keys, &mut |_, _| ProbeRow { common: Common::new(), key: 0 })
         });
         let id = response.response.id;
+        *reported.borrow_mut() = response.shown.iter().map(|row| (row.key.clone(), row.id)).collect::<Vec<_>>();
         *nodes.borrow_mut() = keys.0.iter().map(|key| craft_ui::contract::item_node_in(ui.ctx(), id, key)).collect::<Vec<_>>();
     });
     BUILT.with(|built| built.borrow_mut().clear());
     let nodes = nodes.into_inner();
+    let reported = reported.into_inner();
+    let expected = keys.0.iter().cloned().zip(nodes.iter().copied()).collect::<Vec<_>>();
+    assert_eq!(reported, expected, "the collection reports each row at its key's node");
     assert_eq!(nodes.len(), 3, "every key has a node: {nodes:?}");
     assert_ne!(nodes[0], nodes[1], "the shared keys have their own nodes: {nodes:?}");
     assert_ne!(nodes[1], nodes[2], "the second shared key and the crafted key have their own nodes: {nodes:?}");
