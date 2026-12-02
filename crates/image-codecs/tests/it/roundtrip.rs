@@ -142,6 +142,35 @@ mod dds {
 }
 mod qoi {
     cases!(Format::Qoi);
+
+    /// Borrowed input must produce the same bytes as the previous DynamicImage writer.
+    #[test]
+    fn encoded_bytes_match_dynamic_image() {
+        for layout in [ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            for (width, height) in [(1, 1), (63, 1), (64, 2), (37, 23)] {
+                for varied in [false, true] {
+                    let mut img = Image::new(width, height, layout, SampleType::U8).unwrap();
+                    for (i, value) in img.data_mut().iter_mut().enumerate() {
+                        *value = if varied { (i.wrapping_mul(73) ^ (i / 7)) as u8 } else { 127 };
+                    }
+                    let original = img.clone();
+                    let dynamic = if layout == ChannelLayout::Rgb {
+                        image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, img.data().to_vec()).unwrap())
+                    } else {
+                        image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(width, height, img.data().to_vec()).unwrap())
+                    };
+                    let mut expected = std::io::Cursor::new(Vec::new());
+                    dynamic.write_to(&mut expected, image::ImageFormat::Qoi).unwrap();
+                    assert_eq!(
+                        encode(&img, Format::Qoi, &EncodeOptions::default()).unwrap(),
+                        expected.into_inner(),
+                        "{layout:?} {width}x{height} varied={varied}"
+                    );
+                    assert_eq!(img, original, "encoding must not alter the source");
+                }
+            }
+        }
+    }
 }
 mod exr {
     cases!(Format::OpenExr);
@@ -173,17 +202,26 @@ fn hdr_values_survive_float_formats() {
     }
 }
 
+/// Raw and RLE rows keep bright floats within RGBE shared-exponent precision.
 #[test]
 fn hdr_format_keeps_bright_values_approximately() {
-    let vals: Vec<f32> = (0..16 * 8 * 3).map(|i| 0.01 + i as f32 * 0.25).collect();
-    let img = Image::from_f32(16, 8, ChannelLayout::Rgb, &vals).unwrap();
-    let back = decode(&encode(&img, Format::Hdr, &EncodeOptions::default()).unwrap()).unwrap();
-    // RGBE shares one exponent per pixel: error is relative to the brightest channel.
-    let got = back.to_f32_samples().unwrap();
-    for (pa, pb) in vals.chunks(3).zip(got.chunks(3)) {
-        let m = pa.iter().copied().fold(0.0, f32::max);
-        for (a, b) in pa.iter().zip(pb) {
-            assert!((a - b).abs() <= m * 0.01, "{a} vs {b}");
+    for width in [7, 8, 9, 16] {
+        let vals: Vec<f32> = (0..width * 8 * 3).map(|i| 0.01 + i as f32 * 0.25).collect();
+        let img = Image::from_f32(width, 8, ChannelLayout::Rgb, &vals).unwrap();
+        let encoded = encode(&img, Format::Hdr, &EncodeOptions::default()).unwrap();
+        let dynamic = image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_raw(width, 8, vals.clone()).unwrap());
+        let mut previous = std::io::Cursor::new(Vec::new());
+        dynamic.write_to(&mut previous, image::ImageFormat::Hdr).unwrap();
+        assert_eq!(encoded, previous.into_inner(), "HDR width {width}");
+        let back = decode(&encoded).unwrap();
+        // RGBE shares one exponent per pixel: error is relative to the brightest channel.
+        let got = back.to_f32_samples().unwrap();
+        assert_eq!(got.len(), vals.len());
+        for (pa, pb) in vals.chunks(3).zip(got.chunks(3)) {
+            let m = pa.iter().copied().fold(0.0, f32::max);
+            for (a, b) in pa.iter().zip(pb) {
+                assert!((a - b).abs() <= m * 0.01, "{a} vs {b}");
+            }
         }
     }
 }
