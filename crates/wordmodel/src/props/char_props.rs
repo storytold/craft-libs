@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::color::{Rgb, TextColor};
-use super::color_source::{CharColorSources, put, source};
+use super::color_source::{CharColorSources, put};
 use super::para_props::Border;
 use super::{Deserialize, Serialize};
 
@@ -632,14 +632,15 @@ impl CharProps {
         self.minus_colors(base);
     }
 
-    /// Each colour goes with its theme colour record: it is dropped only when both are the base's,
-    /// so a colour chosen to look like the base's theme colour stays chosen.
+    /// Each colour goes with its theme colour record that counts ([`super::held`]): it is dropped
+    /// only when both are the base's, so a colour chosen to look like the base's theme colour
+    /// stays chosen.
     fn minus_colors(&mut self, base: &CharProps) {
-        let (mine, theirs) = (&self.color_sources, &base.color_sources);
-        let color = self.color == base.color && source(mine, |s| &s.color) == source(theirs, |s| &s.color);
-        let underline = self.underline_color == base.underline_color && source(mine, |s| &s.underline) == source(theirs, |s| &s.underline);
-        let border = self.border == base.border && source(mine, |s| &s.border) == source(theirs, |s| &s.border);
-        let shading = self.shading == base.shading && source(mine, |s| &s.shading) == source(theirs, |s| &s.shading);
+        let (mine, theirs) = (self.held_color_sources(), base.held_color_sources());
+        let color = self.color == base.color && mine.color == theirs.color;
+        let underline = self.underline_color == base.underline_color && mine.underline == theirs.underline;
+        let border = self.border == base.border && mine.border == theirs.border;
+        let shading = self.shading == base.shading && mine.shading == theirs.shading;
         if color {
             self.color = None;
             put(&mut self.color_sources, |s| &mut s.color, None, CharColorSources::is_empty);
@@ -722,25 +723,27 @@ impl CharProps {
         self.overlay_colors(patch);
     }
 
-    /// A colour `patch` sets, or gives a theme colour for, replaces this one together with its
-    /// theme colour record: a colour set without one clears the record (the colour was chosen).
+    /// A colour `patch` sets, or gives a theme colour record that holds for (a shading that paints
+    /// nothing), replaces this one together with that record: a colour set without one clears the
+    /// record (the colour was chosen), and a record left behind by a colour changed in place sets
+    /// nothing ([`super::held`]).
     fn overlay_colors(&mut self, patch: &CharProps) {
-        let theirs = patch.color_sources.as_deref();
-        if patch.color.is_some() || theirs.is_some_and(|s| s.color.is_some()) {
+        let theirs = patch.held_color_sources();
+        if patch.color.is_some() || theirs.color.is_some() {
             self.color = patch.color;
-            put(&mut self.color_sources, |s| &mut s.color, theirs.and_then(|s| s.color), CharColorSources::is_empty);
+            put(&mut self.color_sources, |s| &mut s.color, theirs.color, CharColorSources::is_empty);
         }
-        if patch.underline_color.is_some() || theirs.is_some_and(|s| s.underline.is_some()) {
+        if patch.underline_color.is_some() || theirs.underline.is_some() {
             self.underline_color = patch.underline_color;
-            put(&mut self.color_sources, |s| &mut s.underline, theirs.and_then(|s| s.underline), CharColorSources::is_empty);
+            put(&mut self.color_sources, |s| &mut s.underline, theirs.underline, CharColorSources::is_empty);
         }
-        if patch.border.is_some() || theirs.is_some_and(|s| s.border.is_some()) {
+        if patch.border.is_some() || theirs.border.is_some() {
             self.border = patch.border;
-            put(&mut self.color_sources, |s| &mut s.border, theirs.and_then(|s| s.border), CharColorSources::is_empty);
+            put(&mut self.color_sources, |s| &mut s.border, theirs.border, CharColorSources::is_empty);
         }
-        if patch.shading.is_some() || theirs.is_some_and(|s| s.shading.is_some()) {
+        if patch.shading.is_some() || theirs.shading.is_some() {
             self.shading = patch.shading;
-            put(&mut self.color_sources, |s| &mut s.shading, theirs.and_then(|s| s.shading.clone()), CharColorSources::is_empty);
+            put(&mut self.color_sources, |s| &mut s.shading, theirs.shading, CharColorSources::is_empty);
         }
     }
 

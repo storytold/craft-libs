@@ -301,22 +301,17 @@ impl PartFormat {
         *self == PartFormat::default()
     }
     /// What `patch` sets wins; borders merge edge by edge. A fill or a border's colour goes with
-    /// its theme colour record, as a run's colours do (`CharProps::overlay`).
+    /// its theme colour record that counts, as a run's colours do (`CharProps::overlay`).
     pub fn overlay(&mut self, patch: &PartFormat) {
         self.chr.overlay(&patch.chr);
-        let theirs = patch.color_sources.as_deref();
-        if patch.fill.is_some() || theirs.is_some_and(|s| s.shading.is_some()) {
+        let theirs = patch.held_color_sources();
+        if patch.fill.is_some() || theirs.shading.is_some() {
             self.fill = patch.fill;
-            crate::props::color_source::put(
-                &mut self.color_sources,
-                |s| &mut s.shading,
-                theirs.and_then(|s| s.shading.clone()),
-                BlockColorSources::is_empty,
-            );
+            crate::props::color_source::put(&mut self.color_sources, |s| &mut s.shading, theirs.shading, BlockColorSources::is_empty);
         }
         if let Some(p) = &patch.borders {
             let mut sides = crate::props::color_source::borders_of(&self.color_sources);
-            sides.overlay(p, &theirs.map(|s| s.borders).unwrap_or_default());
+            sides.overlay(p, &theirs.borders);
             crate::props::color_source::put_borders(&mut self.color_sources, sides);
         }
         self.borders = match (self.borders, patch.borders) {

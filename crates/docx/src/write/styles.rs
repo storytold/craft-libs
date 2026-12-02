@@ -152,8 +152,9 @@ fn style_xml(wr: &mut Writer<'_>, w: &mut W, st: &Style, flagged: &[StyleKind]) 
             // The whole table's borders are its table borders (`w:tblPr` above).
             let borders = f.borders.filter(|_| part != TablePart::WholeTable);
             let sources = f.color_sources.as_deref();
-            let shading = props::held_shading(sources.and_then(|s| s.shading.as_ref()), f.fill);
-            let has_tc = f.fill.is_some() || shading.is_some() || borders.is_some() || f.v_align.is_some();
+            let shading = sources.and_then(|s| s.shading.as_ref());
+            // A shading record that holds sets the part's shading, theme colours written or not.
+            let has_tc = f.fill.is_some() || f.held_color_sources().shading.is_some() || borders.is_some() || f.v_align.is_some();
             if !has_rpr && !has_tc && f.align.is_none() {
                 continue;
             }

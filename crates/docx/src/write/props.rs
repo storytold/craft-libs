@@ -55,15 +55,20 @@ impl Drop for ShownColorsGuard {
     }
 }
 
+/// Whether theme colour references are written ([`ShownColorsGuard`]).
+fn themes_written() -> bool {
+    THEME_COLORS.with(std::cell::Cell::get)
+}
+
 /// `source`, when theme colours are written and it still stands for its colour, now `now`
-/// ([`ColorSource::holds`]).
+/// ([`craft_wordmodel::props::held`]).
 pub(crate) fn held(source: Option<&ColorSource>, now: Option<TextColor>) -> Option<&ColorSource> {
-    source.filter(|s| THEME_COLORS.with(std::cell::Cell::get) && s.holds(now))
+    craft_wordmodel::props::held(source, now).filter(|_| themes_written())
 }
 
 /// [`held`] for a shading.
 pub(crate) fn held_shading(source: Option<&ShadingSource>, now: Option<Rgb>) -> Option<&ShadingSource> {
-    source.filter(|s| THEME_COLORS.with(std::cell::Cell::get) && s.holds(now))
+    craft_wordmodel::props::held_shading(source, now).filter(|_| themes_written())
 }
 
 /// A Latin theme slot worth writing: it names `font` in the theme being saved. Otherwise (the
@@ -118,8 +123,12 @@ fn refs<'a>(a: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
 
 /// `w:shd` for a shading shown as `shown`: as its theme colour record `source` gives it while the
 /// shading is still the one it was shown as (pattern, both colours and their theme colours, a
-/// colour the pattern doesn't show included), else a clear pattern over the fill.
+/// colour the pattern doesn't show included), else a clear pattern over the fill. A record that
+/// holds sets the shading even where theme colours aren't written (Word 2003 XML): one that
+/// paints nothing is then a clear pattern over an automatic fill, which still replaces the
+/// inherited shading.
 pub(crate) fn shading(w: &mut W, shown: Option<Rgb>, source: Option<&ShadingSource>) {
+    let sets = craft_wordmodel::props::held_shading(source, shown).is_some();
     match held_shading(source, shown) {
         Some(s) => {
             let pattern = s.pattern.as_deref().filter(|p| SHADING_PATTERNS.contains(p)).unwrap_or("clear");
@@ -138,11 +147,11 @@ pub(crate) fn shading(w: &mut W, shown: Option<Rgb>, source: Option<&ShadingSour
             }
             w.empty("w:shd", &refs(&a));
         }
-        None => {
-            if let Some(fill) = shown {
-                w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &fill.hex())]);
-            }
-        }
+        None => match shown {
+            Some(fill) => w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &fill.hex())]),
+            None if sets => w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")]),
+            None => {}
+        },
     }
 }
 

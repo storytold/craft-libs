@@ -12,7 +12,11 @@
 //!
 //! A colour chosen since replaces its record (`set_color` and the like, or a patch that sets the
 //! colour). A record also stops counting once its property no longer has the colour it was shown
-//! in ([`ColorSource::holds`]), so a colour changed in place is saved as it now is.
+//! in ([`ColorSource::holds`]), so a colour changed in place is saved as it now is. Every reader
+//! of the records asks that one question ([`held`]): an overlay, `minus`, a table style's patch
+//! and the writer. So a property sets its colour when it has one or a record that holds; a record
+//! of a colour that shows nothing (a clear pattern over an automatic fill, in a theme colour)
+//! holds no colour, and still sets the property, to none.
 
 use super::color::{Rgb, TextColor};
 use super::{Deserialize, Serialize};
@@ -246,6 +250,17 @@ impl ShadingSource {
     }
 }
 
+/// `source` while it still holds its property's colour, now `now` ([`ColorSource::holds`]): the
+/// record that counts. One left behind by a colour changed in place doesn't, anywhere.
+pub fn held(source: Option<&ColorSource>, now: Option<TextColor>) -> Option<&ColorSource> {
+    source.filter(|s| s.holds(now))
+}
+
+/// [`held`] for a shading.
+pub fn held_shading(source: Option<&ShadingSource>, now: Option<Rgb>) -> Option<&ShadingSource> {
+    source.filter(|s| s.holds(now))
+}
+
 /// The theme colours of a set of borders, side by side with [`super::Borders`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -278,14 +293,26 @@ impl BorderColorSources {
     }
 
     /// Side by side with [`super::Borders::overlay`]: a side `patch` sets takes its record from
-    /// `sources` (none when it has none); the others keep theirs.
+    /// `sources` when that record holds the side's colour, and none otherwise; the others keep
+    /// theirs.
     pub fn overlay(&mut self, patch: &super::Borders, sources: &BorderColorSources) {
+        let theirs = sources.held_by(Some(patch));
         let set = [patch.top, patch.left, patch.bottom, patch.right, patch.between, patch.inside_v].map(|s| s.is_some());
-        for ((mine, theirs), set) in self.sides_mut().into_iter().zip(sources.sides()).zip(set) {
-            if set || theirs.is_some() {
+        for ((mine, theirs), set) in self.sides_mut().into_iter().zip(theirs.sides()).zip(set) {
+            if set {
                 *mine = theirs;
             }
         }
+    }
+
+    /// The records that count ([`held`]): each beside a side of `borders` in the colour it holds.
+    pub fn held_by(&self, borders: Option<&super::Borders>) -> BorderColorSources {
+        let sides = borders.map(|b| [b.top, b.left, b.bottom, b.right, b.between, b.inside_v]).unwrap_or_default();
+        let mut out = BorderColorSources::default();
+        for ((record, side), out) in self.sides().into_iter().zip(sides).zip(out.sides_mut()) {
+            *out = side.and_then(|b| held(record.as_ref(), b.color.map(TextColor::Rgb)).copied());
+        }
+        out
     }
 }
 
@@ -328,11 +355,44 @@ impl BlockColorSources {
     pub fn is_empty(&self) -> bool {
         self.shading.is_none() && self.borders.is_empty()
     }
+
+    /// The records of `holder` that count ([`held`]) for the shading `shading` and the borders
+    /// `borders`.
+    fn held_by(holder: &Option<Box<BlockColorSources>>, shading: Option<Rgb>, borders: Option<&super::Borders>) -> BlockColorSources {
+        let records = holder.as_deref();
+        BlockColorSources {
+            shading: held_shading(records.and_then(|s| s.shading.as_ref()), shading).cloned(),
+            borders: records.map(|s| s.borders.held_by(borders)).unwrap_or_default(),
+        }
+    }
 }
 
-/// `holder`'s record, `None` when it has none, as `get` picks it out.
-pub(crate) fn source<'a, H, T>(holder: &'a Option<Box<H>>, get: impl Fn(&'a H) -> &'a Option<T>) -> Option<&'a T> {
-    holder.as_deref().and_then(|h| get(h).as_ref())
+impl super::CharProps {
+    /// Its theme colour records that count ([`held`]): each beside the colour it still holds.
+    pub fn held_color_sources(&self) -> CharColorSources {
+        let records = self.color_sources.as_deref();
+        let rgb = |c: Option<Rgb>| c.map(TextColor::Rgb);
+        CharColorSources {
+            color: held(records.and_then(|s| s.color.as_ref()), self.color).copied(),
+            underline: held(records.and_then(|s| s.underline.as_ref()), rgb(self.underline_color)).copied(),
+            border: self.border.and_then(|b| held(records.and_then(|s| s.border.as_ref()), rgb(b.color)).copied()),
+            shading: held_shading(records.and_then(|s| s.shading.as_ref()), self.shading).cloned(),
+        }
+    }
+}
+
+impl super::ParaProps {
+    /// Its theme colour records that count ([`held`]).
+    pub fn held_color_sources(&self) -> BlockColorSources {
+        BlockColorSources::held_by(&self.color_sources, self.shading, self.borders.as_ref())
+    }
+}
+
+impl crate::styles::PartFormat {
+    /// Its theme colour records that count ([`held`]).
+    pub fn held_color_sources(&self) -> BlockColorSources {
+        BlockColorSources::held_by(&self.color_sources, self.fill, self.borders.as_ref())
+    }
 }
 
 /// Put `value` in `holder`'s place `get` picks: the box comes when there is something to hold

@@ -368,7 +368,7 @@ impl StyleSheet {
         let (with, _) = self.para_style_props_over(&style, with, CharProps::default());
         let (without, _) = self.para_style_props_over(&style, self.default_para.clone(), CharProps::default());
         let mut patch = diff_patch(&with, &without);
-        pair_para_colors(&mut patch, &with);
+        pair_para_colors(&mut patch, &with, &without);
         patch
     }
 
@@ -389,9 +389,9 @@ impl StyleSheet {
         };
         let mut with = self.default_chr.clone();
         with.overlay(&CharProps { style: None, ..table.clone() });
-        let with = chain(with);
-        let mut patch = diff_patch(&with, &chain(self.default_chr.clone()));
-        pair_char_colors(&mut patch, &with);
+        let (with, without) = (chain(with), chain(self.default_chr.clone()));
+        let mut patch = diff_patch(&with, &without);
+        pair_char_colors(&mut patch, &with, &without);
         patch
     }
 
@@ -459,37 +459,41 @@ impl StyleSheet {
     }
 }
 
-/// Each colour of `patch` whole: a colour and its theme colour record go together
-/// (`CharProps::overlay`), so where the patch has either (the records differ by box, not one by
-/// one, in [`diff_patch`]), it takes both from `with`.
-fn pair_char_colors(patch: &mut CharProps, with: &CharProps) {
-    let records = |p: &CharProps| p.color_sources.as_deref().cloned().unwrap_or_default();
-    let (mine, theirs) = (records(patch), records(with));
+/// Each colour of `patch` whole: a colour and its theme colour record that counts go together
+/// (`CharProps::overlay`), so where the patch has either, or `with` and `without` differ in
+/// either, it takes both from `with`. [`diff_patch`] compares the records by box, not one by one,
+/// and can't see a record that only `without` has: a colour `with` gives fixed where `without`
+/// gives it as a theme colour is such a difference, and the patch then gives the colour, fixed,
+/// which clears that record where it is applied.
+fn pair_char_colors(patch: &mut CharProps, with: &CharProps, without: &CharProps) {
+    let mine = patch.color_sources.as_deref().cloned().unwrap_or_default();
+    let (theirs, base) = (with.held_color_sources(), without.held_color_sources());
     let mut kept = crate::props::CharColorSources::default();
-    if patch.color.is_some() || mine.color.is_some() {
+    if patch.color.is_some() || mine.color.is_some() || (with.color, theirs.color) != (without.color, base.color) {
         (patch.color, kept.color) = (with.color, theirs.color);
     }
-    if patch.underline_color.is_some() || mine.underline.is_some() {
+    let underline = (with.underline_color, theirs.underline) != (without.underline_color, base.underline);
+    if patch.underline_color.is_some() || mine.underline.is_some() || underline {
         (patch.underline_color, kept.underline) = (with.underline_color, theirs.underline);
     }
-    if patch.border.is_some() || mine.border.is_some() {
+    if patch.border.is_some() || mine.border.is_some() || (with.border, theirs.border) != (without.border, base.border) {
         (patch.border, kept.border) = (with.border, theirs.border);
     }
-    if patch.shading.is_some() || mine.shading.is_some() {
+    if patch.shading.is_some() || mine.shading.is_some() || (with.shading, &theirs.shading) != (without.shading, &base.shading) {
         (patch.shading, kept.shading) = (with.shading, theirs.shading);
     }
     patch.edit_color_sources(|s| *s = kept);
 }
 
 /// [`pair_char_colors`] for a paragraph's shading and borders.
-fn pair_para_colors(patch: &mut ParaProps, with: &ParaProps) {
-    let records = |p: &ParaProps| p.color_sources.as_deref().cloned().unwrap_or_default();
-    let (mine, theirs) = (records(patch), records(with));
+fn pair_para_colors(patch: &mut ParaProps, with: &ParaProps, without: &ParaProps) {
+    let mine = patch.color_sources.as_deref().cloned().unwrap_or_default();
+    let (theirs, base) = (with.held_color_sources(), without.held_color_sources());
     let mut kept = crate::props::BlockColorSources::default();
-    if patch.shading.is_some() || mine.shading.is_some() {
+    if patch.shading.is_some() || mine.shading.is_some() || (with.shading, &theirs.shading) != (without.shading, &base.shading) {
         (patch.shading, kept.shading) = (with.shading, theirs.shading);
     }
-    if patch.borders.is_some() || !mine.borders.is_empty() {
+    if patch.borders.is_some() || !mine.borders.is_empty() || (with.borders, theirs.borders) != (without.borders, base.borders) {
         (patch.borders, kept.borders) = (with.borders, theirs.borders);
     }
     patch.edit_color_sources(|s| *s = kept);
@@ -553,6 +557,32 @@ mod tests {
         let patch = sheet.table_char_patch(None, None, &table);
         assert_eq!(patch.color_sources.as_deref().and_then(|s| s.color), Some(source));
         assert_eq!(sheet.default_chr.clone().overlaid(&patch).color, Some(shown));
+    }
+
+    /// The reverse: the document defaults give a colour as a theme colour, and a table style gives
+    /// the same colour fixed. The table style still changes it (it no longer follows the theme),
+    /// so its patch gives the fixed colour, which replaces the defaults' record where it is
+    /// applied. A paragraph's shading alike.
+    #[test]
+    fn a_table_style_patch_gives_a_fixed_colour_that_looks_like_the_theme_colour_it_replaces() {
+        use crate::props::{BlockColorSources, CharColorSources, ColorSource, ShadingSource, ThemeColor, ThemeRef};
+        let rgb = Rgb(0x15, 0x60, 0x82);
+        let shown = TextColor::Rgb(rgb);
+        let theme = ThemeRef { color: ThemeColor::Accent1, tint: None, shade: None };
+        let mut sheet = StyleSheet::empty();
+        sheet.default_chr.color = Some(shown);
+        let source = ColorSource { theme, value: Some(shown), shown: Some(shown) };
+        sheet.default_chr.color_sources = Some(Box::new(CharColorSources { color: Some(source), ..Default::default() }));
+        let patch = sheet.table_char_patch(None, None, &CharProps { color: Some(shown), ..Default::default() });
+        let run = sheet.default_chr.clone().overlaid(&patch);
+        assert_eq!((run.color, run.color_sources), (Some(shown), None), "the colour fixed, its theme colour gone");
+
+        sheet.default_para.shading = Some(rgb);
+        let shading = ShadingSource { fill_theme: Some(theme), shown: Some(rgb), ..Default::default() };
+        sheet.default_para.color_sources = Some(Box::new(BlockColorSources { shading: Some(shading), ..Default::default() }));
+        let patch = sheet.table_para_patch(&ParaProps::default(), &ParaProps { shading: Some(rgb), ..Default::default() });
+        let para = sheet.default_para.clone().overlaid(&patch);
+        assert_eq!((para.shading, para.color_sources), (Some(rgb), None), "the shading fixed, its theme colour gone");
     }
 
     /// #2036: only a character itself (direct formatting) has a symbol font of its own; a

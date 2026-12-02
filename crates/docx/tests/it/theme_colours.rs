@@ -466,3 +466,70 @@ fn a_nested_document_compares_its_theme_with_the_outer_documents_at_every_depth(
         assert_eq!(colour(&craft_docx::read(&out).unwrap()), alone, "saved and read again, under {inner} in {middle} in 336699");
     }
 }
+
+/// A character style with a shading, and three runs of it: one whose own shading, a clear pattern
+/// over an automatic fill in a theme colour, paints nothing; one with a shading in a theme colour;
+/// and one with no shading of its own.
+fn shaded_character_style_package() -> Vec<u8> {
+    let styles = format!(
+        r#"{STYLES}<w:style w:type="character" w:styleId="SyntheticShadedText"><w:name w:val="Synthetic Shaded Text"/><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="F2E6A0"/></w:rPr></w:style>"#
+    );
+    let run =
+        |text: &str, shd: &str| format!(r#"<w:p><w:r><w:rPr><w:rStyle w:val="SyntheticShadedText"/>{shd}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
+    let body = [
+        run("Cleared", r#"<w:shd w:val="clear" w:color="auto" w:themeColor="accent1" w:fill="auto"/>"#),
+        run("Themed", r#"<w:shd w:val="clear" w:color="auto" w:fill="345678" w:themeFill="accent2" w:themeFillTint="80"/>"#),
+        run("Plain", ""),
+    ]
+    .concat();
+    package(&body, &styles, true)
+}
+
+/// The first run's properties in the paragraph whose text is `text`.
+fn run_props<'a>(d: &'a mut Document, text: &str) -> &'a mut craft_wordmodel::props::CharProps {
+    let b = d.body.iter_mut().find(|b| b.as_para().is_some_and(|p| p.text == text)).unwrap_or_else(|| panic!("no paragraph {text:?}"));
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) else { panic!("a paragraph") };
+    &mut p.runs[0].props
+}
+
+/// Word 2003 XML has no theme colours, but a run's shading that paints nothing in a theme colour
+/// still replaces its character style's shading: it is saved as no shading, without the theme
+/// colour. A run without a shading of its own, and one whose themed shading was cleared in place
+/// (its record left behind), get none.
+#[test]
+fn word_2003_xml_keeps_a_shading_that_paints_nothing_as_no_shading() {
+    let mut d = craft_docx::read(&shaded_character_style_package()).unwrap();
+    run_props(&mut d, "Themed").shading = None;
+    let resolved = |d: &Document, text: &str| {
+        let p = d.body.iter().filter_map(|b| b.as_para()).find(|p| p.text == text).unwrap();
+        d.styles.resolve_char(None, &p.runs[0].props).shading
+    };
+    assert_eq!(resolved(&d, "Cleared"), None, "the run shows no shading");
+    let root = craft_xml::parse(&craft_docx::write_wordml2003(&d).unwrap()).unwrap();
+    let shd = |text: &str| {
+        let run = root
+            .descendants()
+            .find(|e| e.name == "w:r" && e.child("w:t").is_some_and(|t| t.text() == text))
+            .unwrap_or_else(|| panic!("no run {text:?}"));
+        run.path(&["w:rPr", "w:shd"]).map(colour_attrs)
+    };
+    assert_eq!(shd("Cleared"), Some(attrs(&[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")])), "no shading, stated");
+    assert_eq!((shd("Themed"), shd("Plain")), (None, None), "left out: a record left behind, and no shading of its own");
+}
+
+/// A run whose themed shading was cleared in place, its record left behind, shows the shading its
+/// character style gives, as it does once saved and read again: the record no longer holds its
+/// shading, and the writer leaves it out.
+#[test]
+fn a_shading_cleared_in_place_shows_what_it_saves() {
+    let mut d = craft_docx::read(&shaded_character_style_package()).unwrap();
+    run_props(&mut d, "Themed").shading = None;
+    let shading = |d: &mut Document| {
+        let props = run_props(d, "Themed").clone();
+        d.styles.resolve_char(None, &props).shading
+    };
+    let shown = shading(&mut d);
+    let mut again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    assert_eq!(shown, shading(&mut again), "shown as saved");
+    assert_eq!(shown, Some(Rgb(0xF2, 0xE6, 0xA0)), "the character style's shading");
+}
