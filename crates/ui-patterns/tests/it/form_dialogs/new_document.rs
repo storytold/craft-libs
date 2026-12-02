@@ -898,6 +898,65 @@ fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
     assert!(shows(&fixture, "4 × 6 in @ 300 ppi"), "the postcard's card is in inches");
 }
 
+/// Whether the card or row whose accessible name starts with `title` is shown selected; `None` when no such node is
+/// listed.
+fn card_selected(fixture: &Fixture, title: &str) -> Option<bool> {
+    let tree = fixture.tree();
+    tree.with_role(Role::LIST_ITEM)
+        .into_iter()
+        .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with(title)))
+        .map(|key| tree.selected_of(key) == Some(true))
+}
+
+/// A category tab opened on settings that one of its cards makes shows that card selected, as Recent does for a
+/// recent document.
+#[trial]
+fn a_category_tab_selects_the_card_the_settings_came_from() {
+    let mut options = standard_preset("print", "A4").options(300.0, 72.0);
+    let mut tab = "print".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_selected(&fixture, "A4"), Some(true), "the A4 card the settings came from is selected");
+    assert_eq!(card_selected(&fixture, "Letter"), Some(false), "only one card is selected");
+}
+
+/// Of two saved presets that make the same document, the one whose settings equal the details is selected, not the
+/// first listed.
+#[trial]
+fn the_card_equal_to_the_settings_wins_over_an_earlier_same_document() {
+    let mut library = PresetLibrary::new();
+    for name in ["First", "Second"] {
+        library.add(&GroupPath::root(), name, Counted { name: name.to_owned(), count: 2 }).expect("a free name");
+    }
+    let mut options = Counted { name: "Second".to_owned(), count: 2 };
+    let mut tab = "saved".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::over(Bind::bound(&mut options)).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_selected(&fixture, "Second"), Some(true), "the preset equal to the settings is selected");
+    assert_eq!(card_selected(&fixture, "First"), Some(false), "the earlier preset with the same count is not");
+}
+
+/// A click on the card shown selected because the details match it still applies the card.
+#[trial]
+fn clicking_the_matched_card_applies_it() {
+    let mut library = PresetLibrary::new();
+    library.add(&GroupPath::root(), "First", Counted { name: "First".to_owned(), count: 2 }).expect("a free name");
+    let mut options = Counted { name: "Untitled".to_owned(), count: 2 };
+    let mut tab = "saved".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::over(Bind::bound(&mut options)).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_selected(&fixture, "First"), Some(true), "the preset with the same count is shown selected");
+    assert!(shows(&fixture, "Noted "), "no card is applied before the click");
+    pick(&mut fixture, "Saved", "First");
+    assert!(shows(&fixture, "Noted card"), "the click applies the selected preset");
+}
+
 /// The tab titles left to right, as painted.
 fn tab_order(fixture: &Fixture) -> Vec<String> {
     let names = ["Recent", "Saved", "Photo", "Print", "Art & Illustration", "Web", "Mobile", "Film & Video"];

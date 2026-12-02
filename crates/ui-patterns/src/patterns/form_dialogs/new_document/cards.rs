@@ -147,7 +147,7 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
     let words = read.words;
     let tab = left.tab.unwrap_or(session.tab);
     let cards = cards_of(tab, read.library, read.recent_items, &card_cx(session, values, read));
-    let selected = if tab == session.tab { selected_of(tab, session, values, &cards) } else { None };
+    let selected = if tab == session.tab { selected_of(session, values, &cards) } else { None };
     let selection = selected.map_or_else(|| Selection::new(Vec::new(), None, None), Selection::single);
     let stamp = stamp_of(tab, cards.len());
     let list = CardList(&cards);
@@ -227,6 +227,8 @@ fn route<E, S: DocumentSettings>(events: Vec<CollectionEvent<usize, E>>, cards: 
                     pick(left, cards, *index, false);
                 }
             }
+            // A click on the card already shown selected (one the details match) applies it as well.
+            CollectionEvent::Picked { key, .. } => pick(left, cards, key, false),
             CollectionEvent::Activate(index) => pick(left, cards, index, true),
             CollectionEvent::Delete(keys) => left.delete.extend(keys.iter().filter_map(|index| cards.get(*index).and_then(saved_id))),
             _ => {}
@@ -241,12 +243,12 @@ fn pick<S: DocumentSettings>(left: &mut Left<S>, cards: &[DocumentCard<S>], inde
     left.picked = Some(Picked { card: card.clone(), index, activated });
 }
 
-/// The position the grid shows selected: the card picked in the tab, else the recent document the details show.
-fn selected_of<S: DocumentSettings>(tab: TabId, session: &Session<S>, values: &S, cards: &[DocumentCard<S>]) -> Option<usize> {
+/// The position the grid shows selected: the card picked in the tab, else the card the details show, in any tab. A card
+/// whose settings equal the details is chosen first, then the first card that makes the same document.
+fn selected_of<S: DocumentSettings>(session: &Session<S>, values: &S, cards: &[DocumentCard<S>]) -> Option<usize> {
     match session.card {
         Some(at) => (at < cards.len()).then_some(at),
-        None if tab == TabId::Recent => cards.iter().position(|card| card.source == CardSource::Recent && card.settings.same_document(values)),
-        None => None,
+        None => cards.iter().position(|card| card.settings == *values).or_else(|| cards.iter().position(|card| card.settings.same_document(values))),
     }
 }
 
