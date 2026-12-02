@@ -95,6 +95,19 @@ Before writing that file, the Windows PDF path gives embedded TrueType and OpenT
 distinct names so an installed font cannot substitute its glyphs for the subset's glyphs
 (storytold/pdfcraft#3132). The spool copy preserves the fonts' glyph numbers and encodings.
 Encrypted PDFs and font programs that cannot be rewritten keep their original names.
+
+For grayscale jobs, Windows can use a grayscale PDF spool copy prepared by craft-print.
+The conversion covers device RGB and CMYK drawing operators, nested forms, and plain
+8-bit device RGB images in uncompressed or Flate streams. The job still requests grayscale
+from the driver. If a sheet uses paint the conversion cannot verify, such as a custom colour
+space, pattern, shading, inline image, or annotation, the driver handles grayscale for the
+whole job. A caller that has already made its pages grayscale can set `Job::grey_pages`.
+The shared conversion skips caller-marked jobs and keeps the existing ticket checks for them.
+PdfCraft's older best-effort copy can set `grey_pages` while unconverted paint remains in
+colour. Completing the PdfCraft migration requires setting the flag only after checking all
+paint sources, or delegating grayscale to the shared path once it covers the necessary
+content. A v3 transparency-flattening step must preserve the grayscale result.
+
 A missing completion notification times out after two minutes after the native print control
 is closed and requests cancellation. Calls into a driver and interactive output-file dialogs
 are not covered by this notification timeout. Windows answers when the job is in
