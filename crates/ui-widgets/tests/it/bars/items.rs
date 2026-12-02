@@ -1,10 +1,18 @@
 //! `BarItems`: a strip too short for its items moves whole groups into "More"; the every-item menu lists them all.
 
-use craft_ui::bars::{BarItem, BarItems, MoreMenu};
-use craft_ui::contract::{Role, Show as _};
-use craft_ui::runtime::commands::EditCommands;
-use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use craft_behavior::{IconId, PartKey};
+use craft_ui::bars::{BarItem, BarItems, BarWords, ItemDisplay, MoreMenu};
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{ContextMenuRequest, Role, Show as _, ShowContainer as _};
+use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::commands::{CommandRef, CommandSet as _, EditCommands};
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Id, Key, Modifiers, Rect, Shape, TextureId, Vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 fn strip(width: f32, more: MoreMenu) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
@@ -51,4 +59,150 @@ fn the_every_item_menu_lists_the_items_on_the_strip_too() {
     fixture.click(&more);
     fixture.settle();
     assert_eq!(fixture.by_role(Role::MENU_ITEM).len(), 5, "the menu lists every item");
+}
+
+/// A context request identifies the part, survives input-free passes while its menu is open, and expires on close.
+#[trial]
+fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
+    let menu = Rc::new(RefCell::new(None::<ContextMenuRequest<CommandRef>>));
+    let owner = Rc::new(Cell::new(None::<Id>));
+    let twice = Rc::new(Cell::new(false));
+    let (seen, id, discard) = (menu.clone(), owner.clone(), twice.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let output = BarItems::new(vec![BarItem::new(EditCommands::Undo), BarItem::new(EditCommands::Redo)]).show(ui);
+        id.set(Some(output.response.id));
+        *seen.borrow_mut() = output.menu.clone();
+        Menu::context("Item options", &output.response).show(ui, |ui, _| {
+            if let Some(request) = &output.menu {
+                MenuItem::command(request.key.clone()).show(ui);
+            }
+        });
+        if discard.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("context menus must survive a second pass without repeating input");
+        }
+    });
+    fixture.settle();
+    let strip = owner.get().expect("the strip is shown");
+    let second = fixture.part(strip, PartKey::new("item").at(1)).expect("the second item is shown");
+    fixture.frame(vec![pointer::moved(second.center()), pointer::secondary(second.center(), true)]);
+    twice.set(true);
+    fixture.frame(vec![pointer::secondary(second.center(), false)]);
+    twice.set(false);
+    let asked = menu.borrow().clone().expect("a secondary click asks for the item's menu");
+    assert_eq!(asked.key, CommandRef::from(EditCommands::Redo), "the request belongs to the second item");
+    assert_eq!(asked.at, second.rect.left_bottom(), "the menu hangs from the requested part");
+    fixture.settle();
+    assert_eq!(*menu.borrow(), Some(asked.clone()), "the open menu keeps its item without another input event");
+    assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the request opens a real context menu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(menu.borrow().is_none(), "the request expires after Escape closes the menu");
+    assert!(fixture.by_role(Role::MENU_ITEM).is_empty(), "Escape closes the menu");
+
+    request(fixture.ctx(), FocusTarget::Part(strip, PartKey::new("item").at(1)));
+    fixture.settle();
+    twice.set(true);
+    fixture.key(Key::F10, Modifiers::SHIFT);
+    twice.set(false);
+    fixture.settle();
+    assert_eq!(*menu.borrow(), Some(asked), "Shift+F10 asks for the focused item's menu and keeps it on the second pass");
+    assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the keyboard request opens the menu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(menu.borrow().is_none(), "the keyboard request expires when its menu closes");
+}
+
+/// An item of a strip with a context menu offers that menu on its own node, so automation and assistive technology
+/// reach it on the item; a strip without one offers none on its items.
+#[trial]
+fn an_item_of_a_strip_with_a_context_menu_offers_it_on_its_own_node() {
+    for with_menu in [true, false] {
+        let owner = Rc::new(Cell::new(None::<Id>));
+        let id = owner.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let output = BarItems::new(vec![BarItem::new(EditCommands::Undo), BarItem::new(EditCommands::Redo)]).show(ui);
+            id.set(Some(output.response.id));
+            if with_menu {
+                Menu::context("Item options", &output.response).show(ui, |ui, _| {
+                    MenuItem::new("Remove").show(ui);
+                });
+            }
+        });
+        fixture.settle();
+        let strip = owner.get().expect("the strip is shown");
+        let item = fixture.part(strip, PartKey::new("item").at(1)).expect("the second item is shown");
+        assert_eq!(fixture.tree().declares_key(item.node, Declared::ContextMenu), with_menu, "the item offers the strip's menu: {with_menu}");
+        fixture.idle(3);
+        let item = fixture.part(strip, PartKey::new("item").at(1)).expect("the settled strip still shows the item");
+        assert_eq!(fixture.tree().declares_key(item.node, Declared::ContextMenu), with_menu, "the settled strip keeps the offer");
+    }
+}
+
+/// The textures a control paints let the trial compare its icon before and after an override without pixel constants.
+fn icon_textures(shapes: &[Shape], rect: Rect) -> Vec<TextureId> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => Some(mesh.texture_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An item's own label reaches the strip, its tooltip and the separately built overflow row; its icon reaches both faces.
+#[trial]
+fn an_items_own_label_and_icon_replace_its_commands_in_the_strip_and_in_more() {
+    // Paste has no registry icon; Undo has one. Both must honour the item's icon.
+    for command in [EditCommands::Undo, EditCommands::Paste] {
+        let own = Label::from("Table");
+        let original = EditCommands::defs()
+            .expect("edit commands have definitions")
+            .into_iter()
+            .find(|def| def.command == CommandRef::from(command))
+            .expect("the item's command has a definition")
+            .label;
+        let icon = Rc::new(RefCell::new(IconId::new("grid")));
+        let more_name = Rc::new(RefCell::new(String::new()));
+        let (current, label, word) = (icon.clone(), own.clone(), more_name.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let env = Env::of(ui);
+            *word.borrow_mut() = env.view().resolve(&env.words::<BarWords>().items_more).as_str().to_owned();
+            BarItems::new(vec![
+                BarItem::new(EditCommands::Redo).display(ItemDisplay::Text),
+                BarItem::new(command).section(1).label(label.clone()).icon(current.borrow().clone()),
+            ])
+            .show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 300.0)).settle();
+        let item = fixture.by_label(own.as_str()).expect("the item's label is its accessible name");
+        assert!(fixture.by_label(&original).is_none(), "the command's name is replaced");
+        assert!(!fixture.texts().iter().any(|run| run.text == own.as_str()), "the item's icon keeps its name out of the face");
+        let before = icon_textures(&fixture.frame_shapes(), item.rect);
+        assert!(!before.is_empty(), "the item's icon is painted even without a registry icon");
+        *icon.borrow_mut() = IconId::new("file");
+        fixture.settle();
+        let after = icon_textures(&fixture.frame_shapes(), item.rect);
+        assert_ne!(before, after, "the strip paints the item's chosen icon");
+
+        fixture.frame(vec![pointer::moved(item.center())]);
+        assert!(fixture.by_role(Role::TOOLTIP).is_empty(), "the tooltip waits for the pointer to rest");
+        fixture.advance(DELAY).settle();
+        let tooltip = fixture.by_role(Role::TOOLTIP).into_iter().next().expect("the resting pointer shows the tooltip");
+        assert!(
+            fixture.texts().iter().any(|run| tooltip.rect.contains(run.rect.center()) && run.text.starts_with(own.as_str())),
+            "the tooltip uses the item's name before its chord"
+        );
+        fixture.frame(vec![pointer::gone()]);
+        fixture.room(Vec2::new(40.0, 300.0)).settle();
+        assert!(fixture.by_label(own.as_str()).is_none(), "the narrow strip moves the item into More");
+        let more = fixture.by_label(more_name.borrow().as_str()).expect("the narrow strip has an overflow menu");
+        fixture.click(&more).settle();
+        let row = fixture.by_label(own.as_str()).expect("the overflow row uses the item's name");
+        assert!(fixture.by_role(Role::MENU_ITEM).iter().any(|item| item.node == row.node), "the item's label names a menu row");
+        assert!(fixture.by_label(&original).is_none(), "the overflow row replaces the command's label too");
+        let before = icon_textures(&fixture.frame_shapes(), row.rect);
+        assert!(!before.is_empty(), "the overflow row paints the item's icon");
+        *icon.borrow_mut() = IconId::new("grid");
+        fixture.settle();
+        let after = icon_textures(&fixture.frame_shapes(), row.rect);
+        assert_ne!(before, after, "the separately built overflow row follows the item's chosen icon");
+    }
 }

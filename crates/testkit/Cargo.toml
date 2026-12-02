@@ -18,13 +18,20 @@ mcp = ["dep:serde_json"]
 corpus = ["dep:sha2", "dep:libc"]
 # `font-coverage`: `skip::craft_fonts_cover`, which parses font data with skrifa.
 font-coverage = ["dep:skrifa"]
+# `log`: capture of the records a test logs, per thread or process wide.
+log = ["dep:log"]
+# `prop::config`: a proptest configuration with a pinned seed and no failure persistence.
+prop = ["dep:proptest"]
 
 [dependencies]
 png = { version = "0.18", optional = true }
 sha2 = { version = "0.10", default-features = false, features = ["std"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+log = { workspace = true, optional = true }
 skrifa = { workspace = true, optional = true }
+tempfile = "3.20"
+proptest = { workspace = true, optional = true }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 serde_json = { workspace = true, optional = true }
 
@@ -34,6 +41,19 @@ rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[[test]]
+name = "log_thread"
+required-features = ["log"]
+
+[[test]]
+name = "log_global"
+harness = false
+required-features = ["log"]
+
+[[test]]
+name = "log_foreign"
+required-features = ["log"]
 
 [[test]]
 name = "mcp"

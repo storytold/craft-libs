@@ -319,22 +319,31 @@ impl ContentAwareFillWorkspace {
 
     /// Remembers the fill settings under `key`: the first pass opens with the stored settings when there are any, in
     /// place of [`FillOpen::settings`], and every close of the workspace stores them
-    /// ([`closed`](FullWindowWorkspace::closed)).
+    /// ([`closed`](FullWindowWorkspace::closed)). The four Fill Settings (Color Adaptation, Rotation Adaptation, Scale,
+    /// Mirror) are not remembered: they open as [`FillOpen::settings`] has them each time, as Photoshop's do.
     #[must_use]
     pub fn remember(mut self, key: SaveKey) -> Self {
         self.remember = Some(key);
         self
     }
 
-    /// The first pass: the stored settings replace the opening ones, with the sampling option they carry as the
-    /// session's starting point (not a step to undo). The pass reports the change as `SettingsChanged`.
+    /// The first pass: the stored settings replace the opening ones, but for the four Fill Settings, which keep their
+    /// opening values (also over an entry stored before they were left out), with the sampling option they carry as
+    /// the session's starting point (not a step to undo). The pass reports the change as `SettingsChanged`.
     fn recall(&mut self, ctx: &Context) {
         if std::mem::replace(&mut self.recalled, true) {
             return;
         }
         let Some(key) = &self.remember else { return };
         let Some(stored) = saved_value::<Option<FillSettings>>(ctx, key) else { return };
-        self.settings = stored;
+        let opening = &self.settings;
+        self.settings = FillSettings {
+            color_adaptation: opening.color_adaptation,
+            rotation: opening.rotation,
+            scale: opening.scale,
+            mirror: opening.mirror,
+            ..stored
+        };
         self.session.sampling = self.settings.sampling;
         self.options.brush_add = self.settings.sampling.brush_adds();
         self.history = EditHistory::new(&self.session);
@@ -841,7 +850,8 @@ impl ContentAwareFillWorkspace {
     /// passes) only the canvas's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, reason: CancelReason) {
         if let (Some(ctx), Some(id)) = (ctx, self.canvas_id) {
-            match self.tool {
+            // These tools request no URLs, so the cancel response has nothing to open.
+            let _ = match self.tool {
                 FillTool::Hand => ToolHost::new().cancel(ctx, id, &mut self.hand, reason),
                 FillTool::Zoom => ToolHost::new().cancel(ctx, id, &mut self.zoom, reason),
                 FillTool::SamplingBrush | FillTool::Lasso => {

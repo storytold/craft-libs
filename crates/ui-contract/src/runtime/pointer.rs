@@ -56,6 +56,10 @@ pub struct PointerFrame {
     /// The modifiers of the pass's last button release, with the latched ones added; the held `mods` in a pass with no
     /// release and in a rerun pass. The one source of a pick's and a drop's modifiers.
     pub pick_mods: Mods,
+    /// The modifiers of the release that ended the primary press, with the latched ones added; the held `mods` in a
+    /// pass whose click completes without one (a release held for the pass after it). A click's activation reads these:
+    /// a release of another button later in the same pass overwrites `pick_mods`, never this.
+    pub click_mods: Mods,
     /// Where the pass's last button release went up; the latest `pos` in a pass with no release and in a rerun pass. The
     /// one source of a drop's position: a pointer that moves on or leaves the window after the release in the same
     /// frame does not move the drop.
@@ -105,6 +109,8 @@ pub struct PassPointer {
     /// Whether the real pointer moved to a new position or entered, a pen or touch reading arrived with a move, or a
     /// held modifier or key changed, in the pass.
     pub stirred: bool,
+    /// A pointer move or entry in this pass's events; false on a rerun even while a position is held.
+    pub moved: bool,
     /// A finger landed in the pass while another was down: a press open now is a gesture's.
     pub gesture: bool,
 }
@@ -230,6 +236,8 @@ type BodyRecord = HashMap<Layer, (Id, Layer)>;
 pub(crate) struct Shapes {
     this: LayerRecord,
     last: LayerRecord,
+    // One older pass supplies buffers only: never hit-tested, replaced at every begin.
+    spare: LayerRecord,
     this_bodies: BodyRecord,
     last_bodies: BodyRecord,
     /// The egui widgets components made for their own text (a field's text, a selection part) in the running pass and
@@ -246,6 +254,10 @@ pub(crate) struct Shapes {
     /// The screen rects the running pass's components follow the pointer in ([`follows_pointer`]): a move there runs a
     /// pass whatever lies under it.
     this_follows: Vec<Rect>,
+    /// The viewport's shown, interactable layers as its last finished pass left them, bottom first, each with its
+    /// screen rect and whether egui's modal gate lets it take input, and the top modal layer ([`end_pass`]): where the
+    /// pointer-move gate finds the layer under a point of a window other than the one egui's memory reads.
+    layers: (Vec<(Layer, Rect, bool)>, Option<Layer>),
     /// The paint order the running pass's next registration takes.
     next: u32,
     /// What lies under the pass's hover point, found over `last` at the begin hook with the pass's egui targets:
@@ -269,6 +281,30 @@ pub(crate) struct Shapes {
     /// The `made_by_component` lookups the running pass made, for the count trials.
     #[cfg(feature = "suite")]
     made_lookups: u32,
+}
+
+impl Shapes {
+    /// Reuse only this root's old buffers. Unused records leave with the spare pass,
+    /// and clearing before insertion keeps a disappeared shape or widget out of hit testing.
+    fn root(&mut self, layer: Layer, root: Id) -> &mut RootRecord {
+        let spare = &mut self.spare;
+        self.this.entry(layer).or_default().entry(root).or_insert_with(|| {
+            let mut entry = spare.get_mut(&layer).and_then(|roots| roots.remove(&root)).unwrap_or_default();
+            // A root that becomes small must not retain an old large allocation forever.
+            fn clear<T>(items: &mut Vec<T>) {
+                let keep = items.len().max(8).saturating_mul(2);
+                if items.capacity() > keep {
+                    items.shrink_to(keep);
+                }
+                items.clear();
+            }
+            clear(&mut entry.shapes);
+            clear(&mut entry.placed);
+            clear(&mut entry.widgets);
+            entry.click = false;
+            entry
+        })
+    }
 }
 
 /// The begin hook (H5): converts the pass's pointer input.
@@ -352,6 +388,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         release: read.release,
         mods,
         pick_mods: read.released_at.map_or(mods, |(_, released)| with_latched(released, latched)),
+        click_mods: read.click_mods.map_or(mods, |released| with_latched(released, latched)),
         pick_pos: read.released_at.map_or(read.pos, |(at, _)| Some(at)),
         multi_tap: tap,
         time: read.time,
@@ -364,6 +401,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         slop: hit.slop,
         target: hit.target,
     };
+    // input::pointer_read emits Moved for Event::PointerMoved, including entry into the window. Its event
+    // list is empty on a rerun; a button or modifier at a held position cannot become movement.
+    let move_event = read.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }));
     let pass_pointer = PassPointer {
         frame: Some(frame),
         events,
@@ -372,6 +412,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         press_targets: targets,
         focus_lost: read.focus_lost,
         stirred: read.stirred || moved,
+        moved: move_event,
         gesture: touched.landed,
     };
     let hover_at = pass_pointer.hover;
@@ -395,8 +436,8 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         if events {
             inputs::bump(ctx, Input::Pointer);
         }
-        // A press or release, or an outside press the layer stack's input hook took before egui saw it. The buttons
-        // held are part of the press state ([`press_state`]) too.
+        // Track held buttons as part of the press state. A press, release or recorded outside press bumps it;
+        // of the outside presses the layer stack records, only a primary press is taken before egui sees it.
         inputs::observe(ctx, Input::Press, frame.buttons);
         if frame.press.is_some() || frame.release.is_some() || crate::runtime::overlay::absorbed_press_raw(ctx).is_some() {
             inputs::bump(ctx, Input::Press);
@@ -404,7 +445,8 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     }
     PerViewport::<Stamped<Arc<PassPointer>>>::with_pass(ctx, viewport, pass_nr, |_, _| {}, |record| *record = Arc::new(pass_pointer));
     PerViewport::<Shapes>::with(ctx, viewport, |shapes| {
-        shapes.last = std::mem::take(&mut shapes.this);
+        let finished = std::mem::take(&mut shapes.this);
+        shapes.spare = std::mem::replace(&mut shapes.last, finished);
         shapes.last_bodies = std::mem::take(&mut shapes.this_bodies);
         shapes.last_texts = std::mem::take(&mut shapes.this_texts);
         shapes.this_made.clear();
@@ -557,6 +599,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         release: None,
         mods: Mods::NONE,
         pick_mods: Mods::NONE,
+        click_mods: Mods::NONE,
         pick_pos: None,
         multi_tap: None,
         time: 0.0,
@@ -669,6 +712,7 @@ pub(crate) fn take_multi_tap(ctx: &Context, id: Id, accepts: impl FnOnce(Pos2) -
 /// Writes `shapes` of the arena rooted at `root`, shown through `clip` (layer space), into the running pass's shape
 /// record under `layer`, above every shape recorded before them in the pass. Stack positions are per arena, so each
 /// root's shapes stay apart.
+#[cfg(feature = "testing")]
 pub(crate) fn record_shapes(ctx: &Context, layer: Layer, root: Id, clip: Rect, shapes: impl IntoIterator<Item = Shape<Id>>) {
     record_shapes_in(ctx, pass::current_viewport(ctx), layer, root, clip, shapes);
 }
@@ -679,7 +723,7 @@ pub(crate) fn record_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer
     crate::runtime::replay::journal(
         ctx,
         || (layer, root, crate::runtime::Clip::new(clip), shapes.clone()),
-        |ctx, (layer, root, clip, shapes)| record_shapes(ctx, *layer, *root, clip.rect(), shapes.iter().cloned()),
+        |ctx, (layer, root, clip, shapes)| replay_shapes(ctx, *layer, *root, clip.rect(), shapes),
     );
     add_shapes_in(ctx, viewport, layer, root, clip, shapes);
 }
@@ -688,11 +732,22 @@ pub(crate) fn record_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer
 /// stack positions a replay takes from the arena it joins (`sensing`), not from the recorded run.
 pub(crate) fn add_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: Vec<Shape<Id>>) {
     crate::runtime::replay::note_sensors(ctx, shapes.iter().map(|shape| shape.owner));
+    extend_shapes_in(ctx, viewport, layer, root, clip, shapes);
+}
+
+/// Replay already holds an immutable journal: copy directly into this pass's root
+/// instead of collecting another temporary vector or journaling the replay again.
+fn replay_shapes(ctx: &Context, layer: Layer, root: Id, clip: Rect, shapes: &[Shape<Id>]) {
+    crate::runtime::replay::note_sensors(ctx, shapes.iter().map(|shape| shape.owner));
+    extend_shapes_in(ctx, pass::current_viewport(ctx), layer, root, clip, shapes.iter().cloned());
+}
+
+fn extend_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: impl IntoIterator<Item = Shape<Id>>) {
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let order = record.next;
         record.next += 1;
         record.this_made.insert(root);
-        let entry = record.this.entry(layer).or_default().entry(root).or_default();
+        let entry = record.root(layer, root);
         entry.shapes.extend(shapes);
         entry.placed.resize(entry.shapes.len(), Placed { order, clip });
     });
@@ -757,6 +812,28 @@ pub fn gate_pointer_moves(ctx: &Context) {
     })));
 }
 
+/// The end hook: keeps the running viewport's layers for [`move_needs_pass`], which egui asks between passes, when its
+/// memory reads only the main window's areas.
+pub(crate) fn end_pass(ctx: &Context) {
+    let layers = areas::interactive_layers(ctx, None).into_iter().map(|(layer, rect)| (layer, rect, areas::above_modal_layer(ctx, layer))).collect();
+    let modal = areas::top_modal_layer(ctx);
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.layers = (layers, modal));
+}
+
+/// The topmost layer under `at` in `viewport`, as egui's `layer_id_at` answers it in that viewport's pass: from egui's
+/// memory where it reads `viewport`'s areas (the window whose pass runs, else the main window), else from the layers
+/// the viewport's last finished pass left ([`end_pass`]).
+fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
+    if viewport == ctx.viewport_id() {
+        return areas::layer_at(ctx, at);
+    }
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let (layers, modal) = &record.layers;
+        let (layer, _, above) = layers.iter().rev().find(|(_, rect, _)| rect.contains(at))?;
+        if *above { Some(*layer) } else { *modal }
+    })
+}
+
 /// Whether a pointer move from `from` to `to` in `viewport`, with no button held, needs a pass, judged on the last
 /// finished pass: when the pointer comes in, a drag runs, either point lies in a rect that follows the pointer, or the
 /// layer, egui's widgets or the component shapes under the two points differ. Equal answers mean no hover, cursor or
@@ -775,7 +852,7 @@ pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, 
 /// `viewport` recorded them, the root, the indices of those shapes in the root's record and the ones that win its hover
 /// and its press: overlapping shapes can hit both points while the nearest centre picks another winner.
 fn shapes_under(ctx: &Context, viewport: ViewportId, at: Pos2) -> (Option<Layer>, Vec<UnderRoot>) {
-    let Some(layer) = areas::layer_at(ctx, at) else { return (None, Vec::new()) };
+    let Some(layer) = layer_at_in(ctx, viewport, at) else { return (None, Vec::new()) };
     let point = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
     let hit = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         record.this.get(&layer).map_or_else(Vec::new, |roots| {
@@ -830,7 +907,7 @@ pub(crate) fn record_widgets_in(ctx: &Context, viewport: ViewportId, layer: Laye
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         record.this_made.insert(root);
         record.this_made.extend(widgets.iter().copied());
-        let entry = record.this.entry(layer).or_default().entry(root).or_default();
+        let entry = record.root(layer, root);
         entry.widgets.extend_from_slice(widgets);
         entry.click |= click;
     });
@@ -873,26 +950,64 @@ pub(crate) fn over_part(ctx: &Context, viewport: ViewportId, root: Id, part: Par
     OverPart { widgets, above }
 }
 
+/// The hit areas, in screen points and clipped to where each shows, of the press-taking shapes of the root whose egui widgets include `widget` in the
+/// running pass: where a press over that widget goes to the root's parts (8.3). `None` when no root recorded it, so it
+/// is a plain egui widget that takes a press anywhere in its rect.
+pub(crate) fn press_shapes_of_widget(ctx: &Context, viewport: ViewportId, widget: Id) -> Option<Vec<egui::Rect>> {
+    let layers: Vec<(Layer, Vec<egui::Rect>)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let mut found = None::<Vec<(Layer, Vec<egui::Rect>)>>;
+        for (layer, roots) in &record.this {
+            for entry in roots.values().filter(|entry| entry.widgets.contains(&widget)) {
+                // A press reaches a shape across its hit area, grown to its least size across (`Shape::hits`), and only
+                // where it shows through its clip (`find_under`).
+                let bounds = entry
+                    .shapes
+                    .iter()
+                    .zip(&entry.placed)
+                    .filter(|(shape, _)| shape.sense.takes_press())
+                    .map(|(shape, placed)| {
+                        let bounds = shape.shape.bounds();
+                        let grow = (egui::Vec2::splat(shape.min_across) - bounds.size()).max(egui::Vec2::ZERO) / 2.0;
+                        bounds.expand2(grow).intersect(placed.clip)
+                    })
+                    .filter(|rect| rect.is_positive())
+                    .collect();
+                found.get_or_insert_with(Vec::new).push((*layer, bounds));
+            }
+        }
+        found
+    })?;
+    Some(
+        layers
+            .into_iter()
+            .flat_map(|(layer, bounds)| {
+                let to_screen = areas::layer_to_screen(ctx, layer);
+                bounds.into_iter().map(move |rect| to_screen * rect)
+            })
+            .collect(),
+    )
+}
+
 /// The hit areas the running pass has registered so far for the components `of` takes, in screen points: each shape's
-/// bounds grown to its least size across, with the component and part it belongs to.
-pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect)> {
+/// bounds before and after growing to its least size across, with its component and part.
+pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect)> {
     let viewport = pass::current_viewport(ctx);
-    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let mut found = Vec::new();
         for (layer, roots) in &record.this {
             for shape in roots.values().flat_map(|root| root.shapes.iter()).filter(|shape| of(shape.owner)) {
                 let bounds = shape.shape.bounds();
                 let grow = (egui::Vec2::splat(shape.min_across) - bounds.size()).max(egui::Vec2::ZERO) / 2.0;
-                found.push((*layer, shape.owner, shape.part, bounds.expand2(grow)));
+                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow)));
             }
         }
         found
     });
     found
         .into_iter()
-        .map(|(layer, owner, part, rect)| {
+        .map(|(layer, owner, part, bounds, rect)| {
             let to_screen = areas::layer_to_screen(ctx, layer);
-            (owner, part, to_screen * rect)
+            (owner, part, to_screen * bounds, to_screen * rect)
         })
         .collect()
 }

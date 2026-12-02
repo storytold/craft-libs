@@ -2,10 +2,11 @@
 
 use super::BodyHooks;
 use super::reorder::REORDER_SCOPE;
-use crate::contract::{Container, ContainerProps, Cx, DragBand, Mount, QuietHeader, Scroll};
+use super::view::ContainerPass;
+use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::env::{AppValues, ArenaId, Scoped, ScrollOwner};
-use crate::style::{ComponentStyle as _, SurfaceKind};
+use crate::style::SurfaceKind;
 use craft_i18n::Direction;
 use egui::{Context, Id, Vec2};
 
@@ -24,8 +25,8 @@ pub(super) struct BodyScope {
 }
 
 /// The surface a container paints under its regions: its props' surface, else its style's in its current state.
-pub(super) fn own_surface<C: Container>(props: &ContainerProps, cx: &Cx<'_, C>) -> Option<SurfaceKind> {
-    props.surface.or_else(|| cx.style.surface().and_then(|look| look.kind_in(&cx.core.state)))
+pub(super) fn own_surface(props: &ContainerProps, pass: &dyn ContainerPass<'_>) -> Option<SurfaceKind> {
+    props.surface.or_else(|| pass.style_surface())
 }
 
 /// Registers the container as an instance of its command scope and of the window scope of its window.
@@ -55,10 +56,8 @@ impl BodyHooks<'_> {
         // opener's env as in the run under the layer's.
         if matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow) {
             scoped.start_layer();
-            let floor = super::placement::overlay_of(props).map_or(0.0, crate::contract::overlay::anchor_floor);
-            // The anchor floors the layer's outer width; its regions have less room after the layer's padding.
-            let horizontal_padding = self.pads(props, &scoped.tokens).x;
-            scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor((floor - 2.0 * horizontal_padding).max(0.0)));
+            let floor = self.layer_floor(props, &scoped.tokens);
+            scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor(floor));
         }
         // The container's own `enabled(false)` greys everything inside it, as a scope would.
         scoped.enabled &= core.resolved.enabled;
@@ -124,6 +123,7 @@ impl BodyHooks<'_> {
         scoped.after_rule = props.header.is_some_and(|header| (header.rule || (header.heads && heads)) && !header.inline)
             || (props.header.is_none() && props.surface.is_none() && props.mount == Mount::Inline && self.after_rule);
         scoped.flow_body = None;
+        scoped.view_flow = None;
         scoped.column_row =
             self.in_column && matches!(props.layout, crate::layout::BodyLayout::Row { wrap: false, align: crate::layout::RowAlign::Start });
         // Children side by side share the layer's width, so none of them spans it: a collection in a row or a grid takes
