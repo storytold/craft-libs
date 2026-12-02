@@ -253,6 +253,85 @@ fn queued_enter_and_space_require_an_accepted_key_activation() {
 }
 
 #[trial]
+fn accessible_item_clicks_require_an_accepted_activation_but_close_still_closes() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    for read_only in [false, true] {
+        let (mut fixture, state) = opened();
+        state.borrow_mut().read_only = read_only;
+        fixture.settle();
+        let copy = fixture.by_label("Copy").expect("the item Copy");
+        fixture.frame(vec![access_request_on(AccessActionKind::Click, &copy)]);
+        fixture.idle(2);
+        if read_only {
+            assert!(picked(&state).is_empty(), "an accessible item click cannot pick in a read-only environment");
+            assert!(is_open(&state));
+            let close = fixture.by_label("Close").expect("the close button");
+            fixture.frame(vec![access_request_on(AccessActionKind::Click, &close)]);
+            fixture.idle(2);
+            assert!(picked(&state).is_empty());
+            assert!(!is_open(&state));
+            assert_eq!(state.borrow().last_closed, Some(CloseReason::Requested));
+            assert_eq!(state.borrow().closed, 1);
+        } else {
+            assert_eq!(picked(&state), vec!["copy".to_owned()]);
+            assert!(!is_open(&state));
+            assert_eq!(state.borrow().closed, 0);
+        }
+    }
+}
+
+#[trial]
+fn a_held_pointer_press_prevents_another_item_from_highlighting_for_enter() {
+    for same_pass in [false, true] {
+        for release_before_enter in [false, true] {
+            let (mut fixture, state) = opened();
+            let copy = item_center(&fixture, "Copy");
+            let paste = item_center(&fixture, "Paste");
+            let mut events = vec![pointer::moved(copy), pointer::press(copy)];
+            if !same_pass {
+                fixture.frame(events);
+                events = Vec::new();
+            }
+            events.push(pointer::moved(paste));
+            if release_before_enter {
+                events.push(pointer::release(paste));
+            }
+            events.push(key_press(Key::Enter, Modifiers::NONE));
+            fixture.frame(events);
+            fixture.idle(2);
+            let expected = if release_before_enter { "paste" } else { "copy" };
+            assert_eq!(picked(&state), vec![expected.to_owned()], "same pass: {same_pass}, released: {release_before_enter}");
+            assert!(!is_open(&state));
+            assert_eq!(state.borrow().closed, 0);
+        }
+    }
+}
+
+#[trial]
+fn the_first_accessible_close_or_outside_press_keeps_its_dismissal_reason() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    for close_first in [false, true] {
+        for corner in [false, true] {
+            let (mut fixture, state) = opened();
+            let close = fixture.by_label("Close").expect("the close button");
+            let close = access_request_on(AccessActionKind::Click, &close);
+            let outside =
+                if corner { fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect.min + Vec2::splat(4.0) } else { pos2(10.0, 10.0) };
+            let press = pointer::press(outside);
+            fixture.frame(if close_first { vec![close, press] } else { vec![press, close] });
+            fixture.idle(2);
+            let expected = if close_first { CloseReason::Requested } else { CloseReason::Outside };
+            assert_eq!(state.borrow().last_closed, Some(expected), "close first: {close_first}, corner: {corner}");
+            assert_eq!(state.borrow().closed, 1);
+            assert!(picked(&state).is_empty());
+            assert!(!is_open(&state));
+        }
+    }
+}
+
+#[trial]
 fn unchanged_pointer_events_preserve_the_keyboard_highlight() {
     for same_pass in [false, true] {
         for button in [None, Some(egui::PointerButton::Primary), Some(egui::PointerButton::Secondary), Some(egui::PointerButton::Middle)] {

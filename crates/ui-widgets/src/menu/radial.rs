@@ -601,7 +601,8 @@ impl Component for RadialMenu<'_> {
             .label(menu.clone())
             .show(ui)
         });
-        if let Some(why) = ui.closing(popup) {
+        let closing = ui.closing(popup);
+        if let Some(why) = closing.filter(|why| *why != CloseReason::Outside) {
             self.closed.get_or_insert(why);
         }
         if let Some(ring) = shown.and_then(|shown| shown.inner) {
@@ -612,6 +613,9 @@ impl Component for RadialMenu<'_> {
             } else if let Some(why) = ring.close {
                 self.closed.get_or_insert(why);
             }
+        }
+        if let Some(why) = closing {
+            self.closed.get_or_insert(why);
         }
         if self.picked.is_some() || self.closed.is_some() {
             popup.close(cx);
@@ -711,6 +715,7 @@ struct RingMemory {
     hovered: Option<usize>,
     /// The last pointer position on the screen.
     pointer: Option<Pos2>,
+    capture: Option<(egui::PointerButton, Option<usize>)>,
     /// The key that opened the ring is still down: its release picks by the pointer's direction.
     holding: bool,
     /// The arrows or Tab moved the highlight while the opening key was held: its release leaves the ring open.
@@ -727,7 +732,11 @@ enum Step {
     Up(Key, Option<Pos2>),
     Activate(bool),
     Pointer(Option<Pos2>),
-    Press(Pos2),
+    Button {
+        at: Pos2,
+        button: egui::PointerButton,
+        pressed: bool,
+    },
     Click(PartRef),
     /// Assistive technology focused the item part.
     Focus(PartRef),
@@ -775,13 +784,10 @@ fn ring_steps(
         let step = match event {
             egui::Event::PointerMoved(at) => Some(Step::Pointer(Some(*at))),
             egui::Event::PointerGone => Some(Step::Pointer(None)),
-            egui::Event::PointerButton { pos, .. } => Some(Step::Pointer(Some(*pos))),
+            egui::Event::PointerButton { pos, button, pressed, .. } => Some(Step::Button { at: *pos, button: *button, pressed: *pressed }),
             _ => None,
         };
         steps.extend(step.map(|step| (step, Some(*place))));
-        if let egui::Event::PointerButton { pos, pressed: true, .. } = event {
-            steps.push((Step::Press(*pos), Some(*place)));
-        }
     }
     steps
 }
@@ -880,7 +886,8 @@ impl Ring<'_> {
     }
 
     fn move_pointer(&self, cx: &Cx<'_, Self>, memory: &mut RingMemory, pointer: Option<Pos2>, enabled: &[bool], rtl: bool) {
-        let hovered = pointer.and_then(|at| self.item_at(cx, at, enabled, rtl));
+        let hovered =
+            pointer.and_then(|at| self.item_at(cx, at, enabled, rtl)).filter(|index| memory.capture.is_none_or(|(_, target)| target == Some(*index)));
         if pointer != memory.pointer || hovered != memory.hovered {
             memory.keyed = false;
             if hovered.is_some() {
@@ -889,6 +896,36 @@ impl Ring<'_> {
         }
         memory.pointer = pointer;
         memory.hovered = hovered;
+    }
+
+    fn pointer_button(&self, cx: &Cx<'_, Self>, memory: &mut RingMemory, at: Pos2, button: egui::PointerButton, pressed: bool) -> bool {
+        let enabled = self.enabled_items();
+        let rtl = cx.flow.is_rtl();
+        if pressed {
+            memory.capture.get_or_insert_with(|| (button, self.item_at(cx, at, &enabled, rtl)));
+        } else if memory.capture.is_some_and(|(held, _)| held == button) {
+            memory.capture = None;
+        }
+        self.move_pointer(cx, memory, Some(at), &enabled, rtl);
+        // The press that opened the ring is not a press on it, also when placement moved the disc off it.
+        pressed && !self.fresh && self.outside_disc(cx, at)
+    }
+
+    fn initial_close(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory, events: &[(usize, egui::Event)]) -> Option<CloseReason> {
+        let mut close = None;
+        if let PressPhase::Down { start, .. } = cx.press().phase {
+            memory.pressed = None;
+            // The layer is the ring's square; a press in a corner past the disc is a press outside the ring.
+            if !events.iter().any(|(_, event)| matches!(event, egui::Event::PointerButton { pressed: true, .. }))
+                && self.outside_disc(cx, start.origin)
+            {
+                close.get_or_insert(CloseReason::Outside);
+            }
+        }
+        if cx.part_activated(CLOSE) == Some(FireSource::Pointer) {
+            close.get_or_insert(CloseReason::Requested);
+        }
+        close
     }
 
     /// Follows a hover change that no pointer event of this pass explains, such as the ring moving under a still pointer.
@@ -974,7 +1011,7 @@ impl Ring<'_> {
         }
         memory.holding = false;
         let dismissed = release.is_some_and(|release| self.dismissed_before(cx, release));
-        if memory.acted || dismissed || close.is_some_and(|why| why != CloseReason::Outside) {
+        if memory.acted || dismissed || close.is_some() {
             return None;
         }
         let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= self.size.flick())?;
@@ -1098,21 +1135,11 @@ impl Component for Ring<'_> {
         let drawn = memory.ids.clone();
         let same = |at: usize| drawn.get(at) == ids.get(at);
         let mut pick = None;
-        let mut close = None;
-        if let PressPhase::Down { start, .. } = cx.press().phase {
-            memory.pressed = None;
-            // The layer is the ring's square; a press in a corner past the disc is a press outside the ring.
-            if self.outside_disc(cx, start.origin) {
-                close = Some(CloseReason::Outside);
-            }
-        }
+        let mut close = self.initial_close(cx, &mut memory, &events);
         for (index, on) in enabled.iter().enumerate() {
             if self.read_item(cx, &mut memory, index, *on && same(index), &ids) {
                 pick = Some(index);
             }
-        }
-        if cx.part_activated(CLOSE) == Some(FireSource::Pointer) {
-            close = Some(CloseReason::Requested);
         }
         // Tab steps among the arrows, Enter and focus requests in the order they arrived. While the opening key is held,
         // a Tab in the pass it goes up leaves the pick to Enter, also when the release came first.
@@ -1152,16 +1179,15 @@ impl Component for Ring<'_> {
                 Step::Pointer(pointer) => {
                     self.move_pointer(cx, &mut memory, pointer, &enabled, rtl);
                 }
-                Step::Press(at) => {
-                    // The press that opened the ring is not a press on it, also when placement moved the disc off it.
-                    if !self.fresh && self.outside_disc(cx, at) {
-                        close = Some(CloseReason::Outside);
+                Step::Button { at, button, pressed } => {
+                    if self.pointer_button(cx, &mut memory, at, button, pressed) {
+                        close.get_or_insert(CloseReason::Outside);
                     }
                 }
                 Step::Click(part) => {
                     if part == CLOSE.into() {
-                        close = Some(CloseReason::Requested);
-                    } else if close.is_none() {
+                        close.get_or_insert(CloseReason::Requested);
+                    } else if cx.resolved.enabled && !cx.resolved.read_only && close.is_none() {
                         pick = (0..self.items.len()).find(|at| part == Self::item(*at) && enabled[*at] && same(*at));
                     }
                 }
@@ -1180,7 +1206,6 @@ impl Component for Ring<'_> {
                 Step::Up(key, pointer) => {
                     if let Some(at) = self.released_pick(cx, &mut memory, key, pointer, release.as_ref(), close) {
                         pick = Some(at);
-                        close = None;
                         self.flick = true;
                     }
                 }
