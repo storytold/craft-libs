@@ -306,7 +306,7 @@ impl CanvasTool for ShapeDragTool {
         self.update(pointer.pos, pointer.mods, cx);
         let Some(drag) = self.drag.take() else { return };
         let event = if !drag.began {
-            ShapeDragEvent::Click { at: drag.origin, kind: drag.options.kind, mods: pointer.mods }
+            ShapeDragEvent::Click { at: drag.origin, kind: drag.options.kind, moved: pointer.pos != drag.press, mods: pointer.mods }
         } else if let Some(shape) = drag.shape {
             ShapeDragEvent::Draw(EditEvent::commit(drag.id, Mixed::Mixed, shape))
         } else {
@@ -342,7 +342,7 @@ impl CanvasTool for ShapeDragTool {
             ToolKey::Submit if self.drag.is_none() => {
                 let Some(space) = cx.space() else { return false };
                 let at = space.view.to_doc(space.view.rect.center());
-                self.events.push(ShapeDragEvent::Click { at, kind: self.options.kind, mods: cx.mods });
+                self.events.push(ShapeDragEvent::Click { at, kind: self.options.kind, moved: false, mods: cx.mods });
                 true
             }
             _ => false,

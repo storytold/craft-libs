@@ -19,7 +19,7 @@ use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft_ui::sections::DialogRole;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout, NumberField, RangeAlert};
 use egui::Ui;
-use kurbo::{Point, Rect};
+use kurbo::{BezPath, Point, Rect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -35,6 +35,11 @@ const MAX_POSITION: f64 = 300_000.0;
 /// The largest radius a field takes, in pixels (PhotoCraft's `value_field` range,
 /// `shape_dialog.rs:223`); the shape clamps each radius to half its shorter side.
 const MAX_RADIUS: f64 = 10_000.0;
+
+const STAR_OUTER_RADIUS: RangeInclusive<f64> = 1.0..=150_000.0;
+// The issue measures zero and inner > outer, not an upper inner limit. Keep arbitrary input
+// within the existing coordinate bound; this is a defensive limit, not a measured parity claim.
+const STAR_INNER_RADIUS: RangeInclusive<f64> = 0.0..=MAX_POSITION;
 
 /// What Create Shape opens with: the kind, the clicked point and the document's units, and the
 /// values the fields start from. The dialog replaces width, height, From Center and the star ratio
@@ -62,6 +67,11 @@ pub struct CreateShapeOptions {
     /// A polygon's or star's inner over outer radius (1 for a plain polygon; the dialog shows
     /// 1–100 % for Polygon and Star).
     pub star_ratio: f64,
+    /// Opt into semantic Star radius fields and the exact `CreatedShape::star_outline`.
+    /// The host supplies outer/inner radii in document pixels; None retains the legacy dialog.
+    pub star_radii: Option<(f64, f64)>,
+    /// A true Star click uses its measured placement; a short drag keeps the legacy box placement.
+    pub star_click_placement: bool,
     /// "From Center": the click is the shape's centre.
     pub from_center: bool,
     /// The remembered values are already in (a reopened dialog, a test).
@@ -91,6 +101,8 @@ impl CreateShapeOptions {
             link_radii: true,
             sides: 5,
             star_ratio: 1.0,
+            star_radii: None,
+            star_click_placement: true,
             from_center: false,
             recalled: false,
         }
@@ -127,10 +139,16 @@ pub struct CreatedShape {
     /// Which shape was created.
     pub kind: ShapeKind,
     /// The shape at the click (centred on it with From Center, which may leave its top left on a
-    /// half pixel, as PhotoCraft's).
+    /// half pixel, as PhotoCraft's). For an opted-in semantic Star this is only its legacy parametric frame;
+    /// use `star_outline` to retain all anchors at zero, equal and inverted radii.
     pub geometry: ShapeGeometry,
     /// Whether From Center was on.
     pub from_center: bool,
+    /// Exact Star outline. Star radii can be zero, equal or inverted, which the legacy polygon geometry cannot express.
+    /// Other kinds use `geometry.to_path` as before.
+    pub star_outline: Option<BezPath>,
+    /// Accepted Star radii in document pixels, for a host's session prefill.
+    pub star_radii: Option<(f64, f64)>,
 }
 
 /// The remembered values of one kind. The ratio is the field's percentage.
@@ -160,6 +178,9 @@ struct Memory {
 /// - OK answers [`CreatedShape`] at the click (centred on it with From Center, unrounded) and
 ///   remembers width, height, From Center and the star ratio per kind; Cancel answers nothing and
 ///   remembers nothing.
+/// - With `CreateShapeOptions::star_radii`, Star instead shows pixel Outer Radius, Inner Radius and Number of points.
+///   The result carries the exact `CreatedShape::star_outline`; its legacy polygon frame is not that outline.
+///   The host supplies session prefill, and the dialog does not apply old persisted box values over it.
 /// - Keyboard: Enter is OK, Esc Cancel; every field is a Tab stop in reading order.
 pub struct CreateShapeDialog {
     id: DialogId,
@@ -194,6 +215,31 @@ fn shown_places(value: f64, unit: UnitKind) -> f64 {
 fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Result<CreatedShape, String> {
     // pc: crates/ui-egui/src/dialogs/shape_dialog.rs:102-138 `geometry` (from the fields: at the
     // rounded `__at`, centred with From Center, radii, sides, star ratio), :42 `valid`, :19 `MAX_PX`.
+    if o.kind == ShapeKind::Star
+        && let Some((outer, inner)) = o.star_radii
+    {
+        if !outer.is_finite()
+            || !STAR_OUTER_RADIUS.contains(&outer)
+            || !inner.is_finite()
+            || !STAR_INNER_RADIUS.contains(&inner)
+            || !(3..=20).contains(&o.sides)
+        {
+            return Err(words.bad_star.as_str().to_owned());
+        }
+        let at = Point::new(o.at.x.round(), o.at.y.round());
+        if !(at.x.abs() <= MAX_POSITION && at.y.abs() <= MAX_POSITION) {
+            return Err(words.bad_position.as_str().to_owned());
+        }
+        let center = if o.star_click_placement { Point::new(at.x + outer / 2.0, at.y) } else { Point::new(at.x + outer, at.y + outer) };
+        let outline = star_outline(center, outer, inner, o.sides, o.star_click_placement);
+        // The legacy parametric frame remains available for hosts of other shapes. Star hosts use the exact outline.
+        let geometry = ShapeGeometry::Polygon {
+            rect: Rect::new(center.x - outer, center.y - outer, center.x + outer, center.y + outer),
+            sides: o.sides,
+            star_ratio: inner / outer,
+        };
+        return Ok(CreatedShape { kind: o.kind, geometry, from_center: false, star_outline: Some(outline), star_radii: Some((outer, inner)) });
+    }
     let side = |value: f64, caption: &str| {
         if value.is_finite() && CreateShapeOptions::SIZE.contains(&value) {
             return Ok(value);
@@ -227,7 +273,7 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
         }
         ShapeKind::Line | ShapeKind::Custom => return Err(String::new()),
     };
-    Ok(CreatedShape { kind: o.kind, geometry, from_center: o.from_center })
+    Ok(CreatedShape { kind: o.kind, geometry, from_center: o.from_center, star_outline: None, star_radii: None })
 }
 
 /// The dialog's title for `kind`.
@@ -262,6 +308,9 @@ fn save_key(kind: ShapeKind) -> SaveKey {
 fn recalled(o: &mut CreateShapeOptions, memory: &Memory) {
     // pc: crates/ui-egui/src/dialogs/shape_dialog.rs:58-96 `open` (the remembered values over the
     // defaults).
+    if o.kind == ShapeKind::Star && o.star_radii.is_some() {
+        return;
+    }
     let size = |value: Option<f64>| value.filter(|v| v.is_finite() && CreateShapeOptions::SIZE.contains(v));
     if let Some(width) = size(memory.width) {
         o.size.0 = width;
@@ -331,6 +380,13 @@ impl CreateShapeDialog {
     }
 
     /// The values as the fields show them now.
+    /// Preserve the old box placement for an unmeasured short Star drag. Other shape kinds are unchanged.
+    pub fn preserve_star_box_placement(&mut self) {
+        if self.options.kind == ShapeKind::Star {
+            self.options.star_click_placement = false;
+        }
+    }
+
     pub fn options(&self) -> &CreateShapeOptions {
         &self.options
     }
@@ -415,6 +471,9 @@ fn body(
     latest: &RefCell<Option<Memory>>,
     typed: &mut Option<RangeAlert>,
 ) -> bool {
+    if values.kind == ShapeKind::Star && values.star_radii.is_some() {
+        return star_body(ui, values, words, numbers, latest, typed);
+    }
     let document = values.units.unwrap_or_else(pixels_only);
     let entries: Vec<Entry<UnitKind>> = length_units(values).map(|kind| Entry::new(kind, numbers.name(kind))).collect();
     let kind = values.kind;
@@ -511,6 +570,11 @@ impl StackDialog for CreateShapeDialog {
     /// field shows it) and `fromCenter`.
     fn json_fields(&self) -> Option<Value> {
         let o = &self.options;
+        if o.kind == ShapeKind::Star
+            && let Some((outer, inner)) = o.star_radii
+        {
+            return Some(json!({"outerRadius": outer, "innerRadius": inner, "points": o.sides}));
+        }
         let document = o.units.unwrap_or_else(pixels_only);
         Some(json!({
             "width": shown_size(&document, 0, self.units[0], o.size),
@@ -535,6 +599,20 @@ impl StackDialog for CreateShapeDialog {
         let kind = self.options.kind;
         let rect = matches!(kind, ShapeKind::Rectangle | ShapeKind::RoundedRectangle);
         let polygon = matches!(kind, ShapeKind::Polygon | ShapeKind::Star);
+        let star = kind == ShapeKind::Star && self.options.star_radii.is_some();
+        if star {
+            let number = value.as_f64().filter(|n| n.is_finite()).ok_or_else(rejects)?;
+            match field {
+                "outerRadius" => self.options.star_radii.get_or_insert((50.0, 25.0)).0 = number,
+                "innerRadius" => self.options.star_radii.get_or_insert((50.0, 25.0)).1 = number,
+                "points" => self.options.sides = number.round().clamp(3.0, 20.0) as u32,
+                "width" | "height" | "widthUnit" | "heightUnit" | "sides" | "starRatio" | "fromCenter" | "radii" | "linkRadii" | "cornerRadius" => {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+                _ => return Err(FieldRefusal::Unknown.message(field)),
+            }
+            return Ok(());
+        }
         let shown = match field {
             "radii" | "linkRadii" => rect,
             "cornerRadius" => kind == ShapeKind::Triangle,
@@ -587,8 +665,10 @@ impl StackDialog for CreateShapeDialog {
         self.recall(ctx);
         let env = Env::of_root(ctx);
         let shape = answer(&self.options, &env.words::<CreateShapeWords>(), &env.units()).ok()?;
-        let key = save_key(self.options.kind);
-        set_saved_value::<Memory>(ctx, &key, remembered(&self.options, &shape));
+        if self.options.star_radii.is_none() || self.options.kind != ShapeKind::Star {
+            let key = save_key(self.options.kind);
+            set_saved_value::<Memory>(ctx, &key, remembered(&self.options, &shape));
+        }
         Some(shape)
     }
 
@@ -627,6 +707,238 @@ impl StackDialog for CreateShapeDialog {
             (Some(values), _) => answer(&values, &words, &numbers).ok().map(DialogResult::Ok),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
+        }
+    }
+}
+
+/// Alternating circles from the click measurements in storytold/photocraft#16871. Screen y grows downwards.
+fn star_outline(center: Point, outer: f64, inner: f64, points: u32, click: bool) -> BezPath {
+    let count = points.clamp(3, 20);
+    let step = std::f64::consts::PI / f64::from(count);
+    let rotation = if click && count.is_multiple_of(2) { step } else { 0.0 };
+    let mut path = BezPath::new();
+    for i in 0..2 * count {
+        let angle = rotation + f64::from(i) * step;
+        let radius = if i.is_multiple_of(2) { outer } else { inner };
+        let at = Point::new(center.x + radius * angle.sin(), center.y - radius * angle.cos());
+        if i == 0 {
+            path.move_to(at);
+        } else {
+            path.line_to(at);
+        }
+    }
+    path.close_path();
+    path
+}
+
+fn star_body(
+    ui: &mut Ui,
+    values: &mut CreateShapeOptions,
+    words: &CreateShapeWords,
+    numbers: &Units,
+    latest: &RefCell<Option<Memory>>,
+    typed: &mut Option<RangeAlert>,
+) -> bool {
+    FieldGroup::new(title_of(ShapeKind::Star, words)).show(ui, |ui, _| {
+        for (axis, caption, range) in [(0, &words.outer_radius, STAR_OUTER_RADIUS), (1, &words.inner_radius, STAR_INNER_RADIUS)] {
+            Field::new(caption.as_str().to_owned()).show(ui, |ui, _| {
+                let radii = values.star_radii.get_or_insert((50.0, 25.0));
+                let value = if axis == 0 { &mut radii.0 } else { &mut radii.1 };
+                let out = NumberField::new(caption.as_str().to_owned(), Bind::given(Some(*value)))
+                    .range(range.clone())
+                    .unit_kind(UnitKind::Pixels)
+                    .fixed_decimals(2)
+                    .commit_decimals(2)
+                    .show(ui);
+                if let Some(number) = out.value().copied().flatten() {
+                    *value = number;
+                }
+                if let Some(alert) = out.out_of_range {
+                    *typed = Some(alert);
+                }
+            });
+        }
+        Field::new(words.points.as_str().to_owned()).show(ui, |ui, _| {
+            let out = NumberField::new(words.points.as_str().to_owned(), Bind::given(Some(f64::from(values.sides))))
+                .range(3.0..=20.0)
+                .step(1.0)
+                .commit_decimals(0)
+                .show(ui);
+            if let Some(number) = out.value().copied().flatten() {
+                values.sides = number.round().clamp(3.0, 20.0) as u32;
+            }
+            if let Some(alert) = out.out_of_range {
+                *typed = Some(alert);
+            }
+        });
+    });
+    match answer(values, words, numbers) {
+        Ok(_) => {
+            *latest.borrow_mut() = None;
+            true
+        }
+        Err(message) => {
+            Notice::new(Tone::Bad, message).layout(NoticeLayout::Inline).show(ui);
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod star_dialog_tests {
+    use super::*;
+    use craft_ui::testing::trial;
+    fn options(at: Point, outer: f64, inner: f64, points: u32) -> CreateShapeOptions {
+        let mut o = CreateShapeOptions::initial(ShapeKind::Star, at).recalled();
+        o.star_radii = Some((outer, inner));
+        o.sides = points;
+        o
+    }
+    fn accepted(o: &CreateShapeOptions) -> Option<CreatedShape> {
+        let env = Env::of_root(&egui::Context::default());
+        answer(o, &env.words::<CreateShapeWords>(), &env.units()).ok()
+    }
+    fn anchors(shape: &CreatedShape) -> Vec<Point> {
+        shape
+            .star_outline
+            .as_ref()
+            .unwrap()
+            .elements()
+            .iter()
+            .filter_map(|el| match el {
+                kurbo::PathEl::MoveTo(at) | kurbo::PathEl::LineTo(at) => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+    #[trial]
+    fn star_click_uses_alternating_radii_and_translates_without_fitted_coordinates() {
+        let a = anchors(&accepted(&options(Point::new(400.0, 300.0), 100.0, 38.0, 5)).unwrap());
+        let b = anchors(&accepted(&options(Point::new(200.0, 450.0), 100.0, 38.0, 5)).unwrap());
+        assert_eq!(a.len(), 10);
+        for (index, (a, b)) in a.iter().zip(&b).enumerate() {
+            let radius = if index.is_multiple_of(2) { 100.0 } else { 38.0 };
+            assert!((a.distance(Point::new(450.0, 300.0)) - radius).abs() < 0.001);
+            assert!(b.distance(*a + kurbo::Vec2::new(-200.0, 150.0)) < 0.001);
+        }
+        assert!(a[0].distance(Point::new(450.0, 200.0)) < 0.001);
+        assert!(a[2].distance(Point::new(545.11, 269.10)) < 0.01);
+    }
+    #[trial]
+    fn zero_equal_and_inverted_inner_radii_keep_two_anchors_per_point() {
+        for inner in [0.0, 100.0, 200.0] {
+            let points = anchors(&accepted(&options(Point::ZERO, 100.0, inner, 6)).unwrap());
+            assert_eq!(points.len(), 12);
+            for (index, at) in points.iter().enumerate() {
+                let radius = if index.is_multiple_of(2) { 100.0 } else { inner };
+                assert!((at.distance(Point::new(50.0, 0.0)) - radius).abs() < 0.001);
+            }
+        }
+        let points = anchors(&accepted(&options(Point::new(400.0, 300.0), 100.0, 38.0, 4)).unwrap());
+        assert!(points[0].distance(Point::new(520.71, 229.29)) < 0.01);
+    }
+    #[trial]
+    fn star_fields_are_semantic_pixels_and_legacy_fields_are_inactive() {
+        let ctx = egui::Context::default();
+        let mut dialog = CreateShapeDialog::new(options(Point::ZERO, 100.0, 38.0, 5));
+        assert_eq!(dialog.json_fields().unwrap(), json!({"outerRadius":100.0,"innerRadius":38.0,"points":5}));
+        dialog.set_json_field(&ctx, "innerRadius", json!(200.0)).unwrap();
+        dialog.set_json_field(&ctx, "points", json!(21)).unwrap();
+        assert_eq!(dialog.json_fields().unwrap()["points"], 20);
+        assert!(dialog.set_json_field(&ctx, "width", json!(200)).is_err());
+        let old_memory = saved_value::<Memory>(&ctx, &save_key(ShapeKind::Star));
+        assert!(dialog.confirm(&ctx).is_some());
+        assert_eq!(saved_value::<Memory>(&ctx, &save_key(ShapeKind::Star)), old_memory, "the host owns semantic Star session memory");
+        dialog.set_json_field(&ctx, "outerRadius", json!(0)).unwrap();
+        assert!(dialog.confirm(&ctx).is_none());
+    }
+    #[trial]
+    fn invalid_star_values_are_refused_and_accepted_ranges_have_finite_bounds() {
+        for outer in [1.0, 150_000.0] {
+            assert!(accepted(&options(Point::ZERO, outer, 0.0, 20)).is_some());
+        }
+        for (outer, inner, points) in
+            [(0.0, 38.0, 5), (150_001.0, 38.0, 5), (100.0, -1.0, 5), (100.0, 38.0, 2), (100.0, 38.0, 21), (f64::NAN, 38.0, 5)]
+        {
+            assert!(accepted(&options(Point::ZERO, outer, inner, points)).is_none());
+        }
+    }
+    #[trial]
+    fn short_drag_keeps_legacy_box_placement_and_polygon_is_unchanged() {
+        let mut dialog = CreateShapeDialog::new(options(Point::new(400.0, 300.0), 100.0, 38.0, 5));
+        dialog.preserve_star_box_placement();
+        let points = anchors(&accepted(&dialog.options).unwrap());
+        assert!(points[0].distance(Point::new(500.0, 300.0)) < 0.001);
+        let polygon = accepted(&CreateShapeOptions::initial(ShapeKind::Polygon, Point::new(400.0, 300.0))).unwrap();
+        assert!(polygon.star_outline.is_none());
+        assert!(matches!(polygon.geometry,ShapeGeometry::Polygon{rect,sides:5,star_ratio:1.0} if rect==Rect::new(400.0,300.0,500.0,400.0)));
+    }
+
+    #[trial]
+    fn star_number_fields_have_semantic_names_and_clamp_typed_ranges() {
+        use craft_ui::contract::Role;
+        use craft_ui::dialog::DialogHost;
+        use craft_ui::testing::Fixture;
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::vec2(1200.0, 900.0));
+        host.borrow_mut().open(CreateShapeDialog::new(options(Point::ZERO, 100.0, 38.0, 5)));
+        fixture.settle();
+        let names: Vec<_> =
+            fixture.by_role(Role::SPIN_BUTTON).into_iter().filter_map(|field| fixture.tree().name_of(field.node).map(str::to_owned)).collect();
+        for name in ["Outer Radius", "Inner Radius", "Number of points"] {
+            assert!(names.iter().any(|actual| actual == name), "{names:?}");
+        }
+        assert_eq!(names.len(), 3, "no polygon, box or corner fields");
+        for (name, text) in [("Outer Radius", "0"), ("Number of points", "21")] {
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(name)).unwrap();
+            fixture.click(&field).settle();
+            fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text(text);
+            fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+            let mut host = host.borrow_mut();
+            let dialog = host.get_mut::<CreateShapeDialog>().unwrap();
+            assert!(dialog.take_range_alert().is_some(), "typed range produces the shared localized alert");
+        }
+        let host = host.borrow();
+        let values = host.get::<CreateShapeDialog>().unwrap().options();
+        assert_eq!(values.star_radii, Some((1.0, 38.0)));
+        assert_eq!(values.sides, 20);
+    }
+
+    #[trial]
+    fn star_range_alert_keeps_two_pixel_decimals_in_the_active_locale() {
+        use craft_host::{AppInfo, Host};
+        use craft_ui::contract::Role;
+        use craft_ui::dialog::DialogHost;
+        use craft_ui::testing::Fixture;
+        use std::sync::Arc;
+        for (tag, expected) in [("en", "1.00"), ("de", "1,00")] {
+            let catalogs = if tag == "en" { Vec::new() } else { vec![(tag.to_owned(), String::new(), String::new())] };
+            let (i18n, problems) = craft_i18n::I18n::from_owned(catalogs, &[tag]);
+            assert!(problems.is_empty());
+            i18n.set_format(craft_i18n::Format::from_tag(tag));
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let shown = Rc::clone(&host);
+            let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+            fixture.host(Arc::new(
+                Host::builder(AppInfo { id: "star-dialog-test", name: "Star dialog test", version: "0" }).i18n(Arc::new(i18n)).build(),
+            ));
+            fixture.room(egui::vec2(1200.0, 900.0));
+            host.borrow_mut().open(CreateShapeDialog::new(options(Point::ZERO, 100.0, 38.0, 5)));
+            fixture.settle();
+            let field =
+                fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Outer Radius")).unwrap();
+            fixture.click(&field).settle();
+            fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("0");
+            fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+            let host = host.borrow();
+            let dialog = host.get::<CreateShapeDialog>().unwrap();
+            let (alert, env) = dialog.range_alert.as_ref().unwrap();
+            assert!(!alert.whole);
+            assert_eq!(alert.unit_kind, Some(UnitKind::Pixels));
+            assert_eq!(alert.decimals, 2..=2);
+            assert!(env.units().text(UnitKind::Pixels, *alert.range.start(), alert.decimals.clone()).contains(expected));
         }
     }
 }
