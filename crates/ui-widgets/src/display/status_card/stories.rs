@@ -27,10 +27,11 @@ fn status_card_countdown(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     button.into()
 }
 
-/// A card that says a countdown's digit while keeping the room of the phases after it, so it holds one size.
+/// A card that says a countdown's large digit while keeping the room of the smaller phase words after it, so it holds
+/// one size.
 #[story(StatusCard, covers = [], drive = Drive::Never)]
 fn status_card_reserved(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    StatusCard::new("3").tone(Tone::Bad).reserve(["● Recording", "Post-roll"]).show(ui).into()
+    StatusCard::new("3").tone(Tone::Bad).role(TypeRole::Display).reserve(TypeRole::Heading, ["● Recording", "Post-roll"]).show(ui).into()
 }
 
 fn open_status(fixture: &mut Fixture) {

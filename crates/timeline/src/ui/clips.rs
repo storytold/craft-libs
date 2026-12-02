@@ -1259,25 +1259,18 @@ impl<'a> ClipLane<'a> {
         if let Some(gap) = self.gap.and_then(|range| geometry.span(range)) {
             ui.draw().fill(&PaintShape::Rect(gap, CornerRadius::ZERO), look.gap);
         }
-        for clip in self.clips {
-            let Some(body) = geometry.body(clip) else { continue };
-            ui.draw_part(CLIP.at(clip.id.0)).data_fill(&PaintShape::Rect(body, CornerRadius::ZERO), fill_of(clip));
-        }
         let hairline = ui.content_painter(cx).stroke_width(StrokeWidth::Hairline);
         let faces: Vec<(&ClipInfo<'_>, Rect, ClipFace)> =
             self.clips.iter().filter_map(|clip| Some((clip, geometry.body(clip)?, geometry.face(clip, fill_of(clip), hairline)))).collect();
-        if let Some(content) = &self.content {
-            let painter = ui.content_painter(cx);
-            for (clip, visible, face) in &faces {
-                (content.0)(&painter, face, *visible, clip);
-            }
-        }
         {
             let draw = ui.draw();
-            if let Some(range) = self.in_out.and_then(|range| geometry.span(range)) {
-                draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(range, CornerRadius::ZERO), look.wash));
-            }
+            // Each clip paints whole, in the model's order, so a later clip covers an earlier one where they meet: a
+            // clip a drag carries over another, which the model lists last, hides the one under it.
             for (clip, body, face) in &faces {
+                ui.draw_part(CLIP.at(clip.id.0)).data_fill(&PaintShape::Rect(*body, CornerRadius::ZERO), fill_of(clip));
+                if let Some(content) = &self.content {
+                    (content.0)(&ui.content_painter(cx), face, *body, clip);
+                }
                 let name_color = cx.resolve_part(CLIP.at(clip.id.0), name_look);
                 // The name stands in the clip's name band, from the part of the clip in view.
                 let band = face.name_band;
@@ -1293,6 +1286,9 @@ impl<'a> ClipLane<'a> {
                 if self.selection.contains(&clip.id) {
                     draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Thick, look.outline);
                 }
+            }
+            if let Some(range) = self.in_out.and_then(|range| geometry.span(range)) {
+                draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(range, CornerRadius::ZERO), look.wash));
             }
             // A locked track is striped over its whole lane, its empty time as well as its clips.
             if self.locked {

@@ -220,9 +220,6 @@ pub struct TimelineViewStyle {
     snap_end: f32,
     /// Between a placeholder's ghost box and its label.
     tag_pad: f32,
-    /// The fill and the edge of a marquee.
-    marquee_fill: StyleColor,
-    marquee_edge: StyleColor,
     /// The time area's fill: the sunken surface, square and with no edge, as the headers beside it sit on the panel.
     well: StyleColor,
     /// A hovering drop's bands and labels.
@@ -315,7 +312,7 @@ impl Overlay {
 /// [`TimeCommand`]s zoom and fit. The Menu key and Shift+F10 report [`TimelineViewOutput::context_menu`]. Alt+wheel,
 /// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer.
 #[derive(Component, Props)]
-#[component(container)]
+#[component(container, content_painter)]
 pub struct TimelineView<'a> {
     #[common]
     common: Common,
@@ -721,8 +718,6 @@ impl Component for TimelineView<'_> {
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,
             tag_pad: cx.tokens.space.gap.tight,
-            marquee_fill: cx.color(cx.tokens.color.accent.soft),
-            marquee_edge: cx.color(cx.tokens.color.accent.border),
             well: cx.color(cx.tokens.color.surface.sunken),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.solid),
@@ -882,10 +877,11 @@ impl Component for TimelineView<'_> {
                     draw.fill(&PaintShape::Polygon(end), style.snap);
                 }
             }
+            // The marquee is the framework's one marquee look: marching ants round the swept rect, the clips under it
+            // in view.
             if let Some(swept) = overlay.marquee.get().map(|swept| swept.intersect(panes)).filter(|swept| swept.is_positive()) {
-                let area = PaintShape::Rect(swept, CornerRadius::ZERO);
-                draw.fill(&area, style.marquee_fill);
-                draw.stroke(&area, StrokeWidth::Thin, style.marquee_edge);
+                let corners = [swept.left_top(), swept.right_top(), swept.right_bottom(), swept.left_bottom()];
+                ui.content_painter(cx).marching_ants(&corners, true, 0.0);
             }
             // The ghost layer draws the drop's mark; the other bands and every label are drawn here, in the accent
             // role.
