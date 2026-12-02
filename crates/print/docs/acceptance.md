@@ -58,7 +58,7 @@ Use the numbered synthetic PDF for all three comparisons. Record the Windows ver
 
 For the separate blank-third-sheet report, use the same test queue at 600 dpi. Submit `first-three`, `third` and `last-two` as separate jobs. Record the physical page IDs from each and whether a sheet was missing or blank. Repeat at 300 dpi. For duplex, submit `long-edge` and `short-edge` and inspect the orientation of the back of each sheet.
 
-## Verify captured PDF output
+### Verify captured PDF output
 
 Use Python 3 and Poppler's `pdftoppm` on PATH. Pass IDs in expected output order.
 The verifier checks count, order, marks, text ink, swatches and scale-bar coverage at
