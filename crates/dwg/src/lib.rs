@@ -377,14 +377,30 @@ mod native {
     /// acadrust's DXF writer writes a cell style's height (group 140) whenever the cell has a
     /// style record, even a default 0.18 with no override flag, and CADCraft reads a 140 as an
     /// override (#2501). The override is the cell style's TEXT_HEIGHT property flag or the
-    /// content's format override bit 128; without either the height is cleared (0 is no
-    /// override), so the table style's height applies.
+    /// content's format override bit 128; without either the row style's override is used, and
+    /// with none at all the height is cleared (0 is no override), so the table style's applies.
     fn table_cell_heights(doc: &mut acadrust::CadDocument) {
-        use acadrust::entities::table::CellStylePropertyFlags;
+        use acadrust::entities::table::{CellStyle, CellStylePropertyFlags};
         const CONTENT_TEXT_HEIGHT: i32 = 128;
+        // The DXF writer's own numbering: with any override flag set, it writes group 140 only
+        // when this one is set too (#4579).
+        const DXF_TEXT_HEIGHT: i32 = 0x20;
+        let write_height = |style: &mut CellStyle| {
+            if style.override_flags != 0 {
+                style.override_flags |= DXF_TEXT_HEIGHT;
+            }
+        };
         for e in doc.entities_mut() {
             let acadrust::entities::EntityType::Table(t) = e else { continue };
-            for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+            for (row_height, cell) in t.rows.iter_mut().flat_map(|r| {
+                let height = r
+                    .style
+                    .as_ref()
+                    .filter(|s| s.sets(CellStylePropertyFlags::TEXT_HEIGHT))
+                    .map(|s| s.text_height)
+                    .filter(|h| h.is_finite() && *h > 0.0);
+                r.cells.iter_mut().map(move |c| (height, c))
+            }) {
                 // The first content's own height (group 144) when its format override sets bit 128.
                 // CADCraft keeps one height for the cell's text, so a later content's override
                 // must not stand in for the first content's.
@@ -396,16 +412,25 @@ mod native {
                     .filter(|h| h.is_finite() && *h > 0.0);
                 if let Some(h) = content_height {
                     // CADCraft reads only the style's height (group 140), so carry it there.
-                    cell.style.get_or_insert_with(acadrust::entities::table::CellStyle::new).text_height = h;
+                    let style = cell.style.get_or_insert_with(CellStyle::new);
+                    style.text_height = h;
+                    write_height(style);
                     continue;
                 }
                 // A style overrides through its property flags or, in newer files, its override
                 // flags; anything else is the writer's default and is cleared.
-                if let Some(style) = cell.style.as_mut()
-                    && !style.property_flags.contains(CellStylePropertyFlags::TEXT_HEIGHT)
-                    && style.override_flags & CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32 == 0
-                {
-                    style.text_height = 0.0;
+                match (cell.style.as_mut(), row_height) {
+                    (Some(style), _) if style.sets(CellStylePropertyFlags::TEXT_HEIGHT) => write_height(style),
+                    (Some(style), Some(h)) => {
+                        style.text_height = h;
+                        write_height(style);
+                    }
+                    (Some(style), None) => style.text_height = 0.0,
+                    (None, Some(h)) => {
+                        // Only the height, so the new style overrides nothing else.
+                        cell.style = Some(CellStyle { text_height: h, override_flags: DXF_TEXT_HEIGHT, ..CellStyle::new() });
+                    }
+                    (None, None) => {}
                 }
             }
         }
@@ -2364,6 +2389,65 @@ mod native {
             };
             assert_eq!(height(CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32), Some(0.5));
             assert_eq!(height(0), Some(0.0));
+        }
+
+        /// A cell's height reaches the DXF from its content, its style or its row, whatever other
+        /// overrides the cell has, and a cell with no height of its own writes none (#4579).
+        #[test]
+        fn cell_heights_reach_the_dxf() {
+            use acadrust::entities::table::{CellContent, CellStyle, CellStylePropertyFlags, TableCell};
+            const HEIGHT: i32 = CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32;
+            let style = |text_height: f64, override_flags: i32| CellStyle { text_height, override_flags, ..CellStyle::new() };
+            // The heights (group 140) above zero written for a one-cell table.
+            let written = |row: Option<CellStyle>, cell: Option<CellStyle>, content: Option<f64>| {
+                let mut doc = doc_with_table(1, 1, 0);
+                for e in doc.entities_mut() {
+                    let EntityType::Table(t) = e else { continue };
+                    for r in &mut t.rows {
+                        r.style = row.clone();
+                        for c in &mut r.cells {
+                            let contents = content.map(|h| CellContent { text_height: h, format_override_flags: HEIGHT, ..CellContent::new() });
+                            *c = TableCell { style: cell.clone(), contents: contents.into_iter().collect(), ..TableCell::new() };
+                        }
+                    }
+                }
+                table_cell_heights(&mut doc);
+                let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+                let text = String::from_utf8(dxf).unwrap();
+                let lines: Vec<&str> = text.lines().map(str::trim).collect();
+                let pairs = lines.as_chunks::<2>().0.iter().map(|p| (p[0], p[1]));
+                pairs
+                    .skip_while(|p| *p != ("0", "ACAD_TABLE"))
+                    .skip(1)
+                    .take_while(|p| p.0 != "0")
+                    .filter(|p| p.0 == "140")
+                    .map(|p| p.1.parse::<f64>().unwrap())
+                    .filter(|h| *h > 0.0)
+                    .collect::<Vec<_>>()
+            };
+            const OTHER: i32 = 1; // an override that is not the height
+            let cases = [
+                ("content", None, Some(style(0.18, OTHER)), Some(0.5), vec![0.5]),
+                ("cell style", None, Some(style(0.5, HEIGHT)), None, vec![0.5]),
+                ("row", Some(style(0.5, HEIGHT)), None, None, vec![0.5]),
+                ("row, styled cell", Some(style(0.5, HEIGHT)), Some(style(0.18, OTHER)), None, vec![0.5]),
+                ("cell over row", Some(style(0.5, HEIGHT)), Some(style(0.7, HEIGHT)), None, vec![0.7]),
+                ("content over row", Some(style(0.5, HEIGHT)), None, Some(0.7), vec![0.7]),
+                ("no override", Some(style(0.5, OTHER)), Some(style(0.18, OTHER)), None, vec![]),
+                (
+                    "older layout, where the same bit is a border colour",
+                    None,
+                    Some(CellStyle { legacy_override_bits: true, ..style(0.18, HEIGHT) }),
+                    None,
+                    vec![],
+                ),
+            ];
+            let wrong: Vec<_> = cases
+                .into_iter()
+                .map(|(name, row, cell, content, want)| (name, written(row, cell, content), want))
+                .filter(|(_, got, want)| got != want)
+                .collect();
+            assert!(wrong.is_empty(), "(case, written, expected): {wrong:?}");
         }
 
         /// A panic in the post-read fix-ups is an error, not a crash (#1934).
