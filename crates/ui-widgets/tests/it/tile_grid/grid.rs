@@ -772,6 +772,28 @@ fn a_drag_whose_tiles_leave_ends_without_a_reorder() {
     assert_eq!(reorders.get(), 0, "a drag whose tile left the source ends without a reorder");
 }
 
+/// The insert gap before the first column and the end gap after the last tile lie inside the grid: a gap on a card's
+/// edge reaches past the grid's inset, so the grid's edge would cut its button.
+#[craft_ui::testing::trial]
+fn the_first_and_last_insert_gaps_lie_inside_the_grid() {
+    let shown = Shown::shared();
+    let held = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..3).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let name = |at: usize| Label::from(format!("Insert before {}", at + 1));
+        let out = TileGrid::new("Library").insert_gaps(&name).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        held.borrow_mut().view = out.response.response.rect;
+    });
+    fixture.room(Vec2::new(600.0, 300.0));
+    fixture.settle();
+    let view = shown.borrow().view;
+    let first = fixture.by_label("Insert before 1").expect("the gap before the first tile").rect;
+    let end = fixture.by_label("Insert before 4").expect("the gap after the last tile").rect;
+    assert!(first.left() >= view.left(), "the first gap {first:?} starts inside the grid {view:?}");
+    assert!(end.right() <= view.right(), "the end gap {end:?} ends inside the grid {view:?}");
+}
+
 /// With rows scrolled out of view, an insert gap is named by and reports the display position of the tile it
 /// precedes, sits on that tile's start edge, and no gap shows for a position out of view or past the tiles in view.
 #[craft_ui::testing::trial]
