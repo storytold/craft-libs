@@ -451,8 +451,9 @@ impl Bvh {
     /// [`MAX_NEAREST_CONTENDERS`] triangles per query: when more triangles than that lie within
     /// the `f64` rounding error of the nearest distance, the result is the nearest triangle by
     /// `f64` squared distance whose exact distance is below `max_dist`, with `t`, `u` and `v`
-    /// computed in `f64`. That search checks at most [`MAX_NEAREST_CONTENDERS`] triangles with
-    /// distinct corners exactly, and finds nothing when none of them is within `max_dist`.
+    /// still the exact values for that triangle rounded once to `f32`. That search checks at most [`MAX_NEAREST_CONTENDERS`] triangles with
+    /// distinct corners exactly against `max_dist`, plus one exact evaluation of the triangle it
+    /// returns when that triangle was not among them, and finds nothing when none of them is within `max_dist`.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         if max_dist.is_nan() || max_dist <= 0.0 {
             return None;
@@ -566,12 +567,18 @@ impl Bvh {
             candidates.extend(fallback);
             candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             candidates.dedup_by_key(|c| c.1);
+            // The returned hit carries the exact distance and barycentrics rounded once to f32.
+            let exact_hit = |orig: u32, exact: &ExactNearest| {
+                let t = rounded_f32(&exact.n, &exact.d, true);
+                let (u, v) = (rounded_f32(&exact.w1, &exact.wd, false), rounded_f32(&exact.w2, &exact.wd, false));
+                Some(Hit { t, tri: orig, u, v }).filter(|hit| hit.t.is_finite())
+            };
             let mut checked: Vec<[Vec3; 3]> = Vec::new();
             for (_, i, hi, hit) in candidates {
-                if hi < cutoff {
-                    return Some(hit).filter(|hit| hit.t.is_finite());
-                }
                 let tri = *self.tris.get(i)?;
+                if hi < cutoff {
+                    return exact_hit(hit.tri, &closest_on_triangle_exact(pd, tri.map(|v| v.as_dvec3())));
+                }
                 if checked.contains(&tri) {
                     continue;
                 }
@@ -579,8 +586,9 @@ impl Bvh {
                     break;
                 }
                 checked.push(tri);
-                if closest_on_triangle_exact(pd, tri.map(|v| v.as_dvec3())).within(cutoff) {
-                    return Some(hit).filter(|hit| hit.t.is_finite());
+                let exact = closest_on_triangle_exact(pd, tri.map(|v| v.as_dvec3()));
+                if exact.within(cutoff) {
+                    return exact_hit(hit.tri, &exact);
                 }
             }
             return None;
@@ -2044,6 +2052,21 @@ mod tests {
     }
 
     #[test]
+    fn nearest_point_past_the_cap_reports_the_exact_distance() {
+        // The f64 estimate of the distance is 0.25, past `max_dist`, while the exact distance is 0.
+        let s = 2.0_f32.powi(65);
+        let positions = vec![Vec3::ZERO, Vec3::new(s, 0.0, 0.0), Vec3::new(s, 1.0, 0.0)];
+        let p = Vec3::new(s / 2.0, 0.25, 0.0);
+        for count in [1, MAX_NEAREST_CONTENDERS + 1] {
+            let bvh = Bvh::new(&Mesh { positions: positions.clone(), indices: [0, 1, 2].repeat(count), ..Mesh::default() });
+            let hit = bvh.nearest(p, 0.125, &|_| true).unwrap();
+            assert!((hit.tri as usize) < count, "count = {count}");
+            assert!(hit.t <= 0.125, "count = {count}, t = {}", hit.t);
+            assert_eq!((hit.t, hit.u, hit.v), (0.0, 0.25, 0.25), "count = {count}");
+        }
+    }
+
+    #[test]
     fn nearest_point_ignores_a_large_offset_along_the_normal() {
         let k = 2.0_f32.powi(52);
         for tilt in [1.0, 2.0] {
@@ -2255,7 +2278,8 @@ mod tests {
                 assert_eq!((fallbacks, exact), (0, count), "count = {count}");
                 assert_nearest_matches_visited_exact(&bvh, p, f32::INFINITY);
             } else {
-                assert_eq!((fallbacks, exact), (1, 0), "count = {count}");
+                // Only the returned triangle is evaluated exactly, for its distance and barycentrics.
+                assert_eq!((fallbacks, exact), (1, 1), "count = {count}");
             }
         }
     }
