@@ -493,3 +493,56 @@ fn create_triangle_takes_one_corner_radius() {
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
 }
+
+/// Preview edits affect the drawn line immediately and never the committed Star outline.
+#[trial]
+fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {
+    let mut plain = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let mut styled = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let (from, to) = (Point::new(30.0, 40.0), Point::new(190.0, 150.0));
+    for h in [&mut plain, &mut styled] {
+        h.press(from, Modifiers::NONE);
+        h.move_to(to, Modifiers::NONE);
+    }
+    let mut options = craft_draw::ui::PathOptionsSettings::default();
+    options.thickness = Some(6.0);
+    options.color = Some([197, 37, 93]);
+    styled.fixture.tool_mut().path_options(Some(options));
+    let ink = egui::Color32::from_rgb(197, 37, 93);
+    let painted = styled.fixture.fixture().frame_shapes();
+    assert!(
+        painted.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if path.closed && path.points.len() == 10 && path.stroke.width == 6.0
+        && matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))),
+        "the live Star line uses both preferences"
+    );
+    // Updating preferences during a held drag does not freeze the press-time appearance.
+    options.thickness = Some(2.0);
+    options.color = None;
+    styled.fixture.tool_mut().path_options(Some(options));
+    let changed = styled.fixture.fixture().frame_shapes();
+    assert!(!changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))));
+    assert!(
+        changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width == 2.0))
+    );
+    // Invalid stored widths fall back to the theme; extreme finite ones remain bounded.
+    for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    }
+    for (width, expected) in [(-100.0, 0.5), (10000.0, 8.0)] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert!(styled.fixture.fixture().frame_shapes().iter().any(|shape| matches!(shape,
+            egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width == expected)));
+    }
+    // Opting out restores the complete original themed paint, not just its color.
+    styled.fixture.tool_mut().path_options(None);
+    assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    for h in [&mut plain, &mut styled] {
+        h.release(to, Modifiers::NONE);
+    }
+    assert_eq!(styled.committed(), plain.committed());
+}

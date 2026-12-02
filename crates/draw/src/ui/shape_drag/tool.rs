@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
+use crate::ui::pen::PathOptionsSettings;
 use craft_behavior::geometry::axis_or_diagonal;
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::path_runs;
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::DataColor;
 use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
@@ -56,6 +58,7 @@ pub struct ShapeDragTool {
     options: ShapeDragOptions,
     rules: ShapeDragRules,
     preview: bool,
+    path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
     drag: Option<Drag>,
     /// The id the next gesture takes.
@@ -68,6 +71,7 @@ impl Default for ShapeDragTool {
             options: ShapeDragOptions::default(),
             rules: ShapeDragRules::default(),
             preview: true,
+            path_options: None,
             events: Vec::new(),
             drag: None,
             next: GestureId::default(),
@@ -123,6 +127,13 @@ impl ShapeDragTool {
     /// Whether the tool paints the outline being drawn; on by default.
     pub fn preview(&mut self, on: bool) -> &mut Self {
         self.preview = on;
+        self
+    }
+
+    /// Optional line styling for the live outline only. None preserves the themed default;
+    /// this never changes geometry, drag rules or emitted events. Hosts may update it during a drag.
+    pub fn path_options(&mut self, options: Option<PathOptionsSettings>) -> &mut Self {
+        self.path_options = options;
         self
     }
 
@@ -361,10 +372,31 @@ impl CanvasTool for ShapeDragTool {
         let (halo, line) = (style.color(overlay.halo), style.color(overlay.line));
         let tolerance = space.view.doc_len(OUTLINE_TOLERANCE);
         let runs = path_runs(&space.view, &shape.to_path(tolerance));
-        for (width, color) in [(StrokeWidth::Thick, halo), (StrokeWidth::Medium, line)] {
-            for (points, closed) in &runs {
-                let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
-                draw.stroke(&shape, width, color);
+        let options = self.path_options;
+        // Preferences can be hand-edited: keep nonfinite or unbounded widths out of tessellation.
+        let width = options
+            .and_then(|o| o.thickness)
+            .filter(|w| w.is_finite())
+            .map(|w| w.clamp(*PathOptionsSettings::THICKNESS_RANGE.start(), *PathOptionsSettings::THICKNESS_RANGE.end()));
+        let color = options.and_then(|o| o.color).map(|[r, g, b]| DataColor::new(egui::Color32::from_rgb(r, g, b)));
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            // Keep the theme's halo clearance around a wider user-selected preview line.
+            if let Some(width) = width {
+                let halo_width = width + (draw.width(StrokeWidth::Thick) - draw.width(StrokeWidth::Medium)).max(0.0);
+                draw.stroke(&shape, DataWidth::points(halo_width), halo);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Thick, halo);
+            }
+        }
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            if let Some(width) = width {
+                draw.stroke(&shape, DataWidth::points(width), color.unwrap_or_else(|| DataColor::new(line.egui())));
+            } else if let Some(color) = color {
+                draw.stroke(&shape, StrokeWidth::Medium, color);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Medium, line);
             }
         }
     }

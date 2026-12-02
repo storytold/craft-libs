@@ -4,17 +4,19 @@ use std::sync::Arc;
 
 use super::ShapeWords;
 use super::panel::NumberCell;
-use crate::ui::pen::PathOptionsWords;
+use crate::ui::pen::{PathOptionsSettings, PathOptionsWords};
 use crate::ui::shape_drag::BoxConstraints;
 use craft_behavior::{EditEvent, IconId, Mixed};
+use craft_theme::Srgba;
 use craft_ui::buttons::IconButton;
-use craft_ui::choice::{Radio, RadioGroup};
+use craft_ui::choice::{Radio, RadioGroup, Swatch};
 use craft_ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, UnitKind};
+use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Response, Ui};
 
@@ -28,10 +30,12 @@ pub struct StarGearOptions {
     pub outer_radius: Option<f64>,
     /// The inner radius in document pixels, or an empty field.
     pub inner_radius: Option<f64>,
+    /// Preview styling, only when the host also applies it to its live shape preview.
+    /// None retains the read-only unavailable section for hosts without that hookup.
+    pub path_options: Option<PathOptionsSettings>,
 }
 
-/// The Star gear's button and popup. Path preview styling has no Star host seam yet: its measured
-/// defaults are read-only and explicitly identified as unavailable, rather than accepting dead settings.
+/// The Star gear's button and popup, with opt-in preview styling for hosts that render it.
 #[must_use = "show the popover with show"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct StarGearPopover<'a> {
@@ -50,6 +54,8 @@ pub struct StarGearOutput {
     pub edit: Option<EditEvent<StarGearOptions>>,
     /// The range alert of a radius typed outside the shared length range.
     pub out_of_range: Option<RangeAlert>,
+    /// Opens the host's color picker; its accepted color belongs to the preview, not the shape.
+    pub pick_color: Option<ColorRequest>,
 }
 
 impl<'a> StarGearPopover<'a> {
@@ -82,18 +88,10 @@ impl<'a> StarGearPopover<'a> {
             let event = EditEvent::set(Mixed::Same(was), !was, Arc::from(words.shape_options.as_str()), None);
             let _ = open.reborrow().apply(&event);
         }
-        let (mut now, mut alert) = (before, None);
+        let (mut now, mut alert, mut pick_color) = (before, None, None);
         let _ = Popover::new(words.shape_options.clone(), open.reborrowed()).opened_by(&gear).show(ui, |ui, _| {
             Text::new(paths.title.clone()).show(ui);
-            FieldGroup::new(paths.title.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                Field::new(paths.thickness.clone()).enabled(false).show(ui, |ui, _| {
-                    let _ = NumberField::new(paths.thickness.clone(), Bind::given(Some(1.0))).unit_kind(UnitKind::Pixels).show(ui);
-                });
-                Field::new(paths.color.clone()).enabled(false).show(ui, |ui, _| {
-                    Text::new(paths.default_color.clone()).show(ui);
-                });
-                Text::new(words.star_path_options_unavailable.clone()).show(ui);
-            });
+            pick_color = preview_fields(ui, &paths, &words, &mut now.path_options);
             FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 let group = RadioGroup::new(words.shape_options.clone(), Bind::given(before.fixed_size)).show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
@@ -125,6 +123,47 @@ impl<'a> StarGearPopover<'a> {
         if let Some(event) = &edit {
             let _ = value.reborrow().apply(event);
         }
-        StarGearOutput { response: gear, edit, out_of_range: alert }
+        StarGearOutput { response: gear, edit, out_of_range: alert, pick_color }
     }
+}
+
+/// Reuses the Pen's preview model and native field/swatch pattern without exposing Pen-only options.
+fn preview_fields(ui: &mut Ui, paths: &PathOptionsWords, words: &ShapeWords, value: &mut Option<PathOptionsSettings>) -> Option<ColorRequest> {
+    let mut pick_color = None;
+    FieldGroup::new(paths.title.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        let enabled = value.is_some();
+        let mut options = value.unwrap_or_default();
+        Field::new(paths.thickness.clone()).enabled(enabled).show(ui, |ui, _| {
+            let width = if enabled { options.thickness } else { Some(1.0) };
+            let range = f64::from(*PathOptionsSettings::THICKNESS_RANGE.start())..=f64::from(*PathOptionsSettings::THICKNESS_RANGE.end());
+            let field = NumberField::new(paths.thickness.clone(), Bind::given(width.map(f64::from)))
+                .range(range)
+                .step(0.5)
+                .automatic(true)
+                .unit_kind(UnitKind::Pixels)
+                .show(ui);
+            if let Some(width) = field.value().copied() {
+                options.thickness = width.map(|value| value as f32);
+            }
+        });
+        Field::new(paths.color.clone()).enabled(enabled).show(ui, |ui, _| {
+            if enabled {
+                let color = options.color.map(|[r, g, b]| Srgba::from(craft_theme::Rgba::rgb(r, g, b)));
+                pick_color =
+                    Swatch::new(paths.color.clone(), color.map_or(Mixed::Mixed, Mixed::Same)).picker("starPathOptions.color").show(ui).pick_color;
+                let clear = IconButton::new(IconId::new("undo")).label(paths.default_color.clone()).enabled(options.color.is_some()).show(ui);
+                if clicked(&clear) {
+                    options.color = None;
+                }
+            } else {
+                Text::new(paths.default_color.clone()).show(ui);
+            }
+        });
+        if enabled {
+            *value = Some(options);
+        } else {
+            Text::new(words.star_path_options_unavailable.clone()).show(ui);
+        }
+    });
+    pick_color
 }

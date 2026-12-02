@@ -45,3 +45,36 @@ fn star_fixed_fields_start_empty_enable_and_keep_their_choices_when_disabled_aga
     assert_eq!((state.borrow().0.outer_radius, state.borrow().0.inner_radius), (Some(100.0), Some(40.0)));
     assert!(fixture.tree().is_disabled_key(fixture.by_label("Outer Radius").unwrap().node));
 }
+
+#[trial]
+fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
+    let mut value = StarGearOptions::default();
+    let mut style = craft_draw::ui::PathOptionsSettings::default();
+    style.thickness = Some(1.0);
+    style.color = Some([19, 47, 83]);
+    value.path_options = Some(style);
+    let state = Rc::new(RefCell::new((value, false, None)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let (value, open, key) = &mut *state;
+        let out = StarGearPopover::new(Bind::bound(value), Bind::bound(open), 72.0).show(ui);
+        if let Some(request) = out.pick_color {
+            *key = Some(request.key);
+        }
+    });
+    fixture.room(egui::vec2(900.0, 700.0)).settle();
+    let gear = fixture.by_label("Set additional shape and path options").unwrap();
+    fixture.click(&gear).idle(3);
+    let width = fixture.by_label("Thickness").unwrap();
+    assert!(!fixture.tree().is_disabled_key(width.node));
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().0.path_options.unwrap().thickness, Some(4.0));
+    let color = fixture.by_label("Color").unwrap();
+    fixture.click(&color).settle();
+    assert_eq!(state.borrow().2.as_deref(), Some("starPathOptions.color"));
+    let default = fixture.by_label("Default").unwrap();
+    fixture.click(&default).settle();
+    assert_eq!(state.borrow().0.path_options.unwrap().color, None);
+    assert!(fixture.by_label("Rubber Band").is_none());
+}
