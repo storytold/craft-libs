@@ -107,6 +107,11 @@ fn zoom_bar(ui: &mut Ui, view: &mut FullWindowView) {
     let words = Env::of(ui).words::<DialogWords>();
     Row::new().show(ui, |ui, cx| {
         while let Some((command, _)) = cx.take_command::<ViewCommands>() {
+            // A sampling-window reframe can exceed the explicit controls' ceiling after this command was queued.
+            // Zoom In must not lower that fitted zoom when the queued command is consumed.
+            if matches!(command, ViewCommands::ZoomIn) && view.zoom_percent() >= *RANGE.end() {
+                continue;
+            }
             view.apply(command);
             if matches!(command, ViewCommands::ZoomOut | ViewCommands::ZoomIn) {
                 view.set_device_zoom(view.zoom_percent().clamp(*RANGE.start(), *RANGE.end()) / 100.0);

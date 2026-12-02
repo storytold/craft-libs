@@ -414,3 +414,48 @@ fn fill_preview_explicit_zoom_stays_between_ten_and_thirty_two_hundred_percent()
     fixture.click(&fit).settle();
     assert!(view.borrow().is_fit(), "Fit still uses the canvas's fitting policy");
 }
+
+/// A command queued before a sampling-window reframe obeys the explicit controls without reversing Zoom In.
+#[trial]
+fn fill_preview_queued_zoom_in_never_reduces_an_oversized_reframe() {
+    use craft_ui::canvas::ViewCommands;
+    use craft_ui::runtime::commands::{self, FireSource};
+
+    for (command, percent, expected) in [
+        (ViewCommands::ZoomIn, 6400.0, 6400.0),
+        (ViewCommands::ZoomIn, 3200.0, 3200.0),
+        (ViewCommands::ZoomIn, 1600.0, 3200.0),
+        (ViewCommands::ZoomOut, 12800.0, 3200.0),
+        (ViewCommands::ZoomOut, 6400.0, 3200.0),
+        (ViewCommands::ZoomOut, 5.0, 10.0),
+    ] {
+        let view = Rc::new(RefCell::new(FullWindowView::new()));
+        let frame = Rc::new(RefCell::new(None));
+        let (shown, sampling) = (Rc::clone(&view), Rc::clone(&frame));
+        let mut framing = PreviewFraming::default();
+        let mut fixture = Fixture::new(move |ui| {
+            FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Grey)
+                .frame(*sampling.borrow())
+                .show(ui);
+        });
+        fixture.room(vec2(420.0, 500.0)).settle();
+        view.borrow_mut().set_device_zoom(1.0);
+        fixture.settle();
+        assert!(commands::fire(fixture.ctx(), command, FireSource::Menu), "queue while the explicit control is enabled");
+        if percent >= 100.0 {
+            let room = view.borrow().view().rect;
+            let scale = percent / 100.0;
+            let ppp = f64::from(fixture.ctx().pixels_per_point());
+            *frame.borrow_mut() = Some(Rect::new(0.0, 0.0, f64::from(room.width()) * ppp / scale, f64::from(room.height()) * ppp / scale));
+        } else {
+            // A canvas wheel zoom below the explicit minimum is likewise preserved until a queued control acts.
+            view.borrow_mut().set_device_zoom(percent / 100.0);
+        }
+        fixture.idle(1);
+        assert!(
+            (view.borrow().zoom_percent() - expected).abs() < 1e-6,
+            "{command:?} queued before {percent}% reframing ends at {expected}%: {:?}",
+            view.borrow()
+        );
+    }
+}
