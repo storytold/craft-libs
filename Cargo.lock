@@ -5739,7 +5739,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "bytemuck",
  "emath",
@@ -5795,7 +5795,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5830,7 +5830,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "accesskit",
  "ahash",
@@ -5849,7 +5849,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5868,7 +5868,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "block2 0.6.2",
  "bytemuck",
@@ -5888,7 +5888,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "bytemuck",
  "egui",
@@ -5901,7 +5901,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "eframe",
  "egui",
@@ -5978,7 +5978,7 @@ dependencies = [
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "bytemuck",
 ]
@@ -6051,7 +6051,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6077,7 +6077,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
@@ -15446,19 +15446,19 @@ dependencies = [
 [[patch.unused]]
 name = "egui_demo_lib"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 
 [[patch.unused]]
 name = "egui_extras"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 
 [[patch.unused]]
 name = "egui_inspection"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
 
 [[patch.unused]]
 name = "egui_system_font_provider"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=68bc976c9cb89fc8220c044ab8811cb2e07d88ca#68bc976c9cb89fc8220c044ab8811cb2e07d88ca"
+source = "git+https://github.com/storytold/egui.git?rev=0406befae5a7176eb59d909174e63a63e6a98c40#0406befae5a7176eb59d909174e63a63e6a98c40"
