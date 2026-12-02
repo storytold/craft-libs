@@ -22,7 +22,7 @@ use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
 use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -216,6 +216,10 @@ pub struct TimelineViewStyle {
     playhead: StyleColor,
     /// The line at the time a drag snapped to.
     snap: StyleColor,
+    /// The width of the triangles that end the snap line at the panes' top and bottom.
+    snap_end: f32,
+    /// Between a placeholder's ghost box and its label.
+    tag_pad: f32,
     /// The fill and the edge of a marquee.
     marquee_fill: StyleColor,
     marquee_edge: StyleColor,
@@ -230,7 +234,7 @@ pub struct TimelineViewStyle {
 /// filled in the accent role, or only its label where the ghost layer already outlines it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropShape {
-    /// Where the shape stands; a zero-width rect for an insertion point, whose label stands at its top.
+    /// Where the shape stands; a zero-width rect for an insertion point, whose label stands in a ghost box from its top.
     pub(crate) rect: Rect,
     /// Filled and edged, where the ghost layer's mark does not already outline it.
     pub(crate) fill: bool,
@@ -714,6 +718,9 @@ impl Component for TimelineView<'_> {
             look: cx.scroll_bar_of(ScrollBarKind::Docked).zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
             playhead: cx.color(cx.tokens.color.accent.solid),
             snap: cx.color(cx.tokens.color.overlay.line),
+            // as wide as the ruler's playhead head
+            snap_end: cx.tokens.size.handle.sm,
+            tag_pad: cx.tokens.space.gap.tight,
             marquee_fill: cx.color(cx.tokens.color.accent.soft),
             marquee_edge: cx.color(cx.tokens.color.accent.border),
             well: cx.color(cx.tokens.color.surface.sunken),
@@ -866,6 +873,15 @@ impl Component for TimelineView<'_> {
                     draw.stroke(&PaintShape::Path(vec![Pos2::new(x, panes.top()), Pos2::new(x, panes.bottom())]), StrokeWidth::Thin, color);
                 }
             }
+            // The snap line ends in a triangle at each edge of the panes, pointing in, so it reads as a snap and not as
+            // a second playhead.
+            if let Some(x) = overlay.snap.get().map(|at| axis.x_of(at, left)).filter(|x| *x >= left && *x <= panes.right()) {
+                let half = style.snap_end / 2.0;
+                for (edge, inward) in [(panes.top(), half), (panes.bottom(), -half)] {
+                    let end = vec![Pos2::new(x - half, edge), Pos2::new(x + half, edge), Pos2::new(x, edge + inward)];
+                    draw.fill(&PaintShape::Polygon(end), style.snap);
+                }
+            }
             if let Some(swept) = overlay.marquee.get().map(|swept| swept.intersect(panes)).filter(|swept| swept.is_positive()) {
                 let area = PaintShape::Rect(swept, CornerRadius::ZERO);
                 draw.fill(&area, style.marquee_fill);
@@ -883,6 +899,18 @@ impl Component for TimelineView<'_> {
                 if let Some(text) = shape.text.as_deref().filter(|text| !text.is_empty()) {
                     let layout = draw.layout(&TextRun::new(text), panes.width());
                     let at = Pos2::new(shape.rect.left().clamp(panes.left(), panes.right()), shape.rect.top().clamp(panes.top(), panes.bottom()));
+                    // An insertion point's label stands in a ghost box from the point down its row, as wide as the
+                    // label: what lands there, before its length is known.
+                    let at = if shape.rect.width() == 0.0 {
+                        let pad = style.tag_pad;
+                        let ghost = Rect::from_min_max(at, Pos2::new(at.x + layout.size().x + 2.0 * pad, shape.rect.bottom())).intersect(panes);
+                        let area = PaintShape::Rect(ghost, CornerRadius::ZERO);
+                        draw.fill(&area, style.drop_fill);
+                        draw.stroke(&area, StrokeWidth::Thin, style.drop_edge);
+                        at + Vec2::splat(pad)
+                    } else {
+                        at
+                    };
                     draw.galley(at, &layout);
                 }
             }
