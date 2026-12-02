@@ -280,6 +280,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     options: TextOptions,
     positive_only: bool,
     scrub: bool,
+    /// Whether a scrub of the body or label accelerates with the pointer's speed.
+    scrub_accelerates: bool,
     /// The popup slider's track length, read from the tokens in parts: a drag on its chevron moves the value as far
     /// as a drag on the slider would.
     track: f32,
@@ -368,6 +370,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             options: TextOptions::default(),
             positive_only: false,
             scrub: false,
+            scrub_accelerates: false,
             track: 0.0,
             picked: None,
             leading: Vec::new(),
@@ -434,6 +437,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn scrub_by_label(mut self) -> Self {
         self.scrub = true;
+        self
+    }
+
+    /// A scrub of the field, on its body or side label, moves faster the faster the pointer moves: 1x up to 300 points
+    /// a second, rising to 4x at 1500, on top of the Alt and Shift factors. Off unless set.
+    #[must_use]
+    pub fn scrub_acceleration(mut self, on: bool) -> Self {
+        self.scrub_accelerates = on;
         self
     }
 
@@ -968,7 +979,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .hide_cursor(true)
             .coarse(LARGE_STEPS)
             .fine(1.0 / LARGE_STEPS)
-            .modifiers(self.pointer_modifiers);
+            .modifiers(self.pointer_modifiers)
+            .accelerate(self.scrub_accelerates);
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
