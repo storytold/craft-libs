@@ -24,6 +24,7 @@ pub mod layout;
 #[cfg(test)]
 pub(crate) mod layout_tests;
 pub mod numbering;
+pub mod poster;
 pub mod range;
 #[cfg(test)]
 pub(crate) mod range_tests;
