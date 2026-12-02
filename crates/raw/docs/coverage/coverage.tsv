@@ -782,8 +782,8 @@ Nokia	HMD Global Nokia 9 PureView Rear Camera	DNG	2018	unverified	DNG decoder (u
 OM Digital Solutions	OM System OM-1	ORF	2021	verified	crates/raw/tests/orf_corpus.rs: CC0 5283, full sensor SHA256 exact against unprocessed_raw 0.22.2
 OM Digital Solutions	OM System OM-5	ORF	2022	verified	crates/raw/tests/orf_corpus.rs: CC0 6343, full sensor SHA256 exact against unprocessed_raw 0.22.2
 OM Digital Solutions	OM System TG - 7	ORF	2023	verified	crates/raw/tests/orf_corpus.rs: CC0 6946, full sensor SHA256 exact against unprocessed_raw 0.22.2
-OM Digital Solutions	OM System OM-1 MARK II	ORF	2023	verified	crates/raw/tests/orf_corpus.rs: CC0 7262, full sensor SHA256 exact against unprocessed_raw 0.22.2
-OM Digital Solutions	OM System OM-3	ORF	2024	verified	crates/raw/tests/orf_corpus.rs: CC0 7796, full sensor SHA256 exact against unprocessed_raw 0.22.2
+OM Digital Solutions	OM System OM-1 MARK II	ORF	2023	verified	crates/raw/tests/orf_corpus.rs: CC0 7262, full sensor SHA256 exact against unprocessed_raw 0.22.2; CC0 7267 and 7269 14-bit high-res, full sensor SHA256 exact against LightCraft #3949's clean-room decoder
+OM Digital Solutions	OM System OM-3	ORF	2024	verified	crates/raw/tests/orf_corpus.rs: CC0 7796, full sensor SHA256 exact against unprocessed_raw 0.22.2; CC0 7801 and 7803 14-bit high-res, full sensor SHA256 exact against LightCraft #3949's clean-room decoder
 OM Digital Solutions	OM-5 Mark II	ORF	2024	verified	crates/raw/tests/orf_corpus.rs: CC0 8549, full sensor SHA256 exact against unprocessed_raw 0.22.2
 OM Digital Solutions	OM-3 Astro	ORF	2025	unverified	ORF decoder (lossless compressed, uncompressed, packed 12-bit / 12.8 bpp)
 Olympus	AIR A01	ORF	2015	unverified	ORF decoder (lossless compressed, uncompressed, packed 12-bit / 12.8 bpp)

@@ -1,6 +1,6 @@
 //! Exact Olympus / OM System sensor-pixel regressions on CC0 raw.pixls.us files.
-//! The reference is LibRaw 0.22.2's unprocessed_raw executable, run as a black box;
-//! SHA256 covers the entire row-major u16 mosaic in little-endian order, including
+//! The reference for `CASES` is LibRaw 0.22.2's unprocessed_raw executable, run as a black box;
+//! `CASES_14` names its own reference. SHA256 covers the entire row-major u16 mosaic in little-endian order, including
 //! borders. Input files stay outside this repository; see docs/orf.md for acquisition
 //! and the distinction between reference agreement and historical provenance.
 
@@ -152,6 +152,37 @@ const CASES: &[(&str, &str, (usize, usize), &str)] = &[
     ),
 ];
 
+// The 14-bit OM System OM-1 Mark II and OM-3 high-resolution captures, whose stream has the six-byte prefix and which
+// the reference above does not read. Their sensor SHA256 is the output of LightCraft #3949's clean-room decoder
+// (bd78, written from its `clean-room/orf/orf-spec.md`), pinned in that PR's corpus test and matched here bit for bit:
+// a second, independently written decoder, not LibRaw. (filename, input SHA256, sensor dimensions, sensor SHA256)
+const CASES_14: &[(&str, &str, (usize, usize), &str)] = &[
+    (
+        "orf-om-system-om-1-mark-ii-16bit-4-3-4.orf",
+        "5c4845bcf87d868c1b770d7e92e574e148d82acb2806cddd9df5a7a47d7cd756",
+        (10386, 7792),
+        "30f0ece6531a848b12bb6009bd0a67bf5783890d45427317da9fe514387ad58d",
+    ),
+    (
+        "orf-om-system-om-1-mark-ii-16bit-4-3-5.orf",
+        "dd2a6c1c4ca4d86201207925477e2ea8e50ebd53d7df9117847093f5023540ec",
+        (8172, 6132),
+        "ff5f436566de11195657cfaa5fe684e7682183650df68fa3d32b893af311e8f0",
+    ),
+    (
+        "orf-om-system-om-3-16bit-4-3-4.orf",
+        "8832599870d20a96f28897e3e28d9705a4bd05871c9833c7c60a8b59d7d64b82",
+        (10386, 7792),
+        "a557e4e792680a3af9095f032197075442a3330007d2050d93dc94ae412b0baa",
+    ),
+    (
+        "orf-om-system-om-3-16bit-4-3-5.orf",
+        "63a5b4da41fdbe8b31213ca7a11408dfd0453d893f17ac09a73471580ffbd8f0",
+        (8172, 6132),
+        "db4f4e8933b01f939eab4123c2fb26cf832ba855273ee12192c1d531ca83322f",
+    ),
+];
+
 #[test]
 fn olympus_and_om_sensor_pixels_match_independent_reference() {
     let Some(root) = std::env::var_os("CRAFT_RAW_ORF_CORPUS").map(PathBuf::from) else {
@@ -159,37 +190,49 @@ fn olympus_and_om_sensor_pixels_match_independent_reference() {
         return;
     };
     let mut checked = 0;
-    for &(name, input_hash, sensor, pixel_hash) in CASES {
-        let path = root.join("raw").join(name);
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), input_hash, "{name}: fixture identity");
-        let raw = decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(raw.format, RawFormat::Orf);
-        raw.validate().unwrap();
-        assert_eq!((raw.width, raw.height), sensor, "{name}: sensor dimensions");
-        assert_eq!(raw.bits, 12, "{name}: sample depth");
-        assert_eq!(raw.info(), probe_info(&bytes).unwrap(), "{name}: fast probe differs");
-        let RawData::U16(samples) = &raw.data else { panic!("{name}: integer mosaic required") };
-        let mut hash = Sha256::new();
-        let mut block = [0u8; 8192];
-        for chunk in samples.chunks(4096) {
-            for (&sample, out) in chunk.iter().zip(block.as_chunks_mut::<2>().0) {
-                out.copy_from_slice(&sample.to_le_bytes());
-            }
-            hash.update(&block[..chunk.len() * 2]);
+    for (cases, bits) in [(CASES, 12), (CASES_14, 14)] {
+        for &(name, input_hash, sensor, pixel_hash) in cases {
+            check(&root, name, input_hash, sensor, pixel_hash, bits);
+            checked += 1;
         }
-        assert_eq!(format!("{:x}", hash.finalize()), pixel_hash, "{name}: sensor pixels differ");
-        assert!(raw.wb_multipliers.is_some(), "{name}: missing as-shot WB");
-        assert!(raw.white_at(0) > raw.black.mean(), "{name}: invalid sensor levels");
-        eprintln!(
-            "{name}: full sensor exact, crop {:?}, CFA {:?}, WB {:?}, black {}",
-            raw.active_area,
-            raw.cfa.as_ref().map(|c| c.name()),
-            raw.wb_multipliers,
-            raw.black.mean()
-        );
-        checked += 1;
     }
-    assert_eq!(checked, CASES.len(), "all pinned ORF references must run");
+    assert_eq!(checked, CASES.len() + CASES_14.len(), "all pinned ORF references must run");
     eprintln!("{checked} ORF files checked against independent sensor pixels");
+}
+
+/// Decode one pinned file and compare its identity, dimensions, depth, every sensor pixel and its levels.
+fn check(root: &std::path::Path, name: &str, input_hash: &str, sensor: (usize, usize), pixel_hash: &str, bits: u32) {
+    let path = root.join("raw").join(name);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), input_hash, "{name}: fixture identity");
+    let raw = decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(raw.format, RawFormat::Orf);
+    raw.validate().unwrap();
+    assert_eq!((raw.width, raw.height), sensor, "{name}: sensor dimensions");
+    assert_eq!(raw.bits, bits, "{name}: sample depth");
+    assert_eq!(raw.info(), probe_info(&bytes).unwrap(), "{name}: fast probe differs");
+    let RawData::U16(samples) = &raw.data else { panic!("{name}: integer mosaic required") };
+    let mut hash = Sha256::new();
+    let mut block = [0u8; 8192];
+    for chunk in samples.chunks(4096) {
+        for (&sample, out) in chunk.iter().zip(block.as_chunks_mut::<2>().0) {
+            out.copy_from_slice(&sample.to_le_bytes());
+        }
+        hash.update(&block[..chunk.len() * 2]);
+    }
+    assert_eq!(format!("{:x}", hash.finalize()), pixel_hash, "{name}: sensor pixels differ");
+    assert!(raw.wb_multipliers.is_some(), "{name}: missing as-shot WB");
+    assert!(raw.white_at(0) > raw.black.mean(), "{name}: invalid sensor levels");
+    if bits > 12 {
+        // the stated black level is in 12-bit units; scaled, it sits at the sensor floor, not far below it
+        let floor = samples.iter().copied().min().unwrap_or(0);
+        assert!(raw.black.mean() > f32::from(floor) / 2.0, "{name}: black level below the sensor floor");
+    }
+    eprintln!(
+        "{name}: full sensor exact, crop {:?}, CFA {:?}, WB {:?}, black {}",
+        raw.active_area,
+        raw.cfa.as_ref().map(|c| c.name()),
+        raw.wb_multipliers,
+        raw.black.mean()
+    );
 }

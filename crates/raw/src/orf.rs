@@ -29,7 +29,8 @@
 //!   and 3624 (E-330), as was the sensor-origin RGGB anchoring (the maker-note crop offsets are odd). The E-M5 Mark II
 //!   and PEN-F files were only checked for smoothness, not for CFA anchoring or black level.
 //! - Lossless compressed ORF (E-410 onwards, PEN, OM-D, Tough and OM System): `orfc` decodes the adaptive
-//!   Rice-coded 12-bit sensor stream. See `docs/orf.md` for reported derivation and exact sensor verification.
+//!   Rice-coded 12-bit sensor stream, and the 14-bit stream of the OM-1 Mark II and OM-3 high-resolution captures
+//!   (ported from LightCraft #3949). See `docs/orf.md` for reported derivation and exact sensor verification.
 //! - The colour-filter layout is the file's Exif `CFAPattern`: GRBG on the E-1 and E-400, RGGB on the XZ-2, where
 //!   the colours of the decoded mosaic follow the embedded JPEG best with exactly that layout
 //!   (`corpus_orf_cfa_patterns`). The samples' active areas start at even offsets, so they can't tell whether the
@@ -252,7 +253,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         if info.samples_per_pixel != 1 || info.planar == 2 {
             return Err(RawError::Corrupt("ORF compressed strip has an invalid layout".into()));
         }
-        (RawData::U16(data), 12, false)
+        (RawData::U16(data), compressed_strip.map_or(12, orfc::sample_bits), false)
     } else if word16 {
         let d = read_image(bytes, &info, tiff.order, Packing::Word16, limits)?;
         (d, 16, true)
@@ -333,10 +334,13 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     };
     let assumed_cfa = stated.is_none();
     let cfa = stated.unwrap_or_else(|| cfa_from_data(samples, w, active));
+    // ImageProcessing states the black level in 12-bit units. The 14-bit compressed captures state 254 while every
+    // CFA site of their CC0 samples bottoms out near 1016, four times that.
+    let black_scale = if compressed { f64::from(1u32 << bits.saturating_sub(12).min(4)) } else { 1.0 };
     let (black, black_source) = match ip.as_ref().and_then(|i| i.f64s(BLACK)).as_deref() {
         Some(v @ [_, _, _, _]) => {
             let a = cfa.shifted(active.x, active.y);
-            let values = a.pattern.iter().map(|&c| [v[0], (v[1] + v[2]) / 2.0, v[3]][c as usize] as f32).collect();
+            let values = a.pattern.iter().map(|&c| ([v[0], (v[1] + v[2]) / 2.0, v[3]][c as usize] * black_scale) as f32).collect();
             (BlackLevel { repeat_rows: 2, repeat_cols: 2, values, ..Default::default() }, crate::LevelSource::Metadata)
         }
         _ => match mn.as_ref().filter(|_| ip.is_none()).and_then(|m| maker_note_black(m, bits)) {
@@ -356,7 +360,8 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
             let g = |tag| m.ifd.f64s(tag).and_then(|v| v.first().copied()).filter(|g| *g > 25.6 && *g < 2560.0);
             Some([(g(MN_WB_RED)? / 256.0) as f32, 1.0, (g(MN_WB_BLUE)? / 256.0) as f32])
         });
-    let (white, white_source) = if compressed { (4095.0, crate::LevelSource::Fallback) } else { white_from_data_sourced(samples, bits) };
+    let (white, white_source) =
+        if compressed { (((1u32 << bits) - 1) as f32, crate::LevelSource::Fallback) } else { white_from_data_sourced(samples, bits) };
     if compressed && mode == Mode::Header {
         samples.clear();
     }
@@ -470,6 +475,40 @@ mod tests {
         let bytes = orf_with(64, 4, 16, zero_compressed(64, 4)[..100].to_vec(), Some(RGGB));
         assert!(crate::decode(&bytes).is_err());
         assert!(crate::probe_info(&bytes).is_err());
+    }
+
+    /// A compressed ORF whose ImageProcessing states the black level `black` (R, G, G, B), decoded.
+    fn decode_compressed_noted(strip: &[u8], black: [u16; 4]) -> RawImage {
+        let file = |at: usize| {
+            // the note's one entry is the ImageProcessing directory; its four black values follow that directory
+            let ip_at = at + 8 + 2 + 12 + 4;
+            let mut ip = 1u16.to_le_bytes().to_vec();
+            ip.extend([&BLACK.to_le_bytes()[..], &3u16.to_le_bytes(), &4u32.to_le_bytes(), &((ip_at + 18) as u32).to_le_bytes()].concat());
+            ip.extend_from_slice(&0u32.to_le_bytes());
+            ip.extend(shorts(&black));
+            orf_with_note(64, 4, 16, strip.to_vec(), Some(RGGB), Some(olymp_note(at, &[(IMAGE_PROCESSING, 7, ip)])))
+        };
+        let at = file(0).windows(6).position(|b| b == b"OLYMP\0").unwrap();
+        let bytes = file(at);
+        let raw = crate::decode(&bytes).unwrap();
+        assert_eq!(raw.info(), crate::probe_info(&bytes).unwrap());
+        raw
+    }
+
+    /// The six-byte stream prefix of the 14-bit high-resolution captures (LightCraft #3949's clean-room record) gives
+    /// 14-bit samples, a 14-bit white level, and a black level scaled from the 12-bit units ImageProcessing states.
+    #[test]
+    fn fourteen_bit_compressed_orf_scales_its_levels() {
+        let twelve = zero_compressed(64, 4);
+        let fourteen = [&[0, 0, 0, 0, 0, 1, 0, 0][..], &twelve[7..]].concat();
+        let (a, b) = (decode_compressed_noted(&twelve, [254, 256, 256, 258]), decode_compressed_noted(&fourteen, [254, 256, 256, 258]));
+        assert_eq!(a.data, b.data);
+        assert_eq!((a.bits, b.bits), (12, 14));
+        assert!(b.white[0] > a.white[0] * 3.9);
+        assert_eq!(a.black.values.len(), b.black.values.len());
+        for (x, y) in a.black.values.iter().zip(&b.black.values) {
+            assert_eq!(*y, *x * 4.0);
+        }
     }
 
     /// Neither a prefix nor valid Rice codes distinguish truly overlapping sensor layouts.

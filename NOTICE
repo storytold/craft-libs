@@ -139,6 +139,11 @@ crates/raw (craft-raw) is moved from LightCraft, with behaviour ported from two 
   are ported from LightCraft #3964 at revision
   225282d856868c4cb9063c72dd331c5bbcdadd1e. Its provenance record is kept in
   crates/raw/docs/orf.md; this is distinct from the decoder withdrawn in #3775.
+  The 14-bit high-resolution stream support (the six-byte stream prefix, the 14-bit
+  sample range) and its four full-sensor references are ported from bd78's clean-room
+  specification and corpus test in LightCraft #3949 at revision
+  0a20c096bc7654c1c15da5de7bf5227a0d146506; no #3949 code was copied. What came from
+  where is recorded in crates/raw/docs/orf.md.
 - PhotoCraft, crates/raw/src/dng.rs, hasselblad.rs and tests/it/dng.rs (default-crop defaults,
   white-level fallbacks, the 8-bit rule for lossy JPEG, Hasselblad's per-site black levels),
   revision c1b22bdaae2a1359ba3d164eca4d4b0c7378b547.

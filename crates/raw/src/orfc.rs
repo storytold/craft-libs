@@ -13,11 +13,26 @@
 use crate::huffman::Bits;
 use crate::{MAX_SAMPLES, RawError, Result};
 
+/// The stream prefix is a big-endian 1 followed by two zero bytes. Its length is ImageProcessing `0x0653` plus two.
+/// The 12-bit streams use a five-byte 1 (`0x0653` = 5). The 14-bit high-resolution captures of the OM System OM-1
+/// Mark II and OM-3 use a six-byte 1 (`0x0653` = 6). The six-byte form and its 14-bit samples are ported from
+/// LightCraft #3949's clean-room record (`clean-room/orf/orf-spec.md` §1–§2), see docs/orf.md.
 const HEADER: &[u8] = &[0, 0, 0, 0, 1, 0, 0];
+const HEADER_14: &[u8] = &[0, 0, 0, 0, 0, 1, 0, 0];
 
-/// Match the measured stream prefix; ordinary pixel words can share these seven bytes.
+/// The payload after a measured stream prefix and the sample depth that prefix carries.
+fn layout(src: &[u8]) -> Option<(&[u8], u32)> {
+    src.strip_prefix(HEADER).map(|p| (p, 12)).or_else(|| src.strip_prefix(HEADER_14).map(|p| (p, 14)))
+}
+
+/// Match a measured stream prefix; ordinary pixel words can share these bytes.
 pub(super) fn recognizes(src: &[u8]) -> bool {
-    src.starts_with(HEADER)
+    layout(src).is_some()
+}
+
+/// The sample depth of a recognised stream: 12, or 14 for the six-byte prefix.
+pub(super) fn sample_bits(src: &[u8]) -> u32 {
+    layout(src).map_or(12, |(_, bits)| bits)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -73,10 +88,11 @@ fn payload_bits(byte_len: usize) -> Result<usize> {
     Ok(byte_len * 8)
 }
 
-/// Decode a full sensor, rejecting truncated symbols and samples outside the 12-bit range.
+/// Decode a full sensor, rejecting truncated symbols and samples outside the prefix's 12- or 14-bit range.
 pub(super) fn decode(src: &[u8], w: usize, h: usize) -> Result<Vec<u16>> {
     let n = w.checked_mul(h).filter(|n| w > 0 && h > 0 && *n <= MAX_SAMPLES).ok_or(RawError::Limit("ORF image too large"))?;
-    let payload = src.strip_prefix(HEADER).ok_or_else(|| RawError::Unsupported("Olympus ORF stream header".into()))?;
+    let (payload, depth) = layout(src).ok_or_else(|| RawError::Unsupported("Olympus ORF stream header".into()))?;
+    let max = (1i32 << depth) - 1;
     let limit = payload_bits(payload.len())?;
     // Every pixel needs at least sign + two low bits + unary terminator + two remainder bits.
     // Check this before allocation, so a tiny file cannot request an enormous sensor buffer.
@@ -110,8 +126,8 @@ pub(super) fn decode(src: &[u8], w: usize, h: usize) -> Result<Vec<u16>> {
                 }
             };
             let value = prediction + residual;
-            if !(0..=4095).contains(&value) {
-                return Err(RawError::Corrupt(format!("ORF sample outside 12-bit range at ({x}, {y})")));
+            if !(0..=max).contains(&value) {
+                return Err(RawError::Corrupt(format!("ORF sample outside {depth}-bit range at ({x}, {y})")));
             }
             *sample = value as u16;
             context.left = value;
@@ -135,6 +151,24 @@ mod tests {
             0xb2, 0x7a, 0xff, 0xad,
         ];
         assert_eq!(decode(&src, 16, 1).unwrap(), [1201, 1667, 1226, 1659, 1213, 1626, 1220, 1630, 1203, 1633, 1217, 1601, 1224, 1637, 1203, 1626]);
+    }
+
+    /// The six-byte prefix carries 14-bit samples: a value past the 12-bit range is a sample there and an error after
+    /// the five-byte prefix.
+    #[test]
+    fn six_byte_prefix_streams_carry_14_bit_samples() {
+        // sign 0, low bits 00, twelve zeros (escape), the 11-bit quotient 125 and its unused bit, remainder 0000:
+        // magnitude 125 << 4 = 2000, sample 4 * 2000 = 8000
+        let code = format!("000{}{:012b}0000", "0".repeat(12), 125 << 1);
+        let mut payload: Vec<u8> = code.as_bytes().chunks(8).map(|c| c.iter().fold(0u8, |b, &bit| b << 1 | (bit - b'0')) << (8 - c.len())).collect();
+        payload.resize(8, 0);
+        let fourteen = [HEADER_14, &payload].concat();
+        assert!(recognizes(&fourteen));
+        assert_eq!((sample_bits(&fourteen), sample_bits(&[HEADER, &payload].concat())), (14, 12));
+        assert_eq!(decode(&fourteen, 1, 1).unwrap(), [8000]);
+        assert!(matches!(decode(&[HEADER, &payload].concat(), 1, 1), Err(RawError::Corrupt(_))));
+        // a five-byte 1 one byte further in is neither prefix
+        assert!(!recognizes(&[0, 0, 0, 0, 0, 0, 1, 0, 0]));
     }
 
     /// Cover all predictor branches, including equality and the strict gradient threshold.

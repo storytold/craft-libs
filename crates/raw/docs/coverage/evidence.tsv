@@ -288,8 +288,8 @@ Olympus	PEN-F	verified	crates/raw/tests/orf_corpus.rs: CC0 2977 80 MP 12.8-bpp h
 Olympus	Stylus SH-2	verified	crates/raw/tests/orf_corpus.rs: CC0 792, full sensor SHA256 exact against unprocessed_raw 0.22.2
 Olympus	Stylus Tough TG-6	verified	crates/raw/tests/orf_corpus.rs: CC0 3210, full sensor SHA256 exact against unprocessed_raw 0.22.2
 OM Digital Solutions	OM System OM-1	verified	crates/raw/tests/orf_corpus.rs: CC0 5283, full sensor SHA256 exact against unprocessed_raw 0.22.2
-OM Digital Solutions	OM System OM-1 MARK II	verified	crates/raw/tests/orf_corpus.rs: CC0 7262, full sensor SHA256 exact against unprocessed_raw 0.22.2
-OM Digital Solutions	OM System OM-3	verified	crates/raw/tests/orf_corpus.rs: CC0 7796, full sensor SHA256 exact against unprocessed_raw 0.22.2
+OM Digital Solutions	OM System OM-1 MARK II	verified	crates/raw/tests/orf_corpus.rs: CC0 7262, full sensor SHA256 exact against unprocessed_raw 0.22.2; CC0 7267 and 7269 14-bit high-res, full sensor SHA256 exact against LightCraft #3949's clean-room decoder
+OM Digital Solutions	OM System OM-3	verified	crates/raw/tests/orf_corpus.rs: CC0 7796, full sensor SHA256 exact against unprocessed_raw 0.22.2; CC0 7801 and 7803 14-bit high-res, full sensor SHA256 exact against LightCraft #3949's clean-room decoder
 OM Digital Solutions	OM System OM-5	verified	crates/raw/tests/orf_corpus.rs: CC0 6343, full sensor SHA256 exact against unprocessed_raw 0.22.2
 OM Digital Solutions	OM-5 Mark II	verified	crates/raw/tests/orf_corpus.rs: CC0 8549, full sensor SHA256 exact against unprocessed_raw 0.22.2
 OM Digital Solutions	OM System TG - 7	verified	crates/raw/tests/orf_corpus.rs: CC0 6946, full sensor SHA256 exact against unprocessed_raw 0.22.2
