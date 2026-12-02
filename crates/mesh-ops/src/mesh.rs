@@ -1074,7 +1074,9 @@ impl Mesh {
     /// Appends `other`, offsetting indices and wire sources by this mesh's vertex count.
     /// Its submeshes keep their material indices shifted by this mesh's material count.
     /// Invalid wire sources in `other` fall back to vertex indices for the whole array.
-    /// This mesh's existing wire sources are preserved without validation. Call [`Mesh::validate`] to check them.
+    /// This mesh's existing wire sources are kept without validation. Call [`Mesh::validate`] on this
+    /// mesh before appending: a source that is out of range now can be in range after the append,
+    /// and a later `validate` does not report it.
     pub fn append(&mut self, other: &Mesh) {
         let base = self.positions.len() as u32;
         let ibase = self.indices.len() as u32;
@@ -1320,7 +1322,9 @@ impl Mesh {
         candidates: &[u8],
         candidate_ends: &std::collections::HashSet<WireEnds>,
     ) -> Result<Vec<u8>> {
-        let mut marked_triangles = try_zeroed(triangles.len(), "marked candidate triangles")?;
+        // Triangles with a hidden edge among the candidates, in ascending order.
+        // Triangle indices fit in `u32`, since `indices` holds three `u32` per triangle.
+        let mut marked_triangles: Vec<u32> = Vec::new();
         for (k, t) in triangles.iter().enumerate() {
             let hidden = self.diagonals.get(k).copied().unwrap_or(0);
             if [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
@@ -1328,7 +1332,8 @@ impl Mesh {
                 .enumerate()
                 .any(|(i, edge)| hidden >> i & 1 != 0 && candidate_ends.contains(&self.wire_ends(edge)))
             {
-                marked_triangles[k] = 1;
+                try_reserve_in("marked candidate triangles", || marked_triangles.try_reserve(1))?;
+                marked_triangles.push(k as u32);
             }
         }
         let mut visible_diagonals = try_zeroed(triangles.len(), "visible diagonals")?;
@@ -1353,11 +1358,17 @@ impl Mesh {
                     material.push(range);
                 }
             }
+            // The merged ranges are sorted and disjoint, so each marked triangle comes once,
+            // and unmarked triangles in the ranges are not visited.
+            let marked = &marked_triangles[..];
             let listed_triangles = || {
-                material
-                    .iter()
-                    .flat_map(|range| range.start.min(triangles.len())..range.end.min(triangles.len()))
-                    .filter(|&k| marked_triangles[k] != 0)
+                let mut next = 0;
+                material.iter().flat_map(move |range| {
+                    let first = skip_marked_below(marked, next, range.start);
+                    let last = skip_marked_below(marked, first, range.end);
+                    next = last;
+                    marked[first..last].iter().map(|&k| k as usize).inspect(|_| count_twin_scan_visit())
+                })
             };
             let mut twins = std::collections::HashMap::<WireEnds, u8>::new();
             for k in listed_triangles() {
@@ -1988,11 +1999,35 @@ impl mikktspace::Geometry for Mikk<'_> {
     }
 }
 
+/// The first position at or after `from` in the ascending `marked` whose triangle is not below
+/// `bound`. An exponential search from `from` reads O(log d) entries for a skip of d entries.
+fn skip_marked_below(marked: &[u32], from: usize, bound: usize) -> usize {
+    let below = |k: u32| {
+        count_twin_scan_visit();
+        (k as usize) < bound
+    };
+    let (mut low, mut step) = (from, 1);
+    while low + step <= marked.len() && below(marked[low + step - 1]) {
+        low += step;
+        step *= 2;
+    }
+    let high = (low + step).min(marked.len());
+    low + marked[low..high].partition_point(|&k| below(k))
+}
+
+/// Counts one triangle read by the twin count of a subdivision, in tests.
+fn count_twin_scan_visit() {
+    #[cfg(test)]
+    tests::TWIN_SCAN_VISITS.with(|visits| visits.set(visits.get() + 1));
+}
+
 #[cfg(test)]
 mod tests {
     thread_local! {
         /// The `what` of the reservation that `try_with_capacity` fails on this thread.
         pub(super) static FAIL_RESERVE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+        /// Triangles the twin count of a subdivision visits on this thread.
+        pub(super) static TWIN_SCAN_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     #[test]
@@ -3639,6 +3674,34 @@ mod tests {
             expected.wire_sources[subdivided.indices[second] as usize] = subdivided.indices[first];
         }
         assert_eq!(subdivided.wire_edges(), expected.wire_edges());
+    }
+
+    #[test]
+    fn subdivision_twin_count_visits_only_marked_triangles_per_material() {
+        let filler = 300;
+        let materials = 40;
+        let mut indices = vec![0, 1, 2, 0, 1, 2];
+        let mut diagonals = vec![0b001, 0b001];
+        indices.extend([0, 1, 2].repeat(filler));
+        diagonals.resize(diagonals.len() + filler, 0);
+        let count = indices.len() as u32;
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::ZERO, Vec3::X],
+            uvs: vec![Vec2::ZERO; 3],
+            indices,
+            wire_sources: vec![0, 0, 2],
+            diagonals,
+            materials: (0..materials).map(|m| format!("M{m}")).collect(),
+            submeshes: (0..materials).map(|m| SubMesh { name: format!("M{m}"), material: m, start: 0, count }).collect(),
+            ..Mesh::default()
+        };
+        TWIN_SCAN_VISITS.with(|visits| visits.set(0));
+        mesh.try_subdivided().unwrap();
+        let visits = TWIN_SCAN_VISITS.with(|visits| visits.get());
+        // A count pass and a decision pass for each material, each reading the two marked
+        // triangles and a few search probes. A scan of each range reads all 302 triangles.
+        assert!(visits > 0);
+        assert!(visits <= 2 * 8 * materials, "{visits} visits");
     }
 
     #[test]
