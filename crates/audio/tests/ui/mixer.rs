@@ -8,6 +8,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Gap, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
 use egui::{Pos2, Rect, Vec2};
 
@@ -170,36 +171,36 @@ fn a_surround_pad_in_a_strip_is_square() {
     assert!(pad.height() <= pad.width() + 1.0, "the pad is no taller than it is wide: {pad:?}");
 }
 
-fn fader_visibility(height: f32) -> (bool, bool) {
-    let fader = Rc::new(Cell::new(false));
-    let value = Rc::new(Cell::new(false));
-    let (shown_fader, shown_value) = (Rc::clone(&fader), Rc::clone(&value));
-    let mut fixture = Fixture::new(move |ui| {
-        ChannelStrip::new("A1", "Audio")
-            .fader_meter(|ui, _| {
-                if !is_measuring(ui.ctx()) {
-                    shown_fader.set(true);
-                }
-                Text::new("Fader and meter").show(ui);
-            })
-            .value(|ui, _| {
-                if !is_measuring(ui.ctx()) {
-                    shown_value.set(true);
-                }
-                Text::new("Value").show(ui);
-            })
-            .show(ui);
-    });
-    fixture.room(Vec2::new(180.0, height)).settle();
-    (fader.get(), value.get())
-}
-
+/// Production's mixer held a strip's fader at its least length in a view too short for the strips; a fader region that
+/// took only the room left shrank the fader, or dropped it, in a short mixer.
 #[trial]
-fn a_strip_drops_its_fader_region_when_it_has_no_room_for_a_usable_fader() {
-    let tall = fader_visibility(300.0);
-    let short = fader_visibility(35.0);
-    assert!(tall.0 && tall.1, "the tall strip shows the fader and value");
-    assert!(!short.0 && short.1, "the short strip keeps the value but drops the fader");
+fn a_short_view_keeps_each_fader_its_least_length() {
+    // The first strip's fader region and the least length the theme gives it.
+    let shown = Rc::new(Cell::new((Rect::NOTHING, 0.0)));
+    let seen = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+            StripRow::new("Mixer").show(ui, &[0, 1], |ui, index| {
+                let fader = Rc::clone(&seen);
+                ChannelStrip::new(["A1", "A2"][index], format!("Audio {index}"))
+                    .pan(|ui, _| {
+                        Text::new("Pan").show(ui);
+                    })
+                    .fader_meter(move |ui, _| {
+                        let response = Stack::new().fill().show(ui, |ui, _| Text::new("Fader").show(ui));
+                        if index == 0 && !is_measuring(ui.ctx()) {
+                            fader.set((response.output.rect, Env::of(ui).tokens.size.fader.least));
+                        }
+                    })
+                    .show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(400.0, 40.0)).settle();
+    let (region, least) = shown.get();
+    assert!(region.height() + 0.5 >= least, "the fader region keeps its least length: {region:?} against {least}");
+    let name = fixture.by_label("Audio 0").expect("the name shows").rect;
+    assert!(name.min.y >= region.max.y, "the strip's name stands under its fader, not over it: {name:?} against {region:?}");
 }
 
 /// The tops of a strip's mode and pan regions, as a strip of `kind` draws them.

@@ -5,7 +5,7 @@ use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
-use super::{LabelUnderline, ListRow, ProgressLayout, RowRun};
+use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook};
 use crate::buttons::IconButton;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
@@ -170,8 +170,15 @@ impl ListRow<'_> {
         let rtl = cx.env.direction().is_rtl();
         let rect = cx.rect;
         if let Some((color, width)) = self.stripe {
-            let bar = Flow::new(placed.band, rtl).span(0.0, draw.width(width));
-            draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), color);
+            let sizes = &cx.style.sizes;
+            let (bar, corner) = match self.stripe_look {
+                StripeLook::Bar => {
+                    let room = placed.band.shrink2(Vec2::new(0.0, sizes.bar_inset.y));
+                    (Flow::new(room, rtl).span(sizes.bar_inset.x, draw.width(width)), sizes.bar_corner)
+                }
+                _ => (Flow::new(placed.band, rtl).span(0.0, draw.width(width)), CornerRadius::ZERO),
+            };
+            draw.data_fill(&PaintShape::Rect(bar, corner), color);
         }
         if self.corner_mark {
             let side = cx.style.sizes.handle;

@@ -214,6 +214,7 @@ size.pane.least = 50
 size.pane.gap = 3
 size.dock.column = 340
 size.drop.ghost = 120
+size.fader.least = 28
 size.dialog.least = 380
 size.dialog.wrap = 440
 size.dialog.button = 84

@@ -42,6 +42,9 @@
       "drop": {
         "ghost": 120.0
       },
+      "fader": {
+        "least": 30.0
+      },
       "float": {
         "height": 300.0,
         "width": 240.0

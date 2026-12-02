@@ -223,6 +223,12 @@ impl<'b> BodyHooks<'b> {
         super::regions::pad_vec(tokens, props.pad, self.pad_edges(props))
     }
 
+    /// The least height of a container whose row line has a least height (`ContainerProps::least_height`): that line
+    /// and the container's frame.
+    pub(super) fn least_line(&self, props: &ContainerProps, place: &crate::runtime::env::Env) -> Option<f32> {
+        props.least_height.map(|least| least + self.frame_size(props, &place.tokens, 0.0).y)
+    }
+
     /// What the container's frame adds to its regions' size: the padding on each side, and on a layer that keeps
     /// `band` clear above its header for its top grip (`window::top_band`), the part of the band the padding leaves.
     pub(super) fn frame_size(&self, props: &ContainerProps, tokens: &crate::style::UiTokens, band: f32) -> Vec2 {

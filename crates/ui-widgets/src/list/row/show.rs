@@ -7,7 +7,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
-use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
+use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk, StripeLook};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
@@ -756,7 +756,8 @@ impl ListRow<'_> {
         let handle = cx.style.sizes.handle;
         let mut bounds = if self.layer || self.run.is_some() { rect.shrink(draw.width(StrokeWidth::Thin)) } else { rect };
         if let Some((_, width)) = self.stripe {
-            let width = draw.width(width);
+            let inset = if self.stripe_look == StripeLook::Bar { cx.style.sizes.bar_inset.x } else { 0.0 };
+            let width = inset + draw.width(width);
             if rtl {
                 bounds.max.x = bounds.max.x.min(placed.band.right() - width);
             } else {

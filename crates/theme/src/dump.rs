@@ -6,10 +6,10 @@
 use std::fmt::Write as _;
 
 use crate::{
-    BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FloatSizes, FontSlot,
-    Gaps, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaneSizes,
-    PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, ThumbSamples, ThumbSizes, Tokens,
-    TypeStyle, TypeTokens, WellShape, WindowSizes,
+    BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
+    FontSlot, Gaps, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes,
+    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, ThumbSamples,
+    ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
 /// The text of every token, one `key = value` line each, in a fixed order.
@@ -146,6 +146,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         pane,
         dock,
         drop,
+        fader,
         dialog,
         page,
     } = size;
@@ -229,6 +230,8 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.dock.column", len(*column));
     let DropSizes { ghost } = drop;
     out.line("size.drop.ghost", len(*ghost));
+    let FaderSizes { least } = fader;
+    out.line("size.fader.least", len(*least));
     let DialogSizes { least, wrap, button, side_button, button_height } = dialog;
     out.line("size.dialog.least", len(*least));
     out.line("size.dialog.wrap", len(*wrap));

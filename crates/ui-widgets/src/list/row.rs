@@ -88,6 +88,18 @@ pub enum LabelUnderline {
     Dashed,
 }
 
+/// How a row draws its stripe ([`ListRow::stripe`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps, crate::contract::PlainData)]
+#[non_exhaustive]
+pub enum StripeLook {
+    /// A full-height bar along the start edge of the row's content; it takes no room from the label.
+    #[default]
+    Edge,
+    /// A bar with rounded corners (`radius.sm`), inset from the content's start by `space.gap.inline` and from the
+    /// row's top and bottom by `space.pad.control`; the label starts past it.
+    Bar,
+}
+
 /// The name of a label colour, or of no label, in the language of `words`.
 pub fn label_color_label(color: Option<LabelColor>, words: &ListWords) -> Label {
     let word = match color {
@@ -458,6 +470,9 @@ pub struct ListRow<'a> {
     pub(super) thumbnails_only: bool,
     /// The full-height bar at the start of the row's content (`stripe`).
     pub(super) stripe: Option<(crate::style::DataColor, crate::primitives::StrokeWidth)>,
+    /// How the stripe is drawn.
+    #[prop]
+    pub(super) stripe_look: StripeLook,
     /// One outline per run in the divider stroke and `radius.control`, inside each row's rect, for the row at this place
     /// in a run of rows.
     #[prop]
@@ -636,8 +651,9 @@ pub struct ListRow<'a> {
 }
 
 impl<'a> ListRow<'a> {
-    /// A full-height bar at the start of the row's content, after its toggle cells and before the indent. It takes no
-    /// room from the label and mirrors in right-to-left. It is not the `striped` list tint.
+    /// A bar at the start of the row's content, after its toggle cells and before the indent, drawn as `stripe_look`
+    /// says (by default full height, taking no room from the label). It mirrors in right-to-left. It is not the
+    /// `striped` list tint.
     #[must_use]
     pub fn stripe(mut self, color: crate::style::DataColor, width: crate::primitives::StrokeWidth) -> Self {
         self.stripe = Some((color, width));
@@ -690,6 +706,7 @@ impl<'a> ListRow<'a> {
             corner_mark: false,
             thumbnails_only: false,
             stripe: None,
+            stripe_look: StripeLook::Edge,
             run: None,
             rule_head: false,
             caption_head: false,

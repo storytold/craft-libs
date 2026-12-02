@@ -323,6 +323,8 @@ pub struct SizeTokens {
     pub dock: DockColumnSizes,
     /// What a drop shows where it would land.
     pub drop: DropSizes,
+    /// A fader's track.
+    pub fader: FaderSizes,
     /// Dialogs: their content width and their buttons.
     pub dialog: DialogSizes,
     /// Full-window pages.
@@ -392,6 +394,14 @@ pub struct DropSizes {
     /// The width of the ghost box a drop of items whose length is not known yet (files from outside) shows at its
     /// insertion point; the box's label elides inside it.
     pub ghost: f32,
+}
+
+/// The sizes of a fader, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaderSizes {
+    /// The least length of a fader's track: a mixer strip keeps its fader at least this long, and a room too short for
+    /// it scrolls rather than cutting the strip (follows `size.control.md`).
+    pub least: f32,
 }
 
 /// The sizes of a dialog, in logical pixels.

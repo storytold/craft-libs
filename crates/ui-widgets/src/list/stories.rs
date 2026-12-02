@@ -1,8 +1,8 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize,
-    TrailingFace, TrailingPart,
+    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook, ThumbRows,
+    ThumbSize, TrailingFace, TrailingPart,
 };
 use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
 use crate::layout_components::Stack;
@@ -231,6 +231,19 @@ fn list_row_stripe_and_corner_mark(ui: &mut Ui, _: &mut StoryData) -> StoryOutpu
             ListRow::new("Heavy").stripe(STRIPE, StrokeWidth::Heavy),
             ListRow::new("Heavy with corner mark").stripe(STRIPE, StrokeWidth::Heavy).corner_mark(true),
             ListRow::new("Nested").depth(1).stripe(STRIPE, StrokeWidth::Heavy),
+        ]
+    })
+}
+
+/// The stripe as an inset bar with rounded corners (`StripeLook::Bar`), the label past it, as a list of markers
+/// draws its rows. The suite shows it in right-to-left too.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_stripe_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Opening").stripe(STRIPE, StrokeWidth::Heavy).stripe_look(StripeLook::Bar),
+            ListRow::new("Music hit").stripe(STRIPE, StrokeWidth::Thick).stripe_look(StripeLook::Bar),
+            ListRow::new("Closing shot").detail("00:01:12:04").stripe(STRIPE, StrokeWidth::Heavy).stripe_look(StripeLook::Bar),
         ]
     })
 }

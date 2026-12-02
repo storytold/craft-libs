@@ -68,6 +68,17 @@ struct FooterFit {
     squeezed: bool,
 }
 
+/// The height `filled` a container that fills down its room takes, raised to its `least` when its row line has a least
+/// height (`ContainerProps::least_height`, with the container's frame): a column's share never cuts the container
+/// below it, and its body's need counts it (in a body that scrolls along y, what is past the view scrolls). In the
+/// first sweep of a sharing body's measuring run it takes no room, as every child that fills.
+fn at_least_line(least: Option<f32>, ui: &Ui, place: &Env, filled: f32) -> f32 {
+    match least {
+        Some(least) if !layout::counting_fills(ui.ctx(), place, craft_behavior::Axis::Y) => filled.max(least),
+        _ => filled,
+    }
+}
+
 impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     fn shape(&self) -> crate::contract::steps::ShapeKind {
         crate::contract::steps::ShapeKind::Body
@@ -390,7 +401,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                     crate::layout::fill_size(ui, place, id, Axis::X, size.x, room.x, self.given.0),
                     crate::layout::fill_size(ui, place, id, Axis::Y, size.y, room.y, self.given.1),
                 );
-                Vec2::new(x, y)
+                Vec2::new(x, at_least_line(self.least_line(props, place), ui, place, y))
             }
             Sizing::FillWidth => {
                 let room = crate::layout::flow_fill_room(ui, place).x;
@@ -410,7 +421,8 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             // Its content's width, and the height as `Fill` takes it.
             Sizing::FillHeight => {
                 let room = crate::layout::flow_room(ui, place);
-                Vec2::new(size.x, crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1))
+                let height = crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1);
+                Vec2::new(size.x, at_least_line(self.least_line(props, place), ui, place, height))
             }
             Sizing::Content => size,
             // The role's width, and the height as `Fill` takes it.
