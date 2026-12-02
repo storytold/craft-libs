@@ -62,7 +62,7 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   nearest triangle exactly and round the distance and barycentrics once to `f32`, comparing at
   most `MAX_NEAREST_CONTENDERS` (64) triangles exactly per query. When more triangles than that
   lie within the double-precision rounding error of the nearest distance, the result is the
-  triangle with the smallest double-precision squared distance whose exact distance is within
+  triangle with the smallest double-precision squared distance whose exact distance is below
   the cutoff, and its distance and barycentrics are still the exact values rounded once to `f32`. That search checks at most `MAX_NEAREST_CONTENDERS` triangles with distinct
   corners exactly against the cutoff, plus one exact evaluation of the triangle it returns when that triangle was not among them, and then stops, so it can find nothing even when a triangle it did not check
   lies within the cutoff.

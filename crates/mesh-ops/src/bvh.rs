@@ -44,7 +44,9 @@ const LEAF: usize = 4;
 
 /// Most triangles one [`Bvh::nearest`] query compares with exact arithmetic. A query whose
 /// nearest distance is within `f64` rounding error of more triangles than this returns the
-/// `f64` result instead.
+/// nearest triangle by `f64` squared distance whose exact distance is below `max_dist`, with its
+/// fields the exact values rounded once to `f32`. That search checks at most this many triangles
+/// exactly, so it can find nothing even when a triangle it did not check is below `max_dist`.
 pub const MAX_NEAREST_CONTENDERS: usize = 64;
 
 /// A [`Bvh::nearest`] fallback candidate: the `f64` squared distance, the visiting ordinal, the
