@@ -44,6 +44,7 @@ pub struct CanvasSpace {
     picture: Option<PaintSlot>,
     wheel: Option<(craft_behavior::Wheel, Option<crate::runtime::wheel::ClaimToken>)>,
     zoom_anchor: Option<Pos2>,
+    pinch_pan: Vec2,
 }
 
 impl CanvasSpace {
@@ -68,6 +69,7 @@ impl CanvasSpace {
             picture: None,
             wheel: None,
             zoom_anchor: None,
+            pinch_pan: Vec2::ZERO,
         }
     }
 
@@ -288,6 +290,17 @@ impl CanvasSpace {
     #[must_use]
     pub fn with_zoom_anchor(mut self, anchor: Option<Pos2>) -> Self {
         self.zoom_anchor = anchor;
+        self
+    }
+
+    /// Pan in screen points that accompanied this pass's anchored pinch. A body that rebuilds its
+    /// own layout around the zoom anchor applies this translation afterward.
+    pub fn pinch_pan(&self) -> Vec2 {
+        self.pinch_pan
+    }
+
+    pub(super) fn with_pinch_pan(mut self, pan: Vec2) -> Self {
+        self.pinch_pan = pan;
         self
     }
 
