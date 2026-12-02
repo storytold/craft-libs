@@ -1,6 +1,6 @@
 //! A screen reader's Scroll Into View shows its node and leaves keyboard focus where it was; a Focus request moves it.
 
-use craft_behavior::{Selection, keyed};
+use craft_behavior::{DisplayOrder, ItemSource, Selection};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
@@ -9,6 +9,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Key, Modifiers, Rect, Vec2};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -36,21 +37,42 @@ fn shows(view: Rect, row: Rect) -> bool {
 
 /// A screen reader's Scroll Into View on a list row scrolls the list's own body until the row shows, as the old egui
 /// list's scroll area did for any widget in it; on a row already in view it moves nothing. Row 150 is the selection's
-/// anchor, so the list builds it, and reports its node, while it is scrolled out. A disabled list scrolls too: its rows
-/// stay readable.
+/// anchor, so the list builds it, and reports its node, while it is scrolled out. A disabled list, and a disabled row
+/// in an enabled one, scroll too: their rows stay readable.
 #[trial]
 fn scroll_into_view_on_a_list_row_scrolls_the_list_to_it() {
-    for enabled in [true, false] {
-        scroll_into_view_on_a_row(enabled);
+    for (list_enabled, row_enabled) in [(true, true), (false, true), (true, false)] {
+        scroll_into_view_on_a_row(list_enabled, row_enabled);
     }
 }
 
-fn scroll_into_view_on_a_row(enabled: bool) {
+/// 200 rows keyed by their place; row 150 is disabled unless `row_enabled`.
+struct Rows {
+    row_enabled: bool,
+}
+
+impl DisplayOrder<usize> for Rows {
+    fn len(&self) -> usize {
+        200
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn enabled(&self, at: usize) -> bool {
+        at != 150 || self.row_enabled
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Owned(format!("Row {at}")))
+    }
+}
+
+impl ItemSource<usize> for Rows {}
+
+fn scroll_into_view_on_a_row(list_enabled: bool, row_enabled: bool) {
     let list_id = Id::NULL.with("rows");
     let mut fixture = Fixture::new(move |ui| {
-        let keys: Vec<usize> = (0..200).collect();
-        let source = keyed(&keys, |key: &usize| *key);
-        let list = List::new("Rows").id(list_id).enabled(enabled).selection(Bind::given(Selection::single(150_usize)));
+        let source = Rows { row_enabled };
+        let list = List::new("Rows").id(list_id).enabled(list_enabled).selection(Bind::given(Selection::single(150_usize)));
         list.show_items(ui, &source, &mut |key, _| ListRow::new(format!("Row {key}")));
     });
     fixture.room(Vec2::new(300.0, 200.0));
@@ -60,7 +82,10 @@ fn scroll_into_view_on_a_row(enabled: bool) {
     assert!(!shows(view, row.rect), "row 150 starts out of view: {:?} in {view:?}", row.rect);
     fixture.access(AccessActionKind::ScrollIntoView, &row).settle();
     let shown = fixture.by_label("Row 150").expect("row 150's node").rect;
-    assert!(shows(view, shown), "Scroll Into View brought row 150 into the list's view (enabled: {enabled}): {shown:?} in {view:?}");
+    assert!(
+        shows(view, shown),
+        "Scroll Into View brought row 150 into the list's view (list enabled: {list_enabled}, row enabled: {row_enabled}): {shown:?} in {view:?}"
+    );
     let near = fixture.by_label("Row 148").expect("row 148, in view beside row 150");
     assert!(shows(view, near.rect), "row 148 shows: {:?} in {view:?}", near.rect);
     fixture.access(AccessActionKind::ScrollIntoView, &near).settle();
