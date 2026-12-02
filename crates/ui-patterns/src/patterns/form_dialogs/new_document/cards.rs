@@ -56,11 +56,11 @@ impl TabId {
 const RECENT_KEY: &str = "recent";
 const SAVED_KEY: &str = "saved";
 
-/// The open menu's target and the entries that make its position valid.
+/// The open menu's target and the complete source list that makes its actions valid.
 #[derive(Clone)]
 pub(super) struct RecentMenu<S> {
     index: usize,
-    entries: Arc<[(usize, S)]>,
+    source: Arc<[S]>,
 }
 
 /// The card the user picked in this pass.
@@ -227,9 +227,8 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, v
             }) {
                 session.recent_menu = cards.get(request.key).and_then(|card| {
                     let position = card.recent_position?;
-                    let entries: Arc<[_]> = recent_items(read.recent_source).map(|(index, entry)| (index, entry.clone())).collect();
-                    let index = entries.get(position)?.0;
-                    Some(RecentMenu { index, entries })
+                    let index = recent_items(read.recent_source).nth(position)?.0;
+                    Some(RecentMenu { index, source: Arc::from(read.recent_source) })
                 });
             }
             left.recent_action = show_recent_menu(ui, &shown.response.response, read, &mut session.recent_menu);
@@ -249,7 +248,7 @@ fn show_recent_menu<S: DocumentSettings>(
     read: &Read<'_, S>,
     menu: &mut Option<RecentMenu<S>>,
 ) -> Option<RecentDocumentAction> {
-    let target = menu.take().filter(|target| recent_items(read.recent_source).eq(target.entries.iter().map(|(index, entry)| (*index, entry))))?;
+    let target = menu.take().filter(|target| super::same_recent_list(read.recent_source, &target.source))?;
     let mut action = None;
     let shown = Menu::context(read.words.recent.clone(), response).show(ui, |ui, _| {
         if MenuItem::new(read.words.delete.clone()).show(ui).ran {

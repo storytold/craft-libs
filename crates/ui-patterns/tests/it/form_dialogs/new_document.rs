@@ -192,6 +192,174 @@ fn hosted_new_document_discards_pending_recent_actions_after_the_list_changes() 
     assert_eq!(dialog.take_recent_action(), None, "that action referred to the replaced list");
 }
 
+#[trial]
+fn recent_menu_closes_when_a_rejected_entry_changes_while_open() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::measured_fixture(&host);
+    let a = recent_at_size(1024, 768);
+    let mut bad = a.clone();
+    bad.pixels_per_inch = f64::NAN;
+    let b = recent_at_size(1280, 720);
+    let initial = vec![a.clone(), bad.clone(), b.clone()];
+    host.borrow_mut().open(
+        HostedNewDocument::new(fixture.ctx(), DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options)).recent_menu(true))
+            .recent(initial.clone()),
+    );
+    fixture.settle();
+
+    let first = recent_card_position(&fixture, "Web Minimum");
+    right_click(&mut fixture, first);
+    assert!(fixture.by_label("Clear All").is_some(), "the Recent menu opened");
+
+    host.borrow_mut().get_mut::<HostedNewDocument>().unwrap().replace_recent(initial.clone());
+    fixture.settle();
+    assert!(fixture.by_label("Clear All").is_some(), "an unchanged NaN list keeps the open menu");
+
+    let mut appended = initial.clone();
+    appended.push(bad.clone());
+    host.borrow_mut().get_mut::<HostedNewDocument>().unwrap().replace_recent(appended);
+    fixture.settle();
+    assert!(fixture.by_label("Clear All").is_none(), "appending a rejected entry closes the open menu");
+
+    let first = recent_card_position(&fixture, "Web Minimum");
+    right_click(&mut fixture, first);
+    assert!(fixture.by_label("Clear All").is_some(), "the Recent menu reopened");
+
+    let mut changed_bad = bad;
+    changed_bad.size.width = 640;
+    host.borrow_mut().get_mut::<HostedNewDocument>().unwrap().replace_recent(vec![a, changed_bad, b]);
+    fixture.settle();
+    assert!(fixture.by_label("Clear All").is_none(), "changing a rejected entry closes the open menu");
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct OpaqueDebugSettings {
+    name: String,
+    scale: f64,
+    profile: String,
+}
+
+impl std::fmt::Debug for OpaqueDebugSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpaqueDebugSettings").field("name", &self.name).finish()
+    }
+}
+
+impl DocumentSettings for OpaqueDebugSettings {
+    type Preset = ();
+    type Setup = ();
+    type Memory = ();
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn page(&self) -> (f64, f64) {
+        (1.0, 1.0)
+    }
+
+    fn same_document(&self, other: &Self) -> bool {
+        self.name == other.name && self.profile == other.profile
+    }
+
+    fn fits(&self) -> bool {
+        self.scale.is_finite() && self.scale > 0.0
+    }
+
+    fn fitted(self) -> Self {
+        self
+    }
+
+    fn open(&mut self, _setup: &(), untitled: &str) {
+        if self.name.is_empty() {
+            untitled.clone_into(&mut self.name);
+        }
+    }
+
+    fn preset_card(_preset: &(), _cx: &CardCx<'_, Self>) -> DocumentCard<Self> {
+        DocumentCard::new("Preset".to_owned(), String::new(), Self::default(), CardSource::preset(None))
+    }
+
+    fn recent_cards(cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>> {
+        cx.recents
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| DocumentCard::recent(entry.name.clone(), String::new(), entry.clone(), position))
+            .collect()
+    }
+
+    fn saved_card(name: &str, saved: &Self, _cx: &CardCx<'_, Self>) -> DocumentCard<Self> {
+        DocumentCard::new(name.to_owned(), String::new(), saved.clone(), CardSource::Recent)
+    }
+
+    fn apply_card(&mut self, card: &DocumentCard<Self>, _setup: &(), _memory: &mut ()) {
+        *self = card.settings.clone();
+    }
+
+    fn details(_ui: &mut Ui, _values: &mut Self, _cx: &mut DetailsCx<'_, Self>) {}
+}
+
+#[trial]
+fn hosted_new_document_discards_pending_clear_for_host_settings_with_matching_debug() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::measured_fixture(&host);
+    let valid = OpaqueDebugSettings { name: "Valid".to_owned(), scale: 1.0, profile: "srgb".to_owned() };
+    let rejected_finite = OpaqueDebugSettings { name: "Rejected".to_owned(), scale: 0.0, profile: "srgb".to_owned() };
+    let rejected_finite_other = OpaqueDebugSettings { name: "Rejected".to_owned(), scale: 0.0, profile: "p3".to_owned() };
+    let rejected_nan = OpaqueDebugSettings { name: "Rejected".to_owned(), scale: f64::NAN, profile: "srgb".to_owned() };
+    let rejected_nan_other = OpaqueDebugSettings { name: "Rejected".to_owned(), scale: f64::NAN, profile: "p3".to_owned() };
+    assert_eq!(format!("{rejected_finite:?}"), format!("{rejected_finite_other:?}"));
+    assert_eq!(format!("{rejected_nan:?}"), format!("{rejected_nan_other:?}"));
+
+    host.borrow_mut().open(
+        HostedNewDocument::new(fixture.ctx(), OpaqueDebugSettings::default(), |options| {
+            NewDocumentDialog::over(Bind::bound(options)).recent_menu(true)
+        })
+        .recent(vec![valid.clone(), rejected_finite.clone()]),
+    );
+    fixture.settle();
+
+    let first = recent_card_position(&fixture, "Valid");
+    right_click(&mut fixture, first);
+    let clear = fixture.by_label("Clear All").expect("the Recent menu opened");
+    fixture.click(&clear).settle();
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument<OpaqueDebugSettings>>().unwrap();
+        dialog.replace_recent(vec![valid.clone(), rejected_finite_other]);
+        assert_eq!(dialog.take_recent_action(), None, "a changed finite rejected entry with matching Debug output discards a pending Clear");
+    }
+
+    host.borrow_mut().get_mut::<HostedNewDocument<OpaqueDebugSettings>>().unwrap().replace_recent(vec![valid.clone(), rejected_nan.clone()]);
+    fixture.settle();
+
+    let first = recent_card_position(&fixture, "Valid");
+    right_click(&mut fixture, first);
+    let clear = fixture.by_label("Clear All").expect("the Recent menu opened");
+    fixture.click(&clear).settle();
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument<OpaqueDebugSettings>>().unwrap();
+        dialog.replace_recent(vec![valid.clone(), rejected_nan.clone()]);
+        assert_eq!(dialog.take_recent_action(), Some(RecentDocumentAction::Clear), "an unchanged NaN entry keeps a pending Clear");
+    }
+
+    let first = recent_card_position(&fixture, "Valid");
+    right_click(&mut fixture, first);
+    let clear = fixture.by_label("Clear All").expect("the Recent menu opened");
+    fixture.click(&clear).settle();
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument<OpaqueDebugSettings>>().unwrap();
+        dialog.replace_recent(vec![valid, rejected_nan_other]);
+        assert_eq!(dialog.take_recent_action(), None, "a changed NaN rejected entry with matching Debug output discards a pending Clear");
+    }
+}
+
 /// The most a host's count may be: its `fitted` caps it.
 const MOST: u32 = 3;
 

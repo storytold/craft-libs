@@ -999,10 +999,385 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
     }
 }
 
-/// Whether two Recent lists hold the same entries in the same order, keeping unchanged rejected entries whose
-/// `PartialEq` is non-reflexive (such as `f64::NAN`).
-fn same_recent_list<S: DocumentSettings>(left: &[S], right: &[S]) -> bool {
-    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a == b || (!a.fits() && !b.fits() && format!("{a:?}") == format!("{b:?}")))
+/// Whether two Recent lists hold the same entries in the same order, keeping unchanged non-reflexive entries
+/// (such as rejected settings containing `f64::NAN`) without treating distinct entries as equal.
+pub(super) fn same_recent_list<S: DocumentSettings>(left: &[S], right: &[S]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same_recent_entry(a, b))
+}
+
+fn same_recent_entry<S: DocumentSettings>(a: &S, b: &S) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == a || b == b {
+        return false;
+    }
+    match (canonical_bytes(a), canonical_bytes(b)) {
+        (Some(left), Some(right)) => left == right && format!("{a:?}") == format!("{b:?}"),
+        _ => false,
+    }
+}
+
+fn canonical_bytes<S: serde::Serialize>(value: &S) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    value.serialize(CanonicalSerializer(&mut out)).ok()?;
+    Some(out)
+}
+
+#[derive(Debug)]
+struct CanonicalError;
+
+impl std::fmt::Display for CanonicalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("canonical serialization failed")
+    }
+}
+
+impl std::error::Error for CanonicalError {}
+
+impl serde::ser::Error for CanonicalError {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+struct CanonicalSerializer<'a>(&'a mut Vec<u8>);
+
+impl CanonicalSerializer<'_> {
+    fn tag(&mut self, tag: u8) {
+        self.0.push(tag);
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+impl<'a> serde::Serializer for CanonicalSerializer<'a> {
+    type Ok = ();
+    type Error = CanonicalError;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(mut self, v: bool) -> Result<(), Self::Error> {
+        self.tag(1);
+        self.0.push(u8::from(v));
+        Ok(())
+    }
+
+    fn serialize_i8(self, v: i8) -> Result<(), Self::Error> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i16(self, v: i16) -> Result<(), Self::Error> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i32(self, v: i32) -> Result<(), Self::Error> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i64(mut self, v: i64) -> Result<(), Self::Error> {
+        self.tag(2);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_i128(mut self, v: i128) -> Result<(), Self::Error> {
+        self.tag(3);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_u8(self, v: u8) -> Result<(), Self::Error> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u16(self, v: u16) -> Result<(), Self::Error> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u32(self, v: u32) -> Result<(), Self::Error> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u64(mut self, v: u64) -> Result<(), Self::Error> {
+        self.tag(4);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_u128(mut self, v: u128) -> Result<(), Self::Error> {
+        self.tag(5);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_f32(mut self, v: f32) -> Result<(), Self::Error> {
+        let bits = if v.is_nan() {
+            f32::NAN.to_bits()
+        } else if v == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            v.to_bits()
+        };
+        self.tag(6);
+        self.0.extend_from_slice(&bits.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_f64(mut self, v: f64) -> Result<(), Self::Error> {
+        let bits = if v.is_nan() {
+            f64::NAN.to_bits()
+        } else if v == 0.0 {
+            0.0f64.to_bits()
+        } else {
+            v.to_bits()
+        };
+        self.tag(7);
+        self.0.extend_from_slice(&bits.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_char(mut self, v: char) -> Result<(), Self::Error> {
+        self.tag(8);
+        self.0.extend_from_slice(&u32::from(v).to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_str(mut self, v: &str) -> Result<(), Self::Error> {
+        self.tag(9);
+        self.bytes(v.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_bytes(mut self, v: &[u8]) -> Result<(), Self::Error> {
+        self.tag(10);
+        self.bytes(v);
+        Ok(())
+    }
+
+    fn serialize_none(mut self) -> Result<(), Self::Error> {
+        self.tag(11);
+        Ok(())
+    }
+
+    fn serialize_some<T: serde::Serialize + ?Sized>(mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(12);
+        value.serialize(self)
+    }
+
+    fn serialize_unit(mut self) -> Result<(), Self::Error> {
+        self.tag(13);
+        Ok(())
+    }
+
+    fn serialize_unit_struct(mut self, name: &'static str) -> Result<(), Self::Error> {
+        self.tag(14);
+        self.bytes(name.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_unit_variant(mut self, name: &'static str, index: u32, variant: &'static str) -> Result<(), Self::Error> {
+        self.tag(15);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: serde::Serialize + ?Sized>(mut self, name: &'static str, value: &T) -> Result<(), Self::Error> {
+        self.tag(16);
+        self.bytes(name.as_bytes());
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: serde::Serialize + ?Sized>(
+        mut self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.tag(17);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        value.serialize(self)
+    }
+
+    fn serialize_seq(mut self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        self.tag(18);
+        Ok(self)
+    }
+
+    fn serialize_tuple(mut self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        self.tag(19);
+        Ok(self)
+    }
+
+    fn serialize_tuple_struct(mut self, name: &'static str, _len: usize) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        self.tag(20);
+        self.bytes(name.as_bytes());
+        Ok(self)
+    }
+
+    fn serialize_tuple_variant(
+        mut self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        self.tag(21);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        Ok(self)
+    }
+
+    fn serialize_map(mut self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        self.tag(22);
+        Ok(self)
+    }
+
+    fn serialize_struct(mut self, name: &'static str, _len: usize) -> Result<Self::SerializeStruct, Self::Error> {
+        self.tag(23);
+        self.bytes(name.as_bytes());
+        Ok(self)
+    }
+
+    fn serialize_struct_variant(
+        mut self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        self.tag(24);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        Ok(self)
+    }
+}
+
+impl serde::ser::SerializeSeq for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_element<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTuple for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_element<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTupleStruct for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTupleVariant for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeMap for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_key<T: serde::Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Self::Error> {
+        self.tag(0xFD);
+        key.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn serialize_value<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeStruct for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFD);
+        self.bytes(key.as_bytes());
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeStructVariant for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFD);
+        self.bytes(key.as_bytes());
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
 }
 
 impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
