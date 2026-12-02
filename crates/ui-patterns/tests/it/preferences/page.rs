@@ -7,8 +7,8 @@ use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::patterns::preferences::{
-    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState, PreferencesWindow,
-    PreferencesWords, RowKind, RowSpec,
+    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState,
+    PreferencesWindow, PreferencesWords, RowKind, RowSpec,
 };
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::runtime::words::CommonWords;

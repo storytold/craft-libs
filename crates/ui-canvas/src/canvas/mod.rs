@@ -39,7 +39,9 @@ pub use words::CanvasWords;
 pub use tool::tool_probe;
 pub use tool::{CanvasTool, NoTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRegion, ViewEase};
 pub use tool_groups::{PickStep, tool_pick};
-pub use tool_host::{ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, tool_pass};
+pub use tool_host::{
+    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoomStep, tool_pass,
+};
 
 mod raster_source;
 pub use raster_source::{PixelRect, RasterSource};
@@ -327,8 +329,8 @@ struct Settled {
     mark: Option<Pos2>,
     /// A press that stopped an autoscroll is down: it reaches no tool.
     swallowing: bool,
-    /// The screen point a wheel or pinch zoom of this pass kept still ([`CanvasSpace::zoom_anchor`]).
-    zoom_anchor: Option<Pos2>,
+    /// The screen point a wheel or pinch zoom of this pass kept still and its accompanying pan.
+    zoom_anchor: Option<ZoomAnchor>,
 }
 
 impl<'a> Canvas<'a> {
@@ -528,7 +530,8 @@ impl<'a> Canvas<'a> {
             halt |= read.zoomed;
             zoomed |= read.zoomed;
         }
-        let paid = pay_wheel_zoom(&ctx, &mut motion, &mut view, size, pixels_per_point, &scheme, now);
+        let paid = pay_wheel_zoom(&mut motion, &mut view, size, pixels_per_point, &scheme, &self.navigation, now);
+        repaint_while_owed(&ctx, &motion);
         jumped |= paid.jumped;
         zoom_anchor = paid.zoom_anchor.or(zoom_anchor);
         halt |= paid.zoomed;
@@ -672,6 +675,7 @@ impl<'a> Canvas<'a> {
         let size = self.document_size().unwrap_or(Size::ZERO);
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
+        motion.wheel.note_pass(wheel, now);
         if let Some(action) = motion.wheel.read(wheel, line, os, &self.navigation) {
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
@@ -688,12 +692,25 @@ impl<'a> Canvas<'a> {
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
                     // its body covers it.
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
-                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
+                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, &self.navigation), view.zoom);
                     let scheme = cx.env.get::<ZoomScheme>();
-                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme);
+                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme, &self.navigation);
                     if view.zoom != zoom {
-                        read.zoom_anchor = anchor;
+                        read.zoom_anchor = anchor.map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
                     }
+                }
+            }
+            // The classifier picks zoom when a touch-screen pinch also moves its contact centre.
+            // Apply the translation after the zoom. A pure touch pan already moved the view above.
+            if matches!(action, WheelAction::Zoom(_))
+                && self.navigation.touch_gestures
+                && wheel.touch_pan != Vec2::ZERO
+                && wheel.touch_pan.is_finite()
+            {
+                pan(view, wheel.touch_pan);
+                read.jumped = true;
+                if let Some(anchor) = &mut read.zoom_anchor {
+                    anchor.pinch_pan = wheel.touch_pan;
                 }
             }
         }
@@ -808,7 +825,10 @@ impl<'a> Canvas<'a> {
             Some(settled) => (settled.shown, settled.target, settled.easing, settled.keys, settled.wheel, settled.zoom_anchor),
             None => (self.given?, self.given?, false, BodyKeys::default(), None, None),
         };
-        let mut space = CanvasSpace::new(target, pixels_per_point).with_follows_pointer(self.follows_pointer).with_zoom_anchor(zoom_anchor);
+        let mut space = CanvasSpace::new(target, pixels_per_point)
+            .with_follows_pointer(self.follows_pointer)
+            .with_zoom_anchor(zoom_anchor.map(|anchor| anchor.at))
+            .with_pinch_pan(zoom_anchor.map_or(Vec2::ZERO, |anchor| anchor.pinch_pan));
         space.set_view(target);
         if easing {
             space.ease_through(shown);
@@ -1218,28 +1238,33 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
     view
 }
 
-/// Pays this pass's part of what the eased wheel zoom's notches owe (`NavigationOptions::eased_wheel_zoom`) on `view`,
-/// and asks for the next pass while more is owed: whether it zoomed, whether the view moved and the point the zoom kept
-/// still.
+/// Pays this pass's part of what the eased wheel zoom's notches owe (`NavigationOptions::eased_wheel_zoom`) on `view`
+/// under `navigation`: whether it zoomed, whether the view moved and the point the zoom kept still. The caller asks for
+/// the next pass while more is owed.
 fn pay_wheel_zoom(
-    ctx: &Context,
     motion: &mut ViewMotion,
     view: &mut CanvasView,
     size: Size,
     pixels_per_point: f32,
     scheme: &ZoomScheme,
+    navigation: &NavigationOptions,
     now: f64,
 ) -> WheelRead {
     let paid = motion.wheel_zoom.step(now).map(|(factor, at)| {
         let action = WheelAction::Zoom(factor);
-        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
-        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme);
-        WheelRead { jumped, zoom_anchor: anchor.filter(|_| view.zoom != zoom), zoomed: true, ..WheelRead::default() }
+        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, navigation), view.zoom);
+        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme, navigation);
+        let zoom_anchor = anchor.filter(|_| view.zoom != zoom).map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
+        WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });
+    paid.unwrap_or_default()
+}
+
+/// Asks for the next pass while the eased wheel zoom still owes part of a notch.
+fn repaint_while_owed(ctx: &Context, motion: &ViewMotion) {
     if motion.wheel_zoom.owes() {
         frame::request_repaint(ctx);
     }
-    paid.unwrap_or_default()
 }
 
 /// Whether the eased wheel zoom takes `wheel`'s zoom: a wheel notch under the zoom modifier (Cmd or Ctrl), whose
@@ -1259,7 +1284,14 @@ struct WheelRead {
     /// Whether the view moved at once.
     jumped: bool,
     /// The screen point a zoom kept still.
-    zoom_anchor: Option<Pos2>,
+    zoom_anchor: Option<ZoomAnchor>,
     /// Whether the wheel zoomed or turned the view.
     zoomed: bool,
+}
+
+/// The anchor selected before clamping and the accepted translation from the same sample.
+#[derive(Clone, Copy, Debug)]
+struct ZoomAnchor {
+    at: Pos2,
+    pinch_pan: Vec2,
 }

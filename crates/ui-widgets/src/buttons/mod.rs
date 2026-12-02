@@ -210,6 +210,20 @@ pub enum PushButtonLook {
     Filled,
 }
 
+/// The frame a push button draws. A button that names what a slot holds and opens the menu that changes it (an
+/// effect slot of a mixer strip) reads as a closed dropdown, not as a push button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ButtonFrame {
+    /// The variant's face.
+    #[default]
+    Face,
+    /// The closed box of a dropdown picker (`StyleCx::dropdown`) in place of the neutral push face: the field's well
+    /// and edge, the hover fill under the pointer, and the field's text ink. A button that asks for another variant
+    /// (primary, ghost, danger) keeps that variant's face.
+    Dropdown,
+}
+
 /// The filled neutral variant a push button takes under [`PushButtonLook::Filled`]: `surface.control` with no edge at
 /// rest.
 pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme::Emphasis::Filled, craft_theme::variant::Tone::Neutral);

@@ -80,7 +80,16 @@ impl<'a> PageSpec<'a> {
 
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true, arrangement: PageArrangement::Stacked }
+        Self {
+            id,
+            title,
+            groups: vec![GroupSpec::new(None, rows)],
+            footnote: None,
+            keywords: "",
+            custom: false,
+            resettable: true,
+            arrangement: PageArrangement::Stacked,
+        }
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's

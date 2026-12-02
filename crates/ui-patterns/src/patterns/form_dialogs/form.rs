@@ -2,7 +2,7 @@
 //! it opened with, writes the bind as the body edits, settles the footer (OK and Reset) in the pass the body ran and
 //! answers with the accepted value. `ParamDialog` is a `FormDialog<DialogFields>`.
 
-use super::dialog::{ResetFooter, ResetPick, accepts_button};
+use super::dialog::{ResetFooter, ResetPick, accepts_button, extra_button};
 use super::host_requests::HostRequests;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, pressed};
@@ -403,10 +403,12 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
-    /// Footer buttons after OK and Cancel. Each keeps its `stays_open` setting: a closing extra accepts the value,
-    /// and the caller reads its semantic index from [`FormOutput::picked`].
+    /// Footer buttons after OK and Cancel. Each keeps the dialog open and reports its pick, except an `Alternative`
+    /// without `stays_open(true)`, which closes and accepts the value, and a `Cancel`, which closes and cancels the
+    /// form. An `Accept` extra is disabled while OK is, so Enter does not pick it; use `DialogRole::Other` for an
+    /// action that stays available. The caller reads the button's semantic index from [`FormOutput::picked`].
     pub fn extra_buttons(mut self, buttons: impl IntoIterator<Item = FooterButton>) -> Self {
-        self.extra_buttons = buttons.into_iter().collect();
+        self.extra_buttons = buttons.into_iter().map(extra_button).collect();
         self
     }
 

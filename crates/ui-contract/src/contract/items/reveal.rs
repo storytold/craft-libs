@@ -5,7 +5,7 @@ use super::{ItemsHooks, key_hash, rows};
 use crate::contract::Collection;
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::lazy;
-use crate::runtime::memory::{MemoryStage, sub};
+use crate::runtime::memory::MemoryStage;
 use craft_behavior::{ItemLayout, Proposal, ScrollPos};
 use egui::{Id, Rect, Ui, Vec2};
 use std::sync::Arc;
@@ -74,7 +74,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // back above the view) do not move it out of view again. The anchor's place is at the offset the pass
                 // read, as the anchor rule takes the reveal's own move off it.
                 let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
-                let child = sub(id, ("key", key_hash(&self.source.key(at))));
+                let child = super::members::item_id(&ctx, id, &self.source.key(at));
                 self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
                 return measured;
             }

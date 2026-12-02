@@ -23,6 +23,7 @@ use crate::runtime::words::common::CommonWords;
 use crate::style::{FieldLook, TypeRole};
 use crate::text::TextField;
 use callout::Pointed;
+use craft_behavior::overlay::MinWidth;
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
 use egui::{Id, Rect, Response, Ui};
 use std::borrow::Cow;
@@ -193,6 +194,11 @@ pub struct CommandPalette<'a> {
     /// The least width of the dialog face's content, from a size role; the box stays within its share of the window.
     #[prop]
     least_width: LeastWidth,
+    /// The least width of the in-place face's result list, in points. The list is as wide as the search field, or this
+    /// when the field is narrower, so a narrow field keeps each row's path and shortcut. Unset, the list is the
+    /// field's width.
+    #[prop(quantity = "least width of the in-place result list, in points")]
+    popup_min_width: Option<f32>,
 }
 
 impl<'a> CommandPalette<'a> {
@@ -213,6 +219,7 @@ impl<'a> CommandPalette<'a> {
             suggested: None,
             fallback: None,
             least_width: LeastWidth::Palette,
+            popup_min_width: None,
         }
     }
 
@@ -346,8 +353,21 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, .. } =
-            self;
+        let CommandPalette {
+            label,
+            entries,
+            index,
+            mut open,
+            state: mut bound,
+            uses,
+            mut recents,
+            look,
+            placeholder,
+            suggested,
+            fallback,
+            popup_min_width,
+            ..
+        } = self;
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -410,7 +430,12 @@ impl<'a> CommandPalette<'a> {
                 if shared.query != query_before {
                     shared.selected = None;
                 }
-                let popup = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id).show(ui, |ui, popup| {
+                let mut list = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id);
+                if let Some(least) = popup_min_width {
+                    let width = field.rect.width().max(least);
+                    list = list.overlay(|overlay| overlay.min_width(MinWidth::Points(width)));
+                }
+                let popup = list.show(ui, |ui, popup| {
                     let recent = recent_of(&mut recents, popup);
                     let input = RowsInput {
                         ctx: &ctx,

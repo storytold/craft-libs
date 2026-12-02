@@ -216,7 +216,8 @@ pub enum PromptLook {
     Dialog,
     /// A message box apart from the app's form dialogs: the title at the start edge whatever `DialogTitleAlign` the
     /// app sets, the larger frame margin, the message and paragraphs a section gap apart, and content at least a
-    /// paragraph's line wide (`size.dialog.wrap`). FilmCraft's.
+    /// paragraph's line wide (`size.dialog.wrap`) with its sentences breaking at the message line (`size.dialog.message`).
+    /// FilmCraft's.
     Message,
 }
 
@@ -383,8 +384,8 @@ impl<'a> Prompt<'a> {
         }
         let message_look = Env::of(ui).get::<PromptLook>() == PromptLook::Message;
         let gap = if message_look {
-            // A message box: the dialog is as wide as a paragraph's line (the token a palette's box also takes).
-            dialog = dialog.roomy(true).least_width(crate::contract::LeastWidth::Palette);
+            // A message box: its sentences keep to the message line, not the form dialogs' paragraph line.
+            dialog = dialog.roomy(true).message_line();
             Gap::Section
         } else {
             Gap::Stack
