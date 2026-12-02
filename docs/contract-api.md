@@ -871,8 +871,9 @@ The crop frame's pure geometry: the box, where a press lands on it, what each ge
 - `craft_behavior::geometry::crop::CropGuide`: `pub enum CropGuide { Thirds, Grid, Diagonal, Triangle, GoldenRatio, GoldenSpiral }`. The composition guide drawn inside a crop frame, in Photoshop's menu order.
   - `pub const ALL: [CropGuide; 6]`. Every guide, in the order `next` cycles through.
   - `pub fn orientations(self) -> u8`. How many distinct orientations `next_orientation` steps through: the Triangle's diagonal runs either way, the Golden Spiral starts in any of the four corners and winds either way round; the others are symmetric.
-  - `pub fn next(self) -> Self`. The next guide (O); the orientation starts over at 0.
-  - `pub fn next_orientation(self, orientation: u8) -> u8`. The guide's next orientation (Shift+O) after `orientation`; a symmetric guide stays at 0 and a stray value comes back in range.
+  - `pub const ORIENTATIONS: u8`. How many values the orientation counter takes.
+  - `pub fn next(self) -> Self`. The next guide (O); the orientation counter is the caller's and stays as it is.
+  - `pub fn next_orientation(self, orientation: u8) -> u8`. The shared orientation counter after Shift+O on this guide: Triangle and Golden Spiral count it on, wrapping after [`ORIENTATIONS`] values; a symmetric guide leaves it as it is.
   - `pub fn guides(self, orientation: u8, w: f64, h: f64, grid_step: f64, grid_max: usize) -> Vec<Vec<Point>>`. The guide's polylines for a frame `w` x `h` screen points, in its unit square (0..1 along its top edge, 0..1 down its left edge), so one geometry maps onto an upright or a turned frame.
 - `craft_behavior::geometry::crop::GuideShow`: `pub enum GuideShow { Auto, Always, Never }`. When the guide shows.
   - `pub const ALL: [GuideShow; 3]`. Every rule, in menu order.
