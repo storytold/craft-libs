@@ -385,6 +385,8 @@ pub struct ClipLook {
     through_mark: StyleColor,
     /// The outline of the bow-tie, so it reads over a light clip.
     through_outline: StyleColor,
+    /// The Razor's line across the track where a press would cut.
+    cut: StyleColor,
     /// The dashes of the through-edit line and the gaps between them.
     dash: (f32, f32),
     /// The value lines the lane hosts.
@@ -406,7 +408,8 @@ impl ClipLook {
             wash: cx.color(tokens.color.text.on_strong),
             through_mark: cx.color(tokens.color.text.on_strong),
             through_outline: cx.color(tokens.color.surface.canvas),
-            dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
+            cut: cx.color(tokens.color.text.on_strong),
+            dash:(tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
             // As light as the name: the accent would vanish on a clip of the accent's own hue.
             outline: cx.color(tokens.color.text.on_strong),
@@ -1343,6 +1346,30 @@ impl<'a> ClipLane<'a> {
         }
         let draw = ui.draw();
         self.paint_hover_bracket(&draw, &geometry, look, cx);
+        self.paint_cut_line(&draw, &geometry, look, cx);
+    }
+
+    /// The Razor's line across the track at the time a press on the clip under the pointer would cut (the frame its
+    /// press snaps to), while no press runs.
+    fn paint_cut_line<C: Component>(&self, draw: &Draw<'_>, geometry: &Lane<'_>, look: &ClipLook, cx: &Cx<'_, C>) {
+        if self.tool != TimelineTool::Razor {
+            return;
+        }
+        for clip in &self.clips {
+            for key in [CLIP, CLIP_START, CLIP_END] {
+                let Some(result) = cx.part_if_declared(key.at(clip.id.0)) else { continue };
+                if !result.hovered || result.press.phase.button_down() {
+                    continue;
+                }
+                let Some(pos) = cx.hover_pos(key.at(clip.id.0)) else { continue };
+                let left = geometry.lane.left();
+                let (at, _) = geometry.snapped(geometry.rate_snap(geometry.axis.tick_at(pos.x, left)), &[]);
+                let x = geometry.axis.x_of(at, left);
+                let line = PaintShape::Path(vec![pos2(x, geometry.lane.top()), pos2(x, geometry.lane.bottom())]);
+                draw.stroke(&line, StrokeWidth::Hairline, look.cut);
+                return;
+            }
+        }
     }
 
     /// The mark of each listed through edit whose cut is in view: the clip whose start the cut is, and the bounds of
