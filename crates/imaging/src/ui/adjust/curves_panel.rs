@@ -3,8 +3,8 @@
 //! and the hint line; and the ⌘/Ctrl-click-on-the-image helper
 //! ([`CurvesPanel::add_point_from_sample`]).
 
-#[cfg(feature = "screen-testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 use std::sync::Arc;
 
@@ -396,6 +396,10 @@ impl<'a> CurvesPanel<'a> {
                 .selection(selection);
             if pencil {
                 editor = editor.pencil();
+            }
+            // The dialog reads out the curve under the pointer; Properties keeps its fields.
+            if context.is_dialog() {
+                editor = editor.hover_readout();
             }
             if let Some(data) = &data {
                 editor = editor.histogram(data);

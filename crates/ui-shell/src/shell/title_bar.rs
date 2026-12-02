@@ -7,7 +7,8 @@ use egui::Context;
 /// Whether the OS may move the running viewport's window from where the pointer is in this pass: what the move bands
 /// of the pass wrote (the body step writes it for every move band of an OS window, `true` only where a press would go
 /// to the band), else what the app wrote with [`set_window_movable`], else true. The runtime sets macOS's
-/// `NSWindow.movable` from it at the end of each window's pass.
+/// `NSWindow.movable` from it at the end of each window's pass. Read between passes, it answers for the window's last
+/// pass.
 pub fn window_movable(ctx: &Context) -> bool {
     viewports::movable(ctx)
 }
@@ -21,13 +22,13 @@ pub fn set_window_movable(ctx: &Context, movable: bool) {
 }
 
 // The bar, its title and its two ends.
-mod bar;
+pub(crate) mod bar;
 mod measure;
-mod page_band;
+pub(crate) mod page_band;
 mod style;
 mod title;
 
 pub use bar::{TitleBar, TitleBarOutput};
 pub(super) use page_band::{PageBand, room as page_band_room};
 pub use style::TitleBarStyle;
-pub use title::Title;
+pub use title::{Title, UnsavedMark};

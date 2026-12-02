@@ -35,6 +35,8 @@ pub enum ResizeEdge {
     BottomRight,
 }
 
+crate::stays!(WindowHit);
+
 /// What a part of the window does for the operating system: a press on it moves the window, resizes it from an edge,
 /// or is a caption button. A component tags a part with it through `PartBuilder::exclusive`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +108,9 @@ pub struct HitSink {
     events: Arc<Mutex<Vec<CaptionEvent>>>,
     /// The window to repaint when an event arrives from the window procedure.
     wake: Option<(Context, ViewportId)>,
+    /// The window's background as of its last pass (egui's panel fill, which the theme sets), for the window
+    /// procedure to fill a growing window's new area with until the next frame reaches it.
+    background: Arc<Mutex<Option<[u8; 3]>>>,
 }
 
 impl HitSink {
@@ -124,6 +129,10 @@ impl HitSink {
 
     fn publish(&self, published: Option<Published>) {
         *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = published;
+    }
+
+    fn set_background(&self, color: egui::Color32) {
+        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some([color.r(), color.g(), color.b()]);
     }
 
     fn take_events(&self) -> Vec<CaptionEvent> {
@@ -145,6 +154,9 @@ impl Hits for HitSink {
         if let Some((ctx, viewport)) = &self.wake {
             ctx.request_repaint_of(*viewport);
         }
+    }
+    fn background(&self) -> Option<[u8; 3]> {
+        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -246,11 +258,17 @@ fn regions_of(ctx: &Context, viewport: ViewportId, parts: &[ExclusivePart]) -> O
 /// clipped to the band: each interactive egui widget of the running pass that egui's hit test puts above the
 /// component's widgets, and each of the component's own shapes that a press there goes to instead of the band (a
 /// member over it, a higher part). The component's widgets resolve as the component (8.3), so they are not hits
-/// over the band themselves.
+/// over the band themselves. Another component's widget resolves the same way: only its parts that take a press
+/// cover the band, so a dialog's title row covers it with its close button and not with its whole row, whose title
+/// leaves the press to the band (photocraft: Preferences in its own window did not move by its title row).
 fn covers_of(ctx: &Context, viewport: ViewportId, owner: Id, part: PartRef, band: Rect) -> Vec<Rect> {
     let over = pointer::over_part(ctx, viewport, owner, part);
     widgets::above(ctx, owner, &over.widgets)
         .into_iter()
+        .flat_map(|(widget, rect)| match pointer::press_shapes_of_widget(ctx, viewport, widget) {
+            Some(shapes) => shapes.into_iter().map(|shape| shape.intersect(rect)).collect(),
+            None => vec![rect],
+        })
         .chain(over.above)
         .map(|cover| cover.intersect(band))
         .filter(|cover| cover.is_positive())
@@ -266,6 +284,7 @@ pub(super) fn publish_regions(ctx: &Context, viewport: ViewportId) {
     if let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) {
         let pixels_per_point = scale::pixels_per_point(ctx);
         sink.publish(regions.map(|regions| Published { regions, pixels_per_point }));
+        sink.set_background(ctx.global_style().visuals.panel_fill);
     }
 }
 
@@ -307,8 +326,8 @@ pub(super) fn with_exclusive<R>(ctx: &Context, viewport: ViewportId, f: impl FnO
     )
 }
 
-/// Records that `part` of the component `owner` is, over `rect`, what `hit` says for the running viewport's window.
-/// A part declared again in the same pass replaces its entry. A settled region that replays its last run declares
+/// Records that `part` of the component `owner` is, over `rect`, what `hit` says for the running viewport's window. A
+/// part declared again in the same pass replaces its entry. A settled memoized view that replays its last run declares
 /// its parts again, so a settled title bar keeps its caption regions.
 pub(crate) fn note_exclusive(ctx: &Context, owner: Id, part: PartRef, hit: WindowHit, rect: Rect) {
     crate::runtime::replay::journal(ctx, || (owner, part, hit, rect), |ctx, &(owner, part, hit, rect)| note_exclusive(ctx, owner, part, hit, rect));

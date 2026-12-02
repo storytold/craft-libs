@@ -18,8 +18,13 @@ use std::path::{Path, PathBuf};
 /// before overwrite, a damaged file moved aside, owner-only permissions) and asks this trait only
 /// for the operations.
 pub trait SettingsFiles: Send + Sync {
-    /// The file's text; `Ok(None)` when it doesn't exist.
-    fn read(&self, path: &Path) -> io::Result<Option<String>>;
+    /// Reads raw bytes, preserving missing paths and I/O failures.
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
+
+    /// The file's text; `Ok(None)` when it doesn't exist and `InvalidData` for invalid UTF-8.
+    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+        self.read_bytes(path)?.map(|bytes| String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))).transpose()
+    }
     /// Replaces the file atomically; a new file is owner-only.
     fn write(&self, path: &Path, text: &str) -> io::Result<()>;
     /// Renames a damaged file aside and returns the new path
@@ -51,12 +56,26 @@ pub struct DiskFiles;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SettingsFiles for DiskFiles {
-    fn read(&self, path: &Path) -> io::Result<Option<String>> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+    /// A file larger than [`MAX_CONFIG_BYTES`](crate::store::MAX_CONFIG_BYTES) fails with
+    /// `ErrorKind::FileTooLarge` without being read into memory.
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        use std::io::Read as _;
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let limit = crate::store::MAX_CONFIG_BYTES;
+        if file.metadata()?.len() > limit {
+            return Err(crate::store::too_large());
         }
+        // The length can change after the check, or be unknown (a pipe), so the read is capped too.
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(crate::store::too_large());
+        }
+        Ok(Some(bytes))
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {

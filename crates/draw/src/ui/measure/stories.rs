@@ -9,7 +9,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::canvas::RasterSource as _;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::canvas_story::{OUTLINE, StoryDocument, StoryPicture, StoryShape, accent, on_picture, paint_shapes};
-use craft_ui::testing::{Drive, Grip, StoryData, StoryHost, StoryOutput, ToolStory, story, tool_story};
+use craft_ui::testing::{Drive, EditKind, Grip, StoryData, StoryHost, StoryOutput, ToolStory, story, tool_story};
 use egui::{Color32, Ui};
 
 fn line() -> RulerLine {
@@ -43,10 +43,12 @@ fn ruler_tool(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         let _ = host.run(ui, &mut tool.pass(*line));
     };
     tool_story(ui, data, ToolStory::new("Document", &picture), RulerTool::new, Some(line()), body, |run| {
-        for event in run.tool.take_events() {
+        let events = run.tool.take_events();
+        let edits = events.iter().filter_map(EditKind::of).collect();
+        for event in events {
             let _ = event.apply(run.document);
         }
-        StoryOutput::default()
+        StoryOutput { edits, ..StoryOutput::default() }
     })
 }
 
@@ -62,16 +64,16 @@ fn ruler_overlay_with_a_protractor_arm(ui: &mut Ui, data: &mut StoryData) -> Sto
 
 #[story(RulerBar<'static>, covers = [], drive = Drive::Never)]
 fn ruler_bar_with_a_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let use_scale = data.value("scale", false);
+    let (use_scale, use_scale_at) = data.value_at("scale", false);
     let mut output = None;
-    Bar::new("Options", BarKind::Options).show(ui, |ui, _| output = Some(RulerBar::new(Some(line()), Bind::bound(&mut *use_scale)).show(ui)));
+    Bar::new("Options", BarKind::Options).show(ui, |ui, _| output = Some(RulerBar::new(Some(line()), use_scale_at.bind(&mut *use_scale)).show(ui)));
     output.map(StoryOutput::from).unwrap_or_default()
 }
 
 #[story(RulerBar<'static>, covers = [], drive = Drive::Never)]
 fn ruler_bar_without_a_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let use_scale = data.value("none", false);
+    let (use_scale, use_scale_at) = data.value_at("none", false);
     let mut output = None;
-    Bar::new("Options", BarKind::Options).show(ui, |ui, _| output = Some(RulerBar::new(None, Bind::bound(&mut *use_scale)).show(ui)));
+    Bar::new("Options", BarKind::Options).show(ui, |ui, _| output = Some(RulerBar::new(None, use_scale_at.bind(&mut *use_scale)).show(ui)));
     output.map(StoryOutput::from).unwrap_or_default()
 }

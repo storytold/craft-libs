@@ -1,7 +1,7 @@
 //! `PathRow`: a path typed in a text field, with a Browse button that asks the host to pick one.
 
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 use crate::buttons::Button;
 use crate::contract::{Bind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
@@ -88,7 +88,7 @@ impl<'a> PathRow<'a> {
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
-        let shown = Row::new().show(ui, |ui, cx| {
+        let shown = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
                 && let Some(answer) = cx.take_pick_answer(ticket)

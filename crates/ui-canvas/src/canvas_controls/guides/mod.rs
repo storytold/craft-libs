@@ -3,8 +3,8 @@
 
 mod place;
 pub mod reading;
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 pub use reading::GuideReading;
 
@@ -31,6 +31,17 @@ use craft_behavior::{
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Rgba;
 use egui::{Color32, Pos2, Rect, Response, Vec2};
+
+/// How guide positions are read: from the ruler zero or from the bounds' centre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GuideReadout {
+    /// Reads from the rulers' zero.
+    #[default]
+    Ruler,
+    /// Reads the distance and side from the bounds' centre, falling back to the ruler without bounds.
+    FromCentre,
+}
 
 /// The part of one guide: `GUIDE.at(key)` with the guide's `GuideKey::get`.
 pub(super) const GUIDE: PartKey = PartKey::new("guide");
@@ -96,6 +107,8 @@ pub struct GuideStyle {
     focus: FocusLook,
     /// The width of a guide line.
     width: f32,
+    /// The width of the key guide's line.
+    key_width: f32,
     dash: f32,
     gap: f32,
 }
@@ -147,9 +160,12 @@ pub struct Guides<'a> {
     #[common]
     common: Common,
     guides: Bind<'a, Vec<Guide>>,
-    /// The selected guide.
-    #[prop(name = "selected_guide")]
-    selected: Option<GuideKey>,
+    /// The selected guides.
+    #[prop(name = "selected_guides")]
+    selected: &'a [GuideKey],
+    /// The key guide, stroked at `stroke.medium`.
+    #[prop]
+    key_guide: Option<GuideKey>,
     /// Whether the pointer and the keyboard take guides (the Move tool, or the selection tools). Off, the guides only
     /// draw.
     #[prop]
@@ -160,6 +176,9 @@ pub struct Guides<'a> {
     /// Where guides may live, in document units; a guide released outside is removed. Without bounds, the canvas.
     #[prop]
     bounds: Option<DocRect>,
+    /// Reads guide positions from the ruler or the bounds' centre.
+    #[prop]
+    readout: GuideReadout,
     /// The distance an arrow key moves a guide, in document units.
     #[prop(quantity = "document units")]
     step: f64,
@@ -183,10 +202,12 @@ impl<'a> Guides<'a> {
         Guides {
             common: Common::new(),
             guides,
-            selected: None,
+            selected: &[],
+            key_guide: None,
             interactive: false,
             moves_with_command: false,
             bounds: None,
+            readout: GuideReadout::Ruler,
             step: NUDGE,
             big_step: NUDGE_FAR,
             report: Report::default(),
@@ -206,6 +227,11 @@ impl<'a> Guides<'a> {
         } else {
             position
         }
+    }
+
+    /// The first selected guide, the one the keys and the pointer act on.
+    fn lead_selected(&self) -> Option<GuideKey> {
+        self.selected.first().copied()
     }
 
     /// The positions a guide may be moved to with the keyboard.
@@ -240,6 +266,29 @@ impl<'a> Guides<'a> {
         let words = cx.words::<CanvasControlWords>();
         let (ruler, zero) = space.rulers().across(along);
         let digits = (*ruler.kind.decimals().end()).max(1);
+        if self.readout == GuideReadout::FromCentre
+            && let Some(bounds) = self.bounds
+        {
+            let (lo, hi) = place::across_range(bounds, along);
+            let offset = position - (lo + hi) / 2.0;
+            let sides = match along {
+                Axis::Y => Some((&words.left_of_centre, &words.right_of_centre)),
+                Axis::X => Some((&words.above_centre, &words.below_centre)),
+                _ => None,
+            };
+            if let Some((negative, positive)) = sides {
+                let units = cx.env.units();
+                let distance = ruler.format(&units, offset.abs(), 0.0, 0..=digits);
+                let text = if distance == ruler.format(&units, 0.0, 0.0, 0..=digits) {
+                    words.at_centre.as_str().to_owned()
+                } else {
+                    let sentence = if offset < 0.0 { negative } else { positive };
+                    sentence.fill(&[("distance", distance.as_str())])
+                };
+                readout(cx, at, &[(Label::from(""), text)]);
+                return;
+            }
+        }
         let value = ruler.format(&cx.env.units(), position, zero, 0..=digits);
         let label = if along == Axis::Y { &words.x } else { &words.y };
         readout(cx, at, &[(Label::from(label.as_str().to_owned()), value)]);
@@ -312,7 +361,9 @@ impl<'a> Guides<'a> {
                     let (lo, hi) = self.drag_range(space, guide.along);
                     let position = place::clamped(Self::pointer_position(space, snap.as_ref(), guide.along, pos, press.mods), (lo, hi));
                     cx.propose_with(place::moved(guides, guide.key, position), Some(GuideReading { along: guide.along, position }));
-                    self.show_readout(cx, space, pos, guide.along, position);
+                    if self.readout == GuideReadout::Ruler {
+                        self.show_readout(cx, space, pos, guide.along, position);
+                    }
                 }
                 PressPhase::Release { start, pos, click, .. } => match (start.button, click) {
                     (PointerButton::Primary, true) => {
@@ -346,7 +397,7 @@ impl<'a> Guides<'a> {
     /// canvas's tool and the app's shortcuts (Edit > Clear) while such a guide is selected.
     fn run_canvas_delete(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, guides: &[Guide]) {
         let Some(canvas) = space.canvas() else { return };
-        if !self.selected.is_some_and(|key| guides.iter().any(|guide| guide.key == key && !guide.locked)) {
+        if !self.lead_selected().is_some_and(|key| guides.iter().any(|guide| guide.key == key && !guide.locked)) {
             return;
         }
         let mut delete = false;
@@ -357,7 +408,7 @@ impl<'a> Guides<'a> {
         let mut next = guides.to_vec();
         if delete
             && self.report.select.is_none()
-            && let Some(select) = GuideCommands::Delete.apply(&mut next, self.selected)
+            && let Some(select) = GuideCommands::Delete.apply(&mut next, self.lead_selected())
         {
             cx.set(next);
             self.report.select = Some(select);
@@ -459,6 +510,7 @@ impl Component for Guides<'_> {
             selected: cx.color(tokens.color.accent.solid),
             focus,
             width: tokens.stroke.thin,
+            key_width: tokens.stroke.medium,
             dash: tokens.stroke.dash,
             gap: tokens.stroke.dash_gap,
         }
@@ -479,7 +531,7 @@ impl Component for Guides<'_> {
     /// `run_pointer` reads only declared parts, so this is the one gate of the pointer.
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
         let held = cx.press_slot::<HeldGuide>().is_some() || cx.gesture_running();
-        let takes = self.interactive || (self.moves_with_command && (crate::runtime::pointer::frame(cx.ui.ctx()).mods.cmd || held));
+        let takes = self.interactive || (self.moves_with_command && (crate::runtime::pointer::mods(cx.ui.ctx()).cmd || held));
         let (Some(space), Some(guides), true) = (canvas_space(&cx.env), cx.value(), takes) else { return };
         let mut any = false;
         for &at in &place::keyboard_order(guides) {
@@ -487,11 +539,11 @@ impl Component for Guides<'_> {
             let Some([a, b]) = place::segment(&space.view, guide.along, guide.position, guide.span, rect) else { continue };
             let part = cx
                 .part(guide.key.part(GUIDE), HitShape::segment(a, b))
-                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .cursor(resize_cursor(&space.view, motion_across(guide.along)))
                 .focusable();
-            if self.selected == Some(guide.key) {
+            if self.selected.contains(&guide.key) {
                 part.selected().flags(Flags::SELECTED);
             }
             any = true;
@@ -512,7 +564,7 @@ impl Component for Guides<'_> {
         if self.interactive {
             self.run_keys(cx, &space, &guides);
             self.run_canvas_delete(cx, &space, &guides);
-            if space.background().pressed.is_some() && self.selected.is_some() && self.report.select.is_none() {
+            if space.background().pressed.is_some() && !self.selected.is_empty() && self.report.select.is_none() {
                 self.report.select = Some(None);
             }
         }
@@ -520,19 +572,51 @@ impl Component for Guides<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (Some(space), Some(guides)) = (canvas_space(&cx.env), cx.value()) else { return };
+        if self.readout == GuideReadout::FromCentre
+            && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            && let Some(at) = crate::runtime::pointer::frame(&cx.ctx).pos
+        {
+            // PressMachine::step preserves the held drag on an input-free pass; Rulers::drag_out publishes
+            // that state through ruler_guide. Painting it neither begins nor proposes an edit.
+            let pending = ruler_guide(&cx.env).and_then(|drag| {
+                if drag.key.is_some() || !matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update) {
+                    return None;
+                }
+                let position = drag.at?;
+                let snap = canvas_snap(&cx.env);
+                Some(GuideReading::new(drag.along, Self::snapped(&space, snap.as_ref(), drag.along, position, drag.mods)))
+            });
+            let reading = pending.or_else(|| {
+                guides
+                    .iter()
+                    .find(|guide| {
+                        cx.part_if_declared(guide.key.part(GUIDE)).is_some_and(|part| {
+                            part.press.phase.button_down() && part.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
+                        })
+                    })
+                    .map(|guide| GuideReading::new(guide.along, guide.position))
+            });
+            if let Some(reading) = reading {
+                self.show_readout(cx, &space, at, reading.along, reading.position);
+            }
+        }
         let painter = ui.content_painter(cx);
         let (style, ppp) = (&cx.style, painter.pixels_per_point());
         let focused = cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == GUIDE).and_then(|part| part.index);
         for guide in guides {
             let Some([a, b]) = place::segment(&space.view, guide.along, guide.position, guide.span, cx.rect) else { continue };
-            let color = if self.selected == Some(guide.key) { style.selected.egui() } else { guide.color.map_or(style.line.egui(), data_color) };
+            let key = self.key_guide == Some(guide.key);
+            let color =
+                if key || self.selected.contains(&guide.key) { style.selected.egui() } else { guide.color.map_or(style.line.egui(), data_color) };
+            let width = if key { style.key_width } else { style.width };
+            let look = RuleLook { color, width: RuleWidth::Points(width) };
             match guide.line {
-                GuideLine::Solid => painter.painter.extend(Rule::shapes(&RuleLook { color, width: RuleWidth::Points(style.width) }, a, b, ppp)),
+                GuideLine::Solid => painter.painter.extend(Rule::shapes(&look, a, b, ppp)),
                 GuideLine::Dashed => painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, color),
-                GuideLine::Dots => painter.dashed(&[a, b], Dashes::new(style.width, style.gap), StrokeWidth::Thin, color),
+                GuideLine::Dots => painter.painter.extend(Rule::dotted(&look, a, b, style.gap, ppp)),
             }
             if focused == Some(guide.key.get()) && (b - a).length() > 0.0 {
-                painter.painter.extend(FocusRing::shapes(&style.focus, FocusKind::Halo, &footprint(&space, a, b, style.width), ppp));
+                painter.painter.extend(FocusRing::shapes(&style.focus, FocusKind::Halo, &footprint(&space, a, b, width), ppp));
             }
         }
     }

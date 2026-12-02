@@ -3,27 +3,51 @@
 use crate::contract::cx::CxCore;
 use crate::runtime::egui::repaint;
 use crate::runtime::pass_state;
-use crate::runtime::wheel;
 use craft_behavior::{MoveMods, NavMove};
 use egui::{Context, Id, Rect, Vec2};
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
-/// owner around the component, and an AccessKit request to show the component reveals its rect there. Both are
-/// applied at the owner's step 4 of the next pass.
+/// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
+/// component's rect, or the part's, there, as focus on it does. Both are applied at the owner's step 4 of the next
+/// pass.
 pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let scrolls = |mv: NavMove, _| matches!(mv, NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End);
     let mut moves = Vec::new();
+    if let Some(collection) = core.env.fallback_collection().filter(|id| *id != core.id) {
+        while let Some(mv) = core.intents.take_move() {
+            moves.push(mv);
+        }
+        if !moves.is_empty() {
+            pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.drain(..).map(|(mv, mods)| (collection, mv, mods, true))));
+            repaint::request(&core.ctx);
+        }
+    }
     while let Some(mv) = core.intents.take_move_where(scrolls) {
         moves.push(mv);
     }
-    let reveal = core.intents.take_scroll_access(true).is_some();
-    if moves.is_empty() && !reveal {
+    let reveal = match core.intents.take_scroll_access(true) {
+        Some(_) => Some(core.rect),
+        None => {
+            // A part's Scroll Into View: a part the component declared this pass shows its own rect.
+            let results = &core.results;
+            let shows_part = |request: &craft_behavior::AccessRequest| {
+                request.action == craft_behavior::AccessAction::ScrollIntoView
+                    && request.target.is_some_and(|part| results.contains_key(&(part.key, part.index)))
+            };
+            core.intents
+                .take_access_where(shows_part)
+                .and_then(|request| request.target)
+                .and_then(|part| results.get(&(part.key, part.index)))
+                .map(|result| result.rect)
+        }
+    };
+    if moves.is_empty() && reveal.is_none() {
         return;
     }
-    let Some(owner) = core.env.scroll_owner().or_else(|| wheel::nearest_scroll_owner(&core.ctx, core.rect)) else { return };
-    pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods))));
-    if reveal {
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(core.rect) }));
+    let Some(owner) = core.env.scroll_owner() else { return };
+    pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
+    if let Some(rect) = reveal {
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
     }
     repaint::request(&core.ctx);
 }
@@ -116,17 +140,43 @@ pub(crate) fn child_reveal(ctx: &Context, owner: Id, quiet: bool) -> Option<Id> 
 /// A page or end move a focused component left untaken, with its modifiers, addressed to the scroll owner around it
 /// (9.2 rule 5).
 #[derive(Default)]
-pub(crate) struct ScrollMoves(Vec<(Id, NavMove, MoveMods)>);
+/// Each move carries whether it came through a region's fallback collection (`ContainerProps::fallback_collection`).
+pub(crate) struct ScrollMoves(Vec<(Id, NavMove, MoveMods, bool)>);
 
 /// The scroll moves addressed to `owner`, in the order they arrived: taken, or left queued when `quiet`.
 pub(crate) fn scroll_moves(ctx: &Context, owner: Id, quiet: bool) -> Vec<(NavMove, MoveMods)> {
     pass_state::with::<ScrollMoves, _>(ctx, |moves| {
-        let mine = moves.0.iter().filter(|(id, ..)| *id == owner).map(|(_, mv, mods)| (*mv, *mods)).collect();
+        let mine = moves.0.iter().filter(|(id, ..)| *id == owner).map(|(_, mv, mods, _)| (*mv, *mods)).collect();
         if !quiet {
             moves.0.retain(|(id, ..)| *id != owner);
         }
         mine
     })
+}
+
+/// Moves with their modifiers, in the order they came.
+type Moves = Vec<(NavMove, MoveMods)>;
+
+/// [`scroll_moves`] apart: the page and end moves a component inside left for its scroll owner, and the moves a
+/// region's fallback collection takes as its own keys (every move, page and end included, L-319).
+pub(crate) fn scroll_and_fallback_moves(ctx: &Context, owner: Id, quiet: bool) -> (Moves, Moves) {
+    pass_state::with::<ScrollMoves, _>(ctx, |moves| {
+        let (mut scrolls, mut fallback) = (Vec::new(), Vec::new());
+        for &(id, mv, mods, through_fallback) in &moves.0 {
+            if id == owner {
+                if through_fallback { fallback.push((mv, mods)) } else { scrolls.push((mv, mods)) }
+            }
+        }
+        if !quiet {
+            moves.0.retain(|(id, ..)| *id != owner);
+        }
+        (scrolls, fallback)
+    })
+}
+
+/// Targets with queued moves, to wake settled regions containing them.
+pub(crate) fn move_targets(ctx: &Context) -> Vec<Id> {
+    pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.iter().map(|(id, ..)| *id).collect())
 }
 
 /// The smallest move of `view` that shows `rect`, per axis in screen points (positive: toward larger coordinates), and
