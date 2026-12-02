@@ -9,7 +9,7 @@ pub use label::{Label, Message, Word};
 #[doc(hidden)]
 pub use shell::ShellEntry;
 pub use shell::{BodyMode, PageBandRoom, RevealEdge, ShellCx, ShellRegions, SlotKey, WindowKey};
-pub use units::{ColumnSize, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
+pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
 
 use crate::runtime::commands::CommandChain;
 use crate::runtime::egui::memory::{self, FastMap};
@@ -53,7 +53,7 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
-pub use values::{AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, RowPressed, Scale, WheelSpeed};
+pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, RowPressed, Scale, WheelSpeed};
 pub use view::EnvView;
 
 /// The inherited context of a `Ui`: one `Arc` clone per read.
@@ -80,10 +80,11 @@ pub(crate) struct FooterSlotOf {
 /// The flow facts of the body around a memoized view that its content is laid out by: whether that body is a
 /// content-sized or a given column, the axes it sizes from its content, the axis it shares among the children that fill
 /// it, whether the view runs in a least measure, the
-/// axes a scrolling body leaves unbounded, whether it fills a beside label's cell and whether its leaves fit the view's
-/// room (`Scoped::view_fits`). A measuring run of a container or a row lays the view out under other facts than its
-/// real run, so they are a fact of the view's place, which each kind of run compares on its own (`lazy::Place`,
-/// `lazy::Measured`), not of its key.
+/// axes a scrolling body leaves unbounded, whether it fills a beside label's cell, whether its leaves fit the view's
+/// room (`Scoped::view_fits`), and where the view stands in that body's flow: whether it starts the flow, after a rule
+/// or not (`layout::flow_start`), and the gap a `Stack` body leaves before it (`Scoped::flow_gap`). A measuring run of a
+/// container or a row lays the view out under other facts than its real run, so they are a fact of the view's place,
+/// which each kind of run compares on its own (`lazy::Place`, `lazy::Measured`), not of its key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Flow {
     content_column: bool,
@@ -95,6 +96,17 @@ pub(crate) struct Flow {
     cell_fills: bool,
     fits: bool,
     egui_cell: bool,
+    start: Option<bool>,
+    /// The bits of the gap, so the facts compare exactly.
+    gap: Option<u32>,
+}
+
+impl Flow {
+    /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
+    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`).
+    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>) -> Flow {
+        Flow { start, gap: gap.map(f32::to_bits), ..self }
+    }
 }
 
 /// The values of an env.
@@ -173,8 +185,13 @@ pub struct Scoped {
     /// and the one a child placed in flow closes.
     pub(crate) flow_body: Option<Id>,
     /// The `Stack` body that places the scope's direct children in flow and the gap it leaves between them; it holds
-    /// only while that body is `flow_body`.
+    /// only while that body is the scope's flow (`flow_of`).
     pub(crate) stack_gap: Option<(Id, f32)>,
+    /// The flow of a memoized view's content, when the view stands in a body's flow: the scope's direct children go on
+    /// with that body's flow from where the view stands in it. The first one starts the flow when the view does
+    /// (`layout::open_view_flow`), and each one follows the gap a `Stack` body left before the view (`stack_gap`), as
+    /// the same children shown in that body without the view would.
+    pub(crate) view_flow: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -488,6 +505,7 @@ impl Scoped {
         self.row_line = None;
         self.first_line = None;
         self.flow_body = None;
+        self.view_flow = None;
         self.column_row = false;
         self.fill_body = None;
         self.fill_share = None;
@@ -508,6 +526,7 @@ impl Scoped {
             || self.row_line.is_some()
             || self.first_line.is_some()
             || self.flow_body.is_some()
+            || self.view_flow.is_some()
             || self.column_row
             || self.fill_body.is_some()
             || self.fill_share.is_some()
@@ -529,10 +548,14 @@ impl Scoped {
     /// body, given its share as its room, as the child shown without the view would be. A view that is a unit of a
     /// shrinking `Row` that does not share its width sizes from its content along x, as the row counted it: a child
     /// that fills there takes its measured width, not the row's flow region a view the row does not narrow is shown in.
-    pub(crate) fn start_view_room(&mut self, view: Id) {
+    ///
+    /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
+    /// keep the gap a `Stack` body around the view leaves before it.
+    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
+        let gap = self.flow_gap();
         let (content_column, given_column, egui_cell) = (self.content_column, self.given_column, self.egui_cell);
         // The view stands on the line of the row around it only to fill it, as a levelled unit does: a fill-width row in
         // it (a bar in a shell slot) takes the line's height and centres on it, as shown without the view; its children
@@ -541,6 +564,8 @@ impl Scoped {
         self.start_room();
         (self.content_column, self.given_column, self.egui_cell) = (content_column, given_column, egui_cell);
         self.row_line = line;
+        self.view_flow = flow;
+        self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
         if fits {
             self.shrink = Some(Shrink::Fit);
@@ -548,6 +573,21 @@ impl Scoped {
         if row_unit && shares != Some(craft_behavior::Axis::X) {
             self.content.0 = true;
         }
+    }
+
+    /// The flow that places the scope's direct children: the enclosing body's (`flow_body`), else the flow a memoized
+    /// view's content goes on with (`view_flow`).
+    pub(crate) const fn flow_of(&self) -> Option<Id> {
+        match self.flow_body {
+            Some(body) => Some(body),
+            None => self.view_flow,
+        }
+    }
+
+    /// The gap a `Stack` body leaves before each of the scope's direct children it places in flow after its first
+    /// (`stack_gap`), while that body is the scope's flow (`flow_of`).
+    pub(crate) fn flow_gap(&self) -> Option<f32> {
+        self.stack_gap.filter(|(body, _)| self.flow_of() == Some(*body)).map(|(_, gap)| gap)
     }
 
     /// The axis the enclosing body shares among its direct children that fill it (`fill_body`).
@@ -606,7 +646,8 @@ impl Scoped {
         })
     }
 
-    /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`).
+    /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
+    /// the view stands in that body's flow (`Flow::in_flow`).
     pub(crate) const fn flow(&self) -> Flow {
         Flow {
             content_column: self.content_column,
@@ -618,6 +659,8 @@ impl Scoped {
             cell_fills: self.cell_fills,
             fits: self.view_fits(),
             egui_cell: self.egui_cell,
+            start: None,
+            gap: None,
         }
     }
 
@@ -674,6 +717,7 @@ impl Env {
     /// The scope's number format and unit words, to read and write numbers with their unit.
     pub fn units(&self) -> Units {
         Units::new(self.format.clone(), self.words::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
+            .inches(self.values.get::<InchSpelling>())
             .with_zoom_precision(self.values.get::<ZoomPrecision>())
     }
 
@@ -758,6 +802,7 @@ impl Env {
                 first_line: None,
                 flow_body: None,
                 stack_gap: None,
+                view_flow: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,

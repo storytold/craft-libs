@@ -198,6 +198,9 @@ pub(crate) struct Board {
     modal_roots: HashMap<ViewportId, Id>,
     /// The root of the page region the window's shell shows, per viewport: where keys with nothing focused also go.
     page_roots: HashMap<ViewportId, Id>,
+    /// The window layer of each viewport whose body takes the keys pressed there with nothing focused
+    /// (`note_unfocused_keys_layer`).
+    key_layers: HashMap<ViewportId, Id>,
     /// The states published this pass, and the pass before, by an instance inside the top modal layer.
     modal_published: HashSet<StateKey>,
     modal_published_last: HashSet<StateKey>,
@@ -738,7 +741,8 @@ impl Board {
 
     /// Who answers for `command` ahead of the app: an instance inside the top modal layer that published its state,
     /// else the focused component when it takes the command as an edit (inside a modal layer, only when the focus
-    /// is in it).
+    /// is in it), else, outside the modal layers, the innermost instance around the focus that published its state
+    /// (a slide list's Select All with the focus in the list).
     fn declaring(&self, ctx: &Context, command: &CommandRef, from: &Vantage, reads: &mut Reads) -> Option<Declaration> {
         reads.focus = true;
         let dialog_open = from.modal_open || from.dialog_keys;
@@ -747,25 +751,32 @@ impl Board {
         if let Some(id) = published.and_then(|(_, id)| *id).filter(|_| dialog_open) {
             return Some(Declaration::Instance(id));
         }
-        let edit = self.registry.edit_of(&command.id)?;
+        let viewport = pass::current_viewport(ctx);
+        let around = || {
+            let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !dialog_open)?;
+            let published = |id: &&Id| [&self.this, &self.last].iter().any(|states| states.contains_key(&(number, Some(**id))));
+            chain.iter().rev().find(published).map(|id| Declaration::Instance(*id))
+        };
+        let Some(edit) = self.registry.edit_of(&command.id) else { return around() };
         let keys = match from.edits {
             Some(edits) => Some((edits, from.inactive.unwrap_or(EditSet::NONE))),
             None => {
                 reads.edits = true;
-                focused_edits(ctx, pass::current_viewport(ctx))
+                focused_edits(ctx, viewport)
             }
         };
         let in_reach = !dialog_open || !from.inside_modal.is_empty();
-        let (edits, inactive) = keys.filter(|_| in_reach)?;
+        let Some((edits, inactive)) = keys.filter(|_| in_reach) else { return around() };
         let inactive = inactive.contains(edit);
         // An Undo or Redo the focused part has no step for goes where `fall_through` sends it (the declaring instance
         // or the app command), so that target answers for it and its state enables the command: a toolbar Undo stays
         // enabled while the app can undo though the field cannot. Cut, Copy and Delete with nothing selected stay the
         // part's and disabled.
-        if inactive && matches!(edit, EditCommand::Undo | EditCommand::Redo) {
-            return None;
+        let falls_through = inactive && matches!(edit, EditCommand::Undo | EditCommand::Redo);
+        if !falls_through && edits.contains(edit) {
+            return Some(Declaration::Focused { inactive });
         }
-        edits.contains(edit).then_some(Declaration::Focused { inactive })
+        around()
     }
 
     /// `command` as seen by `instance`, or by the app for an app-scope command, from `from`, before the gate, and the
@@ -1426,6 +1437,25 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
 pub fn note_page_root(ctx: &Context, viewport: ViewportId, root: Id) {
     with(ctx, |board| {
         board.page_roots.insert(viewport, root);
+    });
+}
+
+/// Records the layer whose body is running as the window layer of the running viewport that takes the keys pressed
+/// there with nothing focused (`ViewportWindow::takes_unfocused_keys`): the instances in its body take them, ahead of
+/// the window's shell and page, as long as the layer stays open.
+#[doc(hidden)]
+pub fn note_unfocused_keys_layer(ctx: &Context) {
+    if let Some(layer) = overlay::drawing_parent(ctx) {
+        note_key_layer(ctx, layer);
+    }
+}
+
+/// `note_unfocused_keys_layer` for the layer `layer`, which a replay of the note keeps.
+fn note_key_layer(ctx: &Context, layer: Id) {
+    crate::runtime::replay::journal(ctx, || layer, |ctx, &layer| note_key_layer(ctx, layer));
+    let viewport = pass::current_viewport(ctx);
+    with(ctx, |board| {
+        board.key_layers.insert(viewport, layer);
     });
 }
 
@@ -2098,6 +2128,15 @@ pub(crate) fn begin(ctx: &Context) {
     let returning = focused.filter(|_| !shortcuts.keys.is_empty()).and_then(|focused| Returning::of(ctx, focused));
     let shell = frame::shell_root(ctx, viewport);
     let edits = focused_edits(ctx, viewport);
+    let key_layer = with(ctx, |board| board.key_layers.get(&viewport).copied());
+    let key_layer = match key_layer {
+        Some(layer) if overlay::is_open(ctx, layer) => Some(layer),
+        Some(_) => {
+            with(ctx, |board| board.key_layers.remove(&viewport));
+            None
+        }
+        None => None,
+    };
     let taken = with(ctx, |board| {
         if board.held_open != held_open {
             board.held_open = held_open;
@@ -2123,9 +2162,17 @@ pub(crate) fn begin(ctx: &Context) {
         // Nothing focused outside a modal: the window's shell root takes the commands, so a window command's key comes
         // before an app command's, and the page region's after it. Nothing holds focus there, so the chain last focused
         // stays.
+        // A window layer that takes the unfocused keys takes them in its body's instances instead, as a modal's root does.
         let chain = if chain.is_empty() && focused.is_none() {
-            let page = board.page_roots.get(&viewport).copied();
-            shell.into_iter().chain(page).collect()
+            match key_layer {
+                Some(layer) => {
+                    board.instances.iter().filter(|i| i.viewport == viewport && i.layer == Some(layer) && board.live(ctx, i)).map(|i| i.id).collect()
+                }
+                None => {
+                    let page = board.page_roots.get(&viewport).copied();
+                    shell.into_iter().chain(page).collect()
+                }
+            }
         } else {
             chain
         };
