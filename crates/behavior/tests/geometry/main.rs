@@ -2,6 +2,7 @@
 //! the move gesture, the ⇧ direction rules, the crop frame and the area outside it.
 
 mod crop;
+mod crop_spiral_orientations;
 mod draft;
 mod lock;
 mod marquee;
