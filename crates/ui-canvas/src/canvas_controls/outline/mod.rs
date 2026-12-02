@@ -353,7 +353,7 @@ pub struct HoverOutline {
     #[prop]
     color: Option<DataColor>,
     /// The share of the tint's alpha a mask's coverage is multiplied by (0..=1, clamped); the
-    /// framework's own [`FILL_ALPHA`] by default.
+    /// framework's own fill alpha (0.42) by default.
     #[prop(quantity = "opacity share")]
     tint_opacity: Option<f32>,
     /// How far, in document units, the near-opaque band along a mask's edge reaches; the
