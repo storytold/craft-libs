@@ -196,6 +196,15 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// The effective resolution is at least 16. A layout that cannot fit with the requested
 /// padding returns an error without changing the mesh.
 ///
+/// Faces whose projections overlap are moved to separate charts. The overlap searches for one
+/// initial chart, including the searches in the pieces it is split into, share one budget of
+/// 64 × faces × (⌊log2(faces)⌋ + 2) tree-node visits and triangle-pair tests. Stacked
+/// faces whose projected interiors overlap are moved apart into separate charts, and
+/// when the budget runs out every remaining face of that chart becomes its own chart. A mesh
+/// with many stacked faces, or one that exhausts the budget, can then fail to pack with "UV
+/// charts cannot fit", although a layout that kept the overlapping faces together would fit.
+/// A higher `resolution` or a lower `padding_texels` gives the charts more room.
+///
 /// A mesh that fails a check is returned unchanged: indices, triangle-aligned submesh ranges
 /// that cover every triangle, materials, no
 /// triangle listed by submeshes of two materials, finite positions, finite normals and colors
