@@ -286,9 +286,10 @@ impl Cells<'_> {
         });
         let edited = edited?;
         let Some(c) = conversion else { return Some(edited) };
-        // A field that shows a rounded value commits the rounded value when it is left: that is no change.
-        let places = i32::try_from(c.decimals()).unwrap_or(0);
-        if (edited - shown).abs() < 0.5 * 10f64.powi(-places) {
+        // Compare the same fixed-precision formatting NumberCodec uses before trimming/localizing it.
+        // A half-unit tolerance can lose exact pixels at a binary floating-point rounding midpoint.
+        let places = c.decimals();
+        if format!("{edited:.places$}") == format!("{shown:.places$}") {
             return None;
         }
         Some(c.pixels(edited).clamp(1.0, ConstraintFields::SIZE_MAX))

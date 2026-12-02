@@ -113,6 +113,22 @@ fn a_four_place_rounded_commit_keeps_the_exact_pixel_size() {
         let (width, _) = fields(&fixture);
         type_into(&mut fixture, &width, text);
         assert_eq!(state.get(), original, "the display's rounding does not change stored pixels");
+        type_into(&mut fixture, &width, if locale == "de" { "2,0000 in" } else { "2.0000 in" });
+        assert_eq!(state.get(), Constraint::Size(144.0, 50.0), "a different localized value is parsed and committed");
+    }
+}
+
+#[trial]
+fn retyping_a_displayed_rounding_midpoint_preserves_exact_pixels() {
+    for (locale, number, text) in [("en", "0.0312", "0.0312 in"), ("de", "0,0312", "0,0312 in")] {
+        let original = Constraint::Size(2.25, 50.0); // At 72 DPI this is exactly 0.03125 inches.
+        let (mut fixture, state) = rig_at(original, Some(UnitKind::Inches), true, 72.0, Some(locale));
+        let (width, _) = fields(&fixture);
+        assert_size_field(&fixture, &width, number, "in");
+        type_into(&mut fixture, &width, text);
+        assert_eq!(state.get(), original, "retyping the actual midpoint display keeps exact pixels");
+        type_into(&mut fixture, &width, if locale == "de" { "2,0000 in" } else { "2.0000 in" });
+        assert_eq!(state.get(), Constraint::Size(144.0, 50.0), "the midpoint no-op does not hide a rejected parser");
     }
 }
 
