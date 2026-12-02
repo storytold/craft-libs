@@ -922,12 +922,6 @@ mod tests {
         let g = UvGBuffer::new(&mesh_with_uvs([[0.0, lo], [hi, hi], [0.0, 2.0 * lo]]), 0, 64, 64).unwrap();
         assert!(!g.covered(32 * 64 + 32));
         assert_eq!(g.covered_count(), 0);
-        // Two triangles that share the diagonal both still take its eight texel centers.
-        let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)];
-        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 3, 1], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
-        assert_eq!(g.covered_count(), 64);
-        assert_eq!(g.overlaps, 8);
     }
 
     #[test]
@@ -1115,6 +1109,13 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert_eq!(g.covered_count(), 64);
         assert_eq!(g.overlaps, 0);
+        // Each triangle on its own still takes the eight centers on the diagonal.
+        for indices in [vec![0, 1, 2], vec![0, 3, 1]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+            assert!((0..8).all(|k| g.covered(k * 8 + k)), "{:?}", g.tri);
+            assert_eq!(g.covered_count(), 36);
+        }
         // A third triangle whose interior holds part of the diagonal overlaps both.
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 3, 1, 2, 3, 0], "m").unwrap();
         assert!(UvGBuffer::new(&m, 0, 8, 8).unwrap().overlaps > 0);
