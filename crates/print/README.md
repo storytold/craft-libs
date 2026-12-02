@@ -14,6 +14,9 @@ opens Windows printer preferences, takes a Windows driver's own settings for one
 submits jobs with copies, collation, duplex and color.
 `command_preview` returns diagnostics without creating files or starting a process.
 
+The [print acceptance matrix](docs/acceptance.md) has repeatable queue cases and checks for
+captured output.
+
 - **macOS/Linux:** CUPS `lpstat`, `lpoptions` and `lp`. Jobs stream through stdin. Exact-size
   sheets use `fit-to-page=false`; shrink-to-fit uses IPP `print-scaling=auto-fit`.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
