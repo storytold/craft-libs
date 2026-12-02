@@ -1313,7 +1313,12 @@ impl TransformBox<'_> {
         }
         if let Some(line) = self.line {
             for (end, at) in line.free_ends() {
-                declare(LINE_END.at(end.index()), None, HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)), handle);
+                declare(
+                    LINE_END.at(end.index()),
+                    None,
+                    HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)),
+                    handle,
+                );
             }
             return;
         }
