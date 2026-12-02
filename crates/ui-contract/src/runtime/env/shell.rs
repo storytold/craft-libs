@@ -445,4 +445,18 @@ impl EnvValue for ShellEntry {
     fn root() -> Self {
         ShellEntry(None)
     }
+
+    fn levelled_key(&self, key: &mut crate::contract::MemoKey) {
+        use crate::contract::MemoProps as _;
+        let Some(shell) = &self.0 else { return key.write_u32(0) };
+        let Inner { window, mode, tab_reveal, edges, tabs, panels_hidden, chrome_hidden, regions, .. } = &*shell.inner;
+        key.write_u32(1);
+        key.feed_hash(window);
+        key.feed_hash(&std::mem::discriminant(mode));
+        (*tab_reveal, *edges, *tabs, *panels_hidden, *chrome_hidden).key(key);
+        key.write_u32(regions.slots.len() as u32);
+        for (slot, _) in &regions.slots {
+            slot.key(key);
+        }
+    }
 }

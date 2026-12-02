@@ -272,3 +272,133 @@ fn labelled_row_with_levelled_unit_measures_all_levels_even_when_fitting() {
     });
     assert!(level2_measured.get(), "labelled row fitting its room must still measure remaining levels for its minimum");
 }
+
+struct VersionSlotState {
+    narrow: bool,
+    shown_level: Option<usize>,
+    button_rect: Rect,
+    level0_probes: usize,
+}
+
+impl Default for VersionSlotState {
+    fn default() -> Self {
+        Self { narrow: false, shown_level: None, button_rect: Rect::NOTHING, level0_probes: 0 }
+    }
+}
+
+thread_local! {
+    static VERSION_SLOT: RefCell<VersionSlotState> = RefCell::new(VersionSlotState::default());
+}
+
+#[derive(craft_ui::contract::MemoProps)]
+struct VersionSlotProps {
+    version: u64,
+    width: f32,
+}
+
+fn show_version_slot(props: &mut VersionSlotProps, ui: &mut egui::Ui) {
+    craft_ui::runtime::env::Env::run_with_host_version(ui, props.version, |ui| {
+        Slab::new(ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth)).id_salt("slot_row").show(ui, |ui, _| {
+            levelled_unit(ui, Id::unique("slot_unit"), 2, |ui, level| {
+                let narrow = VERSION_SLOT.with(|s| s.borrow().narrow);
+                if ui.is_sizing_pass() && level == 0 {
+                    VERSION_SLOT.with(|s| s.borrow_mut().level0_probes += 1);
+                }
+                let w = match (narrow, level) {
+                    (false, 0) => 240.0,
+                    (false, _) => 80.0,
+                    (true, 0) => 120.0,
+                    (true, _) => 40.0,
+                };
+                let (_rect, response) = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::click());
+                if !ui.is_sizing_pass() {
+                    VERSION_SLOT.with(|s| {
+                        let mut state = s.borrow_mut();
+                        state.shown_level = Some(level);
+                        state.button_rect = response.rect;
+                        if response.clicked() {
+                            state.narrow = true;
+                        }
+                    });
+                }
+            });
+        });
+    });
+}
+
+#[trial]
+fn levelled_unit_cache_invalidates_when_host_version_bumps() {
+    use craft_ui::contract::MemoView;
+
+    VERSION_SLOT.with(|s| *s.borrow_mut() = VersionSlotState::default());
+    let mut frames = Frames::new();
+    let mut width = 180.0_f32;
+    let mut version = 1_u64;
+    let run = |frames: &mut Frames, width: f32, version: u64| {
+        frames.idle(1, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 60.0))), |ui| {
+                let _ = MemoView::new("version_slot", VersionSlotProps { version, width }, show_version_slot).show(ui);
+            });
+        });
+    };
+
+    run(&mut frames, width, version);
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(1), "wide level 0 (240) exceeds 180 so level 1 is chosen");
+
+    VERSION_SLOT.with(|s| s.borrow_mut().level0_probes = 0);
+    width = 170.0;
+    run(&mut frames, width, version);
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().level0_probes), 0, "resize at the same version without input hits cache");
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(1));
+
+    VERSION_SLOT.with(|s| {
+        let mut state = s.borrow_mut();
+        state.narrow = true;
+        state.level0_probes = 0;
+    });
+    version = 2;
+    run(&mut frames, width, version);
+    assert!(VERSION_SLOT.with(|s| s.borrow().level0_probes) > 0, "bumping host_version must invalidate cache and re-measure");
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(0), "narrow level 0 (120) fits 170 after version bump");
+}
+
+#[trial]
+fn levelled_unit_cache_remeasures_when_input_changes_content_at_same_version() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::pointer;
+
+    VERSION_SLOT.with(|s| *s.borrow_mut() = VersionSlotState::default());
+    let mut frames = Frames::new();
+    let width = std::cell::Cell::new(180.0_f32);
+    let mut show = |ui: &mut egui::Ui| {
+        let w = width.get();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, 60.0))), |ui| {
+            let _ = MemoView::new("version_slot_input", VersionSlotProps { version: 1, width: w }, show_version_slot).show(ui);
+        });
+    };
+
+    frames.idle(2, &mut show);
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(1), "wide level 0 (240) exceeds 180 so level 1 is chosen");
+    let button = VERSION_SLOT.with(|s| s.borrow().button_rect.center());
+
+    // Click inside the slot changes content to narrow (level 0 = 120) without bumping version.
+    pointer::click(&mut frames, button, &mut show);
+    assert!(VERSION_SLOT.with(|s| s.borrow().narrow), "click inside slot mutated content at the same version");
+
+    // Moving the pointer out triggers a slot rerun (hover leaves) that must re-measure instead of serving stale 240.
+    VERSION_SLOT.with(|s| s.borrow_mut().level0_probes = 0);
+    frames.frame(vec![pointer::moved(egui::Pos2::new(400.0, 400.0))], &mut show);
+    assert!(VERSION_SLOT.with(|s| s.borrow().level0_probes) > 0, "must re-measure after input-changed content at same version");
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(0), "updated narrow level 0 (120) fits 180 at the same version");
+
+    // First input-free resize refreshes the cache entry, and the next pure resize reuses it without re-measuring.
+    width.set(170.0);
+    frames.idle(1, &mut show);
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(0));
+
+    VERSION_SLOT.with(|s| s.borrow_mut().level0_probes = 0);
+    width.set(160.0);
+    frames.idle(1, &mut show);
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().level0_probes), 0, "subsequent resize reuses refreshed cache entry");
+    assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(0));
+}

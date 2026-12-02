@@ -85,6 +85,10 @@ impl Inputs {
         self.0 |= input.bit();
     }
 
+    pub(crate) fn remove(&mut self, input: Input) {
+        self.0 &= !input.bit();
+    }
+
     pub(crate) fn extend(&mut self, other: Inputs) {
         self.0 |= other.0;
     }
