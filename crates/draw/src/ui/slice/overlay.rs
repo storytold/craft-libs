@@ -4,6 +4,7 @@
 
 use super::{Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, cancel_reason, handle_point, snapped_move, whole};
 use crate::geometry::slice::{HANDLES, resized_rect};
+use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
     Axis, CursorIcon, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
@@ -16,7 +17,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{Dashes, PaintShape, StrokeWidth, TextRun, dashed};
+use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, TextRun, dashed};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
@@ -30,6 +31,54 @@ const HANDLE: PartKey = PartKey::new("handle");
 
 /// A layer slice's mark after its number, as a share of the number's height.
 const LAYER_MARK: f32 = 0.45;
+
+/// Dash only the visible part of each edge. Keep the phase from the original perimeter so it
+/// stays put when the canvas is panned or an edge is partly outside the viewport.
+fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: f32, color: DataColor) {
+    if !clip.is_positive() {
+        return;
+    }
+    let pixel = pixels_per_point.max(f32::EPSILON).recip();
+    let clip = clip.expand(pixel);
+    let point = |p: Pos2| Point::new(f64::from(p.x), f64::from(p.y));
+    let clip = DocRect::from_points(point(clip.min), point(clip.max));
+    let screen = |p: Point| Pos2::new(p.x as f32, p.y as f32);
+    let period = f64::from(pixel) * 2.0;
+    let mut traversed = 0.0;
+    for (a, b) in quad.iter().copied().zip(quad.iter().copied().cycle().skip(1)) {
+        let (a, b) = (point(a), point(b));
+        if let Some((start, end)) = clip_segment(a, b, clip) {
+            if a.x == b.x || a.y == b.y {
+                // An antialiased one-pixel line segment can vanish at its ends. Solid quads
+                // placed on device-pixel boundaries keep both the color and the gap exact.
+                let level = a.y == b.y;
+                let along = |p: Point| if level { p.x } else { p.y };
+                let ppp = f64::from(pixels_per_point);
+                let across = if level { a.y } else { a.x };
+                let across = (across * ppp).floor() as f32 * pixel;
+                let at = |p| (along(p) * ppp).round() as i64;
+                let (start, end) = (at(start), at(end));
+                let (lo, hi) = (start.min(end), start.max(end));
+                let reversed = if along(a) > along(b) { 1 } else { 0 };
+                let first = lo + (at(a) - reversed - (traversed * ppp).round() as i64 - lo).rem_euclid(2);
+                let dots = (first..hi)
+                    .step_by(2)
+                    .map(|i| {
+                        let along = i as f32 * pixel;
+                        let min = if level { Pos2::new(along, across) } else { Pos2::new(across, along) };
+                        let rect = Rect::from_min_size(min, Vec2::splat(pixel));
+                        vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()]
+                    })
+                    .collect::<Vec<_>>();
+                draw.data_fill_tiled(&dots, color);
+            } else {
+                let phase = (traversed + a.distance(start)).rem_euclid(period) as f32;
+                draw.dashed(&[screen(start), screen(end)], Dashes::even(pixel).phase(phase), StrokeWidth::Hairline, color);
+            }
+        }
+        traversed += a.distance(b);
+    }
+}
 
 /// The style of the slice overlay.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -124,6 +173,12 @@ pub struct SliceOverlay<'a> {
     /// The slice colour preference (Guides, Grid & Slices); the theme's when not set.
     #[prop]
     color: Option<Srgba>,
+    /// Stored user outlines alternate one device pixel on and off.
+    #[prop]
+    dotted_user_lines: bool,
+    /// The selected user slice's frame colour. Its badge still uses the theme.
+    #[prop]
+    selected_user_color: Option<Srgba>,
     /// Show Slice Numbers.
     #[prop]
     numbers: bool,
@@ -152,6 +207,8 @@ impl<'a> SliceOverlay<'a> {
             selected: None,
             pick: false,
             color: None,
+            dotted_user_lines: false,
+            selected_user_color: None,
             numbers: true,
             hide_auto: false,
             locked: false,
@@ -429,11 +486,20 @@ impl Component for SliceOverlay<'_> {
                             }
                         }
                     });
+                } else if item.origin == SliceOrigin::User && self.dotted_user_lines {
+                    dotted_outline(&draw, &quad, cx.rect.intersect(view.rect), space.pixels_per_point, line);
                 } else {
                     draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, line);
                 }
                 if selected {
-                    draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Medium, style.selected);
+                    let frame = PaintShape::Polygon(quad.clone());
+                    if item.origin == SliceOrigin::User
+                        && let Some(color) = self.selected_user_color
+                    {
+                        draw.stroke(&frame, StrokeWidth::Medium, DataColor::new(Color32::from(color)));
+                    } else {
+                        draw.stroke(&frame, StrokeWidth::Medium, style.selected);
+                    }
                 }
                 if !self.numbers {
                     continue;
