@@ -451,21 +451,14 @@ pub(crate) fn offered(capabilities_xml: &str) -> Offered {
     }
 }
 
-/// Whether a `pages`-page job asks for collated copies.
+/// Whether the requested copies have a meaningful collation order.
 #[cfg(windows)]
-pub(crate) fn collated_copies(job: &Job, pages: usize) -> bool {
-    job.collate && job.copies.clamp(1, 999) > 1 && pages > 1
-}
-
-/// Whether collated copies are made by repeating the document in one job with one copy on the
-/// ticket: the job asks for them and the driver can't collate.
-#[cfg(windows)]
-pub(crate) fn repeats_collated(job: &Job, pages: usize, offered: Offered) -> bool {
-    collated_copies(job, pages) && offered.collate == Some(false)
+pub(crate) fn ordered_copies(job: &Job, pages: usize) -> bool {
+    job.copies > 1 && pages > 1
 }
 
 /// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on
-/// both sides; `None` when the copies can't share one job and are printed as a job each: a
+/// both sides; `None` when the copies can't safely share one job: a
 /// duplex option other than the schema's (the blank backs would be guessed), several pages per
 /// sheet, binding (booklets and offset stacking included) or stapling, which would treat every
 /// copy as one document.
@@ -506,12 +499,9 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
 /// A driver that offers an option ([`Offered`]) and returned a ticket without the requested
 /// value dropped it, and the job is refused. A driver without the feature is accepted where it
 /// can only do what was asked: one-sided on a driver with no two-sided feature, grayscale on one
-/// with no colour option, uncollated copies on one that can't collate. Two-sided on a simplex
-/// driver is refused, and so are collated copies on a driver that can't collate: Windows doesn't
-/// document collating for such a driver (the standard XPS filters make the copies, and leave
-/// collated copies to the device only when its GPD or PPD has a Collate command). The job then
-/// asks for one copy and repeats the document instead ([`repeats_collated`]), in one job or a
-/// job per copy ([`one_job_sides`]). An unknown offer (`None`) is checked strictly. Explicit
+/// with no colour option. For a driver without collation control, Windows submission orders
+/// the output itself and checks the ticket for a single copy. Other multi-page, multi-copy
+/// tickets must preserve the requested order. An unknown offer (`None`) is checked strictly. Explicit
 /// duplex must appear with the requested option in at least one of the job or document features;
 /// if both appear, both must match. The exception is an explicit one-sided request when the
 /// driver is known to have no duplex feature. Malformed XML and unretained options are errors.
@@ -529,15 +519,7 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
         return Err(refused("copy count"));
     }
     if copies > 1 && pages > 1 && !option("DocumentCollate").is_some_and(|n| named(n, if job.collate { "Collated" } else { "Uncollated" })) {
-        match (job.collate, offered.collate) {
-            (false, Some(false)) => {}
-            (true, Some(false)) => {
-                return Err(spool_error(
-                    "the printer's driver can't collate copies; nothing was sent (turn collation off, or print one copy at a time)",
-                ));
-            }
-            _ => return Err(refused("collation")),
-        }
+        return Err(refused("collation"));
     }
     if let Some(duplex) = job.duplex {
         let wanted = match duplex {
