@@ -28,7 +28,11 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
   vertices where charts meet. It checks the mesh against its size limits and its attribute data
   first and returns an error without changing the mesh when a check fails. Charts are projected
-  and packed in `f64`. Overlapping projected interiors get separate charts. Padding uses the
+  and packed in `f64`. Overlapping projected interiors get separate charts. Stacked faces
+  whose projected interiors overlap are moved apart into separate charts, and when a chart's overlap search runs out of its work
+  budget, each of its remaining faces becomes its own chart. A mesh with many stacked faces, or
+  one that exhausts the budget, can then fail with "UV charts cannot fit" where a layout with
+  overlapping charts would fit. Padding uses the
   requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
   error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
