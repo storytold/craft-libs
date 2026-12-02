@@ -90,7 +90,7 @@ pub use slip::{SlipFrame, SlipMonitor, SlipWords};
 pub use stack::{HeaderColumns, HeaderLayout, SOURCE_PATCH, SwitchFaces, TrackRow, TrackStack};
 pub use timecode::{
     TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow, TimecodeRowKind,
-    TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
+    TimecodeScale, TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
 pub use transition::{
     TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents,

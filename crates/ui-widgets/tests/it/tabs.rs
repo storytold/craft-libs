@@ -362,6 +362,39 @@ fn a_wide_text_strip_stands_its_labels_further_apart() {
     assert!((wide_first.width() - standard_first.width()).abs() < 0.5, "the label keeps its width");
 }
 
+/// `TabWidth::Even` on a strip of text tabs of unequal labels: the tabs are equally wide, each label stands in the
+/// middle of its tab, and the first tab is set in from the strip's start where a natural strip's is not.
+#[trial]
+fn an_even_text_strip_gives_its_tabs_one_width_with_centred_labels() {
+    use craft_ui::tabs::TabWidth;
+    let painted = |width: TabWidth| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Views").kind(TabKind::Text).width(width).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        });
+        fixture.room(egui::vec2(600.0, 100.0)).settle();
+        let mut tabs: Vec<egui::Rect> = fixture.by_role(Role::TAB).iter().map(|tab| tab.rect).collect();
+        tabs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        let strip = fixture.by_role(Role::TAB_LIST).first().map(|node| node.rect).expect("the strip's node");
+        let run = |title: &str| fixture.texts().iter().find(|run| run.text == title).map(|run| run.rect).expect("the label");
+        (strip, tabs, run(TITLES[0]), run(TITLES[2]))
+    };
+    let (_, natural_tabs, natural_short, natural_long) = painted(TabWidth::Natural);
+    assert!(natural_long.width() > natural_short.width() + 1.0, "the labels differ in width");
+    let (strip, tabs, short, long) = painted(TabWidth::Even);
+    let [first, second] = tabs[..] else { panic!("two tabs: {tabs:?}") };
+    assert!((first.width() - second.width()).abs() < 0.5, "the tabs are equally wide: {first:?} vs {second:?}");
+    for (tab, label) in [(first, short), (second, long)] {
+        assert!((tab.center().x - label.center().x).abs() < 1.0, "the label stands in the middle of its tab: {tab:?} {label:?}");
+    }
+    assert!(
+        first.left() > strip.left() + 1.0 && first.left() > natural_tabs[0].left() + 1.0,
+        "the first tab is set in from the strip's start: {first:?} in {strip:?}"
+    );
+}
+
 /// A focused strip whose lead tab the overflow menu holds rings the strip, so the focus still shows.
 #[trial]
 fn a_focused_strip_whose_lead_tab_is_hidden_rings_the_strip() {

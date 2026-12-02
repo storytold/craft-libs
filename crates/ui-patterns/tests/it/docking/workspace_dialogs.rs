@@ -255,6 +255,30 @@ fn the_caps_switcher_shows_the_current_name_in_capitals_and_opens_the_same_list(
 
 /// A switcher over more workspaces than its list has room for ends its list on a whole row and scrolls the rest,
 /// and its header menu button still opens the workspace commands.
+/// A set ordered by name (`WorkspaceOrder::ByName`) lists its workspaces by name in the switcher too, saved and built-in
+/// together, as its other lists do.
+#[trial]
+fn the_switcher_lists_the_workspaces_in_the_sets_order() {
+    use craft_behavior::dock::WorkspaceOrder;
+    use craft_ui::contract::Role;
+    let set = workspaces().order(WorkspaceOrder::ByName);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WorkspaceSwitcher::new(&set).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let select = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&select).settle();
+    let tree = fixture.tree();
+    let mut rows: Vec<(f32, String)> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .filter_map(|row| tree.name_of(row.node).map(|name| (row.rect.top(), name.to_owned())))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let names: Vec<&str> = rows.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["Essentials", "Mine", "Review"], "the list takes the set's order by name");
+}
+
 #[trial]
 fn a_long_switcher_list_ends_on_a_whole_row_and_keeps_its_commands() {
     use craft_ui::contract::Role;
