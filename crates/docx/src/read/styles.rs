@@ -445,6 +445,20 @@ impl Reader<'_> {
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(-1584.0, 1584.0));
         lv.style = l.child_val("w:pStyle").filter(|s| !s.is_empty()).map(|s| self.pc.style_id(s));
+        if let Some(ppr) = l.child("w:pPr") {
+            // The left and first-line indents and the number's tab are read above.
+            let (para, _) = self.pc.ppr(ppr);
+            lv.para = craft_wordmodel::ParaProps {
+                style: None,
+                numbering: None,
+                tabs: None,
+                indent_left: None,
+                indent_first: None,
+                indent_left_chars: None,
+                indent_first_chars: None,
+                ..para
+            };
+        }
         lv
     }
 }

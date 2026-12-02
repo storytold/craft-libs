@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::props::{Align, CharProps};
+use crate::props::{Align, CharProps, ParaProps};
 use crate::section::NumFormat;
 use crate::{DocError, free_id};
 
@@ -48,6 +48,14 @@ pub struct Level {
     pub legal: bool,
     /// Paragraph style linked to this level (e.g. Heading 1 for outline numbering).
     pub style: Option<String>,
+    /// The level's other paragraph properties (`w:lvl/w:pPr`, ECMA-376 §17.9.22), such as spacing.
+    /// Indents and the number's tab stop are `indent`, `hanging` and `tab`, not here.
+    #[serde(skip_serializing_if = "is_default")]
+    pub para: ParaProps,
+}
+
+fn is_default(p: &ParaProps) -> bool {
+    *p == ParaProps::default()
 }
 
 impl Default for Level {
@@ -66,6 +74,7 @@ impl Default for Level {
             tab: None,
             legal: false,
             style: None,
+            para: ParaProps::default(),
         }
     }
 }
