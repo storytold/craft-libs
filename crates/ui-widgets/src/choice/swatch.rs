@@ -66,6 +66,9 @@ pub struct SwatchStyle {
     radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
     edge: Stateful<StyleColor>,
+    /// The edges of a ring well's band (`paint_ring`): the control edge, also on a hairline swatch, whose lighter
+    /// outline is a filled well's.
+    band_edge: Stateful<StyleColor>,
     /// The ring on the well's outline: the accent for a selected or checked well, the focus colour on the lead cell of
     /// a table (a member runs no focus step of its own, so its outline carries the ring); clear while it is off.
     ring: Stateful<StyleColor>,
@@ -271,7 +274,7 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[prop(flag)]
     stroke: bool,
     /// The well's outline is a hairline, one physical pixel in the border colour, in place of the thin line: the cells of a grid of colours
-    /// that sit apart, where a thin line round each cell reads as a heavy grid.
+    /// that sit apart, where a thin line round each cell reads as a heavy grid. A ring well (`stroke`) keeps its edges.
     #[style_key]
     #[prop(flag)]
     hairline: bool,
@@ -427,7 +430,7 @@ pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle
     let band = ring_band(well);
     let line = draw.width(StrokeWidth::Thin);
     let contrast = style.inner_edge(Some(color));
-    let edge = state.resolve(&style.edge);
+    let edge = state.resolve(&style.band_edge);
     let shape = PaintShape::Rect(well, radius);
     draw.stroke(&shape, DataWidth::points(band), DataColor::new(Color32::from(color)));
     draw.stroke(&shape, StrokeWidth::Thin, contrast);
@@ -454,7 +457,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
         let clear = cx.color(Rgba::TRANSPARENT);
         // A hairline cell sits apart from its neighbours in a grid of colours: its pixel outline takes the border colour, so
         // the grid reads as colours, not grey frames, and a white cell still shows its edge.
-        let rest = cx.color(if key.hairline { colors.line.border } else { colors.line.control_edge });
+        let control_edge = cx.color(colors.line.control_edge);
+        let rest = if key.hairline { cx.color(colors.line.border) } else { control_edge };
         let accent = cx.color(colors.accent.solid);
         SwatchStyle {
             metrics: Metrics::new(),
@@ -462,6 +466,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             side: if key.cell && !key.well { metrics.cell } else { metrics.side },
             radius: if key.cell && !key.well { CornerRadius::ZERO } else { metrics.radius },
             edge: Stateful::new(rest),
+            band_edge: Stateful::new(control_edge),
             ring: Stateful::new(clear).on(States::new(accent, accent, accent, accent)).when(Flags::LEAD, cx.color(colors.line.focus)),
             mark: cx.color(colors.text.normal),
             mark_size: cx.tokens.size.icon.sm,
