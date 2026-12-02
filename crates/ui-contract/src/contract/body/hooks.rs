@@ -591,7 +591,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         if footer_in_body(&props) {
             self.footer_slot_step(comp, ui, cx, &mut plan);
         }
-        // B2 label: the control gets the rect the label leaves; the label column adds to the container's extent.
+        // B2 label: the control gets the rect the label leaves; the label column adds to the container's extent. The
+        // lead slot before the label runs first, outside the label's scope.
+        self.body_region(&mut plan);
+        self.lead_step(comp, ui, env, cx, &mut plan);
         self.label_step(ui, env, cx.core, &mut plan);
         // B3 body, if open, under the body env; the gate is read after the header changed it.
         if plan.is_open {
@@ -1555,6 +1558,51 @@ impl BodyHooks<'_> {
         plan.close = plan.close.or(closed);
     }
 
+    /// The body's place beside the regions the measuring run measured so far; the real run placed it with the regions.
+    fn body_region(&mut self, plan: &mut BodyPlan<'_>) {
+        if plan.real {
+            return;
+        }
+        let beside = RegionSizes { header: self.header_size, footer: self.measured_footer, end: self.end_size };
+        let placed = self.regions(plan.props, plan.inner, plan.pad, plan.room, plan.rtl, beside, false);
+        (plan.regions.body, plan.regions.beside) = (placed.body, placed.beside);
+    }
+
+    /// The lead slot of a beside label (`ContainerProps::lead`): an icon-only control's square that hangs in the room
+    /// before the row's start edge, a gap away from it, so the label keeps its column and the leads of a group's
+    /// fields stand in one column before their labels, whichever fields have one. It runs before the label step,
+    /// outside the label's scope, so the label names the body's control.
+    fn lead_step<C: Container>(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, plan: &mut BodyPlan<'_>) {
+        let props = plan.props;
+        if !props.lead || !props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside) {
+            return;
+        }
+        let square = env.control(plan.resolved.size).height;
+        let reach = square + env.tokens.space.gap.inline;
+        let body = plan.regions.body;
+        let start = if plan.rtl { body.max.x + reach - square } else { body.min.x - reach };
+        let slot = Rect::from_min_size(Pos2::new(start, body.min.y), Vec2::new(square, square));
+        let share = plan.share(false);
+        let mut lead_cx = BodyCx::new(
+            plan.body_id,
+            plan.line_env.view(),
+            plan.resolved,
+            slot,
+            &mut *cx.core.memory,
+            &mut plan.open,
+            plan.gate.as_mut(),
+            Some(share),
+        )
+        .with_exiting(self.exiting);
+        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &plan.line_env, gap: plan.gap };
+        let layout = if plan.rtl { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+        let builder = egui::UiBuilder::new().max_rect(slot).layout(layout).scope_id(sub(plan.id, "lead"));
+        let mut lead_ui = frame.open(ui, builder, frame.gap);
+        let installed = Env::install_for(&lead_ui, plan.line_env.clone());
+        comp.lead(&mut lead_ui, &mut lead_cx);
+        Env::restore(ui.ctx(), installed);
+    }
+
     /// B2: the body's place beside the regions measured so far, the label step and the body's env.
     // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
     #[inline(never)]
@@ -1563,25 +1611,22 @@ impl BodyHooks<'_> {
         let (ctx, id, real) = (&plan.ctx, plan.id, plan.real);
         let beside =
             if real { self.measured_sizes() } else { RegionSizes { header: self.header_size, footer: self.measured_footer, end: self.end_size } };
-        if !real {
-            let placed = self.regions(props, plan.inner, plan.pad, plan.room, plan.rtl, beside, real);
-            (plan.regions.body, plan.regions.beside) = (placed.body, placed.beside);
-        }
         let line = shared_line(props, beside);
         // A row given its height sets its line at the middle of its band: the line is as high as the band.
         plan.line = if self.centres_line(props) { Some(line.unwrap_or(0.0).max(plan.regions.body.height())) } else { line };
         plan.body_rect = plan.regions.body;
         if let Some(side) = props.label.as_ref() {
             let resolved = plan.resolved;
+            let row = plan.regions.body;
             let input = LabelIn {
                 scope: id,
                 owner: id,
                 parent: plan.node.then_some(id),
-                row: plan.regions.body,
+                row,
                 room: if self.sizing(props).content_width() {
                     layout::ambient_room(ctx).map_or(plan.room.x, |offered| plan.room.x.max(offered))
                 } else {
-                    plan.regions.body.width()
+                    row.width()
                 },
                 content_row: false,
                 egui_cell: self.egui_cell,
