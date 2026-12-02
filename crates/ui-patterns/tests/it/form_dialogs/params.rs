@@ -1599,6 +1599,37 @@ fn a_line_of_rows_beside_each_other_keeps_one_line_in_a_dialog_with_room() {
     );
 }
 
+/// FilmCraft's Project Settings scratch disks (dg-B4): a folder field with its Browse part and a button beside it share
+/// one line, as production's, though a full-width path note under them is what widens the dialog.
+#[trial]
+fn a_browse_field_and_the_button_beside_it_keep_one_line_over_a_wide_note() {
+    use craft_ui::patterns::form_dialogs::ParamTab;
+    use craft_ui::runtime::requests::PathKind;
+    let mut rows = Vec::new();
+    for disk in ["captured", "previews"] {
+        rows.push(Param::new(disk, "Captured and Generated", ParamKind::text("")).browse(PathKind::Folder));
+        rows.push(Param::custom(format!("{disk}.same"), "", |ui, _, _| ui.button("Same as Project")).beside_previous());
+        rows.push(
+            Param::read_only_text(format!("{disk}.path"), "", "Path: /srv/media/Videos/Wedding Edit/Previews/Long Folder Name For The Path Row")
+                .full_width(),
+        );
+    }
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        ParamDialog::new("settings", "Project Settings", vec![Param::read_only_text("project", "Project", "saved")])
+            .tabs(vec![ParamTab::new("Scratch Disks", rows.clone()), ParamTab::new("General", vec![Param::new("g", "G", ParamKind::bool(false))])])
+            .values(Bind::bound(&mut fields))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    let field = fixture.by_label("Captured and Generated").expect("the folder field").rect;
+    let button = fixture.texts().iter().find(|text| text.text == "Same as Project").map(|text| text.rect).expect("the button");
+    assert!(
+        button.center().y > field.top() && button.center().y < field.bottom(),
+        "the button stands on the field's line: {field:?} beside {button:?}"
+    );
+}
+
 /// The texts of a document form (`LabelScheme::Inline`) over `params`, with their rects.
 fn inline_texts(params: Vec<Param>) -> Vec<(String, egui::Rect)> {
     let values = Rc::new(RefCell::new(DialogFields::new()));

@@ -315,7 +315,8 @@ pub struct CollectionProps {
     /// along its rows has no room of its own to scroll in, so it takes its natural height there whatever this says.
     pub natural_height: bool,
     /// The least number of rows the collection is tall: rows it does not have count the row height, so an empty
-    /// collection stays a target of its size.
+    /// collection stays a target of its size; in a list they count its last row's height, so a list whose rows are
+    /// taller than the row height keeps its size as a search hides some.
     pub min_rows: u16,
     /// The most rows the collection shows: past them it is as tall as its first `max_rows` rows and scrolls them. It
     /// owns that scroll inside a scrolling body too, since its height is bounded and the wheel passes on at its ends.

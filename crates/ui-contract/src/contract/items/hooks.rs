@@ -1328,8 +1328,13 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
         }
         _ => {
             let laid = rows.min(len);
-            let top = if len == 0 { 0.0 } else { layout.rect(0, ScrollPos::default()).min.y };
-            (laid, if laid == 0 { 0.0 } else { layout.rect(laid - 1, ScrollPos::default()).max.y - top })
+            if laid == 0 {
+                return rows as f32 * row;
+            }
+            let (top, last) = (layout.rect(0, ScrollPos::default()).min.y, layout.rect(laid - 1, ScrollPos::default()));
+            // The rows a list lacks stand as tall as its last row, so a list of rows taller than the item row height
+            // (a caption under each name) keeps the height of `rows` of them as a search hides some.
+            return last.max.y - top + rows.saturating_sub(laid) as f32 * last.height();
         }
     };
     built + rows.saturating_sub(laid) as f32 * row

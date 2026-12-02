@@ -1776,6 +1776,10 @@ impl<'p> Pass<'p> {
                     if let Some(hint) = line.param.hint_text() {
                         row = row.placeholder(hint.clone());
                     }
+                    // A compact row (in a shared line) takes its field's length, so the controls beside it keep the line.
+                    if line.compact {
+                        row = row.sizing(Sizing::Content);
+                    }
                     if !line.param.browse_takes_input() {
                         row = row.browse_reason(Env::of(ui).words::<ParamWords>().browse_unavailable.clone());
                     }

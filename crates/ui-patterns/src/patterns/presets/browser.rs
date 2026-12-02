@@ -486,6 +486,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// body that scrolls (a dialog page) keeps its own scroll this way.
     #[prop]
     max_rows: Option<u16>,
+    /// The least rows the presets are tall, in either view: rows the filter or a search hides leave their room, so a
+    /// host sized from its content (a dialog) keeps its size as the shown presets change.
+    #[prop]
+    min_rows: u16,
     /// The browser takes the presets' height, up to `room_height` (then they scroll), instead of the available
     /// height: for a host that sizes to its content, such as a floating panel.
     #[prop(quantity = "room the host's panel offers, in points")]
@@ -543,6 +547,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             search_hint: None,
             footer: None,
             max_rows: None,
+            min_rows: 0,
             room_height: None,
             columns: 0,
             empty: None,
@@ -909,6 +914,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             search_hint,
             footer,
             max_rows,
+            min_rows,
             room_height,
             columns,
             empty: empty_text,
@@ -1010,6 +1016,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 card_mark,
                 columns,
                 max_rows,
+                min_rows,
                 reorder,
                 drop_zone,
                 actions: &actions,
@@ -1137,6 +1144,7 @@ struct ListProps<'p, 'a, K: 'static> {
     card_mark: CardMark,
     columns: u16,
     max_rows: Option<u16>,
+    min_rows: u16,
     reorder: Option<PresetReorder>,
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
@@ -1180,6 +1188,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         card_mark,
         columns,
         max_rows,
+        min_rows,
         reorder,
         drop_zone,
         row_menu,
@@ -1191,8 +1200,22 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let card_mark = *card_mark;
     // Under `PresetListLook::Names` the list's groups are caption heads, always open.
     let names = *view == PresetView::List && *list_look == PresetListLook::Names;
-    let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, reorder, drop_zone, row_menu, select, drags, group_heads) =
-        (*list_id, *view, *zoom, *cell_shape, *tile_size, *columns, *max_rows, *reorder, *drop_zone, *row_menu, *select, *drags, *group_heads);
+    let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, min_rows, reorder, drop_zone, row_menu, select, drags, group_heads) = (
+        *list_id,
+        *view,
+        *zoom,
+        *cell_shape,
+        *tile_size,
+        *columns,
+        *max_rows,
+        *min_rows,
+        *reorder,
+        *drop_zone,
+        *row_menu,
+        *select,
+        *drags,
+        *group_heads,
+    );
     let label = label.clone();
     let actions = props.actions;
     let (tip_painter, row_items, drops, payloads) =
@@ -1311,6 +1334,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         if let Some(rows) = max_rows {
             grid = grid.max_rows(rows);
         }
+        grid = grid.min_rows(min_rows);
         let aspect = cell_shape.aspect();
         let out = grid.show_items(ui, &tiles, &mut |key, icx| {
             let Some(row) = tiles.index_of(key).and_then(|at| tiles.row(at)) else { return Tile::new(Label::default()) };
@@ -1382,6 +1406,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         if let Some(rows) = max_rows {
             list = list.max_rows(rows);
         }
+        list = list.min_rows(min_rows);
         let aspect = cell_shape.aspect();
         let out = list.show_items(ui, &source_rows, &mut |key, icx| {
             let Some(&at) = source_rows.at.get(icx.at) else {
