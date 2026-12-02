@@ -134,7 +134,7 @@ impl Spool {
             "print-submit",
             Box::new(move || {
                 let _finish = finish;
-                let sent = run().map_err(|error| error.to_string());
+                let sent = run().inspect_err(crate::log_job_error).map_err(|error| error.to_string());
                 let _ = sender.send(sent);
             }),
         );
@@ -248,7 +248,7 @@ impl SpoolBackend for SystemBackend {
             let token = cancel.clone();
             Pending {
                 cancel: Box::new(move || cancel.cancel()),
-                run: Box::new(move || crate::submit_cancellable(&pdf, &job, &mut |_, _| {}, &token)),
+                run: Box::new(move || crate::send_to_spooler(&pdf, &job, &mut |_, _| {}, &token)),
                 waits_after_cancel: false,
             }
         }
