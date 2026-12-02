@@ -449,7 +449,14 @@ impl<T> Dialogs<T> {
         };
         if let Some(open) = self.open.take() {
             self.answers.push((open.then, answer));
+            // The app may have drawn before this pump: the answer, and the queue's next dialog, wait for another pass.
+            self.wake.wake();
         }
+    }
+
+    /// Asks the app for another pass.
+    pub(crate) fn wake(&self) {
+        self.wake.wake();
     }
 }
 

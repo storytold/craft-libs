@@ -486,8 +486,15 @@ impl FilePanels {
         inner.alerts.pump();
         inner.alerts.parent_on_wayland = on_wayland;
         if !inner.alerts.shows_box() {
+            let mut answered = false;
             while let Some((id, _)) = inner.alerts.next_to_show() {
                 inner.alerts.answered(id, AlertAnswer::Unavailable);
+                answered = true;
+            }
+            drop(inner);
+            // A prompt drawn before this pump sees its answer on the next pass.
+            if answered {
+                self.dialogs.wake();
             }
             return;
         }
@@ -501,7 +508,11 @@ impl FilePanels {
                 self.dialogs.ask_message(message, Ticket::Alert(id, alert));
                 self.alert = Some(id);
             }
-            None => inner.alerts.answered(id, AlertAnswer::Unavailable),
+            None => {
+                inner.alerts.answered(id, AlertAnswer::Unavailable);
+                drop(inner);
+                self.dialogs.wake();
+            }
         }
     }
 
@@ -1129,6 +1140,30 @@ pub(crate) mod service_tests {
             AlertButton::new("Cancel", AlertRole::Cancel),
         ];
         NativeAlert::new("Save the changes?", "", buttons)
+    }
+
+    /// Collecting an answer asks for another frame: the app may have drawn its prompt before this pump, and nothing
+    /// else reports a freed file dialog slot or an alert's answer, so the prompt would wait behind its input hold for
+    /// the next event.
+    #[trial]
+    fn collecting_an_answer_asks_for_another_frame() {
+        use craft_host::AlertAnswer;
+        use std::sync::atomic::Ordering;
+        let (service, mut panels, replies, wakes) = held_service();
+        let _pick = service.pick(PickRequest::open("a"));
+        let alert = service.alert(save_dont_save_cancel()).expect("a native alert");
+        panels.pump(NONE);
+        replies.borrow_mut().pop().expect("the file dialog is up").send(Answer::Cancelled);
+        let before = wakes.load(Ordering::Relaxed);
+        panels.pump(NONE);
+        assert!(wakes.load(Ordering::Relaxed) > before, "the freed slot asks for the pass that shows the waiting alert");
+        panels.pump(NONE);
+        replies.borrow_mut().pop().expect("the alert's box is up").send(Answer::Message(MessageResult::Custom("Save".into())));
+        assert_eq!(service.take_alert(alert), None, "the prompt polled before the pump");
+        let before = wakes.load(Ordering::Relaxed);
+        panels.pump(NONE);
+        assert!(wakes.load(Ordering::Relaxed) > before, "the alert's answer asks for the pass that shows it");
+        assert_eq!(service.take_alert(alert), Some(AlertAnswer::Button(0)));
     }
 
     /// An answer to an alert the service gave up on (its prompt stopped asking, so its box was closed) is
