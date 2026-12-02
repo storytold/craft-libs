@@ -4,7 +4,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::rails::FlyoutButton;
-use craft_ui::runtime::commands::EditCommands;
+use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
@@ -51,7 +51,7 @@ fn a_tool_slot_released_at_140_ms_is_a_click_without_a_flyout() {
 }
 
 #[trial]
-fn a_tool_slot_held_to_155_ms_opens_and_its_release_fires_nothing_extra() {
+fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mode() {
     for click in [false, true] {
         let mut frames = Frames::new();
         frames.still_clock();
@@ -67,12 +67,14 @@ fn a_tool_slot_held_to_155_ms_opens_and_its_release_fires_nothing_extra() {
         rail_frame(&mut frames, vec![], click, &mut selected);
         rail_frame(&mut frames, vec![], click, &mut selected);
         assert!(!frames.tree().with_role(Role::MENU).is_empty(), "155 ms reveals the slot flyout");
-        assert_eq!(selected, if click { vec![] } else { vec![UNDO] }, "a deferred click slot does not run its click command on hold");
-        let _ = take_output(&frames.ctx);
+        assert!(selected.is_empty(), "opening the flyout while held selects no tool");
+        assert!(take_output(&frames.ctx).fired.is_empty(), "neither the shown tool nor a deferred click command fires during the hold");
         rail_frame(&mut frames, vec![release(at)], click, &mut selected);
         rail_frame(&mut frames, vec![], click, &mut selected);
         assert_eq!(selected, if click { vec![] } else { vec![UNDO] });
-        assert!(take_output(&frames.ctx).fired.is_empty(), "release after a hold fires no second command");
+        let fired: Vec<CommandRef> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command).collect();
+        let expected: Vec<CommandRef> = if click { vec![] } else { vec![EditCommands::Undo.into()] };
+        assert_eq!(fired, expected, "hold_selects fires the shown tool once on release; a deferred click stays suppressed");
     }
 }
 
