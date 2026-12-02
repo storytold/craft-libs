@@ -2,6 +2,7 @@
 //! guide layout and the export file name.
 
 pub(crate) mod about;
+pub(crate) mod custom_row_list;
 pub(crate) mod dialog;
 pub(crate) mod document_layout;
 pub(crate) mod export;

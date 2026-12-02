@@ -426,14 +426,14 @@ pub(crate) fn evict(ctx: &Context) {
     let now = frame::clock(ctx);
     let live = pass::live_viewports(ctx);
     let running = frame::running(ctx);
-    pass_state::with::<Registry, _>(ctx, |reg| {
+    let dead = pass_state::with::<Registry, _>(ctx, |reg| {
         let due = |record: &OwnerRecord| {
             let r = owner_stamp(reg, record);
             owner_due(r.pass, r.at, pass::pass_nr_beside(ctx, running, r.viewport), now, live.contains(&r.viewport))
         };
         let dead: IdSet = reg.owners.iter().filter(|(_, r)| due(r)).map(|(id, _)| *id).collect();
         if dead.is_empty() {
-            return;
+            return dead;
         }
         for id in &dead {
             if let Some(record) = reg.owners.remove(id) {
@@ -444,7 +444,11 @@ pub(crate) fn evict(ctx: &Context) {
         let moved = take_shown(ctx, reg, |owner| dead.contains(&owner));
         QUEUED.fetch_add(moved.len(), Ordering::Release);
         reg.graveyard.extend(moved);
+        dead
     });
+    if !dead.is_empty() {
+        crate::runtime::access::text::forget_owners(ctx, dead);
+    }
 }
 
 /// Ends the shown life of `owner` at once, as eviction does once its grace ran out: its shown and press entries go
@@ -460,6 +464,9 @@ pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
             take_shown(ctx, reg, |of| of == owner)
         })
     });
+    if moved.is_some() {
+        crate::runtime::access::text::forget_owners(ctx, [owner]);
+    }
     moved.is_some()
 }
 
@@ -968,11 +975,15 @@ pub trait StageAccess: sealed::Sealed {
     /// The id this context keys its memory by: the component id for `Cx`, `sub(id, "body")` for a body, the
     /// item id for an item, the popup id for a popup body.
     fn base(&self) -> Id;
+    /// The id `Remember::key` derives child ids from: `base` unless the context reads another body's memory.
+    fn key_base(&self) -> Id {
+        self.base()
+    }
 }
 
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
-        self.base().with(part)
+        self.key_base().with(part)
     }
 
     fn memory<T: Slot>(&mut self) -> &mut T {

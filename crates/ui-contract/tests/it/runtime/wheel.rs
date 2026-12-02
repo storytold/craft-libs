@@ -182,6 +182,17 @@ fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
     assert!(folded.len() == 1 && folded[0].zoom > 1.0, "a pinch step: {folded:?}");
     assert!(near(folded[0].zoom_lines, Vec2::new(0.0, 0.4)) && near(folded[0].zoom_gathered, Vec2::new(0.0, 0.4)), "a new gesture: {folded:?}");
 
+    // Opposing fine steps carry their metadata to the zoom taker even when every delta cancels.
+    for fold in [false, true] {
+        fixture.root(RootEnv::default().ctrl_wheel_pinch(fold));
+        fixture.advance(1.0);
+        let reversed = step(&mut fixture, vec![ctrl_lines(0.5), ctrl_lines(-0.5)]);
+        assert!(
+            reversed.len() == 1 && reversed[0].zoom_fine && reversed[0].zoom_lines == Vec2::ZERO && reversed[0].zoom == 1.0,
+            "fold={fold}: a canceled fine pass still reaches the zoom taker: {reversed:?}"
+        );
+    }
+
     // A native pinch and a wheel without the modifier carry none.
     fixture.advance(1.0);
     let native = step(&mut fixture, vec![Event::Zoom(1.1)]);
@@ -630,6 +641,383 @@ fn a_wheel_gesture_counts_only_the_shares_its_owner_claimed_and_an_app_modal_mar
     frames.idle(2, &mut show_frame);
     let fresh = turn(&mut frames, &mut show_frame, None);
     assert!(!fresh.modal && !fresh.claimed && fresh.claimed_gathered == Vec2::ZERO && fresh.claimed_spent == Vec2::ZERO, "{fresh:?}");
+}
+
+/// A value control that marks its gesture modal on the `End` share does not mark the gesture that begins in the same
+/// pass on another taker.
+#[trial]
+fn an_app_modal_mark_on_an_end_share_does_not_mark_the_next_gesture() {
+    let slider = Id::unique("end_mark_slider");
+    let canvas = Id::unique("end_mark_canvas");
+    let slider_rect = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(100.0, 20.0));
+    let canvas_rect = Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::splat(200.0));
+    let last: Cell<Option<Wheel>> = Cell::new(None);
+    let ends = Cell::new(0);
+    let mut show_frame = |ui: &mut Ui| {
+        register(ui.ctx(), WheelTaker::new(slider, slider_rect).vertical(true).value(true));
+        register(ui.ctx(), WheelTaker::new(canvas, canvas_rect).vertical(true).scrolls(true));
+        if take_share(ui.ctx(), slider).is_some_and(|share| share.phase == WheelPhase::End) {
+            ends.set(ends.get() + 1);
+            craft_ui::runtime::wheel::mark_modal(ui.ctx(), slider);
+        }
+        if let Some(share) = take_share(ui.ctx(), canvas) {
+            last.set(Some(share));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(70.0, 60.0))], &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    frames.advance(GESTURE_GAP);
+    // The gap ends the slider's gesture in the pass whose wheel begins the canvas's.
+    frames.frame(vec![pointer::moved(Pos2::new(300.0, 300.0)), pointer::wheel(-30.0)], &mut show_frame);
+    let first = last.take().expect("the canvas takes the wheel");
+    assert_eq!(ends.take(), 1, "the slider reads its end in the same pass");
+    assert!(!first.modal, "{first:?}");
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    let next = last.take().expect("the canvas takes the rest of its gesture");
+    assert!(!next.modal, "the slider's mark on its end share stays off the canvas's gesture: {next:?}");
+
+    // Within the gap the gesture goes on on the canvas, and the mark on the slider's end share marks the rest of it.
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(70.0, 60.0))], &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(300.0, 300.0)), pointer::wheel(-30.0)], &mut show_frame);
+    let handed = last.take().expect("the canvas takes the running gesture");
+    assert_eq!(ends.take(), 1, "the slider reads the end of its part in the same pass");
+    assert!(!handed.modal, "the mark comes after the share: {handed:?}");
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    let rest = last.take().expect("the canvas takes the rest of the gesture");
+    assert!(rest.modal, "the slider's mark reaches the gesture it handed on: {rest:?}");
+}
+
+/// When a scroll owner inside a focused field takes the field's share, that scroll owner marks the gesture modal and
+/// the field, which received nothing, does not.
+#[trial]
+fn a_scroll_owner_inside_a_focused_field_marks_the_gesture_in_the_fields_place() {
+    for field_marks in [true, false] {
+        let text = Id::unique("stand_in_text");
+        let field = Cell::new(Id::NULL);
+        let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        let text_rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(100.0));
+        let seen = RefCell::new(Seen::default());
+        let marking = Cell::new(false);
+        let last: Cell<Option<Wheel>> = Cell::new(None);
+        let field_shares = Cell::new(0);
+        let mut show_frame = |ui: &mut Ui| {
+            field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
+            register(ui.ctx(), WheelTaker::new(field.get(), field_rect).vertical(true).field(true));
+            register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+            if take_share(ui.ctx(), field.get()).is_some() {
+                field_shares.set(field_shares.get() + 1);
+            }
+            if let Some(share) = take_share(ui.ctx(), text) {
+                last.set(Some(share));
+                if marking.get() {
+                    craft_ui::runtime::wheel::mark_modal(ui.ctx(), if field_marks { field.get() } else { text });
+                }
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        pointer::click(&mut frames, text_rect.center(), &mut show_frame);
+        frames.advance(GESTURE_GAP);
+        marking.set(true);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+        marking.set(false);
+        let first = last.take().expect("the text inside the focused field takes the wheel");
+        assert!(!first.modal, "{first:?}");
+        frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+        let next = last.take().expect("the text takes the rest of the gesture");
+        assert_eq!(field_shares.get(), 0, "the field receives no share");
+        assert_eq!(next.modal, !field_marks, "field marks {field_marks}: {next:?}");
+    }
+}
+
+/// A scroll owner inside a focused field that stops registering no longer marks the gesture in the field's place, and
+/// the field marks it again.
+#[trial]
+fn a_focused_field_marks_its_gesture_again_once_the_scroll_owner_inside_it_leaves() {
+    let text = Id::unique("leaving_text");
+    let field = Cell::new(Id::NULL);
+    let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+    let text_rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(100.0));
+    let seen = RefCell::new(Seen::default());
+    let shows_text = Cell::new(true);
+    let mark = Cell::new(false);
+    let last: Cell<Option<Wheel>> = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
+        register(ui.ctx(), WheelTaker::new(field.get(), field_rect).vertical(true).field(true));
+        if shows_text.get() {
+            register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+        }
+        if mark.take() {
+            craft_ui::runtime::wheel::mark_modal(ui.ctx(), field.get());
+        }
+        for id in [field.get(), text] {
+            if let Some(share) = take_share(ui.ctx(), id) {
+                last.set(Some(share));
+            }
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    pointer::click(&mut frames, text_rect.center(), &mut show_frame);
+    frames.advance(GESTURE_GAP);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    assert!(last.take().is_some_and(|share| !share.modal), "the text inside the field takes the wheel");
+    shows_text.set(false);
+    frames.frame(Vec::new(), &mut show_frame);
+    mark.set(true);
+    frames.frame(Vec::new(), &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    let next = last.take().expect("the field takes the rest of the gesture");
+    assert!(next.modal, "the field's mark counts once the text has left: {next:?}");
+}
+
+/// A fresh gesture lets the focused field mark again; a momentum run keeps its swipe's scroll owner as its stand-in.
+#[trial]
+fn a_focused_field_marks_a_fresh_gesture_but_delegates_a_resumed_swipe() {
+    for source in [MouseWheelSource::Wheel, MouseWheelSource::Trackpad, MouseWheelSource::Momentum] {
+        for field_marks in [true, false] {
+            let text = Id::unique("fresh_gesture_text");
+            let field = Cell::new(Id::NULL);
+            let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+            let text_rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(100.0));
+            let seen = RefCell::new(Seen::default());
+            let mark = Cell::new(false);
+            let last: Cell<Option<Wheel>> = Cell::new(None);
+            let text_share: Cell<Option<Wheel>> = Cell::new(None);
+            let mut show_frame = |ui: &mut Ui| {
+                field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
+                register(ui.ctx(), WheelTaker::new(field.get(), field_rect).horizontal(true).vertical(true).field(true));
+                register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+                if mark.take() {
+                    craft_ui::runtime::wheel::mark_modal(ui.ctx(), if field_marks { field.get() } else { text });
+                }
+                if let Some(share) = take_share(ui.ctx(), field.get()) {
+                    last.set(Some(share));
+                }
+                if let Some(share) = take_share(ui.ctx(), text) {
+                    text_share.set(Some(share));
+                }
+            };
+            let mut frames = Frames::new();
+            frames.idle(2, &mut show_frame);
+            pointer::click(&mut frames, text_rect.center(), &mut show_frame);
+            frames.advance(GESTURE_GAP);
+            frames.frame(vec![swipe(-30.0, TouchPhase::Start, MouseWheelSource::Trackpad)], &mut show_frame);
+            assert!(text_share.take().is_some(), "the text inside the field takes the vertical wheel");
+            assert!(last.take().is_none(), "the field receives no vertical share");
+            if source == MouseWheelSource::Wheel {
+                frames.advance(GESTURE_GAP);
+            } else {
+                frames.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)], &mut show_frame);
+                let end = last.take().expect("the field receives the device end");
+                assert_eq!(end.phase, WheelPhase::End);
+                assert_eq!(end.scroll, Vec2::ZERO);
+            }
+            let horizontal = || Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::new(-30.0, 0.0),
+                phase: TouchPhase::Move,
+                modifiers: Modifiers { shift: true, ..Modifiers::NONE },
+                source,
+            };
+            frames.frame(vec![horizontal()], &mut show_frame);
+            let first = last.take().expect("the field takes the horizontal wheel");
+            assert!(!first.modal && first.scroll.x != 0.0 && first.scroll.y == 0.0, "{source:?}: {first:?}");
+            assert!(text_share.take().is_none(), "the text receives no horizontal share");
+            mark.set(true);
+            frames.frame(Vec::new(), &mut show_frame);
+            frames.frame(vec![horizontal()], &mut show_frame);
+            let next = last.take().expect("the field takes the rest of the horizontal gesture");
+            assert_eq!(next.modal, field_marks != (source == MouseWheelSource::Momentum), "{source:?}, field marks {field_marks}: {next:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_device_end_keeps_modal_marking_delegated_to_the_focused_fields_scroll_owner() {
+    for (field_marks, horizontal, pinch) in [(true, false, false), (false, false, false), (true, true, false), (true, false, true)] {
+        let text = Id::unique("device_end_text");
+        let field = Cell::new(Id::NULL);
+        let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        let text_rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(100.0));
+        let seen = RefCell::new(Seen::default());
+        let mark = Cell::new(false);
+        let last: Cell<Option<Wheel>> = Cell::new(None);
+        let text_share: Cell<Option<Wheel>> = Cell::new(None);
+        let mut show_frame = |ui: &mut Ui| {
+            field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
+            register(ui.ctx(), WheelTaker::new(field.get(), field_rect).horizontal(true).vertical(true).zoom(true).field(true));
+            register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+            if let Some(share) = take_share(ui.ctx(), field.get()) {
+                if mark.take() {
+                    if horizontal {
+                        assert!(share.scroll.x != 0.0 && share.scroll.y == 0.0, "{share:?}");
+                    } else if pinch {
+                        assert_eq!(share.scroll, Vec2::ZERO);
+                        assert_ne!(share.zoom, 1.0);
+                    } else {
+                        assert_eq!(share.phase, WheelPhase::End);
+                        assert_eq!(share.scroll, Vec2::ZERO);
+                    }
+                    craft_ui::runtime::wheel::mark_modal(ui.ctx(), if field_marks { field.get() } else { text });
+                }
+                last.set(Some(share));
+            }
+            if let Some(share) = take_share(ui.ctx(), text) {
+                text_share.set(Some(share));
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        pointer::click(&mut frames, text_rect.center(), &mut show_frame);
+        frames.advance(GESTURE_GAP);
+        frames.frame(vec![swipe(-30.0, TouchPhase::Start, MouseWheelSource::Trackpad)], &mut show_frame);
+        let first = text_share.take().expect("the text inside the focused field takes the vertical wheel");
+        assert!(!first.modal, "{first:?}");
+        assert!(last.take().is_none(), "the field receives no vertical share");
+
+        mark.set(true);
+        if pinch {
+            frames.frame(vec![Event::Zoom(1.1)], &mut show_frame);
+            assert!(!mark.get(), "the field marks while handling its pinch share");
+            let share = last.take().expect("the field receives the pinch share");
+            assert!(!share.modal, "the mark comes after the share: {share:?}");
+            assert!(text_share.take().is_none(), "the text receives no pinch share");
+        }
+        if horizontal {
+            let motion = Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::new(-30.0, 0.0),
+                phase: TouchPhase::Move,
+                modifiers: Modifiers { shift: true, ..Modifiers::NONE },
+                source: MouseWheelSource::Trackpad,
+            };
+            frames.frame(vec![motion], &mut show_frame);
+            assert!(!mark.get(), "the field marks while handling its horizontal share");
+            let share = last.take().expect("the field receives the horizontal share");
+            assert!(!share.modal, "the mark comes after the share: {share:?}");
+            assert!(text_share.take().is_none(), "the text receives no horizontal share");
+        }
+        frames.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)], &mut show_frame);
+        assert!(!mark.get(), "the mark is made while the field handles its share");
+        let end = last.take().expect("the field receives the device end");
+        assert_eq!(end.modal, horizontal || pinch, "horizontal {horizontal}, pinch {pinch}: {end:?}");
+
+        for _ in 0..2 {
+            frames.frame(vec![swipe(-10.0, TouchPhase::Move, MouseWheelSource::Momentum)], &mut show_frame);
+            let next = text_share.take().expect("the text takes the resumed swipe");
+            assert_eq!(
+                next.modal,
+                horizontal || pinch || !field_marks,
+                "field marks {field_marks}, horizontal {horizontal}, pinch {pinch}: {next:?}"
+            );
+            assert!(last.take().is_none(), "the field receives no vertical momentum share");
+        }
+    }
+}
+
+#[trial]
+fn a_focused_fields_handoff_end_keeps_modal_marking_delegated_to_its_scroll_owner() {
+    for field_marks in [true, false] {
+        let panel = Id::unique("handoff_end_panel");
+        let text = Id::unique("handoff_end_text");
+        let field = Cell::new(Id::NULL);
+        let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        let text_rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(100.0));
+        let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+        let seen = RefCell::new(Seen::default());
+        let end: Cell<Option<Wheel>> = Cell::new(None);
+        let panel_share: Cell<Option<Wheel>> = Cell::new(None);
+        let text_share: Cell<Option<Wheel>> = Cell::new(None);
+        let mut show_frame = |ui: &mut Ui| {
+            field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
+            register(ui.ctx(), WheelTaker::new(panel, panel_rect).vertical(true).scrolls(true));
+            register(ui.ctx(), WheelTaker::new(field.get(), field_rect).vertical(true).value(true).field(true));
+            register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+            if let Some(share) = take_share(ui.ctx(), field.get()) {
+                end.set(Some(share));
+                craft_ui::runtime::wheel::mark_modal(ui.ctx(), if field_marks { field.get() } else { text });
+            }
+            if let Some(share) = take_share(ui.ctx(), panel) {
+                panel_share.set(Some(share));
+            }
+            if let Some(share) = take_share(ui.ctx(), text) {
+                text_share.set(Some(share));
+            }
+        };
+        let mut frames = Frames::new();
+        frames.root(RootEnv::default().pointer_scoped_field_wheel(true));
+        frames.idle(2, &mut show_frame);
+        pointer::click(&mut frames, text_rect.center(), &mut show_frame);
+        frames.advance(GESTURE_GAP);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+        assert!(text_share.take().is_some(), "the text takes the field's vertical share");
+        assert!(end.take().is_none(), "the field receives no vertical share");
+        assert!(panel_share.take().is_none(), "the panel receives no vertical share");
+
+        frames.frame(vec![pointer::moved(Pos2::new(300.0, 300.0)), pointer::wheel(-30.0)], &mut show_frame);
+        let ended = end.take().expect("the field receives its handoff end");
+        assert_eq!(ended.phase, WheelPhase::End);
+        assert_eq!(ended.scroll, Vec2::ZERO);
+        let handed = panel_share.take().expect("the panel takes the running gesture");
+        assert!(!handed.modal, "the mark comes after the share: {handed:?}");
+        assert!(text_share.take().is_none(), "the text receives no handoff share");
+
+        frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+        let next = panel_share.take().expect("the panel takes the rest of the gesture");
+        assert_eq!(next.modal, !field_marks, "field marks {field_marks}: {next:?}");
+    }
+}
+
+#[trial]
+fn a_focused_field_marks_a_pinch_delivered_with_a_device_end() {
+    for phase in [TouchPhase::End, TouchPhase::Cancel] {
+        let text = Id::unique("pinch_end_text");
+        let field = Cell::new(Id::NULL);
+        let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        let text_rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(100.0));
+        let seen = RefCell::new(Seen::default());
+        let last: Cell<Option<Wheel>> = Cell::new(None);
+        let text_share: Cell<Option<Wheel>> = Cell::new(None);
+        let mut show_frame = |ui: &mut Ui| {
+            field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
+            register(ui.ctx(), WheelTaker::new(field.get(), field_rect).vertical(true).zoom(true).field(true));
+            register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+            if let Some(share) = take_share(ui.ctx(), field.get()) {
+                last.set(Some(share));
+                craft_ui::runtime::wheel::mark_modal(ui.ctx(), field.get());
+            }
+            if let Some(share) = take_share(ui.ctx(), text) {
+                text_share.set(Some(share));
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        pointer::click(&mut frames, text_rect.center(), &mut show_frame);
+        frames.advance(GESTURE_GAP);
+        frames.frame(vec![swipe(-30.0, TouchPhase::Start, MouseWheelSource::Trackpad)], &mut show_frame);
+        assert!(text_share.take().is_some(), "the text takes the field's vertical share");
+        assert!(last.take().is_none(), "the field receives no vertical share");
+
+        frames.frame(vec![Event::Zoom(1.1), swipe(0.0, phase, MouseWheelSource::Trackpad)], &mut show_frame);
+        let end = last.take().expect("the field receives the pinch with the device end");
+        assert_eq!(end.phase, if phase == TouchPhase::End { WheelPhase::End } else { WheelPhase::Cancel });
+        assert_eq!(end.scroll, Vec2::ZERO);
+        assert_ne!(end.zoom, 1.0);
+        assert!(!end.modal, "the mark comes after the share: {end:?}");
+        assert!(text_share.take().is_none(), "the text receives no pinch share");
+
+        frames.frame(vec![swipe(-10.0, TouchPhase::Move, MouseWheelSource::Momentum)], &mut show_frame);
+        let next = text_share.take().expect("the text takes the resumed swipe");
+        assert!(next.modal, "the field's pinch mark reaches the resumed swipe after {phase:?}: {next:?}");
+        assert!(last.take().is_none(), "the field receives no vertical momentum share");
+    }
 }
 
 /// An unread cancellation survives gesture close while its owner registers and is released when that owner leaves.
