@@ -162,7 +162,7 @@ impl TimelineModel for Sequence {
             .filter(|(_, on, _)| *on == track)
             .map(|&(id, track, range)| {
                 let source = self.media.iter().find(|(clip, _)| *clip == id).map(|(_, media)| *media);
-                ClipInfo { id, track, range, name: "Clip", label: None, enabled: !self.disabled.contains(&id), source }
+                ClipInfo { id, track, range, name: "Clip", label: None, enabled: !self.disabled.contains(&id), source, ..Default::default() }
             })
             .collect()
     }

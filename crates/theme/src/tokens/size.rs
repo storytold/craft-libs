@@ -321,6 +321,8 @@ pub struct SizeTokens {
     pub pane: PaneSizes,
     /// The docks' columns.
     pub dock: DockColumnSizes,
+    /// What a drop shows where it would land.
+    pub drop: DropSizes,
     /// Dialogs: their content width and their buttons.
     pub dialog: DialogSizes,
     /// Full-window pages.
@@ -382,6 +384,14 @@ pub struct PaneSizes {
 pub struct DockColumnSizes {
     /// The width an expanded column has until the user resizes it.
     pub column: f32,
+}
+
+/// The sizes of what a drop shows where it would land, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DropSizes {
+    /// The width of the ghost box a drop of items whose length is not known yet (files from outside) shows at its
+    /// insertion point; the box's label elides inside it.
+    pub ghost: f32,
 }
 
 /// The sizes of a dialog, in logical pixels.
