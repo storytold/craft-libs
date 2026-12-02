@@ -443,9 +443,17 @@ fn every_container_and_codec_decodes_home_grown() {
         let reference = reference(&ff, &path);
         assert_eq!((info.container, info.codec, info.sample_rate, buf.channels.len()), (c.container, c.codec, c.rate, c.channels), "{}", c.name);
         assert_eq!(info.layout, c.layout, "{}: layout", c.name);
-        let expected = c.frames.unwrap_or(reference.len() / c.channels);
+        let decoded = reference.len() / c.channels;
+        let expected = c.frames.unwrap_or(decoded);
         let frames = buf.frames();
-        assert!(frames == expected || frames == expected - early_end(c.name), "{}: presented frames: {frames} of {expected}", c.name);
+        // An MP3 file is as long as its Info frame says, which ffmpeg's decode reads too: ffmpeg 9
+        // writes MPEG-2's with a delay 529 short, so that file runs past the input.
+        let as_declared = c.container == Container::MpegAudio && frames == decoded;
+        assert!(
+            frames == expected || frames == expected - early_end(c.name) || as_declared,
+            "{}: presented frames: {frames} of {expected} (ffmpeg decodes {decoded})",
+            c.name
+        );
         // One alignment, so audio that keeps the priming, or loses more than it, cannot pass.
         let lead = reference_lead(c.name) * c.channels;
         let s = match major {
@@ -674,13 +682,18 @@ fn mp4_with_wrong_durations_or_edits_presents_its_audio() {
     // From the name's start: the name (4), version and flags (4), entries (4), then stts's first
     // run's count (4) and delta, or elst v0's first duration.
     let stts_delta = 4 + 4 + 4 + 4;
+    // The last run's delta: the last packet's when ffmpeg gives it a run of its own (before 9), and
+    // every packet's when the file has one run (ffmpeg 9).
+    let stts = bytes.windows(4).position(|w| w == b"stts").unwrap();
+    let runs = u32::from_be_bytes(bytes[stts + 8..stts + 12].try_into().unwrap()) as usize;
+    let last_delta = stts_delta + 8 * (runs - 1);
     let elst_duration = 4 + 4 + 4;
     for (name, file) in [
         ("durations halved", patched(&bytes, b"stts", &[stts_delta], |v| v / 2)),
         ("durations of one", patched(&bytes, b"stts", &[stts_delta], |_| 1)),
         ("durations doubled", patched(&bytes, b"stts", &[stts_delta], |v| v * 2)),
         ("durations of zero", patched(&bytes, b"stts", &[stts_delta], |_| 0)),
-        ("last delta longer than a packet", patched(&bytes, b"stts", &[stts_delta + 8], |_| 1500)),
+        ("last run's delta longer than a packet", patched(&bytes, b"stts", &[last_delta], |_| 1500)),
     ] {
         assert_ne!(file, bytes, "{name}");
         let (info, buf) = decode(&file, None).unwrap();
