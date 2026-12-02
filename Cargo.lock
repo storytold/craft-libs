@@ -6302,6 +6302,7 @@ dependencies = [
  "craft-dialogs",
  "craft-draw",
  "craft-font-manager",
+ "craft-gpu",
  "craft-imaging",
  "craft-layers",
  "craft-menu",
