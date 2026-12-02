@@ -36,14 +36,21 @@ fn shows(view: Rect, row: Rect) -> bool {
 
 /// A screen reader's Scroll Into View on a list row scrolls the list's own body until the row shows, as the old egui
 /// list's scroll area did for any widget in it; on a row already in view it moves nothing. Row 150 is the selection's
-/// anchor, so the list builds it, and reports its node, while it is scrolled out.
+/// anchor, so the list builds it, and reports its node, while it is scrolled out. A disabled list scrolls too: its rows
+/// stay readable.
 #[trial]
 fn scroll_into_view_on_a_list_row_scrolls_the_list_to_it() {
+    for enabled in [true, false] {
+        scroll_into_view_on_a_row(enabled);
+    }
+}
+
+fn scroll_into_view_on_a_row(enabled: bool) {
     let list_id = Id::NULL.with("rows");
     let mut fixture = Fixture::new(move |ui| {
         let keys: Vec<usize> = (0..200).collect();
         let source = keyed(&keys, |key: &usize| *key);
-        let list = List::new("Rows").id(list_id).selection(Bind::given(Selection::single(150_usize)));
+        let list = List::new("Rows").id(list_id).enabled(enabled).selection(Bind::given(Selection::single(150_usize)));
         list.show_items(ui, &source, &mut |key, _| ListRow::new(format!("Row {key}")));
     });
     fixture.room(Vec2::new(300.0, 200.0));
@@ -53,7 +60,7 @@ fn scroll_into_view_on_a_list_row_scrolls_the_list_to_it() {
     assert!(!shows(view, row.rect), "row 150 starts out of view: {:?} in {view:?}", row.rect);
     fixture.access(AccessActionKind::ScrollIntoView, &row).settle();
     let shown = fixture.by_label("Row 150").expect("row 150's node").rect;
-    assert!(shows(view, shown), "Scroll Into View brought row 150 into the list's view: {shown:?} in {view:?}");
+    assert!(shows(view, shown), "Scroll Into View brought row 150 into the list's view (enabled: {enabled}): {shown:?} in {view:?}");
     let near = fixture.by_label("Row 148").expect("row 148, in view beside row 150");
     assert!(shows(view, near.rect), "row 148 shows: {:?} in {view:?}", near.rect);
     fixture.access(AccessActionKind::ScrollIntoView, &near).settle();
