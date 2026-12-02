@@ -33,6 +33,7 @@ clipboard-system = ["clipboard", "dep:arboard", "dep:clipboard-win", "dep:objc2-
 apple-events = ["dep:fmv-macos-events"]
 
 [dependencies]
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 craft-theme = { workspace = true, optional = true }
 log = "0.4"
 web-time = "1.1"
