@@ -48,7 +48,7 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The print-only copy of embedded fonts needs PDF object editing.
-craft-pdf = { workspace = true, features = ["cos"] }
+craft-pdf = { workspace = true, features = ["content"] }
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
 # and the job (Windows.Data.Pdf drawn with Direct2D into the XPS print API, options as a
 # PrintTicket) are safe wrappers over Win32 and WinRT (BSD-3-Clause). Its default `pdfium`
@@ -82,7 +82,7 @@ wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "HtmlElement", "Element", "Node", "Document", "Window", "CssStyleDeclaration"] }
 
 [dev-dependencies]
-craft-pdf = { workspace = true, features = ["cos"] }
+craft-pdf = { workspace = true, features = ["content"] }
 craft-testkit = { workspace = true, features = ["log"] }
 craft-ui = { workspace = true, features = ["suite"] }
 skrifa = { workspace = true }
