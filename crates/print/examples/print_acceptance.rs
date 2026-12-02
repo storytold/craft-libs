@@ -6,9 +6,9 @@ mod fixture;
 use std::error::Error;
 use std::io::Write as _;
 
-use craft_print::{Cancel, Duplex, Job, Scaling};
+use craft_print::{Backend, Cancel, Duplex, Job, Scaling};
 
-const USAGE: &str = "print_acceptance list | fixture CASE OUTPUT.pdf | submit CASE QUEUE [--driver-settings]\n\
+const USAGE: &str = "print_acceptance list | fixture CASE OUTPUT.pdf | submit CASE QUEUE [--driver-settings | --media NAME]\n\
 Cases: baseline, first-three, third, last-two, range, long-edge, short-edge, gray, collated,\n\
         uncollated, large, plotter, fit, cancel, error";
 
@@ -29,10 +29,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             out.write_all(&case.pdf())?;
             println!("{path}: {:?}", case.pages);
         }
-        [submit, case, queue] if submit == "submit" => run(Case::parse(case)?, queue, false)?,
+        [submit, case, queue] if submit == "submit" => run(Case::parse(case)?, queue, false, None)?,
         [submit, case, queue, settings] if submit == "submit" && settings == "--driver-settings" => {
-            run(Case::parse(case)?, queue, true)?;
+            run(Case::parse(case)?, queue, true, None)?;
         }
+        [submit, case, queue, flag, media] if submit == "submit" && flag == "--media" => run(Case::parse(case)?, queue, false, Some(media))?,
         _ => return Err(USAGE.into()),
     }
     Ok(())
@@ -113,7 +114,16 @@ impl Case {
     }
 }
 
-fn run(mut case: Case, queue: &str, settings: bool) -> Result<(), Box<dyn Error>> {
+fn run(mut case: Case, queue: &str, settings: bool, media: Option<&str>) -> Result<(), Box<dyn Error>> {
+    if let Some(media) = media {
+        if craft_print::backend() != Some(Backend::Cups) {
+            return Err("--media is available on CUPS".into());
+        }
+        if media.is_empty() || media.len() > 64 || !media.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')) {
+            return Err("give a CUPS media keyword, for example Letter or iso_a4_210x297mm".into());
+        }
+        case.job.options.push(("media".into(), media.into()));
+    }
     let installed = craft_print::printer_queues().iter().any(|printer| printer.name == queue);
     let expect_missing = matches!(case.outcome, Outcome::MissingQueue);
     if queue.is_empty() || installed == expect_missing {
@@ -129,7 +139,7 @@ fn run(mut case: Case, queue: &str, settings: bool) -> Result<(), Box<dyn Error>
     }
     println!("title={title:?} queue={queue:?} xps_driver={:?}", craft_print::xps_driver(queue));
     println!(
-        "case={} pages={:?} copies={} collate={} duplex={:?} grayscale={} scaling={:?} settings={settings}",
+        "case={} pages={:?} copies={} collate={} duplex={:?} grayscale={} scaling={:?} settings={settings} media={media:?}",
         case.name, case.pages, case.job.copies, case.job.collate, case.job.duplex, case.job.grayscale, case.job.scaling
     );
     let cancel = Cancel::new();

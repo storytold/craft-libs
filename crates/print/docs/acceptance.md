@@ -93,6 +93,36 @@ socket permission and bundled tools. Without `lp`, record the refusal and the ap
 feedback. In the browser run the app's normal Print path and verify the resulting
 Save as PDF capture and any error feedback.
 
+### Linux CUPS virtual queue
+
+On a disposable Ubuntu 24.04 runner with a Rust toolchain, install the CUPS client, scheduler,
+PDF filter and rendering tools. Build as the normal runner account.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y cups-daemon cups-client cups-filters python3 poppler-utils
+cargo build --locked -p craft-print --example print_acceptance
+bash crates/print/examples/print_acceptance/cups_capture.sh \
+  "${CARGO_TARGET_DIR:-target}/debug/examples/print_acceptance" cups-capture-results
+```
+
+The script uses sudo for a disposable CUPS scheduler and its capture files. The harness
+and PDF verifier run as the invoking account. The scheduler listens on a private Unix
+socket and writes to one local PDF file. The file is retrieved after the matching job
+leaves the active queue. The desktop example goes through the installed `lpstat` and
+`lp` programs. The queue's default is A4, with `--media Letter` requested per job so the
+verifier can check Letter geometry. The virtual driver is set to generate copies in its
+filters.
+
+The result directory retains spooler IDs, logs, captured PDFs, verifier results, and
+SHA-256 hashes. The script checks baseline colour, a prepared range, 104 pages, both copy
+orders, missing-queue refusal and pre-send cancellation. Inspect results before updating
+the matrix. Driverless, Flatpak, grayscale and physical duplex need separate runs.
+
+The virtual driver comes with Ubuntu's cups-filters package. The private configuration uses
+[CUPS file devices](https://openprinting.github.io/cups/doc/man-cups-files.conf.html) and the
+[Ubuntu cups-filters PDF driver](https://packages.ubuntu.com/noble-updates/amd64/cups-filters/filelist).
+
 ### Windows v4 virtual queue, 2026-12-02
 
 Library revision `18ef25250134ae260d7d5073a320d1c762daaa7b`, Windows 11 Pro build 26200,
