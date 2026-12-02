@@ -437,7 +437,8 @@ pub fn hyperlink(w: &mut Writer, out: &mut dyn Sink, tag: &str, h: &Hyperlink) {
             if url.is_empty() {
                 return;
             }
-            (out.rel("hyperlink", url, true), None)
+            // A bare fragment (`#_ftn1`) points into the package, so it is not external.
+            (out.rel("hyperlink", url, !url.starts_with('#')), None)
         }
         Action::Slide { slide } => match out.slide_rel(*slide) {
             Some(rid) => (rid, Some("ppaction://hlinksldjump".to_string())),
