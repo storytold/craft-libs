@@ -91,6 +91,7 @@ impl Outcome for CropBarOutput {
 /// - Delete Crop Preset… is disabled when no user preset is given; New Crop Preset… when [`CropSettings::preset_name`]
 ///   is `None`; Original Ratio and Front Image without a document.
 /// - Fill's first entry reads Transparent while Delete Cropped Pixels is off and Background while it is on.
+/// - Straighten is greyed while the document is [upright](CropDocument::upright).
 /// - With [`delete_forced`](Self::delete_forced) the Delete Cropped Pixels check box is greyed and checked, and
 ///   [`CropSettings::delete_pixels`] is left as it is (the document's mode decides, not the user's option).
 /// - **Keyboard and AccessKit:** the list is a select named "Crop ratio" with the chosen entry as its value; the
@@ -180,6 +181,7 @@ impl<'a> CropBar<'a> {
                 report.ratio = Some(CropRatioChange { editing: false });
             }
             let toggle = ToggleButton::new(words.straighten_name.clone(), Bind::given(straighten))
+                .enabled(!document.upright)
                 .icon(IconId::new("ruler"))
                 .tooltip(words.straighten.clone())
                 .show(ui);

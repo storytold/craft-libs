@@ -51,6 +51,8 @@ struct Setup {
     view: CanvasView,
     /// The overlay crops one placed picture with this source.
     object: Option<Rect>,
+    /// The frame cannot be turned.
+    upright: bool,
 }
 
 impl Setup {
@@ -73,6 +75,7 @@ impl Setup {
             min_side: None,
             view: CanvasView::new(egui::Rect::ZERO, Point::new(200.0, 150.0), 1.0),
             object: None,
+            upright: false,
         }
     }
 
@@ -191,6 +194,9 @@ impl Rig {
                 }
                 if let Some(source) = s.object {
                     overlay = overlay.scope(CropScope::object(source));
+                }
+                if s.upright {
+                    overlay = overlay.upright();
                 }
                 let out = overlay.show_at(ui, body.rect);
                 // A measuring run of the canvas body (a sizing ui) senses nothing: only the real run of a pass reports.
@@ -1065,5 +1071,40 @@ fn the_shield_is_one_unfeathered_mesh_with_no_seam_between_its_pieces() {
         assert_eq!(meshes.len(), 1, "{what}: the shield is one mesh: {} meshes", meshes.len());
         let alpha = meshes[0].vertices[0].color.a();
         assert!(meshes[0].vertices.iter().all(|v| v.color.a() == alpha), "{what}: no vertex of the shield fades out (a feathered edge)");
+    }
+}
+
+/// photocraft#17678: an upright frame (a Bitmap document) never turns. A drag outside it moves it as a drag inside does
+/// (in image mode the image moves under the frame), and an armed Straighten draws no line.
+#[trial]
+fn an_upright_frame_moves_on_a_drag_outside_and_never_turns() {
+    for image in [false, true] {
+        let setup = |upright: bool| {
+            let mut s = if image { Setup::image(0.0, false) } else { Setup::new() };
+            s.upright = upright;
+            s
+        };
+        // What a drag inside does, the reference for the drag outside.
+        let mut rig = Rig::new(CropBox::upright(RECT), setup(true));
+        rig.drag(rig.at(200.0, 150.0), rig.at(220.0, 200.0), Modifiers::NONE);
+        let inside = rig.crop();
+        assert!(!near(&inside, &CropBox::upright(RECT)), "image {image}: a drag inside moves the frame: {inside:?}");
+        let mut rig = Rig::new(CropBox::upright(RECT), setup(true));
+        rig.drag(rig.at(40.0, 150.0), rig.at(60.0, 200.0), Modifiers::NONE);
+        let outside = rig.crop();
+        assert!(near(&outside, &inside), "image {image}: a drag outside moves as one inside: {outside:?} vs {inside:?}");
+        assert_eq!(outside.angle, 0.0, "image {image}: and does not turn it");
+        assert_eq!(rig.seen.borrow().turning, None, "image {image}: no turn runs");
+        // Without the flag the same drag turns the frame.
+        let mut rig = Rig::new(CropBox::upright(RECT), setup(false));
+        rig.drag(rig.at(40.0, 150.0), rig.at(60.0, 200.0), Modifiers::NONE);
+        assert!(rig.crop().angle != 0.0, "image {image}: a turnable frame turns on the same drag");
+        // An armed Straighten draws no line: the drag inside moves the frame and nothing is straightened.
+        let mut s = setup(true);
+        s.straighten = true;
+        let mut rig = Rig::new(CropBox::upright(RECT), s);
+        rig.drag(rig.at(200.0, 150.0), rig.at(220.0, 200.0), Modifiers::NONE);
+        assert_eq!(rig.seen.borrow().straightened, None, "image {image}: no Straighten angle");
+        assert_eq!(rig.crop().angle, 0.0, "image {image}: the frame stays upright");
     }
 }

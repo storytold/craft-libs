@@ -296,6 +296,9 @@ impl CropTool {
         if dismissed {
             overlay = overlay.hidden();
         }
+        if document.upright {
+            overlay = overlay.upright();
+        }
         let shown = overlay.show_at(ui, canvas_rect);
         self.take(shown, input, &units, ui.input(|i| i.time))
     }

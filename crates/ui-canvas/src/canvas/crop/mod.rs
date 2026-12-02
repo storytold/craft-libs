@@ -130,7 +130,8 @@ struct Live {
 ///   moves it while it is drawn). A [ratio](CropOverlay::ratio) is held by every gesture. A drag begins on the first
 ///   move; a press released without moving changes nothing. A resize stops before a side goes under the
 ///   [minimum side](CropOverlay::min_side) (the floor of one document unit always applies), and a drag released with a side under it
-///   is cancelled. The canvas's snapping ([`canvas_snap`]) applies to draws, moves, resizes and the Straighten line.
+///   is cancelled. An [upright](CropOverlay::upright) frame never turns: no Straighten line, and with `Turn` a drag
+///   outside moves the frame (in image mode the image) as a drag inside does. The canvas's snapping ([`canvas_snap`]) applies to draws, moves, resizes and the Straighten line.
 /// - Look: until a drag changes the untouched default frame in image mode, the outline is dashed and no shield or
 ///   guide shows. While an image-mode turn runs, a turn grid replaces the chosen guide.
 /// - Keys, on a focused part, on the focused canvas or with nothing focused (the overlay holds the canvas's session,
@@ -201,6 +202,10 @@ pub struct CropOverlay<'a> {
     /// What the crop is bounded by: the document, or one placed picture's source.
     #[prop]
     scope: CropScope,
+    /// The frame cannot be turned (a document mode a turn does not work in): Straighten draws no line, and with
+    /// [`CropOutside::Turn`] a drag outside the frame moves it as a drag inside does.
+    #[prop(flag)]
+    upright: bool,
     report: Report,
 }
 
@@ -261,6 +266,7 @@ impl<'a> CropOverlay<'a> {
             area: None,
             min_side: MIN_SIDE,
             scope: CropScope::default(),
+            upright: false,
             report: Report::default(),
         }
         .label(label)
@@ -292,10 +298,15 @@ impl<'a> CropOverlay<'a> {
         }
     }
 
-    /// Whether the frame can be turned and straightened: not in `Object` scope, where a picture's crop only resizes and
-    /// moves the frame inside its source.
+    /// Whether the frame can be turned and straightened: not when [upright](Self::upright), nor in `Object` scope, where
+    /// a picture's crop only resizes and moves the frame inside its source.
     fn turns(&self) -> bool {
-        !matches!(self.scope, CropScope::Object { .. })
+        !self.upright && !matches!(self.scope, CropScope::Object { .. })
+    }
+
+    /// An upright document frame: a drag outside it moves it instead of turning it.
+    fn moves_outside(&self) -> bool {
+        self.upright && self.outside == CropOutside::Turn && matches!(self.scope, CropScope::Document)
     }
 
     /// Whether the crop has started: anything but the untouched default frame in image mode, or a drag that changed
@@ -398,6 +409,7 @@ impl CropOverlay<'_> {
             }
             Grab::Turn => Kind::Turn { grab: gesture::grab(frame, from) },
             Grab::Outside if self.outside == CropOutside::NewFrame => Kind::Draw { anchor: from, cur: from, last: from },
+            Grab::Outside if self.moves_outside() => Kind::Move,
             // The cut-away area takes a press and does nothing; the outside of an Apply crop senses no drag.
             Grab::Outside | Grab::Cut => return None,
             Grab::Part(BoxPart::Inside) if !self.draws() => Kind::Move,
@@ -701,6 +713,12 @@ impl Component for CropOverlay<'_> {
                         .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                         .priority(outside)
                         .pointer_only("the options bar's angle field sets the frame's angle");
+                } else if self.moves_outside() {
+                    cx.part(OUTSIDE, HitShape::Rect(rect))
+                        .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
+                        .priority(outside)
+                        .cursor(CursorIcon::Grab)
+                        .pointer_only("the arrow keys move the frame");
                 }
             }
             CropOutside::Apply => {
