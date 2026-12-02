@@ -57,8 +57,8 @@ pub use clips::{
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
-    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove, HandleSide,
-    auto_range, nice_step,
+    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphInks, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove,
+    HandleSide, auto_range, nice_step,
 };
 pub use keyframes::{
     AnimationToggle, KeyGroup, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeNavigator,
