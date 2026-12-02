@@ -725,9 +725,8 @@ impl Mesh {
     }
 
     /// Append `other`, offsetting indices; its submeshes keep their material indices shifted by
-    /// this mesh's material count. Returns an error when an index of `other` or this mesh's first
-    /// index is out of range or a rebased index or submesh range would not fit in `u32`.
-    /// When both sides have vertices and
+    /// this mesh's material count. Returns an error when an index of either mesh is out of range or
+    /// a rebased index or submesh range would not fit in `u32`. When both sides have vertices and
     /// only one side has normals, UVs or tangents for every vertex, the other side gets them
     /// (computed normals and tangents, zero UVs), so the attribute arrays stay as long as the
     /// positions. A side whose normals are computed also gets its tangents computed when the
@@ -739,14 +738,34 @@ impl Mesh {
     /// array reserved before a later reservation failed can be larger.
     ///
     /// Both index buffers must hold whole triangles, the result at most [`MAX_TRIANGLES`]
-    /// triangles. Every submesh of `other` and only the first submesh of this mesh are checked
-    /// for a range and material inside their own mesh's indices and material list (material 0
-    /// when the list is empty). This mesh's remaining indices and submeshes must already be valid;
-    /// call [`Mesh::validate`] to check them all. Validation takes constant time for this mesh
-    /// and time proportional to the indices and submeshes of `other`.
-    /// A normal, UV or tangent array must be empty or hold one entry per vertex.
-    /// Diagonal entries of a mesh without triangles are dropped.
+    /// triangles, and each submesh range and material must lie inside its own mesh's indices and
+    /// material list (material 0 when the list is empty). A normal, UV or tangent array must be
+    /// empty or hold one entry per vertex. Diagonal entries of a mesh without triangles are
+    /// dropped. Each call checks every index and submesh of both meshes; to merge many parts in
+    /// time proportional to their total size, use [`Mesh::append_all`].
     pub fn append(&mut self, other: &Mesh) -> Result<()> {
+        self.append_part(other, true)
+    }
+
+    /// Append each of `parts` in order, as [`Mesh::append`] does. This mesh's indices and
+    /// submeshes are checked once, before the first part; every part is checked in full. On an
+    /// error, the parts before the failing one stay appended and the failing part leaves this
+    /// mesh's contents as they were before it. `parts` is read one part at a time, so a caller
+    /// can produce each part as it goes.
+    pub fn append_all<I>(&mut self, parts: I) -> Result<()>
+    where
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<Mesh>,
+    {
+        for (i, part) in parts.into_iter().enumerate() {
+            // After a checked append, this mesh holds only checked indices and submeshes.
+            self.append_part(std::borrow::Borrow::borrow(&part), i == 0)?;
+        }
+        Ok(())
+    }
+
+    /// [`Mesh::append`], checking this mesh's indices and submeshes only when `check_self` is set.
+    fn append_part(&mut self, other: &Mesh, check_self: bool) -> Result<()> {
         let too_large = |what| GeomError::Invalid(format!("the appended {what} do not fit in u32"));
         let vertices = self.positions.len().checked_add(other.positions.len()).ok_or_else(|| too_large("vertices"))?;
         // The last vertex index is `vertices - 1`.
@@ -764,7 +783,7 @@ impl Mesh {
         if self.triangle_count().saturating_add(other.triangle_count()) > cap {
             return Err(GeomError::Invalid(format!("the appended mesh has more than {cap} triangles")));
         }
-        for (m, side, limit) in [(&*self, "this mesh", 1), (other, "the appended mesh", usize::MAX)] {
+        for (m, side, limit) in [(&*self, "this mesh", if check_self { usize::MAX } else { 0 }), (other, "the appended mesh", usize::MAX)] {
             // An index past its own vertices would point into the other side after the append.
             if let Some(bad) = m.indices.iter().take(limit).find(|&&i| {
                 #[cfg(test)]
@@ -3266,21 +3285,41 @@ mod tests {
     }
 
     #[test]
-    fn append_scans_only_other_indices_and_the_receivers_first_index() {
+    fn append_all_scans_the_receiver_once_and_every_part() {
         let part = quad();
+        let parts = vec![part.clone(); 128];
         let mut m = part.clone();
-        for _ in 0..128 {
-            APPEND_INDICES_SCANNED.with(|count| count.set(0));
-            m.append(&part).unwrap();
-            assert_eq!(APPEND_INDICES_SCANNED.with(|count| count.get()), part.indices.len() + 1);
-        }
+        APPEND_INDICES_SCANNED.with(|count| count.set(0));
+        m.append_all(&parts).unwrap();
+        assert_eq!(APPEND_INDICES_SCANNED.with(|count| count.get()), part.indices.len() * (parts.len() + 1));
         m.validate().unwrap();
 
         let mut broken = m.clone();
         *broken.indices.last_mut().unwrap() = broken.positions.len() as u32;
         let before = m.clone();
-        assert!(m.append(&broken).is_err());
+        assert!(m.append_all(&[broken]).is_err());
         assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_a_receiver_with_a_later_invalid_index_or_submesh() {
+        let mut base = quad();
+        base.append(&quad()).unwrap();
+        base.validate().unwrap();
+        let mut bad_index = base.clone();
+        *bad_index.indices.last_mut().unwrap() = bad_index.positions.len() as u32;
+        let mut bad_range = base.clone();
+        bad_range.submeshes.push(SubMesh { name: "late".into(), material: 0, start: 0, count: bad_range.indices.len() as u32 + 3 });
+        let mut bad_material = base.clone();
+        bad_material.submeshes.push(SubMesh { name: "late".into(), material: 99, start: 0, count: 3 });
+        for receiver in [bad_index, bad_range, bad_material] {
+            let mut m = receiver.clone();
+            assert!(m.append(&quad()).is_err());
+            assert_eq!(m, receiver);
+            let mut m = receiver.clone();
+            assert!(m.append_all(&[quad(), quad()]).is_err());
+            assert_eq!(m, receiver);
+        }
     }
 
     #[test]
