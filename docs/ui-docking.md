@@ -160,6 +160,8 @@ A panel or group floated out of the dock (a drag, the Float command, a tab torn 
 
 - `PaneArea::new(label, panes, content).show(ui, centre)`: `panes` are the open panes in edge order, and `centre` fills what the docked panes leave.
 - `PaneContent<P>` gives each pane's `PaneSpec`, its `PaneState` (`None` shows the default), its body and its menu rows.
+- `PaneSpec::menu` defaults to `true`; `false` hides a docked pane's header menu while a closable pane keeps Close.
+- A second `PaneArea` can fill the first area's `centre`: outer side panes span the full height and inner top or bottom panes span only the centre's width.
 - The output lists `PaneRequest`s (`Close`, `Place`, `FloatRect`, `Minimize`, `Resize`, `Focus`, `Before`) in the order they happened. The app applies them in that order.
 - `SidePolicy::Columns` shows every pane on an edge side by side. `SidePolicy::OneSlot` shows one closable pane per edge.
 - `PaneCommands` (move to an edge, float, close) act on the pane that holds focus.

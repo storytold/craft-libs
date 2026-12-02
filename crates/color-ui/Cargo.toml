@@ -17,8 +17,10 @@ harness = false
 workspace = true
 
 [features]
-suite = ["screen-testing", "craft-ui/suite"]
+suite = ["screen-testing", "craft-ui/suite", "drawingml"]
 default = []
+# A colour menu over a DrawingML scheme.
+drawingml = ["ui", "dep:craft-drawingml"]
 # The colour widgets (`craft_color_ui::ui`).
 ui = ["dep:craft-behavior", "dep:craft-keymap", "dep:craft-ui", "dep:egui", "dep:craft-settings", "dep:craft-window", "craft-platform/screen", "dep:serde_json"]
 # Screenshot and input tests of the widgets with egui_kittest (desktop only).
@@ -27,6 +29,7 @@ screen-testing = ["ui", "craft-ui/testing"]
 [dependencies]
 craft-behavior = { workspace = true, optional = true }
 craft-cms = { workspace = true }
+craft-drawingml = { workspace = true, optional = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true }
 craft-keymap = { workspace = true, optional = true }

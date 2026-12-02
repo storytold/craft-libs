@@ -39,7 +39,8 @@ craft_ui::words! {
     #[non_exhaustive]
     pub struct UpdateWords {
         available_title: "updateDialog.availableTitle" = "Update available";
-        available_message: template "updateDialog.availableMessage" = "{app} {version} is available. You have {running}.";
+        /// The head's version line already names the running version, so the message names only the new one.
+        available_message: template "updateDialog.availableWithFixes" = "{app} {version} is available with the latest features and bug fixes.";
         update_and_restart: "updateDialog.updateAndRestart" = "Update and Restart";
         /// The prompt's and the check dialog's button once an update is ready and waits for the app to close.
         restart_to_update: "updateDialog.restartToUpdate" = "Restart to Update";
@@ -263,7 +264,7 @@ impl UpdatePromptDialog {
         let words = env.words::<UpdateWords>();
         let subject = Subject::of(&env);
         let version = self.release.version_label();
-        let message = words.available_message.fill(&[("app", subject.name), ("version", &version), ("running", &self.running_version)]);
+        let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
         let version_line = words.version_line.fill(&[("running", &self.running_version), ("version", &version)]);
         let enabled = !self.installing && !self.saving;
         let mut choices = Vec::new();
@@ -391,6 +392,7 @@ pub struct UpdateCheckDialog {
     message: Option<String>,
     /// What a programmatic answer gives; the state's default button's until set.
     chosen: Option<CheckChoice>,
+    withdrawn: bool,
     open: bool,
     icon: IconCell,
     /// The words the app passed; the scope's [`UpdateWords`] when none.
@@ -410,6 +412,7 @@ impl UpdateCheckDialog {
             installing: false,
             message: None,
             chosen: None,
+            withdrawn: false,
             open: true,
             icon: IconCell::new(),
             words: None,
@@ -441,6 +444,11 @@ impl UpdateCheckDialog {
     /// [`status`](UpdateCheckDialog::set_status).
     pub fn set_available(&mut self, release: Option<Release>) {
         self.available = release;
+    }
+
+    /// Yields to the updater's release prompt unless this dialog presents an explicit release.
+    pub(crate) fn withdraw_for_offer(&mut self) {
+        self.withdrawn = true;
     }
 
     /// Disables the install buttons while the installer runs (`Updater::is_installing`).
@@ -545,7 +553,7 @@ impl UpdateCheckDialog {
                     if installing {
                         busy(ui, &installing_label);
                     } else {
-                        let text = words.available_message.fill(&[("app", subject.name), ("version", version), ("running", running)]);
+                        let text = words.available_message.fill(&[("app", subject.name), ("version", version)]);
                         Text::new(text).show(ui);
                     }
                     if let Some(url) = &notes {
@@ -621,6 +629,11 @@ impl StackDialog for UpdateCheckDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<CheckChoice>> {
+        // Cancellation precedes the body so Idle never flashes during the release handoff.
+
+        if self.withdrawn && self.available.is_none() {
+            return Some(DialogResult::Cancel);
+        }
         let (output, choices) = self.present(ui);
         output.closed?;
         Some(DialogResult::Ok(output.picked.and_then(|at| choices.get(at).copied()).unwrap_or(CheckChoice::Close)))
