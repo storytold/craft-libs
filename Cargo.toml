@@ -33,7 +33,8 @@ craft-ber = { path = "crates/ber" }
 craft-proto = { path = "crates/proto" }
 craft-render-parity = { path = "crates/render-parity" }
 craft-shared-vec = { path = "crates/shared-vec" }
-acadrust = "=0.6.6"
+# The storytold fork at its `storytold/v0.6.6` tag (upstream v0.6.6), so fixes can be carried and sent upstream.
+acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "5d5c482b3fcb3dc77e8281474461760f32959436" }
 log = "0.4"
 # internal: add each crate here as `craft-<name> = { path = "crates/<name>" }`
 craft-plist = { path = "crates/plist" }
