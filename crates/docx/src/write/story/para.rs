@@ -154,25 +154,15 @@ impl Writer<'_> {
             let sym_font = props.sym_font.as_deref().filter(|f| !f.trim().is_empty());
             let mut buf = String::new();
             for (ci, c) in text.char_indices() {
-                let special = match c {
-                    '\t' => Some(Piece::Tab),
-                    '\n' => Some(Piece::Br(None)),
-                    '\u{000C}' => Some(Piece::Br(Some("page"))),
-                    '\u{000E}' => Some(Piece::Br(Some("column"))),
-                    '\u{2011}' => Some(Piece::NbHyphen),
-                    '\u{00AD}' => Some(Piece::SoftHyphen),
-                    craft_wordmodel::para::OBJ => {
-                        let o = p.objects.get(k);
-                        k += 1;
-                        Some(match o {
-                            Some(o) => Piece::Obj(o, base + ci),
-                            None => Piece::Text(String::new()),
-                        })
-                    }
-                    // `w:char` is a two-byte code (ST_ShortHexNumber) from U+0020, as the reader
-                    // takes it; anything else stays text.
-                    c if (0x20..=0xFFFF).contains(&u32::from(c)) => sym_font.map(|f| Piece::Sym(f, c)),
-                    _ => None,
+                let special = if c == craft_wordmodel::para::OBJ {
+                    let o = p.objects.get(k);
+                    k += 1;
+                    Some(match o {
+                        Some(o) => Piece::Obj(o, base + ci),
+                        None => Piece::Text(String::new()),
+                    })
+                } else {
+                    char_piece(c, sym_font)
                 };
                 match special {
                     Some(sp) => {
@@ -368,6 +358,24 @@ impl Writer<'_> {
                 w.close(self.rev_tag(i, tag));
             }
         }
+    }
+}
+
+/// The element `c` is written as, when it is not plain text.
+fn char_piece(c: char, sym_font: Option<&str>) -> Option<Piece<'_>> {
+    match c {
+        '\t' => Some(Piece::Tab),
+        '\n' => Some(Piece::Br(None)),
+        '\u{000C}' => Some(Piece::Br(Some("page"))),
+        '\u{000E}' => Some(Piece::Br(Some("column"))),
+        // The hyphen elements have no font of their own, so in a symbol font these two stay
+        // `w:sym` below.
+        '\u{2011}' if sym_font.is_none() => Some(Piece::NbHyphen),
+        '\u{00AD}' if sym_font.is_none() => Some(Piece::SoftHyphen),
+        // `w:char` is a two-byte code (ST_ShortHexNumber) from U+0020, as the reader takes it;
+        // anything else stays text.
+        c if (0x20..=0xFFFF).contains(&u32::from(c)) => sym_font.map(|f| Piece::Sym(f, c)),
+        _ => None,
     }
 }
 
