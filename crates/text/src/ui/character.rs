@@ -1100,12 +1100,11 @@ impl<'a> CharacterControls<'a> {
                                 .edit
                                 .events
                         });
-                        edits.extend(
-                            field
-                                .inner
-                                .unwrap_or_default()
-                                .map(|value| CharacterChange::Leading(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))),
-                        );
+                        let events = field.inner.unwrap_or_default();
+                        edits.extend(events.map(|value: NamedOr<AutoLeading>| {
+                            let leading = value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32));
+                            CharacterChange::Leading(leading)
+                        }));
                     }
                     Cell::FontHeight => {
                         let entries = font_height_entries(&words);
