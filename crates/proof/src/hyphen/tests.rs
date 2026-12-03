@@ -195,6 +195,18 @@ fn gujarati_pack_patterns_fit_checks_script_and_exceptions() {
     assert!(!pack_patterns_fit(ProofLang::Gu, &pats, &en_word));
 }
 
+/// CodeRabbit on craft-libs#3905: a word with a joiner in a conjunct still reaches its pack's
+/// exception word (here: no break at all), in Gujarati and Hindi.
+#[test]
+fn indic_pack_exceptions_reach_words_with_joiners() {
+    for (lang, word) in [(ProofLang::Gu, "પુસ્\u{200D}તક"), (ProofLang::Hi, "पुस्\u{200D}तक")] {
+        let pats = Patterns::parse(&format!("1ક 1क \\hyphenation{{{word}}}"));
+        let core: Vec<char> = word.chars().collect();
+        assert!(pack_patterns_fit(lang, &pats, &core), "{lang:?}");
+        assert_eq!(core_breaks_patterns(&pats, &core), (vec![], Source::Dictionary), "{lang:?}");
+    }
+}
+
 /// storytold/vectorcraft#4947: Gujarati text breaks between aksharas, within the paragraph's
 /// limits, where it used to fall to the English rules and get no break at all; a Latin word in
 /// a Gujarati run is still hyphenated as English.
@@ -208,6 +220,8 @@ fn gujarati_breaks_between_aksharas_within_the_limits() {
     assert_eq!(gu("અમદાવાદ"), "અમ-દા-વાદ");
     assert_eq!(gu("«ગુજરાતી»"), "«ગુ-જ-રા-તી»", "punctuation around the word");
     assert_eq!(gu("Typography"), hyphenate_word_in("Typography", &lim, ProofLang::En));
+    // A joiner in a conjunct doesn't cut the word in two (each part then too short to break).
+    assert_eq!(gu("પુસ્\u{200D}તક"), "પુ-સ્\u{200D}તક");
 }
 
 /// Hindi text breaks between Devanagari aksharas by the same rules, where it used to get no
@@ -220,4 +234,34 @@ fn hindi_breaks_between_aksharas_within_the_limits() {
     assert_eq!(word_breaks_in("विद्यार्थी", ProofLang::Hi).1, Source::Rules);
     assert_eq!(hi("«विद्यार्थी»"), "«वि-द्या-र्थी»", "punctuation around the word");
     assert_eq!(hi("Typography"), hyphenate_word_in("Typography", &lim, ProofLang::En));
+}
+
+/// storytold/vectorcraft#4947: Marathi, a pack language (`mr`), breaks between aksharas as Hindi
+/// does, within the paragraph's limits.
+#[test]
+fn marathi_breaks_between_aksharas() {
+    let mr = ProofLang::from_tag(Some("mr-IN"));
+    assert_eq!(hyphenate_word_in("महाराष्ट्र", &Limits::default(), mr), "महा-रा-ष्ट्र");
+    assert_eq!(word_breaks_in("महाराष्ट्र", mr).1, Source::Rules);
+}
+
+/// storytold/vectorcraft#4947: the other Indic pack languages break between aksharas within the
+/// paragraph's limits, where they used to fall to the English rules and get no break at all.
+#[test]
+fn indic_pack_languages_break_between_aksharas() {
+    let cases = [
+        ("bn-IN", "বিদ্যাল\u{09AF}\u{09BC}", "বি-দ্যা-ল\u{09AF}\u{09BC}"),
+        ("as", "অসমী\u{09AF}\u{09BC}া", "অস-মী-\u{09AF}\u{09BC}া"),
+        ("pa", "ਗੁਰਮੁਖੀ", "ਗੁ-ਰ-ਮੁ-ਖੀ"),
+        ("or", "ବିଦ୍ୟାଳୟ", "ବି-ଦ୍ୟା-ଳୟ"),
+        ("ta-IN", "தமிழ்நாடு", "தமிழ்-நா-டு"),
+        ("te", "తెలుగు", "తె-లు-గు"),
+        ("kn", "ಕನ್ನಡಿಗ", "ಕನ್ನ-ಡಿಗ"),
+        ("ml", "മലയാളം", "മല-യാ-ളം"),
+    ];
+    for (tag, word, want) in cases {
+        let lang = ProofLang::from_tag(Some(tag));
+        assert_eq!(hyphenate_word_in(word, &Limits::default(), lang), want, "{tag}");
+        assert_eq!(word_breaks_in(word, lang).1, Source::Rules, "{tag}");
+    }
 }

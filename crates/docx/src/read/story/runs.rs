@@ -257,6 +257,11 @@ impl Reader<'_> {
                     // The symbol's own font, kept apart from the run's (ECMA-376 §17.3.3.30).
                     if let Some(f) = k.attr("w:font").filter(|f| !f.trim().is_empty()) {
                         p.sym_font = Some(f.to_string());
+                        // It is run content, which a tracked formatting change (`w:rPrChange`,
+                        // §17.13.5.31) doesn't record: the symbol had it before the change too.
+                        if let Some(change) = p.fmt_change.as_deref_mut() {
+                            change.old.sym_font = Some(f.to_string());
+                        }
                     }
                     self.emit_text(sc, pb, &ch.to_string(), &p);
                 }
@@ -272,21 +277,23 @@ impl Reader<'_> {
             },
             "w:drawing" => {
                 if let Some(o) = self.read_drawing(sc, k, rels) {
-                    self.emit_linked_obj(sc, pb, o, props, Self::drawing_link(k, rels));
+                    let link = self.drawing_link(k, rels);
+                    self.emit_linked_obj(sc, pb, o, props, link);
                 }
             }
             "w:pict" => {
-                if let Some(o) = self.read_signature_line(sc, k, rels) {
-                    self.emit_obj(sc, pb, o, props);
+                if let Some((o, link)) = self.read_signature_line(sc, k, rels) {
+                    self.emit_linked_obj(sc, pb, o, props, link);
                 } else {
-                    for o in self.read_vml_all(sc, k, rels) {
-                        self.emit_obj(sc, pb, o, props);
+                    for (o, target) in self.read_vml_all(sc, k, rels) {
+                        let link = target.and_then(|target| self.keep_drawing_link(target));
+                        self.emit_linked_obj(sc, pb, o, props, link);
                     }
                 }
             }
             "w:object" => {
-                if let Some(o) = self.read_object(sc, k, rels) {
-                    self.emit_obj(sc, pb, o, props);
+                if let Some((o, link)) = self.read_object(sc, k, rels) {
+                    self.emit_linked_obj(sc, pb, o, props, link);
                 }
             }
             "w:contentPart" => {

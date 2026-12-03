@@ -12,6 +12,38 @@ use std::any::{Any, TypeId};
 use std::ops::Range;
 use std::sync::Arc;
 
+/// How a drag this component started ended, read in the pass the release is reported.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct DragEnd<P> {
+    /// What the drop did; `None` when the drag was released with no taker.
+    pub op: Option<DropOperation>,
+    /// Where the pointer was released, in the source's layer space.
+    pub at: Pos2,
+    /// The payload the drag carried.
+    pub payload: P,
+    /// What the topmost target under a release with no taker refused, as its `DropTarget::refusal` named it.
+    pub refused: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl<P> DragEnd<P> {
+    /// The refusal, when it is an `R`.
+    pub fn refused_by<R: 'static>(&self) -> Option<&R> {
+        self.refused.as_deref()?.downcast_ref()
+    }
+}
+
+/// Two ends are equal when they carry the same refusal value, not merely equal ones.
+impl<P: PartialEq> PartialEq for DragEnd<P> {
+    fn eq(&self, other: &Self) -> bool {
+        let refused = match (&self.refused, &other.refused) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.op == other.op && self.at == other.at && self.payload == other.payload && refused
+    }
+}
+
 /// Pointer state and requests (chapter 8).
 pub trait Pointer {
     /// The result of `part` this pass: idle for a part first registered this frame. A part `parts` did not
@@ -21,9 +53,10 @@ pub trait Pointer {
     /// condition.
     fn part_if_declared(&self, part: impl Into<PartRef>) -> Option<&PartResult>;
     /// Where the pointer is over `part` this pass, in the component's layer space; `None` when `part` is not hovered.
-    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
-        self.part_if_declared(part).and_then(|result| result.hover_pos)
-    }
+    /// The read marks the part as following the pointer (`pointer::follows_pointer`): a memoized view around the
+    /// component runs on each move over the part, and the pointer-move gate runs a pass for it. A component that only
+    /// asks whether the part is hovered reads `PartResult::hovered`.
+    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2>;
     /// The component's own press.
     fn press(&self) -> &PressState;
     /// The pointer is over the component's own shapes.
@@ -72,9 +105,10 @@ pub trait Pointer {
     /// component beats it wherever that accepts. By default the payload is read without a pointer position; a target
     /// that requires one waits for it so the target at that position can take the drop.
     fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop>;
-    /// The operation of a drop of this component's payload, in the pass after the drop; `None` while dragging, when the
-    /// drag was cancelled and when no target took it.
-    fn drag_ended<P: Send + Sync + 'static>(&self) -> Option<DropOperation>;
+    /// How the drag of this component's payload ended, in the pass the release is reported: the operation (`None` when no
+    /// target took the drop), the release point in this component's layer space and the payload. `None` while dragging
+    /// and when the drag was cancelled.
+    fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>>;
     /// The visible range the scroll part `key` moved to this pass (thumb or end drag, page press, or an AccessKit click
     /// on the track, which pages toward the track's centre).
     fn scroll_moved(&self, key: PartKey) -> Option<Range<f64>>;
@@ -108,6 +142,13 @@ impl Pointer for CxCore<'_> {
     fn part_if_declared(&self, part: impl Into<PartRef>) -> Option<&PartResult> {
         let part = part.into();
         self.results.get(&(part.key, part.index))
+    }
+
+    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
+        let result = self.part_if_declared(part)?;
+        let at = result.hover_pos?;
+        pointer::follows_part(&self.ctx, self.response.layer_id, result.rect);
+        Some(at)
     }
 
     fn press(&self) -> &PressState {
@@ -202,8 +243,10 @@ impl Pointer for CxCore<'_> {
         drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
     }
 
-    fn drag_ended<P: Send + Sync + 'static>(&self) -> Option<DropOperation> {
-        drag::ended::<P>(&self.ctx, self.id)
+    fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>> {
+        let (op, at, payload, refused) = drag::ended::<P>(&self.ctx, self.id)?;
+        let at = areas::layer_map(&self.ctx, self.response.layer_id).map_or(at, |map| map.to_layer(at));
+        Some(DragEnd { op, at, payload, refused })
     }
 
     fn scroll_moved(&self, key: PartKey) -> Option<Range<f64>> {
@@ -237,6 +280,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 
     fn part_if_declared(&self, part: impl Into<PartRef>) -> Option<&PartResult> {
         self.core.part_if_declared(part)
+    }
+
+    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
+        self.core.hover_pos(part)
     }
 
     fn press(&self) -> &PressState {
@@ -308,7 +355,7 @@ impl<C: Component> Pointer for Cx<'_, C> {
         self.core.window_drop_target(target)
     }
 
-    fn drag_ended<P: Send + Sync + 'static>(&self) -> Option<DropOperation> {
+    fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>> {
         self.core.drag_ended::<P>()
     }
 
@@ -320,6 +367,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 impl<C: Component> Cx<'_, C> {
     /// The value a primary-button sweep sets on this toggle. Only siblings in the same layout
     /// participate. A control that uses this must sense both clicks and drags.
+    ///
+    /// A drag that starts on this toggle sets it only once it is a sweep: the pointer has crossed another
+    /// toggle of the layout, or the button goes up over this one. A drag that does neither is a press released
+    /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
         let group = self.pointer_group?;
         let target = crate::runtime::toggle_sweep::ToggleTarget {
