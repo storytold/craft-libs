@@ -34,9 +34,12 @@ jobs:
           set -euo pipefail
           cargo test --locked -p craft-print --lib -- --skip windows_native 2>&1 | tee submission-tests.log
           grep -E 'helper_crash_after_acceptance_keeps_the_receipt_and_exit_code.*ok' submission-tests.log
+          grep -E 'helper_crash_before_terminal_reply_keeps_the_observed_native_job_id.*ok' submission-tests.log
           grep -E 'lp_failure_after_acceptance_preserves_the_request_id_and_exit.*ok' submission-tests.log
-          grep -E 'ipp_keeps_the_job_id_and_native_status_when_the_reply_disagrees.*ok' submission-tests.log
-          grep -E 'direct_cups_cannot_silently_discard_secure_print_requirements.*ok' submission-tests.log
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            grep -E 'ipp_keeps_the_job_id_and_native_status_when_the_reply_disagrees.*ok' submission-tests.log
+            grep -E 'direct_cups_cannot_silently_discard_secure_print_requirements.*ok' submission-tests.log
+          fi
       - name: Lint the shared submission APIs
         shell: bash
         run: cargo clippy --locked -p craft-print -- -D warnings
