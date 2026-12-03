@@ -878,7 +878,9 @@ impl<'a> Draw<'a> {
     /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
     /// than a disc from the font atlas, and they are not culled one by one against the clip. A fill of a circle or a
     /// rectangle followed straight away by an opaque stroke of the same shape is tessellated as one shape with both,
-    /// which shares one ring of vertices between the fill's edge and the stroke.
+    /// which shares one ring of vertices between the fill's edge and the stroke, but only while the painter's opacity is
+    /// 1: under a fade below that they stay two shapes. A kept mesh is tessellated again, calling `build`, whenever the
+    /// painter's opacity moves between 1 and below 1.
     pub fn kept_mesh<K>(&self, id: egui::Id, key: &K, build: impl FnOnce(&mut MeshShapes<'_, 'a>))
     where
         K: Clone + PartialEq + Send + Sync + 'static,
@@ -889,13 +891,16 @@ impl<'a> Draw<'a> {
         let widths =
             [StrokeWidth::Hairline, StrokeWidth::Thin, StrokeWidth::Medium, StrokeWidth::Thick, StrokeWidth::Heavy].map(|width| self.width(width));
         let inactive = crate::style::rgba_color(self.env.tokens.color.state.disabled_fill);
-        let made = KeptMeshFor { pixels_per_point, options, widths, data: self.data, inactive };
+        // The painter multiplies its opacity into the finished mesh, so under a fade an opaque stroke turns
+        // translucent and a fill joined into it would no longer show through.
+        let join_fills = self.painter.opacity() >= 1.0;
+        let made = KeptMeshFor { pixels_per_point, options, widths, data: self.data, inactive, join_fills };
         let mesh = match memory::peek_with(ctx, id, |kept: Option<&KeptMesh<K>>| {
             kept.filter(|kept| kept.made == made && kept.key == *key).map(|kept| Arc::clone(&kept.mesh))
         }) {
             Some(mesh) => mesh,
             None => {
-                let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None };
+                let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None, join_fills };
                 build(&mut shapes);
                 // Without the font atlas's prepared discs a small filled circle is tessellated as a polygon, so the
                 // mesh holds no texture coordinates that a later change to the atlas would leave wrong.
@@ -925,6 +930,8 @@ pub struct MeshShapes<'d, 'a> {
     /// The circle or rectangle the last call filled, its fill color and the index of its first shape, which an opaque
     /// stroke of the same shape straight after joins.
     last_fill: Option<(PaintShape, Color32, usize)>,
+    /// Whether a fill and an opaque stroke may join: only while the painter paints at full opacity.
+    join_fills: bool,
 }
 
 impl MeshShapes<'_, '_> {
@@ -948,7 +955,7 @@ impl MeshShapes<'_, '_> {
     fn add(&mut self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>) {
         // An opaque stroke of the shape the last call filled replaces that fill's shapes with one shape holding both. A
         // translucent stroke stays apart, so the fill still shows through it.
-        let opaque = stroke.is_some_and(|stroke| stroke.color.is_opaque());
+        let opaque = self.join_fills && stroke.is_some_and(|stroke| stroke.color.is_opaque());
         let (fill, start) = match self.last_fill.take() {
             Some((filled, color, start)) if fill.is_none() && opaque && filled == *shape => (Some(color), start),
             _ => (fill, self.shapes.len()),
@@ -971,6 +978,8 @@ struct KeptMeshFor {
     data: DataMode,
     /// The theme's disabled fill, which an inactive part paints its data colors in.
     inactive: Color32,
+    /// Whether fills and opaque strokes of the same shape were joined, which only a painter at full opacity does.
+    join_fills: bool,
 }
 
 /// The mesh [`Draw::kept_mesh`] keeps in the context's memory from frame to frame, with its key and the conditions it

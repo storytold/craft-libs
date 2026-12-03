@@ -314,6 +314,53 @@ fn a_kept_mesh_tessellates_a_fill_and_the_stroke_of_the_same_circle_or_rectangle
     }
 }
 
+// Under a fade the painter makes an opaque stroke translucent, so a kept mesh keeps the fill under it as its own shape,
+// and a mesh joined at full opacity is tessellated again rather than reused inside the fade.
+#[trial]
+fn a_faded_kept_mesh_keeps_the_fill_under_an_opaque_stroke() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{PaintShape, StrokeWidth, take_kept_mesh_builds};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::{Color32, CornerRadius, Id, Rect, Shape};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let (red, blue) = (DataColor::new(Color32::from_rgb(220, 20, 20)), DataColor::new(Color32::from_rgb(20, 20, 220)));
+    let square = PaintShape::Rect(Rect::from_center_size(pos2(40.0, 40.0), vec2(12.0, 12.0)), CornerRadius::ZERO);
+    let mut frames = Frames::new();
+    // The vertex count of one kept mesh under `id`, faded to `share`, of a red fill and then a blue stroke of the square
+    // as `fill` and `stroke` say.
+    let kept = |frames: &mut Frames, id: Id, share: f32, fill: bool, stroke: bool| -> usize {
+        let (shapes, _) = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.faded(share, |draw| {
+                draw.kept_mesh(id, &(fill, stroke), |shapes| {
+                    if fill {
+                        shapes.data_fill(&square, red);
+                    }
+                    if stroke {
+                        shapes.stroke(&square, StrokeWidth::Thick, blue);
+                    }
+                });
+            });
+        });
+        match shapes.as_slice() {
+            [Shape::Mesh(mesh)] => mesh.vertices.len(),
+            _ => panic!("one mesh: {shapes:?}"),
+        }
+    };
+    let apart = kept(&mut frames, Id::unique("fill"), 0.5, true, false) + kept(&mut frames, Id::unique("stroke"), 0.5, false, true);
+    assert_eq!(kept(&mut frames, Id::unique("both"), 0.5, true, true), apart, "faded, the fill stays its own shape under the stroke");
+    let joined = kept(&mut frames, Id::unique("joined"), 1.0, true, true);
+    assert!(joined < apart, "at full opacity the fill and the stroke join: {joined} against {apart}");
+
+    let id = Id::unique("reused");
+    kept(&mut frames, id, 1.0, true, true);
+    take_kept_mesh_builds(&frames.ctx);
+    assert_eq!(kept(&mut frames, id, 0.5, true, true), apart, "the joined mesh is not reused inside the fade");
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the fade tessellates again");
+}
+
 const INACTIVE_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("inactive marks");
 
 /// An inactive part that paints one square into a kept mesh and one square directly, both in the same data color.
