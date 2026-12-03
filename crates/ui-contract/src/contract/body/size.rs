@@ -370,6 +370,23 @@ impl<'b> BodyHooks<'b> {
     /// the layer keeps the inset from the screen edge the host places it with. `env` is the env `ui`'s children are
     /// placed under.
     pub(super) fn mount_room(&self, props: &ContainerProps, (ui, env): (&Ui, &Env), id: Id, at: ShowAt, tokens: &UiTokens) -> Vec2 {
+        // A layer whose placement has a position and a size of its own (the user's, or a resizable float's default) shows
+        // at that rect (`LayerHost`), so a run that has no rect yet, as a measuring run in the opener's flow, takes the
+        // room of that rect: the flow the opener shows it from may have no room left (photocraft#18850). The placement
+        // is read as the host reads it: in screen space, with the container's own tokens. A sized layer hung from its
+        // anchor has no position; the host fits it to the room the anchor leaves, so it keeps the flow's room here.
+        if let (Some(overlay), true, ShowAt::Flow) = (overlay_of(props), self.fixed, at)
+            && !overlay.is_full_window()
+        {
+            let ctx = ui.ctx();
+            let opened = overlay.opened_in(env);
+            let overlay = opened.in_screen(areas::layer_to_screen(ctx, ui.layer_id()));
+            let screen = crate::contract::overlay::screen_for(ctx, env, &overlay);
+            let placement = super::placement::shown_placement(ctx, id, props.save.as_ref(), &overlay, None, screen, tokens);
+            if let (Some(_), Some(size)) = (placement.pos, placement.size) {
+                return Vec2::from(size);
+            }
+        }
         match (overlay_of(props), self.fixed) {
             (Some(overlay), false) => {
                 let overlay = &overlay.opened_in(env);
