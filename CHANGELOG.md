@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets tab underline
+
+- `UnderlineFrame` is now `#[non_exhaustive]`. Code outside `craft-ui-widgets` can still read
+  its `rect` and `moving` fields, but can no longer build one with a struct expression or match
+  it exhaustively. Read the fields instead, and add `..` to patterns that destructure it.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs
