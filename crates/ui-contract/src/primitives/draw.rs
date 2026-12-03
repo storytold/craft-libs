@@ -799,6 +799,12 @@ impl<'a> Draw<'a> {
         Stroke::new(points, color)
     }
 
+    /// The rect painting is cut to: the part of the content in view. A mark placed at an edge of what shows (a name at
+    /// the end of a lane wider than its view) keeps inside it.
+    pub fn clip_rect(&self) -> Rect {
+        self.painter.clip_rect()
+    }
+
     /// Runs `paint` with a `Draw` whose painting is cut to `rect` (inside the clip already in force): scrolled content
     /// under a frozen band, a bracket cut at a lane's edge.
     pub fn clipped(&self, rect: Rect, paint: impl FnOnce(&Draw<'_>)) {

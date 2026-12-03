@@ -776,19 +776,20 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// The value lines the lane hosts, each with its owner and the band it is drawn in: the track's line over the whole
-    /// lane, which hides the clip lines, else each visible clip's line over its body.
+    /// The value lines the lane hosts, each with its owner and the band it is drawn in: the track's line across the
+    /// lane, which hides the clip lines, else each visible clip's line over its body. Either lies under the clips' name
+    /// band, so a level stands at the same height on a track's line as on a clip's, as production drew both.
     fn value_lines(&self, geometry: &Lane<'_>) -> Vec<(LineOwner, ValueLineInfo<'a>, Rect)> {
-        if let Some(info) = &self.track_line {
-            return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), geometry.lane)]).unwrap_or_default();
-        }
-        let Some(line_of) = self.clip_line else { return Vec::new() };
-        // A line measures its times from its band's left, so a clip's band is the lane's width over the clip's height
-        // under its name (the whole height on a body too short for both), so a press on the name is the clip's.
+        // A line measures its times from its band's left, so a band is the lane's width over the height under the name
+        // band (the whole height where it is too short for both), so a press on a clip's name is the clip's.
         let band = |body: Rect| {
             let top = if geometry.splits(body.height()) { body.top() + geometry.name_band } else { body.top() };
             Rect::from_min_max(pos2(geometry.lane.left(), top), pos2(geometry.lane.right(), body.bottom()))
         };
+        if let Some(info) = &self.track_line {
+            return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), band(geometry.lane))]).unwrap_or_default();
+        }
+        let Some(line_of) = self.clip_line else { return Vec::new() };
         self.clips.iter().filter_map(|clip| Some((LineOwner::Clip(clip.id), line_of(clip.id)?, band(geometry.body(clip)?)))).collect()
     }
 
