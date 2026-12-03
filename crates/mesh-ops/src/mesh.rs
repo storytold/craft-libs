@@ -254,6 +254,35 @@ fn gather<T: Copy>(values: &[T], source: &[u32], what: &'static str) -> Result<V
     Ok(out)
 }
 
+/// Appends the attribute `other` to `values`. An array stays empty when both sides are empty.
+/// When only one side is empty, that side's vertices get the values `fill` returns for that side
+/// (`true` for `values`, `false` for `other`). A nonempty array keeps its length, so a length
+/// mismatch stays visible to [`Mesh::validate`].
+fn append_attribute<T: Copy>(values: &mut Vec<T>, other: &[T], fill: impl Fn(bool) -> Vec<T>) {
+    if values.is_empty() && other.is_empty() {
+        return;
+    }
+    if values.is_empty() {
+        *values = fill(true);
+    }
+    if other.is_empty() {
+        values.extend(fill(false));
+    } else {
+        values.extend_from_slice(other);
+    }
+}
+
+/// Tangents for `mesh` from [`Mesh::compute_tangents`] on a copy, leaving `mesh` as it is. A mesh
+/// whose indices are out of range gets the default tangent `duplicate_vertex` uses.
+fn tangents_of(mesh: &Mesh) -> Vec<Vec4> {
+    if mesh.indices.iter().any(|&index| index as usize >= mesh.positions.len()) {
+        return vec![Vec4::new(1.0, 0.0, 0.0, 1.0); mesh.positions.len()];
+    }
+    let mut copy = mesh.clone();
+    copy.compute_tangents();
+    copy.tangents
+}
+
 fn oom(what: &'static str) -> GeomError {
     GeomError::OutOfMemory(what)
 }
@@ -1074,6 +1103,8 @@ impl Mesh {
     /// Appends `other`, offsetting indices and wire sources by this mesh's vertex count.
     /// Its submeshes keep their material indices shifted by this mesh's material count.
     /// Invalid wire sources in `other` fall back to vertex indices for the whole array.
+    /// When only one of the meshes has normals, tangents or UVs, the other's vertices get +Y
+    /// normals, tangents computed for that mesh and zero UVs; a nonempty array is appended as it is.
     /// This mesh's existing wire sources are kept without validation. Call [`Mesh::validate`] on this
     /// mesh before appending: a source that is out of range now can be in range after the append,
     /// and a later `validate` does not report it.
@@ -1091,10 +1122,16 @@ impl Mesh {
                 source + base
             }));
         }
+        // When only one side has normals, tangents or UVs, the vertices of the other side get +Y
+        // normals, zero UVs and tangents computed for that side, so each array stays one entry
+        // per vertex.
+        let (count, other_count) = (base as usize, other.positions.len());
+        let side = |own: bool| if own { count } else { other_count };
+        let own_tangents = if self.tangents.is_empty() && !other.tangents.is_empty() { tangents_of(self) } else { Vec::new() };
+        append_attribute(&mut self.tangents, &other.tangents, |own| if own { own_tangents.clone() } else { tangents_of(other) });
+        append_attribute(&mut self.normals, &other.normals, |own| vec![Vec3::Y; side(own)]);
+        append_attribute(&mut self.uvs, &other.uvs, |own| vec![Vec2::ZERO; side(own)]);
         self.positions.extend_from_slice(&other.positions);
-        self.normals.extend_from_slice(&other.normals);
-        self.tangents.extend_from_slice(&other.tangents);
-        self.uvs.extend_from_slice(&other.uvs);
         if !(self.colors.is_empty() && other.colors.is_empty()) {
             // Vertices of the side without colors become white.
             self.colors.resize(base as usize, Vec4::ONE);
@@ -4381,6 +4418,56 @@ mod tests {
         let mut lone = m.clone();
         lone.diagonals = vec![0b100, 0];
         assert_eq!(lone.wire_edges()[0].len(), 6);
+    }
+
+    #[test]
+    fn append_keeps_attributes_aligned_when_one_side_has_no_uvs_or_tangents() {
+        let mut plain = quad();
+        plain.diagonals = vec![0b100, 0b001];
+        plain.uvs.clear();
+        plain.tangents.clear();
+        plain.try_flat_normals().unwrap();
+        assert!(plain.uvs.is_empty() && plain.tangents.is_empty());
+        let mut seam = quad();
+        seam.diagonals = vec![0b100, 0b001];
+        seam.try_flat_normals().unwrap();
+        seam.uvs[3] = Vec2::new(0.9, 0.9);
+        let plain_edges = vec![(0, 1), (1, 2), (4, 5), (3, 5)];
+        let seam_edges = vec![(0, 1), (1, 2), (0, 2), (3, 4), (4, 5), (3, 5)];
+        for (first, second, first_edges, second_edges) in [(&plain, &seam, &plain_edges, &seam_edges), (&seam, &plain, &seam_edges, &plain_edges)] {
+            let mut mesh = first.clone();
+            mesh.append(second);
+            mesh.materials.truncate(1);
+            for submesh in &mut mesh.submeshes {
+                submesh.material = 0;
+            }
+            mesh.validate().unwrap();
+            let mut tangents = if first.tangents.is_empty() { tangents_of(first) } else { first.tangents.clone() };
+            tangents.extend(if second.tangents.is_empty() { tangents_of(second) } else { second.tangents.clone() });
+            assert_eq!(mesh.tangents, tangents);
+            let mut expected = first_edges.clone();
+            expected.extend(second_edges.iter().map(|&(a, b)| (a + 6, b + 6)));
+            assert_eq!(mesh.wire_edges(), vec![expected]);
+        }
+        let mut both = plain.clone();
+        both.append(&plain);
+        assert!(both.uvs.is_empty() && both.tangents.is_empty());
+        assert_eq!(both.normals.len(), 12);
+        // A nonempty array of the wrong length is not padded, so validation still reports it.
+        let mut short = seam.clone();
+        short.uvs.pop();
+        let mut mesh = plain.clone();
+        mesh.append(&short);
+        assert!(mesh.validate().is_err());
+        // Tangents filled in for a side without them form a frame with that side's normals.
+        let mut side = Mesh::from_parts(vec![Vec3::ZERO, Vec3::Y, Vec3::Z], None, Vec::new(), vec![0, 1, 2], "Default").unwrap();
+        side.tangents.clear();
+        side.uvs.clear();
+        let mut mesh = quad();
+        mesh.append(&side);
+        for (tangent, normal) in mesh.tangents.iter().zip(&mesh.normals).skip(4) {
+            assert!(tangent.truncate().cross(*normal).length() > 0.5, "{tangent} {normal}");
+        }
     }
 
     #[test]
