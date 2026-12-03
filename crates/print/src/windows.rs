@@ -356,6 +356,15 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     let read = &read;
     // The worker is joined before `dir` is dropped: the spooler reads the file.
     let result = crate::progress::run(progress, move |sender| {
+        // Read only the queue selected above. The same device supplies the ticket and receives
+        // every copy, even if the Windows default printer changes during submission.
+        let resolved = crate::dev_mode::with_queue_duplex(
+            job,
+            device.name(),
+            || rgb::default_settings(device.name()).map_err(spool_error),
+            || two_sided(&device),
+        );
+        let job = resolved.as_ref();
         let (mut ticket, mut paper) = driver_ticket(&device, job, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
