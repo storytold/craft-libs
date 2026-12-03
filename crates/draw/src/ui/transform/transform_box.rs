@@ -1744,7 +1744,7 @@ pub(crate) mod hit_trials {
                 for (k, corner) in [[100.0, 100.0], [300.0, 100.0], [300.0, 220.0], [100.0, 220.0]].into_iter().enumerate() {
                     let dx = if corner[0] == 100.0 { -1.0 } else { 1.0 };
                     let dy = if corner[1] == 100.0 { -1.0 } else { 1.0 };
-                    // design: allow[test/literal-size](a probe point in document coordinates for the hit test, not a size)
+                    // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
                     assert_eq!(hit(&measured, corner[0] + dx * 7.0, corner[1] + dy * 7.0), Some(BoxPart::Corner(k as u8)));
                     for distance in [8.0, 10.0] {
                         assert!(matches!(hit(&measured, corner[0] + dx * distance, corner[1] + dy * distance), Some(BoxPart::Edge(_))));
@@ -1752,7 +1752,7 @@ pub(crate) mod hit_trials {
                     for distance in [11.0, 23.0] {
                         assert_eq!(hit(&measured, corner[0] + dx * distance, corner[1] + dy * distance), Some(BoxPart::Outside));
                     }
-                    // design: allow[test/literal-size](a probe point in document coordinates for the hit test, not a size)
+                    // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
                     assert_eq!(hit(&measured, corner[0] + dx * 24.0, corner[1] + dy * 24.0), None);
                 }
                 for (x, y, direction) in [(200.0, 80.0, Vec2::Y), (320.0, 160.0, -Vec2::X), (200.0, 240.0, -Vec2::Y), (80.0, 160.0, Vec2::X)] {
@@ -1761,7 +1761,7 @@ pub(crate) mod hit_trials {
                     assert!((band_turn_direction(&state.quad.map(pos), egui::pos2(x, y)) - direction).length() < 1e-6);
                 }
                 let free = TransformBox::new("Free", Bind::given(state), start, 0.0).reference_point(false).inside_moves(false);
-                // design: allow[test/literal-size](a probe point in document coordinates for the hit test, not a size)
+                // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
                 assert_eq!(hit(&free, 200.0, 50.0), Some(BoxPart::Outside), "default Free Transform keeps its whole outside");
                 seen.set(true);
             });
@@ -1856,7 +1856,7 @@ pub(crate) mod hit_trials {
                     .rotate_zone(RotateZone::Band)
                     .reference_point(false)
                     .control_bands(10.5, 10.5, 7.5, 23.5);
-                // design: allow[test/literal-size](a probe point in document coordinates for the hit test, not a size)
+                // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
                 assert_eq!(control.hit_part(&state, &view, within, egui::pos2(110.0, 110.0), style), Some(BoxPart::Inside));
 
                 for (rect, at, rotation) in [

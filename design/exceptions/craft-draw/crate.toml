@@ -21,5 +21,5 @@ name = "transform-box-hit-probe-points"
 kind = "marker"
 rule = "test/literal-size"
 path = "crates/draw/src/ui/transform/transform_box.rs"
-reason = "The hit trials probe points in document coordinates around the box; the numbers are positions, not sizes."
+reason = "The hit trials probe screen-space points around the box, some as screen-space offsets from a corner; the numbers are positions and offsets, not sizes."
 count = 4
