@@ -89,7 +89,7 @@ fn list_style_changes_row_size_and_text_only_does_not_paint_thumbnails() {
     );
     let mut state = PresetState::<u32>::new();
     let mut fixture = Fixture::new(move |ui| {
-        PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(style_in_view.get()).show(ui);
+        let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(style_in_view.get()).show(ui);
     });
     fixture.room(vec2(480.0, 320.0)).settle();
     let step = |fixture: &Fixture| {
