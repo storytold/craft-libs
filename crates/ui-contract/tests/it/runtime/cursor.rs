@@ -393,6 +393,15 @@ fn a_toned_brush_ring_is_black_or_white_with_a_faint_halo() {
         }
         assert!(!Arc::ptr_eq(&images[0].rgba, &images[1].rgba), "{ring:?}: each tone draws its own image");
     }
+    // A badge on a toned ring keeps the theme's cursor colour.
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let ink = resolve(&tinted_theme(false), appearance, None).tokens.color(ColorToken::OverlayCursor);
+    for tone in [RingTone::Dark, RingTone::Light] {
+        let image = painted(&mut frames, PaintedCursor::circle(20.0).marked(true, Some(CursorBadge::Add)).toned(tone)).image.unwrap();
+        let drawn_in_ink = image.rgba.chunks(4).any(|p| p[3] == 255 && (0..3).all(|i| p[i].abs_diff(ink.0[i]) <= 2));
+        assert!(drawn_in_ink, "{tone:?}: the badge is drawn in overlay.cursor");
+    }
 }
 
 /// The straight RGBA of the pixel at (`x`, `y`).

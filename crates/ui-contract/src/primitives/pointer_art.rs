@@ -56,6 +56,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } => *tone,
         _ => RingTone::Themed,
     };
+    let themed = (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo));
     let (fill, halo) = match tone {
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
@@ -65,9 +66,9 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
             if cross || matches!(cursor, PaintedCursor::Tool { .. }) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
         }
-        _ => (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo)),
+        _ => themed,
     };
-    let pen = Pen {
+    let mut pen = Pen {
         art: RefCell::new(Art::default()),
         fill,
         halo,
@@ -83,13 +84,15 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             if !marks_only {
                 outline(&pen, rings);
             }
-            tip_marks(&pen, *centre || marks_only, *badge, pen.thin, pen.fill);
+            tip_marks(&pen, *centre || marks_only, None, pen.thin, pen.fill);
+            themed_badge(&mut pen, themed, *badge);
         }
         PaintedCursor::Circle { radius, centre, badge, .. } => {
             if !marks_only {
                 circle(&pen, *radius, edge, ink);
             }
-            tip_marks(&pen, *centre || marks_only, *badge, edge, ink);
+            tip_marks(&pen, *centre || marks_only, None, edge, ink);
+            themed_badge(&mut pen, themed, *badge);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::Hand => hand(&pen, closed),
@@ -330,6 +333,13 @@ pub(crate) fn tip_marks(pen: &Pen, centre: bool, badge: Option<CursorBadge>, wid
     if let Some(badge) = badge {
         self::badge(pen, Vec2::ZERO, badge);
     }
+}
+
+/// A brush tip's `badge` centred on the pointer in the theme's cursor and halo colours (`themed`), also on a ring toned
+/// black or white: the pen draws in them from here on.
+fn themed_badge(pen: &mut Pen, themed: (Color32, Color32), badge: Option<CursorBadge>) {
+    (pen.fill, pen.halo) = themed;
+    tip_marks(pen, false, badge, pen.thin, pen.fill);
 }
 
 /// Rings of a brush tip, as offsets from the pointer.
