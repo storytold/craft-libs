@@ -8,7 +8,7 @@ pub(crate) mod rank;
 mod rows;
 #[cfg(feature = "suite")]
 #[path = "picker/empty_text_tests.rs"]
-mod empty_text_tests;
+pub(crate) mod empty_text_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 

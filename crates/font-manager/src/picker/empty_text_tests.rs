@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use craft_font_catalog::{Limits, Os, Source};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Room, trial};
@@ -7,7 +9,7 @@ use super::{Catalog, FontClass, FontFilters, FontPicker, FontPickerSettings};
 use crate::FontEnv;
 
 fn open(mut filters: FontFilters) -> Fixture {
-    let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     // Use the repository's existing bundled Inter face, the same input as the picker suite.
     let inter = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
     catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default()).expect("bundled Inter");
