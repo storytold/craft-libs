@@ -101,6 +101,7 @@ enum Event {
     Cancelled,
     Sending,
     Observed(Receipt),
+    Sheets(usize, usize),
     Done(Outcome),
 }
 
@@ -171,10 +172,14 @@ impl Submission {
 
     /// Submit through this executable's private helper mode and await its final receipt.
     #[cfg(windows)]
-    pub(crate) fn submit(&self, pdf: &[u8], job: &crate::Job) -> Outcome {
-        self.submit_tracking(pdf, job, |directory| {
+    pub(crate) fn submit(&self, pdf: &[u8], job: &crate::Job, progress: Option<super::SheetObserver>) -> Outcome {
+        let report_sheets = progress.is_some();
+        self.submit_tracking(pdf, job, progress, |directory| {
             let mut command = Command::new(std::env::current_exe()?);
             command.arg(FLAG).arg(directory);
+            if report_sheets {
+                command.arg("--sheet-progress");
+            }
             Ok(command)
         })
     }
@@ -186,12 +191,18 @@ impl Submission {
         job: &crate::Job,
         command: impl FnOnce(&Path) -> std::io::Result<Command>,
     ) -> Result<String, String> {
-        self.submit_tracking(pdf, job, command).map(|receipt| receipt.message).map_err(|error| error.to_string())
+        self.submit_tracking(pdf, job, None, command).map(|receipt| receipt.message).map_err(|error| error.to_string())
     }
 
     /// Publish a terminal state on every result, waking a cancellation caller awaiting an ack.
-    pub(crate) fn submit_tracking(&self, pdf: &[u8], job: &crate::Job, command: impl FnOnce(&Path) -> std::io::Result<Command>) -> Outcome {
-        let result = self.run(pdf, job, command);
+    pub(crate) fn submit_tracking(
+        &self,
+        pdf: &[u8],
+        job: &crate::Job,
+        progress: Option<super::SheetObserver>,
+        command: impl FnOnce(&Path) -> std::io::Result<Command>,
+    ) -> Outcome {
+        let result = self.run(pdf, job, progress, command);
         let mut state = self.state();
         if !matches!(*state, State::Cancelled) {
             *state = State::Finished;
@@ -201,7 +212,13 @@ impl Submission {
     }
 
     /// Own the private inputs and child until receipt, acknowledged cancellation or failure.
-    fn run(&self, pdf: &[u8], job: &crate::Job, command: impl FnOnce(&Path) -> std::io::Result<Command>) -> Outcome {
+    fn run(
+        &self,
+        pdf: &[u8],
+        job: &crate::Job,
+        mut progress: Option<super::SheetObserver>,
+        command: impl FnOnce(&Path) -> std::io::Result<Command>,
+    ) -> Outcome {
         if matches!(*self.state(), State::Cancelled) {
             return Err(Failure::not_submitted(CANCELLED));
         }
@@ -276,6 +293,11 @@ impl Submission {
                                 _ => {}
                             }
                             self.sending();
+                        }
+                    }
+                    Event::Sheets(sent, total) => {
+                        if let Some(report) = &mut progress {
+                            report(sent, total);
                         }
                     }
                     Event::Done(result) => return Ok(Some(result)),
@@ -363,6 +385,12 @@ fn emit(event: &Event) -> Result<(), String> {
     writeln!(output).and_then(|_| output.flush()).map_err(error)
 }
 
+/// Send a sheet count over the same locked protocol stream as the job receipt.
+#[cfg(any(windows, test))]
+pub(crate) fn report_sheets(sent: usize, total: usize) {
+    let _ = emit(&Event::Sheets(sent, total));
+}
+
 /// Remove both plaintext inputs even when one fails; already-removed inputs count as success.
 pub(crate) fn remove_inputs(directory: &Path) -> Result<(), String> {
     let mut first_error = None;
@@ -437,8 +465,10 @@ pub fn helper_main() -> Option<i32> {
         return None;
     }
     let result = args.next().ok_or_else(|| Failure::not_submitted("print helper directory missing")).and_then(|dir| {
+        let progress = args.next().as_deref() == Some(std::ffi::OsStr::new("--sheet-progress"));
         helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel, observe| {
-            crate::windows::submit_observing(pdf, job, &mut |_, _| {}, cancel, observe)
+            let mut report: fn(usize, usize) = if progress { report_sheets } else { |_, _| {} };
+            crate::windows::submit_observing(pdf, job, &mut report, cancel, observe)
         })
     });
     if let Err(message) = &result {
