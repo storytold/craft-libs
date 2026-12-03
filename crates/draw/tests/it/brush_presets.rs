@@ -90,6 +90,10 @@ const OPENED: BrushPickerValues = BrushPickerValues::new(12.0, Some(0.5)).with_t
 /// A picker over two presets showing `opened`'s values, opened by the app at [`POINT`] when `at_point`, else from its
 /// field; with `remember`, resizable with its size saved. The host applies every edit and Escape's revert.
 fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) {
+    opened_rig_with_options(at_point, remember, false, false)
+}
+
+fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_on_enter: bool) -> (Fixture, Rc<RefCell<Opened>>) {
     let at = at_point.then_some(POINT);
     let host = Rc::new(RefCell::new(Opened {
         current: Some(HARD),
@@ -107,7 +111,9 @@ fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) 
         let Opened { current, state, values, open, tip_edits, at, offset, alerts } = &mut *host;
         ui.add_space(*offset);
         let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
-        let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values);
+        let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values)
+            .compact(compact)
+            .close_on_enter(close_on_enter);
         if remember {
             picker = picker.resizable(SaveKey::new("craft_draw_tests.brush_picker"));
         }
@@ -245,6 +251,31 @@ fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     fixture.type_text(text);
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.idle(3);
+}
+
+#[trial]
+fn enter_commits_and_closes_both_picker_forms_at_either_anchor() {
+    for at_point in [false, true] {
+        for compact in [false, true] {
+            let (mut fixture, host) = opened_rig_with_options(at_point, false, compact, true);
+            if !at_point {
+                let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+                fixture.click(&field);
+                fixture.settle();
+            }
+            type_into(&mut fixture, "Size", "9999");
+            assert_eq!(host.borrow().alerts.len(), 1, "the invalid size reports a range alert");
+            assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the field keeps Enter for the range alert");
+
+            type_into(&mut fixture, "Size", "40");
+            assert_eq!(host.borrow().values.diameter, 40.0, "the valid size lands before the picker closes");
+            assert_eq!(host.borrow().alerts.len(), 1);
+            assert!(fixture.by_role(Role::DIALOG).is_empty(), "the valid Enter closes the picker");
+            if at_point {
+                assert!(!host.borrow().open, "closing writes back to the canvas opening binding");
+            }
+        }
+    }
 }
 
 /// Size and Hardness typed past their ranges keep the closest value and report the range alert once each, with the

@@ -370,6 +370,9 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     /// search row, the gear or the browser.
     #[prop]
     compact: bool,
+    /// Commit field edits and close on Enter when the field leaves the submit intent available.
+    #[prop]
+    close_on_enter: bool,
     /// Whether the picker takes input: off disables its field, its head and its popover. It is enabled by default.
     #[prop]
     enabled: bool,
@@ -412,6 +415,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             resizable: None,
             opened_at: None,
             compact: false,
+            close_on_enter: false,
             enabled: true,
             app_rows: None,
             tip: None,
@@ -440,6 +444,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             resizable,
             mut opened_at,
             compact,
+            close_on_enter,
             enabled,
             mut app_rows,
             tip: tip_paint,
@@ -545,6 +550,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .toolbar(true)
                 .search(before.search)
                 .keep_open()
+                .close_on_enter(close_on_enter)
                 .stays_under_modal()
                 .thumb_range(BRUSH_THUMBS)
                 .footer(PresetFooterOptions::new().new_group(false))
