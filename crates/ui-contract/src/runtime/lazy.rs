@@ -209,15 +209,15 @@ struct Entry {
 
 /// What a run that showed a child measured: the extent it took, the key of the content it showed, the room it was
 /// offered (`Rect::NOTHING` for a collection row, whose extent its collection reports), the flow of the body around
-/// it (the default for a collection row) and the axis that body shares which a memoized view's content filled, which
-/// makes the view one of the children that fill the body (`layout::fill_size`).
+/// it (the default for a collection row) and the axis that body shares which a memoized view's content filled, with the
+/// filling child's weight, which makes the view one of the children that fill the body (`layout::fill_size`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Measured {
     pub(crate) size: Vec2,
     pub(crate) key: Key,
     pub(crate) room: Rect,
     pub(crate) flow: Flow,
-    pub(crate) fills: Option<craft_behavior::Axis>,
+    pub(crate) fills: Option<(craft_behavior::Axis, f32)>,
 }
 
 impl Measured {
@@ -243,6 +243,9 @@ pub(crate) struct Place {
     /// Whether the pass built AccessKit nodes (`access::builds_nodes`): a run with AccessKit off keeps no nodes, which a
     /// pass with it on must show, and AccessKit turns on mid-session (a screen reader starts, automation reads the tree).
     pub(crate) access: bool,
+    /// While the pass builds AccessKit nodes, the mapping their bounds take out of a transformed body's layer
+    /// (`areas::to_parent`): a pan or zoom of the body moves the bounds and nothing in the layer.
+    pub(crate) access_map: Option<egui::emath::TSTransform>,
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
@@ -270,7 +273,7 @@ struct Moved {
 
 impl Place {
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, the layer, layout, scale, font atlas, AccessKit state, opacity, flow and environment are the ones the run
+    /// its size, the layer, layout, scale, font atlas, AccessKit state and access mapping, opacity, flow and environment are the ones the run
     /// had. A record
     /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
@@ -291,6 +294,7 @@ impl Place {
             && now.pixels_per_point == self.pixels_per_point
             && now.atlas == self.atlas
             && now.access == self.access
+            && now.access_map == self.access_map
             && now.opacity == self.opacity
             && now.env == self.env
             && now.flow == self.flow;
@@ -563,8 +567,9 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
 }
 
 /// The axis the content of the memoized view `id` filled in its last run of this kind (`sizing`), else of the other
-/// kind: the run of this pass once one ran, else the kept one. `None` before any run showed it.
-pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<craft_behavior::Axis> {
+/// kind, with the filling child's weight: the run of this pass once one ran, else the kept one. `None` before any run
+/// showed it.
+pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32)> {
     let (own, other) = (usize::from(!sizing), usize::from(sizing));
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
 }
@@ -592,8 +597,8 @@ pub(crate) fn replay(ctx: &Context, id: Id) {
 pub(crate) struct Replay {
     /// The extent its kept run takes in a run of this kind.
     pub(crate) size: Vec2,
-    /// The axis its content filled there (`Measured::fills`).
-    pub(crate) fills: Option<craft_behavior::Axis>,
+    /// The axis its content filled there, with the filling child's weight (`Measured::fills`).
+    pub(crate) fills: Option<(craft_behavior::Axis, f32)>,
     /// What the sizing run whose measure a sizing run takes handed forward; nothing in another run.
     pub(crate) handed: Handed,
     /// The rect the kept real run takes now.
