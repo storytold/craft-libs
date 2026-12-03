@@ -75,6 +75,8 @@ fn a_group_view_lays_out_and_clips_to_its_group_rect() {
 const RAIL: usize = 7;
 /// The height the host's rail measures at.
 const RAIL_HEIGHT: f32 = 200.0;
+/// The width of the rail the wide-frame trial's host draws.
+const RAIL_WIDTH: f32 = 150.0;
 
 /// The rail is a tool rail; the rest are plain panels.
 #[derive(PlainData)]
@@ -87,15 +89,16 @@ impl PanelSpecs<usize> for RailSpecs {
     }
 }
 
-/// The host shows the rail itself and records the rect it was given.
+/// The host shows the rail itself and records the rect it was given; with a `width`, it draws a rail that wide.
 struct RailPanels {
     seen: Rc<Cell<Option<Rect>>>,
+    width: Option<f32>,
 }
 
 impl DockPanels<usize> for RailPanels {
     fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
 
-    fn group_view(&mut self, panels: &[usize], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+    fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
         if !panels.contains(&RAIL) {
             return None;
         }
@@ -103,6 +106,9 @@ impl DockPanels<usize> for RailPanels {
             GroupAt::Measure(_) => Some(RAIL_HEIGHT),
             GroupAt::Show(rect) => {
                 self.seen.set(Some(rect));
+                if let Some(width) = self.width {
+                    ui.allocate_space(Vec2::new(width, RAIL_HEIGHT));
+                }
                 Some(rect.height())
             }
         }
@@ -118,7 +124,7 @@ fn a_tool_rail_shown_by_its_host_has_a_grip_strip_that_drags_it() {
     let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1)]);
     let root = Node::split(Axis::X, SplitSize::FixedFirst(120.0), dock, Node::tabs(vec![1], 0));
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
-    let (mut panels, specs) = (RailPanels { seen: seen.clone() }, Tracked::new(RailSpecs));
+    let (mut panels, specs) = (RailPanels { seen: seen.clone(), width: None }, Tracked::new(RailSpecs));
     let columns: Rc<RefCell<Vec<(usize, Rect)>>> = Rc::default();
     let placed = Rc::clone(&columns);
     let mut fixture = Fixture::new(move |ui| {
@@ -137,15 +143,7 @@ fn a_tool_rail_shown_by_its_host_has_a_grip_strip_that_drags_it() {
     );
 
     // The strip's ticks: one mesh inside it of the theme's upright marks.
-    let shapes = fixture.frame_shapes();
-    let ticks: Vec<Rect> = shapes
-        .iter()
-        .find_map(|shape| {
-            let Shape::Mesh(mesh) = shape else { return None };
-            let quads: Vec<Rect> = mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())).collect();
-            (!quads.is_empty() && quads.iter().all(|quad| strip.expand(0.01).contains_rect(*quad))).then_some(quads)
-        })
-        .expect("the strip paints its ticks");
+    let ticks = grip_ticks(&fixture.frame_shapes(), strip).expect("the strip paints its ticks");
     assert_eq!(ticks.len(), usize::from(craft_theme::GripShape::DEFAULT.count), "the theme's number of ticks: {ticks:?}");
     assert!(ticks.iter().all(|tick| tick.height() > tick.width()), "the ticks stand upright: {ticks:?}");
     let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
@@ -157,6 +155,52 @@ fn a_tool_rail_shown_by_its_host_has_a_grip_strip_that_drags_it() {
     fixture.release_at(strip.center() + Vec2::new(200.0, 0.0)).settle();
 }
 
+/// The quads of the one mesh of `shapes` that lies inside `strip`: a grip strip's ticks.
+fn grip_ticks(shapes: &[Shape], strip: Rect) -> Option<Vec<Rect>> {
+    shapes.iter().find_map(|shape| {
+        let Shape::Mesh(mesh) = shape else { return None };
+        let quads: Vec<Rect> = mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())).collect();
+        (!quads.is_empty() && quads.iter().all(|quad| strip.expand(0.01).contains_rect(*quad))).then_some(quads)
+    })
+}
+
+/// A tool rail docked in a frame of the docked tree, which is wider than the rail, has its grip over the rail at the
+/// frame's start: across the frame, its marks showed in the middle of the page area, away from the rail, and the user
+/// found no way to pick the rail up again. A drag on the marks moves the rail's group.
+#[trial]
+fn a_tool_rail_in_a_wide_frame_has_its_grip_over_the_rail() {
+    let seen = Rc::new(Cell::new(None));
+    let root = Node::split(Axis::Y, SplitSize::FixedFirst(120.0), Node::tabs(vec![RAIL], 0), Node::tabs(vec![1], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let (mut panels, specs) = (RailPanels { seen: seen.clone(), width: Some(RAIL_WIDTH) }, Tracked::new(RailSpecs));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = DockArea::new("Rail dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let sizes = DockSizes::of(fixture.ctx());
+    let view = seen.get().expect("the host showed the rail");
+    let rail = Rect::from_min_size(view.min, Vec2::new(RAIL_WIDTH, view.height()));
+    assert!(view.width() > 2.0 * rail.width(), "the frame is wider than the rail: {view:?}, rail {rail:?}");
+    let strip = Rect::from_min_max(egui::pos2(view.left(), view.top() - sizes.grip), egui::pos2(view.right(), view.top()));
+    let ticks = grip_ticks(&fixture.frame_shapes(), strip).expect("the strip paints its ticks");
+    let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
+    assert!((run.center().x - rail.center().x).abs() <= 0.5, "the marks are centred over the rail {rail:?}: {run:?}");
+    // The marks sit on the rail's surface, not on the backdrop of the frame, where their ink barely shows; the
+    // surface ends where the rail does.
+    let over_rail = Rect::from_x_y_ranges(rail.x_range(), strip.y_range()).expand(0.5);
+    let chrome = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.color(cx.tokens.color.surface.chrome).egui());
+    let under = fixture
+        .frame_shapes()
+        .iter()
+        .any(|shape| matches!(shape, Shape::Rect(back) if back.fill == chrome && back.rect.contains_rect(run) && over_rail.contains_rect(back.rect)));
+    assert!(under, "the strip paints the rail's surface under its marks, over the rail {rail:?}: {run:?} in {strip:?}");
+
+    fixture.drag_hold_at(run.center(), Vec2::new(0.0, 200.0));
+    let unit = drag::active::<GroupDrag<usize>>(fixture.ctx()).map(|drag| drag.unit.clone());
+    assert_eq!(unit, Some(DragUnit::Group(RAIL)), "a drag on the marks moves the rail's group");
+    fixture.release_at(run.center() + Vec2::new(0.0, 200.0)).settle();
+}
+
 /// The rail's grip strip is a memoized view: a pointer moving elsewhere in the window replays it, as it replays the
 /// column bars and the tab rows, and runs no grip (photocraft#16333).
 #[trial]
@@ -165,7 +209,7 @@ fn a_tool_rails_grip_strip_replays_while_the_pointer_moves_elsewhere() {
     let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1)]);
     let root = Node::split(Axis::X, SplitSize::FixedFirst(120.0), dock, Node::tabs(vec![1], 0));
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
-    let (mut panels, specs) = (RailPanels { seen: seen.clone() }, Tracked::new(RailSpecs));
+    let (mut panels, specs) = (RailPanels { seen: seen.clone(), width: None }, Tracked::new(RailSpecs));
     let mut fixture = Fixture::new(move |ui| {
         let _ = DockArea::new("Rail dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
     });
@@ -188,7 +232,7 @@ fn a_floating_tool_rails_grip_moves_its_window() {
     let at = Rect::from_min_size(egui::pos2(300.0, 100.0), Vec2::new(60.0, RAIL_HEIGHT + 60.0));
     let window = craft_behavior::dock::Floating::new(100, Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1), at);
     let mut workspace = Arc::new(Workspace::new(Layout::new(None, vec![window])));
-    let (mut panels, specs) = (RailPanels { seen: seen.clone() }, Tracked::new(RailSpecs));
+    let (mut panels, specs) = (RailPanels { seen: seen.clone(), width: None }, Tracked::new(RailSpecs));
     let layout: Rc<RefCell<Option<Layout<usize>>>> = Rc::default();
     let kept = Rc::clone(&layout);
     let mut fixture = Fixture::new(move |ui| {

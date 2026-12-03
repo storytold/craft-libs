@@ -29,6 +29,7 @@ use crate::runtime::env::{Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
+use crate::style::SurfaceKind;
 use craft_behavior::dock::{
     Action, Column, DockEdge, DockError, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
 };
@@ -1544,13 +1545,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // header and its bodies.
         let pressed = Cell::new(false);
         let (strip, view) = if grip > 0.0 { rect.split_top_bottom_at_y(rect.top() + grip.min(rect.height())) } else { (Rect::NOTHING, rect) };
+        // What the host's view drew, which a rail's grip strip spans.
+        let mut drawn = Rect::NOTHING;
         let output = ui
             .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                 // The view is a layout room of its own: a view that fills takes the whole group.
                 let taken = in_room(ui, view, |ui| {
-                    scene.hosted(&members[active], HostPart::View, ui, |ui| {
+                    let taken = scene.hosted(&members[active], HostPart::View, ui, |ui| {
                         panels.borrow_mut().group_view(members, active, ui, GroupAt::Show(view), body)
-                    })
+                    });
+                    drawn = ui.min_rect();
+                    taken
                 });
                 match taken {
                     Some(_) => None,
@@ -1571,8 +1576,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             .inner;
         // A host view took the group: a rail's grip drags the group, as the band of a group's header does.
         let Some(output) = output else {
+            // The strip spans the rail the host drew: a frame of the docked tree is wider than the rail it holds, and a
+            // strip across the frame showed its marks away from the rail, where nobody looks for them. Floated, the rail
+            // keeps its own width, not the frame's.
+            let (left, right) = (drawn.left().max(strip.left()), drawn.right().min(strip.right()));
+            let strip = if right > left { Rect::from_x_y_ranges(left..=right, strip.y_range()) } else { strip };
             if strip.is_positive()
-                && let Some(node) = self.rail_grip(ui, anchor, shown, strip, rect.size())
+                && let Some(node) = self.rail_grip(ui, anchor, shown, strip, Vec2::new(strip.width(), rect.height()))
                 && reports
             {
                 self.report.sources.push(DockSource::new(SourceKind::GroupBar(anchor.clone()), strip, node));
@@ -2500,8 +2510,11 @@ struct RailGrip<'a, P> {
 /// Returns the grip's id.
 fn rail_grip<P: Clone + Hash + Send + Sync + 'static>(props: &mut RailGrip<'_, P>, ui: &mut Ui) -> Id {
     let strip = ui.max_rect();
+    // On the rail's own surface: a frame of the docked tree paints nothing under the strip, and the marks' ink was
+    // almost invisible on the page's backdrop. In a column or a floating window the surface under it matches.
     let held = GroupGrip::new(props.unit.clone(), props.active)
         .ticks(true)
+        .surface(SurfaceKind::Chrome)
         .movable(props.movable)
         .ghost(props.label.clone())
         .label(props.label.clone())

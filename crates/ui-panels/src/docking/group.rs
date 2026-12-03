@@ -150,6 +150,10 @@ pub struct GroupGrip<P: Clone + Send + Sync + 'static> {
     /// The grip shows the dock's row of grip marks in its middle; else it is an unmarked band.
     #[prop]
     ticks: bool,
+    /// The surface the grip paints under its marks, for a grip with nothing under it: a tool rail's grip strip in a
+    /// frame of the docked tree, where the marks would sit on the page's backdrop. `None` sits on what is under it.
+    #[prop]
+    surface: Option<SurfaceKind>,
     double: bool,
     started: Option<Pos2>,
 }
@@ -157,7 +161,7 @@ pub struct GroupGrip<P: Clone + Send + Sync + 'static> {
 impl<P: Clone + Send + Sync + 'static> GroupGrip<P> {
     /// The grip of `unit`, whose shown panel is `active`.
     pub fn new(unit: DragUnit<P>, active: PanelKey) -> Self {
-        GroupGrip { common: Common::new(), unit, active, ghost: None, movable: true, ticks: false, double: false, started: None }
+        GroupGrip { common: Common::new(), unit, active, ghost: None, movable: true, ticks: false, surface: None, double: false, started: None }
     }
 }
 
@@ -202,6 +206,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(surface) = self.surface {
+            ui.draw().surface(cx.rect, surface, Corners::None);
+        }
         if self.ticks {
             cx.style.marks.paint_in(ui, cx.rect);
         }
