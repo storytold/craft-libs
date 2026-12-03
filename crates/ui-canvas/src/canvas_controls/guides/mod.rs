@@ -694,7 +694,7 @@ fn pixel_dashes([a, b]: [Pos2; 2], image: Rect, color: Color32, gap: Color32, pp
 
 #[cfg(feature = "suite")]
 pub(crate) mod trials {
-    use super::*;
+    use super::{Color32, Pos2, Rect, pixel_dashes};
     use crate::testing::trial;
 
     #[trial]
@@ -709,9 +709,9 @@ pub(crate) mod trials {
                 let image = Rect::from_two_pos(point(2.0, 0.0) / ppp, point(6.0, 4.0) / ppp);
                 let mesh = pixel_dashes([point(8.0, 2.0) / ppp, point(0.0, 2.0) / ppp], image, Color32::GREEN, Color32::BLACK, ppp)
                     .ok_or_else(|| format!("No guide mesh at {ppp} pixels per point with vertical={vertical}"))?;
-                let drawn: Vec<_> = mesh
-                    .vertices
-                    .chunks_exact(4)
+                let (quads, _) = mesh.vertices.as_chunks::<4>();
+                let drawn: Vec<_> = quads
+                    .iter()
                     .map(|quad| {
                         let rect = quad.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.pos, v.pos)));
                         (rect.min, rect.max, quad[0].color)
