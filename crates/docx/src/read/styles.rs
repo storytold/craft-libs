@@ -338,19 +338,35 @@ impl Reader<'_> {
     pub(super) fn resolve_style_list_levels(&mut self) {
         let is_unset = |n: Option<craft_wordmodel::props::NumRef>| n.is_some_and(|n| n.level == props::LEVEL_UNSET);
         let styles = &self.doc.styles;
-        let mut pending: Vec<usize> = (0..styles.styles.len())
-            .filter(|&i| {
-                let s = &styles.styles[i];
-                is_unset(s.para.numbering) || is_unset(s.para_change.as_ref().and_then(|c| c.old.numbering))
-            })
-            .collect();
+        let is_pending = |i: usize| {
+            let s = &styles.styles[i];
+            is_unset(s.para.numbering) || is_unset(s.para_change.as_ref().and_then(|c| c.old.numbering))
+        };
+        let pending: Vec<usize> = (0..styles.styles.len()).filter(|&i| is_pending(i)).collect();
         if pending.is_empty() && !is_unset(styles.default_para.numbering) {
             return;
         }
-        pending.sort_by_cached_key(|&i| styles.chain(&styles.styles[i].id).len());
+        // Each style after the based-on styles it reaches; a style already visited ends the walk,
+        // which also stops a cycle.
+        let mut index = std::collections::HashMap::new();
+        for (i, s) in styles.styles.iter().enumerate() {
+            index.entry(s.id.as_str()).or_insert(i);
+        }
+        let mut is_visited = vec![false; styles.styles.len()];
+        let mut order = Vec::with_capacity(pending.len());
+        for i in pending {
+            let mut path = Vec::new();
+            let mut cur = Some(i);
+            while let Some(j) = cur.filter(|&j| !is_visited[j]) {
+                is_visited[j] = true;
+                path.push(j);
+                cur = styles.styles[j].based_on.as_deref().and_then(|b| index.get(b).copied());
+            }
+            order.extend(path.into_iter().rev().filter(|&j| is_pending(j)));
+        }
         let numbering = &self.doc.numbering;
         let sheet = Arc::make_mut(&mut self.doc.styles);
-        for i in pending {
+        for i in order {
             let s = &sheet.styles[i];
             let level = |n: Option<craft_wordmodel::props::NumRef>| {
                 n.filter(|n| n.level == props::LEVEL_UNSET).map(|n| props::unset_level(sheet, numbering, n.num, &s.id, false))
