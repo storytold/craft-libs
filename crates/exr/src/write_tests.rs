@@ -1,11 +1,13 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use crate::decode::{self, Compression, Error, Limits, MAX_HEADER_ATTRIBUTES, SampleType, Samples, Window, f16};
 use crate::seek::{Index, Request, read_planes};
 use crate::write::{
-    Channel, Metadata, Part, RowSamples, TilePart, TileWriter, write_scanlines, write_scanlines_with_metadata, write_scanlines_with_workers,
-    write_tiles, write_tiles_with_workers,
+    Channel, Metadata, Part, RowSamples, TilePart, TileWriter, compress_in_parallel, write_scanlines, write_scanlines_with_metadata,
+    write_scanlines_with_workers, write_tiles, write_tiles_with_workers,
 };
 
 const WINDOW: Window = Window { x: -3, y: -5, width: 64, height: 35 };
@@ -360,6 +362,126 @@ fn parallel_tile_compression_writes_the_serial_bytes() {
             out.into_inner()
         };
         assert!(write(1) == write(3), "{compression:?}");
+    }
+}
+
+#[test]
+fn small_and_uncompressed_parts_keep_the_serial_path_in_a_parallel_file() {
+    struct CountingOutput<'a> {
+        cursor: Cursor<Vec<u8>>,
+        len: &'a Cell<usize>,
+    }
+    impl Write for CountingOutput<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let written = self.cursor.write(bytes)?;
+            self.len.set(self.cursor.get_ref().len());
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Seek for CountingOutput<'_> {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.cursor.seek(position)
+        }
+    }
+
+    // A large ZIP16 part of four blocks, then an uncompressed and a ZIP1 part with one row, far
+    // under 16 KiB, per block.
+    let channels = [FLOAT, HALF, UINT];
+    let large_window = Window { width: 2048, height: 52, ..WINDOW };
+    let small_window = Window { width: 8, height: 6, ..WINDOW };
+    let parts = [
+        Part { name: Some("Large"), data_window: large_window, channels: &channels, compression: Compression::Zip16 },
+        Part { name: Some("Plain"), data_window: small_window, channels: &channels, compression: Compression::None },
+        Part { name: Some("Small"), data_window: small_window, channels: &channels, compression: Compression::Zip1 },
+    ];
+    let write = |workers, starts: &RefCell<Vec<(usize, usize)>>| {
+        let len = Cell::new(0);
+        let mut out = CountingOutput { cursor: Cursor::new(Vec::new()), len: &len };
+        write_scanlines_with_workers(&mut out, large_window, &parts, &Metadata::default(), workers, |part, row, channel, samples| {
+            // Output size when a block is requested: every row of a small part, every 16th of the large one.
+            if channel == 0 && (part > 0 || row % 16 == 0) {
+                starts.borrow_mut().push((part, len.get()));
+            }
+            sample_row(part, row, channel, samples)
+        })
+        .unwrap();
+        out.cursor.into_inner()
+    };
+    let serial_starts = RefCell::new(Vec::new());
+    let parallel_starts = RefCell::new(Vec::new());
+    assert!(write(1, &serial_starts) == write(3, &parallel_starts));
+    // A block of a small part is requested only after the chunk before it has been written.
+    for (workers, starts) in [(1, serial_starts), (3, parallel_starts)] {
+        let starts = starts.into_inner();
+        assert_eq!(starts.len(), 4 + 6 + 6);
+        assert!(starts.windows(2).all(|pair| pair[1].0 == 0 || pair[1].1 > pair[0].1), "{workers} workers: {starts:?}");
+    }
+}
+
+#[test]
+fn compressors_drop_queued_blocks_after_a_callback_or_writer_error() {
+    use exr::block::chunk::{Chunk, CompressedBlock, CompressedScanLineBlock};
+    use exr::block::{BlockIndex, UncompressedBlock};
+    use exr::error::Error as ExrError;
+    use exr::math::Vec2;
+
+    for fail_in_fill in [false, true] {
+        let compressed = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let released = AtomicBool::new(false);
+        let blocks = (0..8).map(|y| (y, BlockIndex { layer: 0, pixel_position: Vec2(0, y), pixel_size: Vec2(1, 1), level: Vec2(0, 0) }));
+        let (mut fills, mut writes) = (0, 0);
+        let result = std::thread::scope(|scope| {
+            // Frees the compressors a moment after the error, once the writer has had time to react.
+            scope.spawn(|| {
+                while !failed.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                released.store(true, Ordering::Release);
+            });
+            compress_in_parallel(
+                2,
+                blocks,
+                |_| true,
+                |index| {
+                    fills += 1;
+                    // Four blocks fill the queue; the fifth is requested after the first chunk is written.
+                    if fail_in_fill && fills == 5 {
+                        failed.store(true, Ordering::Release);
+                        return Err(ExrError::Aborted);
+                    }
+                    Ok(UncompressedBlock { index, data: vec![0; 16] })
+                },
+                |block| {
+                    compressed.fetch_add(1, Ordering::AcqRel);
+                    // The first block compresses at once, all others wait for the error.
+                    while block.index.pixel_position.1 > 0 && !released.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Ok(Chunk {
+                        layer_index: 0,
+                        compressed_block: CompressedBlock::ScanLine(CompressedScanLineBlock { y_coordinate: 0, compressed_pixels_le: Vec::new() }),
+                    })
+                },
+                |_, _| {
+                    writes += 1;
+                    if fail_in_fill {
+                        return Ok(());
+                    }
+                    failed.store(true, Ordering::Release);
+                    Err(ExrError::Aborted)
+                },
+            )
+        });
+        assert!(matches!(result, Err(ExrError::Aborted)), "fail_in_fill {fail_in_fill}: {result:?}");
+        assert!(writes == 1, "fail_in_fill {fail_in_fill}: {writes} chunks written");
+        // Two compressors are busy with blocks 1 and 2 when the error happens; block 3 is still queued.
+        assert!(compressed.load(Ordering::Acquire) < 4, "fail_in_fill {fail_in_fill}: {} blocks compressed", compressed.load(Ordering::Acquire));
     }
 }
 
