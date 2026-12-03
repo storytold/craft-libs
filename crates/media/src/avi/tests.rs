@@ -665,3 +665,67 @@ fn nal_framing_reads_the_stream_header_setup() {
     // setup that is neither: left as Annex B with the sets in band
     assert_eq!(framing(b"H264", &[9, 9, 9]), (Some(NalFraming::AnnexB { header_sets: false }), true));
 }
+
+/// A source made of byte runs at their offsets, zero everywhere else, `.1` long.
+struct Runs(Vec<(u64, Vec<u8>)>, u64);
+
+impl ByteSource for Runs {
+    fn len(&self) -> u64 {
+        self.1
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        buf.fill(0);
+        let end = offset + buf.len() as u64;
+        for (at, bytes) in &self.0 {
+            let (from, to) = (offset.max(*at), end.min(at + bytes.len() as u64));
+            if from < to {
+                buf[(from - offset) as usize..(to - offset) as usize].copy_from_slice(&bytes[(from - at) as usize..(to - at) as usize]);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One `RIFF AVI ` holding more than 4 GB without OpenDML, as Godot's movie maker writes it: the
+/// `movi` size and the `idx1` offsets wrapped at 2^32, and the `RIFF` size wrapped and a few
+/// bytes short. Every frame is found, also the one past 4 GB.
+#[test]
+fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
+    let wrap = 1u64 << 32;
+    let mut avih = vec![0u8; 56];
+    avih[24..28].copy_from_slice(&1u32.to_le_bytes());
+    let mut hdrl = chunk(b"avih", &avih);
+    hdrl.extend(strl(true));
+    let mut head = b"RIFF\0\0\0\0AVI ".to_vec();
+    head.extend(list(b"hdrl", &hdrl));
+    // position of the `movi` type id
+    let movi = head.len() as u64 + 8;
+    head.extend(b"LIST\0\0\0\0movi");
+    head.extend(chunk(b"00dc", &[1; 10]));
+    // a frame 3 GB in, then one past 4 GB
+    let mid_off = 3 << 30;
+    let mid = chunk(b"00dc", &[3; 8]);
+    let late_off = wrap + 64;
+    let late = chunk(b"00dc", &[2; 6]);
+    let idx1_at = movi + late_off + late.len() as u64;
+    let mut ix = Vec::new();
+    for (off, len) in [(4u64, 10u32), (mid_off, 8), (late_off, 6)] {
+        ix.extend_from_slice(b"00dc");
+        ix.extend_from_slice(&0x10u32.to_le_bytes());
+        ix.extend_from_slice(&(off as u32).to_le_bytes());
+        ix.extend_from_slice(&len.to_le_bytes());
+    }
+    let idx1 = chunk(b"idx1", &ix);
+    let len = idx1_at + idx1.len() as u64;
+    head[4..8].copy_from_slice(&((len - 8 - 6) as u32).to_le_bytes());
+    let movi_size = idx1_at - movi;
+    head[movi as usize - 4..movi as usize].copy_from_slice(&(movi_size as u32).to_le_bytes());
+    let src = Runs(vec![(0, head), (movi + mid_off, mid), (movi + late_off, late), (idx1_at, idx1)], len);
+    let f = open(&src).unwrap();
+    assert_eq!(f.index, IndexSource::Idx1);
+    let chunks = &f.streams[0].chunks;
+    assert_eq!(chunks.len(), 3);
+    assert!(chunks[2].offset > wrap);
+    assert_eq!(f.read_chunk(&src, 0, 1).unwrap(), [3; 8]);
+    assert_eq!(f.read_chunk(&src, 0, 2).unwrap(), [2; 6]);
+}

@@ -7,6 +7,8 @@
 //! `RIFF AVIX` extensions of files past 1 GB), else the AVI 1.0 `idx1` (plus a scan of any `AVIX`
 //! extension it cannot see), else a scan of the `movi` lists. Frame data is read on demand with
 //! [`AviFile::read_chunk`]. Truncated files (a recording cut off) open with what is there.
+//! Writers that put more than 4 GB in one `RIFF AVI ` without OpenDML (the 32-bit `RIFF` and
+//! `movi` sizes and `idx1` offsets wrapped) are read whole: see [`unwrap_size`].
 //!
 //! Every size and count comes from the file and is treated as hostile: reads are bounded by the
 //! file length, tables by the number of chunks the file could hold, and nesting by a fixed depth.
@@ -375,16 +377,51 @@ fn header_at<S: ByteSource + ?Sized>(src: &S, at: u64) -> Result<([u8; 4], u64, 
     Ok((fourcc(&h, 0), size, data))
 }
 
+/// 2^32: where a 32-bit size or offset wraps.
+const WRAP: u64 = 1 << 32;
+/// A wrapped list size is looked for up to this many times 4 GB past its stated end (256 GB).
+const MAX_WRAPS: u64 = 64;
+
+/// Whether a chunk could start at `at` (or `[.., to)` ends there): its id is four letters,
+/// digits or spaces, as every RIFF id is and stray frame data rarely is.
+fn chunk_starts<S: ByteSource + ?Sized>(src: &S, at: u64, to: u64) -> bool {
+    at == to
+        || (at.checked_add(8).is_some_and(|e| e <= to) && read(src, at, 4).is_ok_and(|id| id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ')))
+}
+
+/// The real size of a `RIFF` or `LIST` chunk whose data starts at `data` inside `[.., to)`.
+/// A writer that puts more than 4 GB in one `RIFF AVI ` without OpenDML (Godot's movie maker, for
+/// one) stores the sizes modulo 2^32, so the stated end falls in the middle of frame data: then
+/// the size is the stated one plus the fewest multiples of 2^32 that end where a chunk starts
+/// (the `movi` list's end is the `idx1` after it). A top-level `RIFF` whose stated end is no
+/// chunk and that has room for a wrap runs to the end of the file, where nothing else could be
+/// (some writers also miscount its size by a few bytes). A size whose stated end is a chunk is
+/// kept: files under 4 GB, and OpenDML files whose `RIFF AVIX` extensions follow, read as before.
+fn unwrap_size<S: ByteSource + ?Sized>(src: &S, id: &[u8; 4], data: u64, size: u64, to: u64) -> u64 {
+    let room = to.saturating_sub(data);
+    let end = |size: u64| data + size + (size & 1);
+    if (id != b"RIFF" && id != b"LIST") || room < size.saturating_add(WRAP) || chunk_starts(src, end(size), to) {
+        return size;
+    }
+    for real in (1..=MAX_WRAPS).map(|k| size + k * WRAP).take_while(|&real| real <= room) {
+        if chunk_starts(src, end(real), to) {
+            return real;
+        }
+    }
+    if id == b"RIFF" && data == 8 { room } else { size }
+}
+
 /// Iterate the chunks of `[from, to)`: (id, size, data offset). Stops at the first unreadable
 /// header; every step moves forward, so it ends. A child's size is clamped to its parent's end,
 /// so lists never reach past their container: overlapping `movi` or `rec ` lists would otherwise
-/// each scan (and record) the same physical chunks again.
+/// each scan (and record) the same physical chunks again. Wrapped list sizes are unwrapped
+/// ([`unwrap_size`]).
 fn children<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Vec<([u8; 4], u64, u64)> {
     let mut out = Vec::new();
     let mut at = from;
     while at.checked_add(8).is_some_and(|e| e <= to) {
         let Ok((id, size, data)) = header_at(src, at) else { break };
-        let size = size.min(to.saturating_sub(data));
+        let size = unwrap_size(src, &id, data, size, to).min(to.saturating_sub(data));
         out.push((id, size, data));
         // chunks are padded to an even size
         let Some(next) = data.checked_add(size).and_then(|e| e.checked_add(size & 1)) else { break };
@@ -449,7 +486,7 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
         IndexSource::OpenDml
     } else if let (false, Some((at, size)), Some(first)) = (opts.ignore_idx1, idx1, movis.first()) {
         clear(&mut streams);
-        read_idx1(src, &mut streams, at, size, first.0);
+        read_idx1(src, &mut streams, at, size, (first.0, first.2));
         if streams.iter().all(|s| s.chunks.is_empty()) {
             scan_all(src, &mut streams, &movis)
         } else {
@@ -684,7 +721,11 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 
 /// Fill the chunk tables from `idx1` (16-byte entries: id, flags, offset, size). Offsets are
 /// relative to the `movi` list's type id, or (some writers) absolute: the first entry decides.
-fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, movi: u64) {
+/// When the `movi` list (`movi`, its type id, to `movi_end`) reaches more than 4 GB past the
+/// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
+/// wrapped: entries are in file order, so one that drops by more than 2 GB from the one before is
+/// counted on past the next 4 GB.
+fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, (movi, movi_end): (u64, u64)) {
     let Ok(b) = read(src, at, size.min(src.len() / 2)) else { return };
     let entries: Vec<&[u8]> = b.as_chunks::<16>().0.iter().map(|e| e.as_slice()).collect();
     let id_at = |pos: u64| read(src, pos, 4).ok().map(|v| fourcc(&v, 0));
@@ -697,8 +738,15 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
         None => true,
     };
     let base = if relative { movi } else { 0 };
+    let wraps = movi_end - base > WRAP;
+    let (mut high, mut last) = (0u64, 0u32);
     for e in entries {
-        let (id, flags, off, len) = (fourcc(e, 0), le32(e, 4), u64::from(le32(e, 8)), le32(e, 12));
+        let (id, flags, low, len) = (fourcc(e, 0), le32(e, 4), le32(e, 8), le32(e, 12));
+        if wraps && low < last && last - low > u32::MAX / 2 {
+            high += WRAP;
+        }
+        last = low;
+        let off = high + u64::from(low);
         // AVIIF_LIST entries (`rec ` lists) and palette changes carry no samples
         if flags & 1 != 0 || &id[2..] == b"pc" {
             continue;
