@@ -564,7 +564,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let original = w.original.clone();
                 let (before, floating_now) = (w.before, w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
-                FullWindowSide::new(words.settings.clone()).show(ui, |ui, _| {
+                FullWindowSide::new(words.settings.clone()).fill_rest().show(ui, |ui, _| {
                     let mut floating = floating_now;
                     if let Some(state) = w.scope.as_mut()
                         && !floating_now
