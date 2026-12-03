@@ -381,15 +381,22 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     if job.grayscale {
         opt("print-color-mode=monochrome");
     }
-    opt(match job.scaling {
-        Scaling::Exact => "fit-to-page=false",
+    match job.scaling {
+        // `fit-to-page` is the older CUPS option and does not override the IPP `print-scaling`
+        // job attribute, so a queue defaulting to `auto` (IPP Everywhere's default) would still
+        // shrink a paper-sized sheet into the printable area: A4 with 3 mm margins prints at
+        // 97 % (storytold/pdfcraft#7207). `none` keeps the sheet at its size; hardware margins clip it.
+        Scaling::Exact => {
+            opt("fit-to-page=false");
+            opt("print-scaling=none");
+        }
         // PWG 5100.13 §6.2.5: auto-fit fits oversized pages and leaves smaller pages unscaled.
-        Scaling::ShrinkToFit => "print-scaling=auto-fit",
-    });
+        Scaling::ShrinkToFit => opt("print-scaling=auto-fit"),
+    }
     let mut tray_named = false;
     for (key, value) in &job.options {
         // Driver options are PPD keywords; anything else is not something lp can be given.
-        if is_ppd_keyword(key) && is_ppd_keyword(value) && !HANDLED_OPTIONS.contains(&key.as_str()) {
+        if is_ppd_keyword(key) && is_ppd_keyword(value) && !handles_option(key) {
             // CUPS matches option names without regard to case.
             tray_named |= key.eq_ignore_ascii_case(TRAY) || key.eq_ignore_ascii_case(APPLE_TRAY);
             a.extend(["-o".to_string(), format!("{key}={value}")]);
@@ -418,7 +425,12 @@ pub struct PrinterOption {
 
 /// Options Craft's Print dialog sets itself (paper, two-sided, collation), so the driver's
 /// copies of them are neither shown nor sent.
-pub const HANDLED_OPTIONS: &[&str] = &["PageSize", "PageRegion", "Duplex", "Collate", "ImageableArea", "PaperDimension"];
+pub const HANDLED_OPTIONS: &[&str] =
+    &["PageSize", "PageRegion", "Duplex", "Collate", "ImageableArea", "PaperDimension", "fit-to-page", "print-scaling"];
+
+fn handles_option(key: &str) -> bool {
+    HANDLED_OPTIONS.iter().any(|option| option.eq_ignore_ascii_case(key))
+}
 
 /// Caps on what a PPD may make the dialog hold (PPDs are text files from the printer vendor).
 const MAX_OPTIONS: usize = 400;
@@ -472,7 +484,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
             if let Some(o) = open.take()
                 && !o.choices.is_empty()
                 && group_key != "InstallableOptions"
-                && !HANDLED_OPTIONS.contains(&o.key.as_str())
+                && !handles_option(&o.key)
                 && out.len() < MAX_OPTIONS
             {
                 out.push(o);

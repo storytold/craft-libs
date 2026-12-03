@@ -107,7 +107,7 @@ fn print_jobs_reach_lp_on_stdin_never_through_a_shared_temp_folder() {
     let auto = if cfg!(target_os = "macos") { " -o AP_D_InputSlot=" } else { "" };
     assert_eq!(
         args.unwrap(),
-        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false{auto}"),
+        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"),
         "no file argument: lp reads the job from stdin"
     );
     assert!(stdin.unwrap() == pdf, "lp receives the whole job on stdin");
@@ -204,10 +204,10 @@ fn a_job_naming_no_tray_asks_macos_for_auto_select() {
         let job = Job { options: options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Job::default() };
         spool::lp_args_for(&job, apple).join(" ")
     };
-    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false {auto}"));
+    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none {auto}"));
     assert!(args(&[("EFMediaType", "Heavy1")], true).ends_with(&format!("-o EFMediaType=Heavy1 {auto}")), "other options are not a tray");
     // A tray the job names is the tray: CUPS would prefer it to Auto Select anyway.
-    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o InputSlot=Tray3"));
+    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o print-scaling=none -o InputSlot=Tray3"));
     assert!(!args(&[("inputslot", "Tray3")], true).contains("AP_D_InputSlot"), "CUPS option names ignore case");
     assert_eq!(args(&[("AP_D_InputSlot", "Tray3")], true).matches("AP_D_InputSlot").count(), 1, "the caller's own is not doubled");
     // Auto Select is no tray at all, and neither is a value lp can't be given.
@@ -612,5 +612,34 @@ fn queue_duplex_leaves_missing_or_invalid_defaults_to_the_driver() {
     let job = Job::default();
     for mode in [Ok(dialog_settings(None, None)), Ok(dialog_settings(None, Some(9))), Err(Error::Spool("unavailable".into()))] {
         assert!(matches!(dev_mode::with_queue_duplex(&job, "Office", || mode, || panic!("no valid duplex field")), std::borrow::Cow::Borrowed(_)));
+    }
+}
+
+/// (IPP Everywhere's default) shrank an A4 sheet into its 3 mm margins, to 97 %.
+#[trial]
+fn each_scaling_reaches_cups_as_exactly_these_options() {
+    let args = |scaling: Scaling, apple: bool| spool::lp_args_for(&Job { scaling, ..Job::default() }, apple).join(" ");
+    for (apple, auto) in [(false, ""), (true, " -o AP_D_InputSlot=")] {
+        assert_eq!(args(Scaling::Exact, apple), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"));
+        assert_eq!(args(Scaling::ShrinkToFit, apple), format!("-n 1 -t Craft -o collate=true -o print-scaling=auto-fit{auto}"));
+    }
+    // A job asks for one scaling only: CUPS keeps the last of a repeated option.
+    for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+        assert_eq!(lp_args(&Job { scaling, ..Job::default() }).iter().filter(|a| a.starts_with("print-scaling=")).count(), 1);
+    }
+}
+
+/// A saved printer preset can contain old scaling options. They must not override the job
+/// after its explicit IPP option has been added; CUPS compares these names case-insensitively.
+#[trial]
+fn saved_driver_options_cannot_override_job_scaling() {
+    for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+        let options = vec![("Print-Scaling".into(), "auto".into()), ("FIT-TO-PAGE".into(), "true".into()), ("MediaType".into(), "Glossy".into())];
+        let args = lp_args(&Job { scaling, options, ..Job::default() });
+        let scaling_options: Vec<_> = args.iter().filter(|a| a.to_ascii_lowercase().starts_with("print-scaling=")).collect();
+        let wanted = if matches!(scaling, Scaling::Exact) { "print-scaling=none" } else { "print-scaling=auto-fit" };
+        assert_eq!(scaling_options, [wanted]);
+        assert!(!args.iter().any(|a| a.eq_ignore_ascii_case("fit-to-page=true")));
+        assert!(args.iter().any(|a| a == "MediaType=Glossy"));
     }
 }

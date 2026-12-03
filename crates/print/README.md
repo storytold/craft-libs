@@ -22,7 +22,10 @@ submits it one-sided, and asks the operator to reload. Track spooler replies wit
 output may have been accepted, ask the operator to check the stack before another job.
 
 - **macOS/Linux:** CUPS `lpstat`, `lpoptions` and `lp`. Jobs stream through stdin. Exact-size
-  sheets use `fit-to-page=false`; shrink-to-fit uses IPP `print-scaling=auto-fit`.
+  sheets use IPP `print-scaling=none` and the older `fit-to-page=false`; `fit-to-page` alone
+  does not override a queue's `print-scaling-default`, and IPP Everywhere's `auto` shrinks a
+  paper-sized sheet into the printable area (A4 with 3 mm margins at 97 %,
+  storytold/pdfcraft#7207). Shrink-to-fit uses IPP `print-scaling=auto-fit`.
 - **CUPS media:** `cups::media_catalog` looks up the selected queue on a worker. It uses
   dimensions and labels from a local PPD, media choices from `lpoptions`, and IPP
   media attributes for local queues without a PPD. For a remote queue it can supplement

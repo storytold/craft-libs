@@ -791,3 +791,16 @@ fn default_form_preserves_the_driver_namespace_and_requires_one_named_option() {
     assert_eq!(read(&feature.replace(r#"<f:Option name="v:Letter"/>"#, r#"<f:Option name="v:Letter"/><f:Option name="k:Letter"/>"#)), None);
     assert_eq!(read(&feature.replace("v:Letter", "unknown:Letter")), None);
 }
+
+/// storytold/pdfcraft#7207: whatever the job's scaling, the Windows ticket asks the driver for
+/// no scaling (Print Schema `PageScaling` = `None`), never a fit to the printable area. Shrink
+/// to fit is done on the sheets themselves (`sheets::Fit::Shrink`), not by the driver.
+#[trial]
+fn the_ticket_asks_the_driver_for_no_scaling() {
+    let no_scaling = r#"<psf:Feature name="psk:PageScaling"><psf:Option name="psk:None"/></psf:Feature>"#;
+    for scaling in [crate::Scaling::Exact, crate::Scaling::ShrinkToFit] {
+        let xml = ticket_xml(&Job { scaling, ..Job::default() }, false);
+        assert_eq!(xml.matches("PageScaling").count(), 1, "{scaling:?}: one scaling feature");
+        assert!(xml.contains(no_scaling), "{scaling:?}: {xml}");
+    }
+}
