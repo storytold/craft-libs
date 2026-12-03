@@ -137,8 +137,8 @@ pub struct PageSetup {
     pub landscape: bool,
     /// Pages are numbered across, then down.
     pub over_then_down: bool,
-    /// The number of the first page, when the sheet sets one.
-    pub first_page: Option<u16>,
+    /// The number of the first page, when the sheet sets one (signed: `iPageStart` may be negative).
+    pub first_page: Option<i16>,
     /// Inches.
     pub left: f64,
     pub right: f64,

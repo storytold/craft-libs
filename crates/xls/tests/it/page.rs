@@ -100,3 +100,18 @@ fn damaged_page_records_never_panic() {
         }
     }
 }
+
+#[test]
+fn a_negative_first_page_number_keeps_its_sign() {
+    let p = page(&[setup(9, 100, 0xFFFF, (1, 1), USE_FIRST_PAGE, (0.3, 0.3))]);
+    assert_eq!(p.first_page, Some(-1));
+}
+
+#[test]
+fn a_nan_margin_leaves_the_default() {
+    let p = page(&[f64_rec(0x0026, f64::NAN), f64_rec(0x0029, f64::NAN), f64_rec(0x0027, 0.5)]);
+    let d = PageSetup::default();
+    assert_eq!((p.left, p.bottom, p.right), (d.left, d.bottom, 0.5));
+    let q = page(&[setup(9, 100, 1, (1, 1), PORTRAIT, (f64::NAN, 0.4))]);
+    assert_eq!((q.header_margin, q.footer_margin), (d.header_margin, 0.4));
+}

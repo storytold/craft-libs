@@ -939,20 +939,20 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             let printer = flags & 0x04 == 0;
             p.paper_size = (printer && paper != 0).then_some(paper);
             p.scale = if printer && (10..=400).contains(&scale) { scale } else { 100 };
-            p.first_page = (flags & 0x80 != 0).then_some(first);
+            p.first_page = (flags & 0x80 != 0).then_some(first as i16);
             (p.fit_width, p.fit_height) = (fit_w, fit_h);
             p.over_then_down = flags & 0x01 != 0;
             // Bit 1 is fPortrait; fNoOrient (0x40) and fNoPls leave the orientation unset: portrait.
             p.landscape = flags & 0x02 == 0 && flags & 0x40 == 0 && printer;
             if let (Ok(h), Ok(f)) = (c.f64(), c.f64()) {
-                p.header_margin = h.clamp(0.0, 50.0);
-                p.footer_margin = f.clamp(0.0, 50.0);
+                set_margin(&mut p.header_margin, h);
+                set_margin(&mut p.footer_margin, f);
             }
         }
-        0x0026 => st.sheet.page.left = c.f64()?.clamp(0.0, 50.0),
-        0x0027 => st.sheet.page.right = c.f64()?.clamp(0.0, 50.0),
-        0x0028 => st.sheet.page.top = c.f64()?.clamp(0.0, 50.0),
-        0x0029 => st.sheet.page.bottom = c.f64()?.clamp(0.0, 50.0),
+        0x0026 => set_margin(&mut st.sheet.page.left, c.f64()?),
+        0x0027 => set_margin(&mut st.sheet.page.right, c.f64()?),
+        0x0028 => set_margin(&mut st.sheet.page.top, c.f64()?),
+        0x0029 => set_margin(&mut st.sheet.page.bottom, c.f64()?),
         0x0083 => st.sheet.page.center_h = c.u16()? != 0,
         0x0084 => st.sheet.page.center_v = c.u16()? != 0,
         0x002B => st.sheet.page.gridlines = c.u16()? != 0,
@@ -1156,6 +1156,13 @@ fn defined_names(g: &Globals, model_index: &[Option<usize>], filtered: &[bool], 
             None if lbl.macro_name => report.warn(Warning::MacroNames),
             None => wb.names.push(DefinedName { name: lbl.name.clone(), scope, formula: text, hidden: lbl.hidden }),
         }
+    }
+}
+
+/// Margins are clamped to 0..=50 inches; a NaN (damaged record) leaves the default in place.
+fn set_margin(slot: &mut f64, v: f64) {
+    if !v.is_nan() {
+        *slot = v.clamp(0.0, 50.0);
     }
 }
 
