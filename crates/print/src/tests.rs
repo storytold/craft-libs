@@ -4,6 +4,16 @@ use craft_ui::testing::trial;
 
 pub(crate) mod windows_native;
 
+#[trial]
+fn failed_submission_logs_the_error_returned_to_the_caller_once() {
+    // Invalid PDF on Windows, pre-cancelled submission on CUPS: neither can send a job.
+    let cancel = Cancel::new();
+    assert!(cancel.cancel());
+    let (result, warnings) = craft_testkit::log::warnings(|| submit_cancellable(&[], &Job::default(), &mut |_, _| {}, &cancel)).unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(warnings, [format!("Print job failed: {error}")]);
+}
+
 /// Set on the child process when a test runs this test binary as a stand-in for `lp`.
 const STAND_IN_LP: &str = "CRAFT_STAND_IN_LP";
 

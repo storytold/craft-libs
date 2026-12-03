@@ -369,7 +369,7 @@ pub fn helper_main() -> Option<i32> {
         return None;
     }
     let result = args.next().ok_or_else(|| "print helper directory missing".to_owned()).and_then(|dir| {
-        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel| crate::submit_cancellable(pdf, job, &mut |_, _| {}, cancel).map_err(error))
+        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel| crate::send_to_spooler(pdf, job, &mut |_, _| {}, cancel).map_err(error))
     });
     if let Err(message) = &result {
         let _ = emit(&Event::Done(Err(message.clone())));

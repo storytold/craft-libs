@@ -87,6 +87,7 @@ web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Html
 [dev-dependencies]
 craft-jpeg = { workspace = true }
 craft-pdf = { workspace = true, features = ["content"] }
+craft-testkit = { workspace = true, features = ["log"] }
 craft-ui = { workspace = true, features = ["suite"] }
 skrifa = { workspace = true }
 tempfile = "3"
