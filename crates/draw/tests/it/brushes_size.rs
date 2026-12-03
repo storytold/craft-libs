@@ -58,6 +58,26 @@ fn preset_named(fixture: &Fixture, name: &str) -> Target {
     panic!("matching preset {name}")
 }
 
+fn access_size(fixture: &Fixture, expected: Option<f64>) {
+    // Inspect the real AccessKit payload: a blank editor alone must not leave the slider announcing a stale size.
+    let nodes: Vec<_> = fixture
+        .tree()
+        .update()
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .filter(|node| node.label() == Some("Size") && matches!(node.role(), egui::accesskit::Role::Slider | egui::accesskit::Role::SpinButton))
+        .collect();
+    assert_eq!(nodes.len(), 2, "the Size editor and slider both expose an AccessKit node");
+    for node in nodes {
+        assert_eq!(node.numeric_value(), expected, "{:?} must not expose an unavailable diameter", node.role());
+        assert_eq!(node.is_disabled(), expected.is_none());
+        if expected.is_none() {
+            assert!(node.value().is_none_or(str::is_empty), "{:?} must not speak a stale value", node.role());
+        }
+    }
+}
+
 #[trial]
 fn brushes_size_unavailable_is_disabled_and_truly_empty_without_losing_the_diameter() {
     let (mut fixture, host) = fixture(Some(false));
@@ -67,6 +87,7 @@ fn brushes_size_unavailable_is_disabled_and_truly_empty_without_losing_the_diame
     assert!(fixture.tree().is_disabled_key(slider.node));
     assert!(fixture.tree().value_of(field.node).unwrap_or("").is_empty());
     assert!(fixture.tree().numeric_of(field.node).and_then(|numeric| numeric.value).is_none());
+    access_size(&fixture, None);
     assert!(!fixture.texts().iter().any(|text| field.rect.contains(text.rect.center()) && (text.text.contains("45") || text.text == "—")));
     fixture.click(&field).type_text("123").key(Key::Enter, Modifiers::NONE).settle();
     fixture.click_at(slider.rect.center()).settle();
@@ -96,16 +117,21 @@ fn brushes_size_default_and_restored_availability_show_the_current_value() {
     let field = named(&fixture, Role::SPIN_BUTTON, "Size");
     assert!(!fixture.tree().is_disabled_key(field.node));
     assert_eq!(fixture.tree().numeric_of(field.node).and_then(|numeric| numeric.value), Some(45.0));
+    access_size(&fixture, Some(45.0));
     host.borrow_mut().available = Some(false);
     fixture.settle();
+    access_size(&fixture, None);
+    assert_eq!(host.borrow().diameter, 45.0);
     host.borrow_mut().diameter = 73.0;
     fixture.settle();
     let field = named(&fixture, Role::SPIN_BUTTON, "Size");
     assert!(fixture.tree().value_of(field.node).unwrap_or("").is_empty());
+    access_size(&fixture, None);
     host.borrow_mut().available = Some(true);
     fixture.settle();
     let field = named(&fixture, Role::SPIN_BUTTON, "Size");
     assert!(!fixture.tree().is_disabled_key(field.node));
     assert_eq!(fixture.tree().numeric_of(field.node).and_then(|numeric| numeric.value), Some(73.0));
+    access_size(&fixture, Some(73.0));
     assert_eq!(host.borrow().size_edits, 0);
 }

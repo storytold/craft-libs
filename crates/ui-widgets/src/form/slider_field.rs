@@ -84,7 +84,7 @@ pub struct SliderField<'a> {
     common: Common,
     value: Bind<'a, f64>,
     range: RangeInclusive<f64>,
-    /// Clear only the numeric display while disabled, retaining the bound value. Enabled rows
+    /// Clear the numeric display and accessible values while disabled, retaining the bound value. Enabled rows
     /// keep their ordinary formatting; mixed values do not stand in for an unavailable value.
     #[prop]
     empty_when_disabled: bool,
@@ -392,6 +392,7 @@ impl Look {
             bind = bind.check_with(check, BindCheck::validity);
         }
         let slider = Slider::new(bind, self.range.clone())
+            .empty_access_value(self.empty_number)
             .track_press(self.track_press)
             .scale(self.scale)
             .fill(self.fill)
