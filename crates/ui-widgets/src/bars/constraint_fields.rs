@@ -46,13 +46,21 @@ impl StyleChoice {
     }
 }
 
-/// The unit of the Fixed Size fields and what converts it.
+/// The units of the Fixed Size fields and what converts them.
 #[derive(Clone, Copy)]
 struct SizeUnits<'a> {
     unit: UnitKind,
+    height_unit: UnitKind,
     units: &'a [Entry<UnitKind>],
     pixels_per_inch: f64,
     document: PixelSize,
+}
+
+impl SizeUnits<'_> {
+    /// The unit of Width (`first`) or Height.
+    fn unit_of(&self, first: bool) -> UnitKind {
+        if first { self.unit } else { self.height_unit }
+    }
 }
 
 /// What the cells report.
@@ -65,8 +73,12 @@ pub struct ConstraintFieldsOutput {
     /// caption. The binding holds the new value when it writes through; a given one applies it. It is a tool setting,
     /// not a document edit: no undo step.
     pub changed: bool,
-    /// A unit picked from a Fixed Size field's units menu; the host stores it with its settings.
+    /// A unit picked from a Fixed Size field's units menu, Width's or Height's; the host stores it with its settings.
     pub unit_picked: Option<UnitKind>,
+    /// A unit picked from the Width field's units menu.
+    pub width_unit_picked: Option<UnitKind>,
+    /// A unit picked from the Height field's units menu.
+    pub height_unit_picked: Option<UnitKind>,
 }
 
 impl Outcome for ConstraintFieldsOutput {
@@ -126,7 +138,17 @@ impl<'a> ConstraintFields<'a> {
     /// document's resolution `pixels_per_inch` and, for a percentage, its width and height `document`. Without it
     /// Fixed Size is in pixels with no menu.
     pub fn size_units(mut self, unit: UnitKind, units: &'a [Entry<UnitKind>], pixels_per_inch: f64, document: PixelSize) -> Self {
-        self.size_units = Some(SizeUnits { unit, units, pixels_per_inch, document });
+        self.size_units = Some(SizeUnits { unit, height_unit: unit, units, pixels_per_inch, document });
+        self
+    }
+
+    /// Shows the Fixed Size Height field in its own `unit`, so Width keeps the [size unit](Self::size_units) and each
+    /// field's menu checks and reports its own (Photoshop's marquee). Call it after `size_units`; without them it does
+    /// nothing.
+    pub fn height_unit(mut self, unit: UnitKind) -> Self {
+        if let Some(units) = self.size_units.as_mut() {
+            units.height_unit = unit;
+        }
         self
     }
 
@@ -138,7 +160,7 @@ impl<'a> ConstraintFields<'a> {
         let points_per_inch = env.units().points_per_inch();
         let name: Arc<str> = words.constraint_style.as_str().into();
         let mut next = None;
-        let mut unit_picked = None;
+        let (mut width_unit_picked, mut height_unit_picked) = (None, None);
         let shown = Row::new().gap(Gap::Item).enabled(enabled).show(ui, |ui, cx| {
             let before = match constraint.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
@@ -165,7 +187,7 @@ impl<'a> ConstraintFields<'a> {
             };
             let cells = Cells { size_units, points_per_inch };
             let width_cell = Cell { key: "width", caption: &words.constraint_width, first: true, enabled: enabled && !free };
-            if let Some(edit) = cells.number(ui, &width_cell, before, width, &mut unit_picked) {
+            if let Some(edit) = cells.number(ui, &width_cell, before, width, &mut width_unit_picked) {
                 now = with_side(before, edit, true);
             }
             let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).enabled(enabled && !free).show(ui);
@@ -177,7 +199,7 @@ impl<'a> ConstraintFields<'a> {
                 };
             }
             let height_cell = Cell { key: "height", caption: &words.constraint_height, first: false, enabled: enabled && !free };
-            if let Some(edit) = cells.number(ui, &height_cell, before, height, &mut unit_picked) {
+            if let Some(edit) = cells.number(ui, &height_cell, before, height, &mut height_unit_picked) {
                 now = with_side(before, edit, false);
             }
             if now != before {
@@ -185,7 +207,13 @@ impl<'a> ConstraintFields<'a> {
                 next = Some(now);
             }
         });
-        ConstraintFieldsOutput { response: shown.output, changed: next.is_some(), unit_picked }
+        ConstraintFieldsOutput {
+            response: shown.output,
+            changed: next.is_some(),
+            unit_picked: width_unit_picked.or(height_unit_picked),
+            width_unit_picked,
+            height_unit_picked,
+        }
     }
 }
 
@@ -249,7 +277,7 @@ impl Cells<'_> {
         let conversion = sized.then(|| {
             let (unit, pixels_per_inch, extent) = units.map_or((UnitKind::Pixels, 1.0, 1.0), |s| {
                 let side = if cell.first { s.document.width } else { s.document.height };
-                (s.unit, s.pixels_per_inch, f64::from(side))
+                (s.unit_of(cell.first), s.pixels_per_inch, f64::from(side))
             });
             Conversion { unit, extent, pixels_per_inch, points_per_inch: self.points_per_inch }
         });
@@ -274,7 +302,8 @@ impl Cells<'_> {
             let out = field.show(ui);
             edited = out.value().copied().flatten();
             if let Some(s) = units {
-                let entries: Vec<Entry<UnitKind>> = s.units.iter().map(|entry| entry.clone().checked(entry.value() == Some(&s.unit))).collect();
+                let unit = s.unit_of(cell.first);
+                let entries: Vec<Entry<UnitKind>> = s.units.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect();
                 let menu = Menu::context(cell.caption.clone(), &out.response).values().pick(ui, &entries);
                 *unit_picked = unit_picked.or(menu.picked);
             }
