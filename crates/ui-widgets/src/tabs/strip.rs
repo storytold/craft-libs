@@ -1149,7 +1149,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
     /// every tab as wide as the widest: one long name among short ones took a dialog to the most of the window it may
     /// have (storytold/wordcraft#7167).
     fn ideal_width(&self, _item: Option<Vec2>, line: f32, cx: &StyleCx<'_>) -> f32 {
-        if line > 0.0 { line + strip_lead(self.kind, cx.tokens) } else { 0.0 }
+        if line > 0.0 { line + strip_lead(self.kind, self.width, cx.tokens) } else { 0.0 }
     }
 
     /// The shown tab is the single selection; the strip reports a change and the host applies it.
