@@ -2277,6 +2277,16 @@ impl StackDialog for HostedParamDialog {
                 dialog.modeless()
             });
         }
+        // A hosted form holds its rows until OK answers the host, so one Escape cancels its typing with it, modeless
+        // too, after whatever shape the caller gave it.
+        let shape = dialog.shaped.take();
+        dialog = dialog.shaped(move |dialog| {
+            let dialog = match shape {
+                Some(Shaped(shape)) => shape(dialog),
+                None => dialog,
+            };
+            dialog.holds_edits(true)
+        });
         self.previews = dialog.previews;
         dialog = dialog
             .preview_on(Bind::bound(&mut self.preview_on))

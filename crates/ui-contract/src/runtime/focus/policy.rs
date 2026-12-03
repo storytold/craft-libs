@@ -75,6 +75,10 @@ pub struct FocusPolicy {
     /// draft as on leaving it, and the dialog then closes. Off (the default), one Escape cancels the typing with the
     /// dialog. A window that applies its rows as they change (a live Preferences window) keeps what was typed.
     pub escape_keeps_typing: bool,
+    /// The dialog holds its rows' values until OK (a form's draft, as a hosted form does): one Escape cancels the
+    /// typing with the dialog, modeless or modal. Off, only a modal dialog does, since a modeless window's edits are
+    /// the app's: its field takes the first Escape back and the next one closes the window.
+    pub holds_edits: bool,
 }
 
 impl FocusPolicy {
@@ -90,6 +94,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        holds_edits: false,
     };
     /// A pane: an F6 stop.
     pub const PANE: FocusPolicy = FocusPolicy { kind: ScopeKind::Pane, ..FocusPolicy::NONE };
@@ -105,6 +110,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        holds_edits: false,
     };
     /// A popup: focus moves in, Escape closes and focus returns to the opener.
     pub const POPUP: FocusPolicy = FocusPolicy {
@@ -118,6 +124,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        holds_edits: false,
     };
     /// A menu: like a popup.
     pub const MENU: FocusPolicy = FocusPolicy { kind: ScopeKind::Menu, ..FocusPolicy::POPUP };
@@ -164,6 +171,13 @@ impl FocusPolicy {
     /// Whether Escape in this dialog keeps the focused field's typing ([`FocusPolicy::escape_keeps_typing`]).
     pub const fn escape_keeps_typing(mut self, on: bool) -> Self {
         self.escape_keeps_typing = on;
+        self
+    }
+
+    /// Whether this dialog holds its rows' values until OK, so one Escape cancels the typing with it even when it is
+    /// modeless ([`FocusPolicy::holds_edits`]).
+    pub const fn holds_edits(mut self, on: bool) -> Self {
+        self.holds_edits = on;
         self
     }
 

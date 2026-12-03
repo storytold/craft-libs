@@ -1443,8 +1443,8 @@ pub fn focus_in_scope(ctx: &Context, scope: Id) -> Option<bool> {
 /// and which is the top layer, so the dialog's own Escape rule decides this pass's Escape. A text field holding a
 /// draft there passes Escape on: one Escape cancels the dialog and its typing goes with it, as Word's dialogs do. A
 /// field in a popup or menu inside the dialog, or in no dialog (a ribbon box), keeps the Escape to revert its draft.
-/// Only a modal dialog counts: a modeless window's edits belong to the app, so its field reverts its own draft first
-/// and the next Escape closes the window.
+/// Only a modal dialog counts, or a modeless one that holds its rows until OK (`FocusPolicy::holds_edits`): a modeless
+/// window's edits otherwise belong to the app, so its field reverts its own draft first and the next Escape closes it.
 pub(crate) fn escape_closes_dialog(ctx: &Context) -> bool {
     escaping_dialog(ctx, true).is_some()
 }
@@ -1480,8 +1480,10 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
         }
         None
     })?;
-    let on_top =
-        crate::runtime::overlay::top(ctx) == Some(id) && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal());
+    // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
+    // the dialog's draft, not the app's edit.
+    let on_top = crate::runtime::overlay::top(ctx) == Some(id)
+        && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal() || policy.holds_edits);
     on_top.then_some(policy)
 }
 

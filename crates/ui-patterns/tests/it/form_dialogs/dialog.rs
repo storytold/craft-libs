@@ -127,6 +127,32 @@ fn escape_during_a_value_drag_in_a_form_dialog_restores_the_value_and_keeps_the_
     assert!(!open.get());
 }
 
+fn named_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    ParamDialog::new("named", "Export", vec![Param::new("name", "Name", ParamKind::text("Clip"))]).values(Bind::bound(fields))
+}
+
+/// A hosted form holds its rows until OK, so one Escape in its typed-in field cancels it, modeless or modal, with OK
+/// off for an emptied field too: the typing is the form's draft, not the app's edit (`FocusPolicy::holds_edits`), and
+/// nothing is answered.
+#[trial]
+fn one_escape_in_a_typed_field_cancels_a_modeless_hosted_form() {
+    for (typed, modeless) in [("", true), ("x", true), ("", false)] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let form = HostedParamDialog::new(fixture.ctx(), "named", DialogFields::new(), named_form).held_ok();
+        host.borrow_mut().open(if modeless { form.modeless() } else { form });
+        fixture.idle(4);
+        let field = fixture.by_label("Name").expect("the field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(typed).idle(2);
+        assert!(fixture.by_label("Name").is_some(), "typed {typed:?}, modeless {modeless}: the form is open while typing");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert!(fixture.by_label("Name").is_none(), "typed {typed:?}, modeless {modeless}: one Escape cancelled the form");
+        let answer = host.borrow_mut().take::<HostedParamDialog>();
+        assert!(!matches!(answer, Some(DialogResult::Ok(_))), "typed {typed:?}, modeless {modeless}: nothing was accepted");
+    }
+}
+
 #[trial]
 fn a_withdrawn_ok_keeps_the_form_open_with_its_values_and_enables_ok_again() {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));

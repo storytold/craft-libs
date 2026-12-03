@@ -259,6 +259,17 @@ impl<'a> Dialog<'a> {
         })
     }
 
+    /// The dialog holds its rows' values until OK (a form's draft): one Escape cancels the typing with the dialog, also
+    /// when it is modeless, as in a modal one (`FocusPolicy::holds_edits`). Off (the default), a modeless dialog's field
+    /// takes the first Escape back, since a tool window's edits are the app's.
+    #[must_use]
+    pub fn holds_edits(self, on: bool) -> Self {
+        self.overlay(|overlay| {
+            let focus = overlay.focus.holds_edits(on);
+            overlay.focus(focus)
+        })
+    }
+
     /// Where the dialog first opens, as a screen position of its `corner`; the middle of the window without it. A saved
     /// placement comes first.
     #[must_use]
