@@ -722,6 +722,32 @@ pub(crate) fn verify_paper_form(xml: &str, namespace: &str, name: &str) -> Resul
     }
 }
 
+/// The papers a driver's are offered as, in their order. A paper sized by parameters, as the
+/// driver's own custom size (`psk:CustomMediaSize`) is, comes from its capabilities at default
+/// parameters, which need not be any paper the printer holds: an Epson L3250's is 210 × 297 mm,
+/// offered beside A4 under the driver's name for its custom size (storytold/pdfcraft#7550). It is
+/// offered only when it is the paper the driver's default ticket chooses, and then as that ticket
+/// has it (`chosen`), at the size it is set to. Fixed papers are offered as they are.
+#[cfg(any(windows, test))]
+pub(crate) fn offered_papers<T>(
+    papers: impl IntoIterator<Item = T>,
+    chosen: Option<T>,
+    sized_by_parameters: impl Fn(&T) -> bool,
+    identity: impl Fn(&T) -> Option<(String, String)>,
+) -> Vec<T> {
+    let mut chosen = chosen.and_then(|paper| Some((identity(&paper)?, paper)));
+    papers
+        .into_iter()
+        .filter_map(|paper| {
+            if !sized_by_parameters(&paper) {
+                return Some(paper);
+            }
+            let offered = identity(&paper)?;
+            chosen.take_if(|(name, _)| *name == offered).map(|(_, paper)| paper)
+        })
+        .collect()
+}
+
 /// The option of a feature: its name, when it has one, and the value of each scored property
 /// that holds one or refers to a parameter the ticket sets (a resolution's `ResolutionX` and
 /// `ResolutionY`), trimmed. A QName value (`xsi:type="xsd:QName"`) is kept as its namespace and
