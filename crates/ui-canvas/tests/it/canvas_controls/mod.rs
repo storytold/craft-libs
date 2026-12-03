@@ -2,9 +2,13 @@
 
 pub(crate) mod brush;
 
+pub(crate) mod caps_lock_precise_brush_tip;
+
 pub(crate) mod grid;
 
 pub(crate) mod guides;
+
+pub(crate) mod line_preview;
 
 pub(crate) mod marquee;
 

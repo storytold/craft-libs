@@ -13,7 +13,7 @@ use crate::style::Ink;
 use crate::style::UiTokens;
 pub(crate) use art::Art;
 use art::Mark;
-use craft_behavior::{CountMark, CursorBadge, PaintedCursor, PointerGlyph};
+use craft_behavior::{CountMark, CursorBadge, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 use craft_i18n::Direction;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use std::cell::RefCell;
@@ -52,13 +52,23 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
                 | PaintedCursor::PointerTool { .. }
         );
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
-    let (fill, halo) = if monochrome {
-        // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
-        if cross || matches!(cursor, PaintedCursor::Tool { .. }) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
-    } else {
-        (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo))
+    let tone = match cursor {
+        PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } => *tone,
+        _ => RingTone::Themed,
     };
-    let pen = Pen {
+    let themed = (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo));
+    let (fill, halo) = match tone {
+        // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
+        RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
+        // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
+        RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
+        _ if monochrome => {
+            // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
+            if cross || matches!(cursor, PaintedCursor::Tool { .. }) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
+        }
+        _ => themed,
+    };
+    let mut pen = Pen {
         art: RefCell::new(Art::default()),
         fill,
         halo,
@@ -66,20 +76,23 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         thin: env.tokens.stroke.thin,
         rtl: env.direction.is_rtl(),
     };
-    let ink = crate::style::ink_color(&env.tokens, Ink::OnDark);
+    // A toned ring draws its circle and centre mark in its own core colour.
+    let ink = if tone == RingTone::Themed { crate::style::ink_color(&env.tokens, Ink::OnDark) } else { fill };
     let edge = env.tokens.stroke.thin;
     match cursor {
-        PaintedCursor::Outline { rings, centre, badge, .. } => {
+        PaintedCursor::Outline { rings, weight, centre, badge, .. } => {
             if !marks_only {
-                outline(&pen, rings);
+                outline(&pen, rings, *weight);
             }
-            tip_marks(&pen, *centre || marks_only, *badge, pen.thin, pen.fill);
+            tip_marks(&pen, *centre || marks_only, None, pen.thin, pen.fill);
+            themed_badge(&mut pen, themed, *badge);
         }
-        PaintedCursor::Circle { radius, centre, badge, .. } => {
+        PaintedCursor::Circle { radius, weight, centre, badge, .. } => {
             if !marks_only {
-                circle(&pen, *radius, edge, ink);
+                tip_ring(&pen, *radius, *weight, ink);
             }
-            tip_marks(&pen, *centre || marks_only, *badge, edge, ink);
+            tip_marks(&pen, *centre || marks_only, None, edge, ink);
+            themed_badge(&mut pen, themed, *badge);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::Hand => hand(&pen, closed),
@@ -110,6 +123,9 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
     pen.art.into_inner()
 }
 
+/// The alpha of a toned brush ring's halo (about 25 %): faint, so the ring reads as black or white, yet it keeps the
+/// ring visible over its own colour.
+const TONED_HALO_ALPHA: u8 = 64;
 /// The icon sets draw on a box this many units on a side; a tool pointer's hotspot is in these.
 const ICON_UNITS: f32 = 24.0;
 /// Where a badge sits beside a system pointer arrow: toward its lower right.
@@ -291,11 +307,6 @@ impl Pen {
     }
 }
 
-/// A circle of `radius` points around the pointer.
-pub(crate) fn circle(pen: &Pen, radius: f32, width: f32, color: Color32) {
-    pen.lines(width, color, &[Line::Circle(Vec2::ZERO, radius)]);
-}
-
 /// A crosshair with arms of `arm` points.
 pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
     if pen.open_cross {
@@ -319,12 +330,38 @@ pub(crate) fn tip_marks(pen: &Pen, centre: bool, badge: Option<CursorBadge>, wid
     }
 }
 
-/// Rings of a brush tip, as offsets from the pointer.
-pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>]) {
+/// A brush tip's `badge` centred on the pointer in the theme's cursor and halo colours (`themed`), also on a ring toned
+/// black or white: the pen draws in them from here on.
+fn themed_badge(pen: &mut Pen, themed: (Color32, Color32), badge: Option<CursorBadge>) {
+    (pen.fill, pen.halo) = themed;
+    tip_marks(pen, false, badge, pen.thin, pen.fill);
+}
+
+/// A brush tip's ring at `weight`: [`OutlineWeight::hairlines`] wide in the halo, with a light line in `color` a third
+/// as wide down its middle. Its outer edge stays where the [`OutlineWeight::ExtraBold`] ring of `radius` has it.
+pub(crate) fn tip_ring(pen: &Pen, radius: f32, weight: OutlineWeight, color: Color32) {
+    let [halo, line] = ring_widths(pen, weight);
+    let radius = radius + (pen.thin * OutlineWeight::ExtraBold.hairlines() - halo) / 2.0;
+    for (width, color) in [(halo, pen.halo), (line, color)] {
+        if color.a() != 0 {
+            pen.push(Mark::Ring(Vec2::ZERO, radius, Stroke::new(width, color)));
+        }
+    }
+}
+
+/// The halo and line widths of a brush tip ring at `weight`.
+fn ring_widths(pen: &Pen, weight: OutlineWeight) -> [f32; 2] {
+    let halo = pen.thin * weight.hairlines();
+    [halo, halo / OutlineWeight::ExtraBold.hairlines()]
+}
+
+/// Rings of a brush tip at `weight`, as offsets from the pointer, centred on the rings' lines.
+pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>], weight: OutlineWeight) {
+    let [halo, line] = ring_widths(pen, weight);
     for ring in rings.iter().filter(|ring| ring.len() >= 2) {
         let points: Vec<Vec2> = ring.iter().map(|p| p.to_vec2()).collect();
-        pen.push(Mark::Path(points.clone(), true, Stroke::new(pen.thin * 3.0, pen.halo)));
-        pen.push(Mark::Path(points, true, Stroke::new(pen.thin, pen.fill)));
+        pen.push(Mark::Path(points.clone(), true, Stroke::new(halo, pen.halo)));
+        pen.push(Mark::Path(points, true, Stroke::new(line, pen.fill)));
     }
 }
 

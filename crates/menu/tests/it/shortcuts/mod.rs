@@ -4,6 +4,7 @@ pub(crate) mod hold;
 pub(crate) mod import_offer;
 pub(crate) mod keyboard;
 pub(crate) mod lists;
+pub(crate) mod pending;
 pub(crate) mod recorder;
 pub(crate) mod review;
 pub(crate) mod rows;
