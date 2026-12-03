@@ -40,6 +40,9 @@ pub struct AppSpec {
     pub automated: bool,
     /// Whether the window opens on X11 where it can ([`AppSpec::prefer_x11_for_drops`]).
     pub prefer_x11: bool,
+    /// Whether the root is eframe's windowless root: never shown, with every window of the app a child
+    /// ([`AppSpec::windowless_root`]). Native only; the web's one canvas stays the root.
+    pub windowless_root: bool,
 }
 
 impl AppSpec {
@@ -58,6 +61,7 @@ impl AppSpec {
             icon: None,
             automated: false,
             prefer_x11: false,
+            windowless_root: false,
         }
     }
 
@@ -102,6 +106,18 @@ impl AppSpec {
     /// Loads the stories' command sets too, for an app that shows stories (the gallery).
     pub fn stories(mut self) -> Self {
         self.stories = true;
+        self
+    }
+
+    /// Runs the app on a windowless root: the root is a logical one that is never created as a window, painted or
+    /// shown, so [`ShellApp::ui`] draws nothing the user sees and the app shows every window, its first document
+    /// included, as a child (`DocumentWindow`). Closing a document window closes that window and no other; the app
+    /// ends with its last document window or on quit, through [`ShellApp::close_requested`]. The app must show a
+    /// document window of its own at start. Native only. A Linux session that is not Wayland, and a renderer that
+    /// cannot run without a window, stop the run with eframe's `UnsupportedConfiguration` error: there is no visible
+    /// root to fall back to. See `docs/craft-framework.md` 2.2.
+    pub fn windowless_root(mut self) -> Self {
+        self.windowless_root = true;
         self
     }
 
@@ -198,7 +214,8 @@ impl<A: ShellApp> eframe::App for Driver<A> {
     }
 }
 
-/// The native options for the root window: its saved placement, else the defaults.
+/// The native options for the root window: its saved placement, else the defaults; for a windowless root, the logical
+/// root's.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     use craft_behavior::placement::place;
@@ -209,6 +226,11 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     // The monitors are not known before the window exists, so the saved geometry is kept as it is.
     let placed = place(saved.as_ref(), &[], None, &spec.defaults);
     let scale = placed.scale.max(f32::EPSILON);
+    if spec.windowless_root {
+        // No window is created for the root; the builder only names the app.
+        let viewport = ViewportBuilder::default().with_title(spec.title.clone()).with_app_id(spec.app_id.clone()).with_visible(false);
+        return eframe::NativeOptions { viewport, root_viewport_mode: eframe::RootViewportMode::Windowless, ..eframe::NativeOptions::default() };
+    }
     let mut viewport = ViewportBuilder::default()
         .with_title(spec.title.clone())
         .with_app_id(spec.app_id.clone())
@@ -259,6 +281,9 @@ fn create<A: ShellApp + 'static>(
         }
         if spec.stories {
             install = install.stories();
+        }
+        if spec.windowless_root {
+            install = install.windowless_root();
         }
         // The suite's interface face; an app that installs its own fonts in `make` replaces it.
         let fonts = crate::fonts::UiFonts::new(&crate::fonts::I18nScripts);

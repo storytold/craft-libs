@@ -27,6 +27,7 @@ pub(crate) mod offset;
 pub(crate) mod pen;
 
 // draw-crop-b
+pub(crate) mod crop_orientation_shared;
 pub(crate) mod crop_size;
 pub(crate) mod crop_tool;
 pub(crate) mod perspective_crop;

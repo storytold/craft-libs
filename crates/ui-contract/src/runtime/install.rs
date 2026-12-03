@@ -52,6 +52,9 @@ pub struct InstallSpec {
     /// On wasm32, carry a dropped file the page can read only asynchronously by reference (`OsFile::handle`) instead of
     /// reading its whole content. Without it every app keeps the byte read.
     pub drops_by_reference: bool,
+    /// Whether the app runs eframe's windowless root (`RootViewportMode::Windowless`): the root has no OS window, and
+    /// every window the app shows, its documents included, is a child. See `docs/craft-framework.md` 2.2.
+    pub windowless_root: bool,
 }
 
 /// The modifiers the mouse wheel zooms and scrolls sideways with.
@@ -95,6 +98,7 @@ impl InstallSpec {
             clipboard: None,
             jobs: None,
             drops_by_reference: false,
+            windowless_root: false,
         }
     }
 
@@ -149,6 +153,15 @@ impl InstallSpec {
     /// Sets the root window's decided frame (`craft_window::policy::decide_for`).
     pub fn frame(mut self, decision: Decision) -> Self {
         self.frame = Some(decision);
+        self
+    }
+
+    /// Declares that the app runs a windowless root (`RootViewportMode::Windowless`). The runtime then sends what is
+    /// asked of the root window (focus, window commands, copies, URLs) to the document window that has the focus,
+    /// leaves the root out of the focus and placement it follows, and asks the root to close when the last document
+    /// window goes.
+    pub fn windowless_root(mut self) -> Self {
+        self.windowless_root = true;
         self
     }
 
@@ -235,6 +248,9 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     env::install_jobs(ctx, spec.jobs);
     clipboard::install(ctx, spec.clipboard);
     files::install(ctx, spec.drops_by_reference);
+    if spec.windowless_root {
+        crate::runtime::egui::root::declare(ctx);
+    }
     windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
     frame::set_frame_layers(ctx, spec.frame_layers);
     frame::seed_hooked_passes(ctx);

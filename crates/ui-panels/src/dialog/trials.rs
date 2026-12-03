@@ -13,6 +13,7 @@ use crate::display::Text;
 use crate::layout::GridFit;
 use crate::layout_components::Grid;
 use crate::layout_components::Row;
+use crate::layout_components::Stack;
 use crate::list::{List, ListRow};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::{DialogRole, FooterButton};
@@ -547,8 +548,6 @@ const TALL_HEIGHT: f32 = 600.0;
 const SHORT_WIDE: Vec2 = Vec2::new(WIDE, SHORT_HEIGHT);
 /// A window with room for the column of side buttons.
 const TALL_WIDE: Vec2 = Vec2::new(WIDE, TALL_HEIGHT);
-/// The default size of a resizable dialog, inside [`TALL_WIDE`].
-const DIALOG_DEFAULT: Vec2 = Vec2::new(700.0, 400.0);
 /// A window too short for the column of side buttons and for a paragraph's one line beside their row.
 const PARAGRAPH_ROOM: Vec2 = Vec2::new(640.0, SHORT_HEIGHT);
 /// A window too short for the column of side buttons with two footer checkboxes under it.
@@ -1301,6 +1300,8 @@ fn unsaved_dialog_exposes_its_stable_automation_key() {
     fixture.settle();
     assert_eq!(fixture.tree().find_key("unsaved").len(), 1);
 }
+/// The default size of the dialog in the trial below.
+const OPTIONS_SIZE: Vec2 = Vec2::new(700.0, 400.0);
 
 /// photocraft#18850: a resizable dialog with a default size, shown by an app whose panels already took the window's
 /// height (its flow has no room left), stands its side buttons in one column in a window tall enough for them. Its
@@ -1311,13 +1312,13 @@ fn a_sized_dialog_shown_after_the_apps_panels_keeps_its_side_buttons_in_a_column
     let shown = std::rc::Rc::clone(&open);
     let mut fixture = Fixture::new(move |ui| {
         // The app's panels take the whole height first.
-        ui.add_space(ui.available_height()); // design: allow[contract/egui-widget](the trial stands in for app panels that took the window's height)
+        Stack::new().fill().show(ui, |_, _| {});
         let mut now = shown.get();
         if now {
             Dialog::new("Options")
                 .opened(Bind::bound(&mut now))
                 .resizable(true)
-                .overlay(|overlay| overlay.size(DIALOG_DEFAULT))
+                .overlay(|overlay| overlay.size(OPTIONS_SIZE))
                 .button_place(ButtonPlace::Side)
                 .buttons([
                     FooterButton::new("OK", DialogRole::Accept),

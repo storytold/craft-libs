@@ -296,6 +296,9 @@ impl CropTool {
         if dismissed {
             overlay = overlay.hidden();
         }
+        if document.upright {
+            overlay = overlay.upright();
+        }
         let shown = overlay.show_at(ui, canvas_rect);
         self.take(shown, input, &units, ui.input(|i| i.time))
     }
@@ -491,6 +494,8 @@ impl CropTool {
             return None;
         }
         let frame = self.session.frame()?;
+        // An upright document never commits a turn, even before a pass has levelled its frame.
+        let frame = if document.upright { CropBox::upright(frame.rect) } else { frame };
         self.end_nudges();
         let view = self.seen_view.filter(|_| settings.image_mode());
         let commit = CropCommit { cause, ..CropCommit::new(frame, settings, document, units) };
@@ -685,6 +690,17 @@ impl CanvasTool for CropToolPass<'_> {
         let dragging = self.tool.dragging;
         let ratio = self.input.settings.ratio_value(document, &cx.units());
         if self.tool.session.ensure_frame(document, dragging, ratio) {
+            self.tool.synced = None;
+        }
+        // A document that turns upright under a pending turned frame (its mode changed on the same document) levels the
+        // frame about its rect, as one box step, so the overlay shows and a commit crops the upright frame.
+        if document.upright
+            && !dragging
+            && let Some(frame) = self.tool.session.frame().filter(|frame| frame.angle != 0.0)
+        {
+            self.tool.end_nudges();
+            let event = self.tool.session.set(CropBox::upright(frame.rect), false, &self.tool.step);
+            self.push(CropEvent::Frame(event));
             self.tool.synced = None;
         }
         if let Some(view) = self.tool.view.take() {
