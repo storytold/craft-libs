@@ -160,7 +160,8 @@ impl Reader<'_> {
                 }
                 // The name as written, spaces included: a `REF` or `PAGEREF` field names it the same way.
                 let name = e.attr("w:name").unwrap_or("").to_string();
-                if name.trim().is_empty() || name.len() > 256 {
+                // The length limit applies to the name without its edge spaces, as it always has.
+                if name.trim().is_empty() || name.trim().len() > 256 {
                     return None;
                 }
                 self.bookmarks.insert(id, name.clone());
@@ -170,7 +171,7 @@ impl Reader<'_> {
                 .bookmarks
                 .get(&id)
                 .cloned()
-                .or_else(|| e.attr("w:name").filter(|n| !n.trim().is_empty() && n.len() <= 256).map(str::to_string))
+                .or_else(|| e.attr("w:name").filter(|n| !n.trim().is_empty() && n.trim().len() <= 256).map(str::to_string))
                 .map(|name| InlineObject::BookmarkEnd { name }),
             "w:commentRangeStart" => self.comment_id(&id).map(|id| InlineObject::CommentStart { id }),
             "w:permStart" => {

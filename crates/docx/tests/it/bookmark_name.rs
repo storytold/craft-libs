@@ -86,3 +86,10 @@ fn a_name_of_only_spaces_is_still_no_bookmark() {
     let saved = document_xml(&craft_docx::write(&craft_docx::read(&package(&bookmarked("1", "   ", "x"))).unwrap()).unwrap());
     assert!(bookmark_names(&saved).is_empty(), "{saved}");
 }
+
+#[test]
+fn the_length_limit_counts_the_name_without_its_edge_spaces() {
+    let name = format!("{}{}", "n".repeat(250), " ".repeat(10));
+    let saved = document_xml(&craft_docx::write(&craft_docx::read(&package(&bookmarked("1", &name, "x"))).unwrap()).unwrap());
+    assert_eq!(bookmark_names(&saved), [name], "{saved}");
+}
