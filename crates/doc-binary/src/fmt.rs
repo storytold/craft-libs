@@ -403,21 +403,10 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 });
             }
         }
-        P_KEEP => {
-            if matches!(sprm::toggle(prl), Toggle::On) {
-                p.keep_lines = Some(true);
-            }
-        }
-        P_KEEP_FOLLOW => {
-            if matches!(sprm::toggle(prl), Toggle::On) {
-                p.keep_next = Some(true);
-            }
-        }
-        P_PAGE_BREAK_BEFORE => {
-            if matches!(sprm::toggle(prl), Toggle::On) {
-                p.page_break_before = Some(true);
-            }
-        }
+        // Each of the three is a toggle: off is said outright, so that it overrides the paragraph style's on.
+        P_KEEP => set_flag(&mut p.keep_lines, prl),
+        P_KEEP_FOLLOW => set_flag(&mut p.keep_next, prl),
+        P_PAGE_BREAK_BEFORE => set_flag(&mut p.page_break_before, prl),
         P_OUTLVL => {
             if let Some(&l) = prl.operand.first() {
                 p.outline_level = Some(l.min(8));
@@ -558,6 +547,15 @@ fn display_name(name: &str) -> String {
     match lower.as_str() {
         "body text" => "Body Text".into(),
         _ => style_id(name),
+    }
+}
+
+/// A paragraph flag a toggle sprm sets on or off; a toggle that refers to the style leaves it alone.
+fn set_flag(flag: &mut Option<bool>, prl: &Prl) {
+    match sprm::toggle(prl) {
+        Toggle::On => *flag = Some(true),
+        Toggle::Off => *flag = Some(false),
+        _ => {}
     }
 }
 
