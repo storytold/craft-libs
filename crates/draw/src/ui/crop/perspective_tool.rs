@@ -16,7 +16,9 @@ use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Env;
 use egui::Pos2;
 
-use super::perspective_crop::{PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, grid_steps, is_valid, ordered};
+use super::perspective_crop::{
+    PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, grid_steps, is_valid, ordered,
+};
 use super::session::{CropDocKey, DocOwner};
 use super::words::CropWords;
 
