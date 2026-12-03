@@ -21,3 +21,12 @@ fn row_height_and_keep_survive_a_save() {
     assert_eq!((read[2].0, read[2].2), (None, false));
     assert_eq!(rows(&import(export(&d).as_bytes()).unwrap()), read);
 }
+
+#[test]
+fn rows_that_share_one_row_definition_share_its_height_and_keep() {
+    let d = import(br"{\rtf1\ansi\trowd\trrh400\trkeep\cellx3000\pard\intbl A\cell\row B\cell\row\pard\par}").unwrap();
+    let read = rows(&d);
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert_eq!(read[0], read[1], "{read:?}");
+    assert!(read[1].0.is_some() && read[1].2, "{read:?}");
+}

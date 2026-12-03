@@ -533,7 +533,8 @@ impl Reader {
             rights.truncate(out.len());
             self.table.push(out);
             self.table_rights.push(rights);
-            self.table_rows.push(std::mem::take(&mut self.row_props));
+            // Copied, not taken: a row without its own `\trowd` shares the definition before it.
+            self.table_rows.push(self.row_props);
         }
     }
 
