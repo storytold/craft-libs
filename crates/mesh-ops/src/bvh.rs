@@ -654,18 +654,19 @@ fn edge_distance_squared(p: DVec3, s: DVec3, e: DVec3, q: DVec3) -> f64 {
     if !area_is_certain(s, e, p) && has_no_area(s, e, p) { 0.0 } else { (q - p).length_squared() }
 }
 
-/// The point of the segment `s → e` nearest to `p`, its fraction from `s`, and its squared
-/// distance from `p`.
-fn closest_on_segment(p: DVec3, s: DVec3, e: DVec3) -> (DVec3, f64, f64) {
+/// The point of the segment `s → e` nearest to `p`, the weights of `s` and `e` at it, and its
+/// squared distance from `p`. Each weight is its own quotient, so a weight that rounds to 1 does
+/// not cancel the other one to 0.
+fn closest_on_segment(p: DVec3, s: DVec3, e: DVec3) -> (DVec3, f64, f64, f64) {
     let se = e - s;
     let (near, far) = (se.dot(p - s), -se.dot(p - e));
     if near <= 0.0 {
-        (s, 0.0, (s - p).length_squared())
+        (s, 1.0, 0.0, (s - p).length_squared())
     } else if far <= 0.0 {
-        (e, 1.0, (e - p).length_squared())
+        (e, 0.0, 1.0, (e - p).length_squared())
     } else {
         let q = along(s, e, near, far);
-        (q, near / (near + far), edge_distance_squared(p, s, e, q))
+        (q, far / (near + far), near / (near + far), edge_distance_squared(p, s, e, q))
     }
 }
 
@@ -706,11 +707,11 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64, f64)
     let n = ab.cross(ac);
     if n.length() <= 64.0 * f64::EPSILON * ab.length() * ac.length() {
         let candidates = [(a, b, 0), (a, c, 1), (b, c, 2)].map(|(s, e, which)| {
-            let (q, f, dd) = closest_on_segment(p, s, e);
+            let (q, fs, fe, dd) = closest_on_segment(p, s, e);
             let (u, v) = match which {
-                0 => (f, 0.0),
-                1 => (0.0, f),
-                _ => (1.0 - f, f),
+                0 => (fe, 0.0),
+                1 => (0.0, fe),
+                _ => (fs, fe),
             };
             (q, u, v, dd)
         });
@@ -745,9 +746,9 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64, f64)
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let sum = (d4 - d3) + (d5 - d6);
         let q = along(b, c, d4 - d3, d5 - d6);
-        return Some((q, 1.0 - w, w, edge_distance_squared(p, b, c, q)));
+        return Some((q, (d5 - d6) / sum, (d4 - d3) / sum, edge_distance_squared(p, b, c, q)));
     }
     // Project p onto the plane instead of rebuilding a + ab v + ac w, whose rounding moves a
     // point that lies on the plane off it. A point whose height above the plane is 0 stays p.
@@ -1264,6 +1265,25 @@ mod tests {
         // A point above an edge midpoint is found at exactly its height.
         let tall = single_triangle(vec![Vec3::ZERO, Vec3::new(12.0, 17.0, 0.0), Vec3::Y], vec![0, 1, 2]);
         assert_eq!(tall.nearest(Vec3::new(6.0, 8.5, 0.1), 0.1, &|_| true).map(|h| h.t), Some(0.1));
+    }
+
+    #[test]
+    fn weights_of_a_zero_distance_edge_hit_rebuild_the_query_point() {
+        // The origin lies on the edge b → c with a weight for b of about 2^-53, so 1 - (weight of c)
+        // rounds to 0 and the rebuilt point would be c.
+        let b = Vec3::new(-(2f32.powi(56)), 0.0, 0.0);
+        let c = Vec3::new(6.0, 0.0, 0.0);
+        let rebuild = |a: Vec3, hit: Hit| {
+            let (u, v) = (f64::from(hit.u), f64::from(hit.v));
+            a.as_dvec3() * (1.0 - u - v) + b.as_dvec3() * u + c.as_dvec3() * v
+        };
+        for a in [Vec3::Y, Vec3::new(12.0, 1e-30, 0.0)] {
+            let bvh = single_triangle(vec![a, b, c], vec![0, 1, 2]);
+            let hit = bvh.nearest(Vec3::ZERO, 0.0, &|_| true).unwrap();
+            assert_eq!(hit.t, 0.0);
+            let q = rebuild(a, hit);
+            assert!(q.length() < 1e-3, "{a:?}: {q:?} from {hit:?}");
+        }
     }
 
     #[test]
