@@ -113,23 +113,27 @@ fn numbers(e: &El, budget: &mut usize) -> Vec<Option<f64>> {
 
 /// Parse a chart part. Returns `None` for something that isn't a chart we can read.
 pub fn read_chart_xml(bytes: &[u8]) -> Option<Chart> {
-    let doc = crate::xmlx::parse(bytes).ok()?;
-    let mut root = doc;
-    crate::xmlx::resolve_mc(&mut root);
-    if !root.is(Local("chartSpace")) {
-        return None;
-    }
-    let mut c = chart_from(&root)?;
+    let mut c = read_chart_model(bytes, false)?;
     c.raw = Some(String::from_utf8_lossy(bytes).into_owned());
     Some(c)
 }
 
+/// The modeled fields, without cloning the source XML into the result.
+pub(super) fn read_chart_model(bytes: &[u8], legacy: bool) -> Option<Chart> {
+    let mut root = crate::xmlx::parse(bytes).ok()?;
+    crate::xmlx::resolve_mc(&mut root);
+    if !root.is(Local("chartSpace")) {
+        return None;
+    }
+    chart_within(&root, MAX_CHART_POINTS, legacy)
+}
+
 pub fn chart_from(root: &El) -> Option<Chart> {
-    chart_within(root, MAX_CHART_POINTS)
+    chart_within(root, MAX_CHART_POINTS, false)
 }
 
 /// [`chart_from`] decoding at most `budget` data slots in all.
-fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
+fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
     let ch = root.child(Local("chart"))?;
     let pa = ch.child(Local("plotArea"))?;
     let mut c = Chart { categories: vec![], series: vec![], title: None, legend: None, gridlines: false, ..Default::default() };
@@ -158,7 +162,7 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
             ))
         })
         .collect();
-    let primary_val = primary_value_axis(pa, &val_map);
+    let primary_val = primary_value_axis(pa, &val_map, legacy);
     for g in pa.elements() {
         let name = g.local();
         if !name.ends_with("Chart") {
@@ -227,6 +231,13 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
             c.x_max = bound("max");
         }
     }
+    if legacy {
+        for s in &mut c.series {
+            if s.marker.as_deref() == Some("none") {
+                s.marker = None;
+            }
+        }
+    }
     let (val_ax, cat_ax) = read_axes(&mut c, pa, &primary_val);
     read_text_styles(&mut c, root, ch, val_ax, cat_ax);
     Some(c)
@@ -241,17 +252,18 @@ fn group_value_axis(val_map: &std::collections::HashMap<&str, bool>, g: &El) -> 
 
 /// The primary value axis is the one on the left (bottom for bar charts); the secondary one
 /// sits on the right or top, or crosses the category axis at its maximum.
-fn primary_value_axis(pa: &El, val_map: &std::collections::HashMap<&str, bool>) -> Option<String> {
+fn primary_value_axis(pa: &El, val_map: &std::collections::HashMap<&str, bool>, legacy: bool) -> Option<String> {
     let secondary_placed = |a: &El| {
         // Crossing at the maximum also places a value axis at the normal edge when
         // the category axis is reversed; it does not make that axis secondary.
         let cross_id = a.child(Local("crossAx")).and_then(|c| c.attr_local("val"));
-        let reversed = pa.elements().any(|cat| {
-            matches!(cat.local(), "catAx" | "dateAx")
-                && cross_id.is_some()
-                && cat.child(Local("axId")).and_then(|id| id.attr_local("val")) == cross_id
-                && cat.path(&[Local("scaling"), Local("orientation")]).and_then(|o| o.attr_local("val")) == Some("maxMin")
-        });
+        let reversed = !legacy
+            && pa.elements().any(|cat| {
+                matches!(cat.local(), "catAx" | "dateAx")
+                    && cross_id.is_some()
+                    && cat.child(Local("axId")).and_then(|id| id.attr_local("val")) == cross_id
+                    && cat.path(&[Local("scaling"), Local("orientation")]).and_then(|o| o.attr_local("val")) == Some("maxMin")
+            });
         (a.child(Local("crosses")).and_then(|c| c.attr_local("val")) == Some("max") && !reversed)
             || matches!(a.child(Local("axPos")).and_then(|c| c.attr_local("val")), Some("r" | "t"))
     };
@@ -722,9 +734,7 @@ fn text_size(e: Option<&El>) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     // Original XML generated here from ECMA-376 chart elements; no user-deck content.
-    #[test]
-    fn reversed_horizontal_bars_keep_their_axis_with_a_scatter_overlay() {
-        let xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>
+    const REVERSED_BAR_SCATTER: &[u8] = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>
           <c:barChart><c:barDir val="bar"/><c:grouping val="stacked"/>
             <c:ser><c:idx val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>300</c:v></c:pt></c:numLit></c:val></c:ser>
             <c:axId val="10"/><c:axId val="20"/>
@@ -740,7 +750,10 @@ mod tests {
           <c:valAx><c:axId val="20"/><c:scaling><c:min val="100"/></c:scaling><c:axPos val="b"/><c:crossAx val="10"/><c:crosses val="max"/></c:valAx>
           <c:catAx><c:axId val="10"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:axPos val="r"/><c:crossAx val="20"/></c:catAx>
         </c:plotArea></c:chart></c:chartSpace>"#;
-        let c = super::read_chart_xml(xml).expect("generated chart");
+
+    #[test]
+    fn reversed_horizontal_bars_keep_their_axis_with_a_scatter_overlay() {
+        let c = super::read_chart_xml(REVERSED_BAR_SCATTER).expect("generated chart");
         assert_eq!(c.kind, super::ChartType::Combo);
         assert!(!c.series[0].secondary_axis, "bar values use the primary valuation scale");
         assert!(c.series[1].secondary_axis, "scatter y values use a separate scale");
@@ -748,6 +761,27 @@ mod tests {
         assert!(c.x_max.is_some_and(|max| max > c.series[1].x_values[0].unwrap_or_default()));
         assert!(c.series[1].scatter_lines);
         assert_eq!(c.series[1].marker.as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn unchanged_legacy_reversed_bar_scatter_keeps_its_original_xml() {
+        let mut legacy = read_chart_model(REVERSED_BAR_SCATTER, true).unwrap();
+        assert!(legacy.series[0].secondary_axis);
+        legacy.raw = Some(std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap().to_owned());
+        let mut stored = serde_json::to_value(legacy).unwrap();
+        stored.as_object_mut().unwrap().remove("xMin");
+        stored.as_object_mut().unwrap().remove("xMax");
+        for series in stored["series"].as_array_mut().unwrap() {
+            series.as_object_mut().unwrap().remove("scatterLines");
+        }
+
+        let restored: Chart = serde_json::from_value(stored).unwrap();
+        let (xml, kept) = crate::chart::write::chart_xml(&restored);
+        assert!(kept, "rebuilding the unedited chart would discard its scatter overlay");
+        let back = read_chart_xml(&xml).unwrap();
+        assert!(!back.series[0].secondary_axis);
+        assert!(back.series[1].scatter_lines);
+        assert_eq!(back.series[1].marker.as_deref(), Some("none"));
     }
 
     use super::*;
@@ -790,7 +824,7 @@ mod tests {
             r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>{sers}</c:barChart></c:plotArea></c:chart></c:chartSpace>"#
         );
         let doc = crate::xmlx::parse(xml.as_bytes()).unwrap();
-        let c = chart_within(&doc, 250_000).unwrap();
+        let c = chart_within(&doc, 250_000, false).unwrap();
         let total: usize = c.series.iter().map(|s| s.values.len()).sum();
         assert!(total <= 250_000, "{total}");
         assert_eq!(c.series.len(), 5);

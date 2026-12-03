@@ -1194,6 +1194,60 @@ mod tests {
     }
 
     #[test]
+    fn legacy_scatter_settings_survive_reuse_and_rebuild() {
+        let c = scatter_with_retained_xml();
+        let mut stored = serde_json::to_value(&c).unwrap();
+        stored.as_object_mut().unwrap().remove("xMin");
+        stored.as_object_mut().unwrap().remove("xMax");
+        for series in stored["series"].as_array_mut().unwrap() {
+            series.as_object_mut().unwrap().remove("scatterLines");
+        }
+
+        let restored: Chart = serde_json::from_value(stored.clone()).unwrap();
+        let (_, kept) = super::chart_xml(&restored);
+        assert!(kept, "an unchanged legacy chart can reuse its original XML");
+        stored["series"].as_array_mut().unwrap().swap(0, 1);
+        let mut reordered: Chart = serde_json::from_value(stored).unwrap();
+        reordered.title = Some("Edited title".into());
+        let (xml, kept) = super::chart_xml(&reordered);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert_eq!(rebuilt.title, reordered.title);
+        assert_eq!((rebuilt.x_min, rebuilt.x_max), (c.x_min, c.x_max));
+        assert_eq!(rebuilt.series[0].name, c.series[1].name);
+        assert!(!rebuilt.series[0].scatter_lines);
+        assert_eq!(rebuilt.series[1].name, c.series[0].name);
+        assert!(rebuilt.series[1].scatter_lines);
+    }
+
+    #[test]
+    fn stored_scatter_edits_override_raw_xml() {
+        let mut c = scatter_with_retained_xml();
+        let original_max = c.x_max;
+        c.x_min = None;
+        c.series[0].scatter_lines = false;
+        let mut stored = serde_json::to_value(&c).unwrap();
+        // One absent bound can be recovered independently of the explicit automatic bound.
+        stored.as_object_mut().unwrap().remove("xMax");
+
+        let restored: Chart = serde_json::from_value(stored).unwrap();
+        let (xml, kept) = super::chart_xml(&restored);
+        assert!(!kept, "the original XML still has a minimum and connecting lines");
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert_eq!((rebuilt.x_min, rebuilt.x_max), (None, original_max));
+        assert!(!rebuilt.series[0].scatter_lines);
+    }
+
+    fn scatter_with_retained_xml() -> Chart {
+        let mut c = Chart::sample(ChartType::Scatter);
+        c.x_min = Some(-2.0);
+        c.x_max = Some(8.0);
+        c.series[0].scatter_lines = true;
+        let (xml, _) = super::chart_xml(&c);
+        crate::chart::read::read_chart_xml(&xml).unwrap()
+    }
+
+    #[test]
     fn scatter_and_bubble_write_horizontal_maximum_before_minimum() {
         for kind in [ChartType::Scatter, ChartType::Bubble] {
             let mut c = Chart::sample(kind);

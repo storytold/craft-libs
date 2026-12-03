@@ -217,39 +217,118 @@ impl Default for Trendline {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Series {
-    pub name: String,
-    pub values: Vec<Option<f64>>,
-    /// X values for scatter/bubble.
-    pub x_values: Vec<Option<f64>>,
-    pub sizes: Vec<Option<f64>>,
-    pub fill: Option<Fill>,
-    pub line: Option<Line>,
-    /// Per-point fill overrides (pie slices).
-    pub point_fills: Vec<(usize, Fill)>,
-    pub data_labels: Option<bool>,
-    pub smooth: bool,
-    pub marker: Option<String>,
-    /// Connect scatter points when the group style has lines and the series line is visible.
-    pub scatter_lines: bool,
-    /// Combo charts: this series' own type.
-    pub kind: Option<ChartType>,
-    pub secondary_axis: bool,
-    /// The number format of the series' data labels (Excel code): the labels' own, else the
-    /// source data's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub number_format: Option<String>,
-    /// Trendlines (`c:trendline`), in file order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub trendlines: Vec<Trendline>,
-    /// `c:errBars` on the values (y bars; a bar chart's run along its value axis).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_bars: Option<ErrorBars>,
-    /// Where the series' data lives (`c:f` formulas), as the file gave them.
-    #[serde(skip_serializing_if = "SeriesRefs::is_empty")]
-    pub refs: SeriesRefs,
+// The stored representation tracks only the fields that need migration. Keep the
+// shared fields and their serde attributes in one declaration.
+macro_rules! chart_model {
+    (
+        $(#[$derive:meta])* $model:ident, $name:literal, $stored:ident, $from:literal {
+            $( $(#[$attr:meta])* pub $field:ident: $ty:ty $(=> $stored_ty:ty)?, )*
+        }
+    ) => {
+        $(#[$derive])*
+        #[derive(Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase", from = $from)]
+        pub struct $model {
+            $( $(#[$attr])* pub $field: $ty, )*
+        }
+
+        #[derive(Deserialize)]
+        #[serde(default, rename = $name, rename_all = "camelCase")]
+        struct $stored {
+            $( $(#[$attr])* $field: chart_model!(@stored_type $ty $(, $stored_ty)?), )*
+        }
+
+        impl Default for $stored {
+            fn default() -> Self {
+                let model = $model::default();
+                Self { $($field: chart_model!(@default model, $field $(, $stored_ty)?),)* }
+            }
+        }
+
+        impl $stored {
+            fn into_model(self, migrated: ($($(chart_model!(@model_type $ty, $stored_ty),)?)*)) -> $model {
+                let ($($(chart_model!(@binding $field, $stored_ty),)?)*) = migrated;
+                $model { $($field: chart_model!(@value self, $field $(, $stored_ty)?),)* }
+            }
+        }
+    };
+    (@stored_type $ty:ty) => { $ty };
+    (@stored_type $ty:ty, $stored_ty:ty) => { $stored_ty };
+    (@model_type $ty:ty, $stored_ty:ty) => { $ty };
+    (@default $model:ident, $field:ident) => { $model.$field };
+    (@default $model:ident, $field:ident, $stored_ty:ty) => { Default::default() };
+    (@binding $field:ident, $stored_ty:ty) => { $field };
+    (@value $model:ident, $field:ident) => { $model.$field };
+    (@value $model:ident, $field:ident, $stored_ty:ty) => { $field };
+}
+
+#[derive(Default)]
+enum StoredField<T> {
+    #[default]
+    Missing,
+    Present(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for StoredField<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self::Present)
+    }
+}
+
+impl<T> StoredField<T> {
+    fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing)
+    }
+
+    fn resolve(self, fallback: impl FnOnce() -> T) -> T {
+        match self {
+            Self::Missing => fallback(),
+            Self::Present(value) => value,
+        }
+    }
+}
+
+chart_model! {
+    #[derive(Clone, Debug, Default, PartialEq)]
+    Series, "Series", StoredSeries, "StoredSeries" {
+        pub name: String,
+        pub values: Vec<Option<f64>>,
+        /// X values for scatter/bubble.
+        pub x_values: Vec<Option<f64>>,
+        pub sizes: Vec<Option<f64>>,
+        pub fill: Option<Fill>,
+        pub line: Option<Line>,
+        /// Per-point fill overrides (pie slices).
+        pub point_fills: Vec<(usize, Fill)>,
+        pub data_labels: Option<bool>,
+        pub smooth: bool,
+        pub marker: Option<String>,
+        /// Connect scatter points when the group style has lines and the series line is visible.
+        pub scatter_lines: bool => StoredField<bool>,
+        /// Combo charts: this series' own type.
+        pub kind: Option<ChartType>,
+        pub secondary_axis: bool,
+        /// The number format of the series' data labels (Excel code): the labels' own, else the
+        /// source data's.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub number_format: Option<String>,
+        /// Trendlines (`c:trendline`), in file order.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub trendlines: Vec<Trendline>,
+        /// `c:errBars` on the values (y bars; a bar chart's run along its value axis).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error_bars: Option<ErrorBars>,
+        /// Where the series' data lives (`c:f` formulas), as the file gave them.
+        #[serde(skip_serializing_if = "SeriesRefs::is_empty")]
+        pub refs: SeriesRefs,
+    }
+}
+
+impl From<StoredSeries> for Series {
+    fn from(mut stored: StoredSeries) -> Self {
+        let scatter_lines = std::mem::take(&mut stored.scatter_lines).resolve(|| false);
+        stored.into_model((scatter_lines,))
+    }
 }
 
 /// The formulas (`c:f`) a series' data comes from, such as `Sheet1!$B$2:$B$5`. A writer uses the
@@ -366,117 +445,176 @@ fn is_zero_u16(v: &u16) -> bool {
     *v == 0
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Chart {
-    pub kind: ChartType,
-    pub title: Option<String>,
-    pub categories: Vec<String>,
-    pub series: Vec<Series>,
-    pub legend: Option<String>,
-    /// `c:legend/c:overlay`: the legend is drawn over the plot instead of shrinking it.
-    pub legend_overlay: bool,
-    /// `c:legend/c:legendEntry`: entries the legend leaves out, or whose text has its own size,
-    /// weight or colour, over the legend's.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub legend_entries: Vec<LegendEntry>,
-    /// Text size in points of the axis labels and legend (from their `c:txPr`, else the chart's);
-    /// `None`: the file gives none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text_size: Option<f64>,
-    /// Title text size in points (its rich text or `c:txPr`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title_size: Option<f64>,
-    pub data_labels: bool,
-    pub gridlines: bool,
-    /// `c:minorGridlines` on the value axis: five to a major unit, between the major ones.
-    pub minor_gridlines: bool,
-    pub axis_titles: (Option<String>, Option<String>),
-    /// Chart style number (1–48) and colour palette (`colorful1`, `monochrome3`…).
-    pub style: u32,
-    pub palette: String,
-    pub plot_fill: Option<Fill>,
-    pub chart_fill: Option<Fill>,
-    pub text_color: Option<ColorRef>,
-    pub hole_size: f64,
-    pub gap_width: f64,
-    pub overlap: f64,
-    pub vary_colors: bool,
-    /// Explicit bounds of the scatter/bubble horizontal value axis.
-    pub x_min: Option<f64>,
-    pub x_max: Option<f64>,
-    pub y_min: Option<f64>,
-    pub y_max: Option<f64>,
-    /// The value axis' major unit, when the chart fixes it.
-    pub y_major: Option<f64>,
-    /// `c:scaling/c:logBase`: the value axis is logarithmic in this base (2–1000).
-    pub y_log_base: Option<f64>,
-    /// The value axis' number format (an Excel format code such as `#,##0` or `0.0%`).
-    pub y_format: Option<String>,
-    /// The value axis is deleted (`c:delete`): no labels, though gridlines may stay.
-    pub y_hidden: bool,
-    /// The category axis runs backwards (`c:orientation val="maxMin"`): right to left, or on a
-    /// horizontal bar chart top to bottom (the default puts the first category at the bottom).
-    pub cat_reversed: bool,
-    /// A combo chart's secondary value axis: bounds, major unit and number format.
-    pub y2_min: Option<f64>,
-    pub y2_max: Option<f64>,
-    pub y2_major: Option<f64>,
-    pub y2_format: Option<String>,
-    pub y2_hidden: bool,
-    /// The number format of the category labels when the categories are numbers or dates
-    /// (`c:cat/c:numRef`): the category axis' own format (`c:numFmt`), or, when it is linked to the
-    /// source, the format of the category cells (`c:formatCode`). `None`: the file gives none or the
-    /// categories are text; the labels are the raw `categories`. See [`Chart::category_label`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub category_format: Option<String>,
-    /// Serial dates count from 1 January 1904 (`c:date1904`, a workbook saved with the 1904 date
-    /// system) instead of 1900.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub date_1904: bool,
-    /// The chart's language (`c:lang`, e.g. `ru-RU`): digit grouping and decimal mark.
-    pub lang: Option<String>,
-    /// A waterfall's total points (`cx:subtotals`): bars that stand on the axis and restart
-    /// the running total, instead of floating.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub subtotals: Vec<usize>,
-    /// Outer category levels of a treemap or sunburst, innermost first (the leaves' parents,
-    /// then theirs…), each with one label per category. A blank label continues the one above it.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub category_levels: Vec<Vec<String>>,
-    /// Box and whisker quartiles by the inclusive method (QUARTILE.INC) instead of exclusive.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub inclusive_quartiles: bool,
-    /// A stock chart's up/down bars (`c:upDownBars`): open-high-low-close, the box between
-    /// the first and last series, hollow when the price rose.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub up_down_bars: bool,
-    /// A histogram's bin count (`cx:binCount`); with neither this nor `bin_size` the bins are
-    /// automatic (Scott's rule, as Excel does).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bin_count: Option<u32>,
-    /// A histogram's bin width (`cx:binSize`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bin_size: Option<f64>,
-    /// A chart's data table (`c:dTable`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data_table: Option<ChartDataTable>,
-    /// Pie/doughnut first slice angle in degrees clockwise from 12 o'clock (0–359).
-    #[serde(skip_serializing_if = "is_zero_u16")]
-    pub first_slice_angle: u16,
-    /// A PivotChart's PivotTable reference (`c:pivotSource/c:name`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pivot_source: Option<String>,
-    /// Original chart XML part kept for round-trip of unmodelled options.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw: Option<String>,
-    /// The chart was too large to model: `raw` and `kept` are written back unchanged on save.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub verbatim: bool,
-    /// Package parts the original chart still points at (embedded workbook, styles, drawings).
-    /// The PPTX writer clears this before comparing modelled state. Native saves keep it too.
-    #[serde(skip_serializing_if = "ChartKept::is_empty")]
-    pub kept: ChartKept,
+chart_model! {
+    #[derive(Clone, Debug, PartialEq)]
+    Chart, "Chart", StoredChart, "StoredChart" {
+        pub kind: ChartType,
+        pub title: Option<String>,
+        pub categories: Vec<String>,
+        pub series: Vec<Series> => Vec<StoredSeries>,
+        pub legend: Option<String>,
+        /// `c:legend/c:overlay`: the legend is drawn over the plot instead of shrinking it.
+        pub legend_overlay: bool,
+        /// `c:legend/c:legendEntry`: entries the legend leaves out, or whose text has its own size,
+        /// weight or colour, over the legend's.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub legend_entries: Vec<LegendEntry>,
+        /// Text size in points of the axis labels and legend (from their `c:txPr`, else the chart's);
+        /// `None`: the file gives none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub text_size: Option<f64>,
+        /// Title text size in points (its rich text or `c:txPr`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub title_size: Option<f64>,
+        pub data_labels: bool,
+        pub gridlines: bool,
+        /// `c:minorGridlines` on the value axis: five to a major unit, between the major ones.
+        pub minor_gridlines: bool,
+        pub axis_titles: (Option<String>, Option<String>),
+        /// Chart style number (1–48) and colour palette (`colorful1`, `monochrome3`…).
+        pub style: u32,
+        pub palette: String,
+        pub plot_fill: Option<Fill>,
+        pub chart_fill: Option<Fill>,
+        pub text_color: Option<ColorRef>,
+        pub hole_size: f64,
+        pub gap_width: f64,
+        pub overlap: f64,
+        pub vary_colors: bool,
+        /// Explicit bounds of the scatter/bubble horizontal value axis.
+        pub x_min: Option<f64> => StoredField<Option<f64>>,
+        pub x_max: Option<f64> => StoredField<Option<f64>>,
+        pub y_min: Option<f64>,
+        pub y_max: Option<f64>,
+        /// The value axis' major unit, when the chart fixes it.
+        pub y_major: Option<f64>,
+        /// `c:scaling/c:logBase`: the value axis is logarithmic in this base (2–1000).
+        pub y_log_base: Option<f64>,
+        /// The value axis' number format (an Excel format code such as `#,##0` or `0.0%`).
+        pub y_format: Option<String>,
+        /// The value axis is deleted (`c:delete`): no labels, though gridlines may stay.
+        pub y_hidden: bool,
+        /// The category axis runs backwards (`c:orientation val="maxMin"`): right to left, or on a
+        /// horizontal bar chart top to bottom (the default puts the first category at the bottom).
+        pub cat_reversed: bool,
+        /// A combo chart's secondary value axis: bounds, major unit and number format.
+        pub y2_min: Option<f64>,
+        pub y2_max: Option<f64>,
+        pub y2_major: Option<f64>,
+        pub y2_format: Option<String>,
+        pub y2_hidden: bool,
+        /// The number format of the category labels when the categories are numbers or dates
+        /// (`c:cat/c:numRef`): the category axis' own format (`c:numFmt`), or, when it is linked to the
+        /// source, the format of the category cells (`c:formatCode`). `None`: the file gives none or the
+        /// categories are text; the labels are the raw `categories`. See [`Chart::category_label`].
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub category_format: Option<String>,
+        /// Serial dates count from 1 January 1904 (`c:date1904`, a workbook saved with the 1904 date
+        /// system) instead of 1900.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        pub date_1904: bool,
+        /// The chart's language (`c:lang`, e.g. `ru-RU`): digit grouping and decimal mark.
+        pub lang: Option<String>,
+        /// A waterfall's total points (`cx:subtotals`): bars that stand on the axis and restart
+        /// the running total, instead of floating.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub subtotals: Vec<usize>,
+        /// Outer category levels of a treemap or sunburst, innermost first (the leaves' parents,
+        /// then theirs…), each with one label per category. A blank label continues the one above it.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub category_levels: Vec<Vec<String>>,
+        /// Box and whisker quartiles by the inclusive method (QUARTILE.INC) instead of exclusive.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        pub inclusive_quartiles: bool,
+        /// A stock chart's up/down bars (`c:upDownBars`): open-high-low-close, the box between
+        /// the first and last series, hollow when the price rose.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        pub up_down_bars: bool,
+        /// A histogram's bin count (`cx:binCount`); with neither this nor `bin_size` the bins are
+        /// automatic (Scott's rule, as Excel does).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub bin_count: Option<u32>,
+        /// A histogram's bin width (`cx:binSize`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub bin_size: Option<f64>,
+        /// A chart's data table (`c:dTable`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub data_table: Option<ChartDataTable>,
+        /// Pie/doughnut first slice angle in degrees clockwise from 12 o'clock (0–359).
+        #[serde(skip_serializing_if = "is_zero_u16")]
+        pub first_slice_angle: u16,
+        /// A PivotChart's PivotTable reference (`c:pivotSource/c:name`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub pivot_source: Option<String>,
+        /// Original chart XML part kept for round-trip of unmodelled options.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub raw: Option<String>,
+        /// The chart was too large to model: `raw` and `kept` are written back unchanged on save.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        pub verbatim: bool,
+        /// Package parts the original chart still points at (embedded workbook, styles, drawings).
+        /// The PPTX writer clears this before comparing modelled state. Native saves keep it too.
+        #[serde(skip_serializing_if = "ChartKept::is_empty")]
+        pub kept: ChartKept,
+    }
+}
+
+impl From<StoredChart> for Chart {
+    fn from(mut stored: StoredChart) -> Self {
+        let series = std::mem::take(&mut stored.series);
+        let x_min = std::mem::take(&mut stored.x_min);
+        let x_max = std::mem::take(&mut stored.x_max);
+        let all_legacy = x_min.is_missing() && x_max.is_missing() && series.iter().all(|s| s.scatter_lines.is_missing());
+        let needs_migration = x_min.is_missing() || x_max.is_missing() || series.iter().any(|s| s.scatter_lines.is_missing());
+        let has_numeric_x_axis = matches!(stored.kind, ChartType::Scatter | ChartType::Bubble)
+            || series.iter().any(|s| matches!(s.kind, Some(ChartType::Scatter | ChartType::Bubble)));
+        let original = stored
+            .raw
+            .as_deref()
+            .filter(|_| has_numeric_x_axis && needs_migration && !stored.verbatim)
+            .and_then(|raw| read::read_chart_model(raw.as_bytes(), false));
+        let x_min = x_min.resolve(|| original.as_ref().and_then(|c| c.x_min));
+        let x_max = x_max.resolve(|| original.as_ref().and_then(|c| c.x_max));
+        let mut original_by_name = std::collections::HashMap::new();
+        if let Some(original) = &original {
+            for s in &original.series {
+                original_by_name.entry(s.name.as_str()).and_modify(|candidate| *candidate = None).or_insert(Some(s));
+            }
+        }
+        let series = series
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut series)| {
+                let scatter_lines = std::mem::take(&mut series.scatter_lines).resolve(|| {
+                    // The stored order normally agrees with the XML. After a reorder, a
+                    // unique name can still identify the source series.
+                    original
+                        .as_ref()
+                        .and_then(|c| c.series.get(index))
+                        .filter(|s| s.kind == series.kind && s.name == series.name)
+                        .or_else(|| original_by_name.get(series.name.as_str()).copied().flatten().filter(|s| s.kind == series.kind))
+                        .is_some_and(|s| s.scatter_lines)
+                });
+                series.into_model((scatter_lines,))
+            })
+            .collect();
+        let mut chart = stored.into_model((series, x_min, x_max));
+        if all_legacy && let Some(mut original) = original {
+            // An unchanged legacy chart can also differ in marker suppression and how its
+            // axes were classified. Upgrade that state only if the legacy reader agrees.
+            let raw = chart.raw.take();
+            let kept = std::mem::take(&mut chart.kept);
+            if chart != original && raw.as_deref().and_then(|raw| read::read_chart_model(raw.as_bytes(), true)).is_some_and(|legacy| chart == legacy)
+            {
+                original.raw = raw;
+                original.kept = kept;
+                return original;
+            }
+            chart.raw = raw;
+            chart.kept = kept;
+        }
+        chart
+    }
 }
 
 /// One legend entry's own settings (`c:legendEntry`): left out of the legend (`c:delete`), or
