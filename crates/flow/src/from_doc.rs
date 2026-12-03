@@ -166,6 +166,7 @@ fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
         // A border of width 0 (a DOCX one without `w:sz`) is drawn at the thinnest line, which is
         // all a format with no width-0 border can keep of it (storytold/wordcraft#5065).
         border: e.border.map(|b| b.as_drawn()).filter(|b| b.is_visible()),
+        highlight: e.highlight.filter(|h| *h != craft_wordmodel::props::Highlight::None),
         lang: e.lang.clone().filter(|l| !l.is_empty()),
         font_cs: e.font_cs.clone().filter(|f| !f.is_empty()),
         font_ea: e.font_ea.clone().filter(|f| !f.is_empty()),

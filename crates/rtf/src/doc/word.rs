@@ -3,6 +3,19 @@ use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
 impl Reader {
+    /// `\highlight` is the marker pen: a colour of the pen's palette is kept as a highlight, so it is written
+    /// back as one; `\chcbpat` and `\cb` are shading, which leaves no highlight of its own.
+    fn highlight_word(&mut self, w: &str, pv: i32) {
+        if !matches!(w, "highlight" | "chcbpat" | "cb") {
+            return;
+        }
+        let colour = self.colors.get(pv.max(0) as usize).copied().flatten();
+        let pen = colour.filter(|_| w == "highlight").and_then(pen_colour);
+        if pen.is_some() || self.st.fmt.extra.is_some() {
+            self.st.fmt.extra.get_or_insert_with(Default::default).highlight = pen;
+        }
+    }
+
     /// The logical alignment for a side word (`Left` for `\ql`, `Right` for `\qr`). The model's
     /// alignment is logical (start/end), and Word reads a side word that comes after `\rtlpar` as
     /// start/end: the sides swap in a paragraph already marked right to left. Before `\rtlpar`
@@ -76,6 +89,7 @@ impl Reader {
         if self.destination_word(w, p, on, pv) {
             return;
         }
+        self.highlight_word(w, pv);
         match w {
             "par" => self.end_para_mark(),
             "sect" => self.end_section(),
@@ -661,4 +675,9 @@ fn metadata_text_word(word: &str) -> bool {
 /// The target of a `HYPERLINK` field instruction; `%22` is a quote, as the writer stores one.
 pub(super) fn hyperlink(instr: &str) -> Option<String> {
     craft_wordmodel::link::hyperlink_target(instr).map(|t| t.replace("%22", "\""))
+}
+
+/// The highlight of the marker pen's palette that has exactly this colour.
+fn pen_colour(c: craft_wordmodel::Rgb) -> Option<craft_wordmodel::props::Highlight> {
+    craft_wordmodel::props::Highlight::ALL.into_iter().find(|h| h.rgb() == Some(c))
 }
