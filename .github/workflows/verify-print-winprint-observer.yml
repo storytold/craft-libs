@@ -1,0 +1,62 @@
+name: Verify the native Windows observation bridge at the locked revision
+on:
+  push:
+    branches: [verify/print-winprint-observer-4859]
+permissions:
+  contents: read
+jobs:
+  observation:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+      CARGO_INCREMENTAL: '0'
+      WINPRINT_REV: 8ae097ef941b432b0e7671b1ec3a506800e65e57
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Choose an isolated build directory on Windows
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $disk.Root "print-observation-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Overlay the upstream observer on the unchanged locked winprint source
+        shell: python
+        run: |
+          import base64, json, os, pathlib, subprocess
+          temp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          os.environ['CARGO_HOME'] = str(temp / 'print-observation-cargo')
+          manifest = temp / 'print-observation-probe' / 'Cargo.toml'
+          (manifest.parent / 'src').mkdir(parents=True)
+          (manifest.parent / 'src' / 'lib.rs').touch()
+          revision = os.environ['WINPRINT_REV']
+          manifest.write_text(f'[package]\nname="observe-print-probe"\nversion="0.0.0"\nedition="2021"\n[dependencies]\nwinprint={{git="https://github.com/storytold/winprint.rs",rev="{revision}",default-features=false}}\n', encoding='utf-8')
+          graph = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--manifest-path', str(manifest)]))
+          printer, = (p for p in graph['packages'] if p['name'] == 'winprint')
+          root = pathlib.Path(printer['manifest_path']).parent
+          head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+          assert head == revision, head
+          patch = base64.b64decode(pathlib.Path('.github/print-probe/winprint-observation.patch.b64').read_bytes())
+          subprocess.run(['git', 'apply', '--check'], cwd=root, input=patch, check=True)
+          subprocess.run(['git', 'apply'], cwd=root, input=patch, check=True)
+          subprocess.run(['git', 'diff', '--exit-code', '--', 'Cargo.toml', 'Cargo.lock', 'crates/print/Cargo.toml'], check=True)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              print('CARGO_HOME=' + os.environ['CARGO_HOME'], file=env)
+      - name: Verify native status mapping and failure after an early queue observation
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p craft-print --lib windows_job_observer 2>&1 | tee observation-mapping.log
+          grep -E 'windows_job_observer_maps_the_native_id_even_before_completion.*ok' observation-mapping.log
+          cargo test --locked -p craft-print --lib helper_crash_before_terminal_reply 2>&1 | tee observation-worker.log
+          grep -E 'helper_crash_before_terminal_reply_keeps_the_observed_native_job_id.*ok' observation-worker.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: print-observer-bridge
+          path: observation-*.log
+          if-no-files-found: warn
