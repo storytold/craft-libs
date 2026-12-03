@@ -45,7 +45,8 @@ fn the_wheel_does_not_edit_the_full_color_picker_area_or_strip() {
         let shown = Rc::clone(&picked);
         let mut fixture = Fixture::new(move |ui| {
             let mut color = shown.get();
-            ColorPicker::new("Color", Bind::bound(&mut color)).layout(ColorPickerLayout::Full).models(models).mode(Bind::given(mode)).show(ui);
+            let _ =
+                ColorPicker::new("Color", Bind::bound(&mut color)).layout(ColorPickerLayout::Full).models(models).mode(Bind::given(mode)).show(ui);
             shown.set(color);
         });
         fixture.room(vec2(900.0, 700.0)).settle();
