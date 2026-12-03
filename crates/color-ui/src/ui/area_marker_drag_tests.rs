@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use craft_theme::{ColorModel, HsbModel, RgbModel, Srgba};
-use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Event, Modifiers, PointerButton, Pos2, Rect, Shape, pos2, vec2};
 
