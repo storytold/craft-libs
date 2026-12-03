@@ -381,6 +381,8 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         if let Some(p) = pointer {
             if o.straight {
                 o.live = o.path.last().map_or_else(Vec::new, |&last| vec![last, p]);
+                // The pointer stays the trail's end, so another Backspace draws the line to it again.
+                o.trail = vec![p];
             } else {
                 self.follow(p, self.settings.search(None), 0.0, false);
             }
