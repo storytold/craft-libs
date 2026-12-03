@@ -138,28 +138,37 @@ impl ReaderSlots {
         Self { counts: Mutex::new(ReaderCounts { live: 0, retired: 0 }), changed: Condvar::new() }
     }
 
-    /// Reserve both readers, waiting for active runs until `deadline`.
+    /// Reserve both readers, waiting for active runs until `deadline`. A run that finds both slots
+    /// free at once is admitted whatever the deadline; a run that waited is admitted only before it.
     fn reserve(
         &'static self,
         max: usize,
         deadline: Option<(Duration, Instant)>,
         mut waiting: impl FnMut(),
+        mut now: impl FnMut() -> Instant,
     ) -> Result<(ReaderRun, [ReaderSlot; 2]), RunError> {
         let mut counts = self.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waited = false;
         loop {
             if counts.retired.saturating_add(2) > max {
                 return Err(RunError::Read(io::Error::other("too many pipe readers are still blocked on earlier runs")));
             }
             if counts.live + 2 <= max {
+                if let Some((timeout, until)) = deadline.filter(|_| waited)
+                    && now() >= until
+                {
+                    return Err(RunError::Timeout(timeout));
+                }
                 counts.live += 2;
                 let run = Arc::new(Mutex::new(ReaderRunCount { live: 2, active: true }));
                 let slots = std::array::from_fn(|_| ReaderSlot { pool: self, run: Some(Arc::clone(&run)) });
                 return Ok((ReaderRun { pool: self, run }, slots));
             }
             waiting();
+            waited = true;
             counts = match deadline {
                 Some((timeout, until)) => {
-                    let remaining = until.saturating_duration_since(Instant::now());
+                    let remaining = until.saturating_duration_since(now());
                     if remaining.is_zero() {
                         return Err(RunError::Timeout(timeout));
                     }
@@ -167,7 +176,7 @@ impl ReaderSlots {
                     // or more as infinite; the loop checks `until` again after each one.
                     let step = remaining.min(Duration::from_secs(3600));
                     let (counts, _) = self.changed.wait_timeout(counts, step).unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if Instant::now() >= until {
+                    if now() >= until {
                         return Err(RunError::Timeout(timeout));
                     }
                     counts
@@ -264,7 +273,7 @@ fn run_in(
         Some(timeout) => Some((timeout, Instant::now().checked_add(timeout).ok_or(RunError::InvalidTimeout(timeout))?)),
         None => None,
     };
-    let (_readers, [stdout_slot, stderr_slot]) = readers.reserve(max, checked, waiting)?;
+    let (_readers, [stdout_slot, stderr_slot]) = readers.reserve(max, checked, waiting, Instant::now)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -799,7 +808,7 @@ mod tests {
     #[test]
     fn a_run_waits_for_a_live_reader_slot_and_then_starts() {
         static LIVE: ReaderSlots = ReaderSlots::new();
-        let (_run, [slot, _other]) = LIVE.reserve(3, None, || {}).unwrap();
+        let (_run, [slot, _other]) = LIVE.reserve(3, None, || {}, Instant::now).unwrap();
         let (tx, rx) = mpsc::channel();
         let mut body = None;
         let started = spawn_reader_in(Some(slot), Some(&[][..]), Stream::Stdout, 10, tx, |reader| {
@@ -836,7 +845,7 @@ mod tests {
     #[test]
     fn a_waiting_run_is_refused_when_live_readers_remain_after_cleanup() {
         static LIVE: ReaderSlots = ReaderSlots::new();
-        let (run, slots) = LIVE.reserve(2, None, || {}).unwrap();
+        let (run, slots) = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
         let (events, observed) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let mut seen = Observed::default();
@@ -856,13 +865,13 @@ mod tests {
         assert!(seen.pid.is_none(), "a refused run must not start a child");
         worker.join().unwrap();
         drop(slots);
-        assert!(LIVE.reserve(2, None, || {}).is_ok(), "readers that finish after cleanup must release their slots");
+        assert!(LIVE.reserve(2, None, || {}, Instant::now).is_ok(), "readers that finish after cleanup must release their slots");
     }
 
     #[test]
     fn waiting_for_live_reader_slots_respects_the_timeout() {
         static LIVE: ReaderSlots = ReaderSlots::new();
-        let (_run, _slots) = LIVE.reserve(2, None, || {}).unwrap();
+        let (_run, _slots) = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
         let mut seen = Observed::default();
         // No slot is released, so the wait ends at the timeout whatever its length.
         let timeout = Duration::from_millis(1);
@@ -872,6 +881,46 @@ mod tests {
         assert!(matches!(result, Err(RunError::Timeout(t)) if t == timeout), "{result:?}");
         assert!(waits > 0, "the run must have waited for a slot");
         assert!(seen.pid.is_none(), "a slot timeout must not start a child");
+    }
+
+    /// Slots free up while a run waits, and the clock passes the deadline after the check that
+    /// follows the wait. The run is not admitted. A run that finds both slots free is admitted with
+    /// a deadline already reached.
+    #[test]
+    fn a_run_that_waited_is_not_admitted_past_its_deadline() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        static LIVE: ReaderSlots = ReaderSlots::new();
+        let until = Instant::now() + Duration::from_secs(7200);
+        let timeout = Duration::from_secs(1);
+        let held = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
+        let (wait_started, release) = mpsc::channel::<()>();
+        let released = Arc::new(AtomicBool::new(false));
+        let releaser = {
+            let released = Arc::clone(&released);
+            std::thread::spawn(move || {
+                release.recv().unwrap();
+                released.store(true, Ordering::SeqCst);
+                drop(held);
+            })
+        };
+        // Before the slots are released the clock is an hour early. After, the check that follows
+        // the wait reads just before the deadline, and every later read is past it.
+        let mut reads_after = 0;
+        let clock = || {
+            if !released.load(Ordering::SeqCst) {
+                return until - Duration::from_secs(3600);
+            }
+            reads_after += 1;
+            if reads_after == 1 { until - Duration::from_nanos(1) } else { until + Duration::from_secs(1) }
+        };
+        let got = LIVE.reserve(2, Some((timeout, until)), || {
+            let _ = wait_started.send(());
+        }, clock);
+        assert!(matches!(got, Err(RunError::Timeout(t)) if t == timeout), "{:?}", got.map(drop));
+        releaser.join().unwrap();
+        let now = Instant::now();
+        assert!(LIVE.reserve(2, Some((Duration::ZERO, now)), || {}, || now).is_ok(), "free slots must admit a zero timeout");
     }
 
     #[test]
