@@ -172,11 +172,12 @@ pub struct RenderSettings {
     pub max_coverage: Option<usize>,
     /// PdfCraft patch: paint text in an invisible rendering mode (3, and 7 beside its clip;
     /// ISO 32000-2 §9.3.6), such as an OCR layer, filled in this opaque sRGB colour so a viewer
-    /// can show where it lies. This colour wins: the fill colour and alpha, `color_replacement`
-    /// and a coloured Type 3 glyph's own colours, nested glyphs included, don't change it (such
-    /// a glyph is drawn as a shape, and its sampled images are left out). Mode 7 text is
-    /// painted when it is shown, before the content its clip lets through, which is drawn over
-    /// it. `None` (the default) paints none, as the standard says.
+    /// can show where it lies. This colour wins: the fill colour, `color_replacement` and a
+    /// coloured Type 3 glyph's own colours, nested glyphs included, don't change it (such a
+    /// glyph is drawn as a shape, and its sampled images are left out). Mode 7 text is painted
+    /// when it is shown, before the content its clip lets through, which is drawn over it. Text
+    /// inside a tiling pattern cell or a soft mask is not shown. `None` (the default) paints
+    /// none, as the standard says.
     pub invisible_text: Option<[u8; 3]>,
 }
 

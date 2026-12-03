@@ -413,9 +413,10 @@ the supported stages.
 
 `hayro::RenderSettings::invisible_text` (and `craft_pdf::raster::Options::invisible_text`)
 fills text in rendering modes 3 and 7 in one opaque sRGB colour; `None`, the default, renders as
-before. The colour wins over the fill colour and alpha, `color_replacement` and a coloured Type 3
+before. The colour wins over the fill colour, `color_replacement` and a coloured Type 3
 glyph's own colours: such a glyph, and any glyph its procedure shows, is drawn through
-`Type3Glyph::interpret_as_shape` (hayro-interpret), as if it began with `d1`. Tests:
+`Type3Glyph::interpret_as_shape` (hayro-interpret), as if it began with `d1`. Tiling pattern
+cells and soft masks render with the setting off. Tests:
 `hayro::invisible_text_tests` and `craft-pdf`'s `integration::invisible_text`.
 
 ## Craft patches for the flattener
