@@ -7,7 +7,7 @@
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Props, Remember as _, Role, Styled as _, Validity,
+    Props, Remember as _, Role, Styled as _, Tooltip, Validity,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -170,6 +170,9 @@ pub struct Slider<'a> {
     /// with a number field that keeps finer typed values reads the number the field shows.
     #[prop(vis = "pub(crate)")]
     text_decimals: Option<usize>,
+    /// The thumb's own tooltip, shown while the pointer rests on the thumb; none by default.
+    #[prop(into)]
+    thumb_tooltip: Option<Tooltip>,
     /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
@@ -247,6 +250,7 @@ impl<'a> Slider<'a> {
             pointer_model_step: None,
             value_text: None,
             text_decimals: None,
+            thumb_tooltip: None,
             track_face: None,
             trim: None,
             short: false,
@@ -476,11 +480,15 @@ impl Component for Slider<'_> {
         let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
-        cx.part(Self::THUMB, thumb)
+        let thumb = cx
+            .part(Self::THUMB, thumb)
             .sense(Sense::DRAG | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .value_part()
             .pointer_only("the arrow keys step the value");
+        if let Some(tooltip) = &self.thumb_tooltip {
+            thumb.tooltip(tooltip.clone());
+        }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, f64>> {

@@ -90,8 +90,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .filter(|_| restores)
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
+        let tooltip = self.popup_slider_tooltip.clone();
         let slider = |ui: &mut egui::Ui, _: &mut crate::contract::BodyCx<'_>| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone()).page_keys(!self.dialog_step_keys);
+            let slider = match &tooltip {
+                Some(tooltip) => slider.thumb_tooltip(tooltip.clone()),
+                None => slider,
+            };
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,
