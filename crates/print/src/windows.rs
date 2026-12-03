@@ -214,7 +214,26 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
     }
 }
 
-fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape: bool) -> Result<(PrintTicket, (u32, u32)), Error> {
+/// Some providers change a supported Monochrome selection back to Color when merging options.
+/// Try the public DEVMODE colour field on the already validated ticket. Accept the retry only
+/// when the resulting ticket retains the requested mode and all the other driver bytes, including
+/// the private settings the dialog chose (for example Secure Print).
+fn retry_monochrome(device: &PrinterDevice, validated: &PrintTicket) -> Option<PrintTicket> {
+    let _provider = print_ticket_provider();
+    let base = rgb::DevMode::from_bytes(crate::whole_dev_mode(validated.to_dev_mode(device).ok()?)?).ok()?;
+    let expected = dev_mode::monochrome(&base);
+    if dev_mode::grey(&expected) != Some(true) {
+        return None;
+    }
+    let retry = PrintTicket::from_dev_mode(device, expected.as_bytes()).ok()?;
+    if !ticket::ticket_is_grey(std::str::from_utf8(retry.get_xml()).ok()?).ok()? {
+        return None;
+    }
+    let converted = crate::whole_dev_mode(retry.to_dev_mode(device).ok()?)?;
+    (converted.as_slice() == expected.as_bytes()).then_some(retry)
+}
+
+fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape: bool) -> Result<(PrintTicket, (u32, u32), bool), Error> {
     let chosen = chosen_settings(device, job)?;
     let chosen_xml = chosen.as_ref().map(|chosen| chosen.get_xml().to_vec());
     let capabilities_xml = {
@@ -296,15 +315,29 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
         builder.merge(PrintTicket::from(document)).map_err(spool_error)?;
         builder.build().map_err(spool_error)?
     };
-    let validated = in_drivers_spelling(device, built);
+    let mut validated = in_drivers_spelling(device, built);
+    if let Some(chosen_xml) = &chosen_xml
+        && job.grayscale
+        && ticket::offered(capabilities_xml).grey == Some(true)
+        && !ticket::ticket_is_grey(std::str::from_utf8(validated.get_xml()).map_err(spool_error)?)?
+        && let Some(retry) = retry_monochrome(device, &validated)
+    {
+        let xml = std::str::from_utf8(retry.get_xml()).map_err(spool_error)?;
+        let original = std::str::from_utf8(chosen_xml).map_err(spool_error)?;
+        if ticket::verify_ticket(xml, wanted, landscape).is_ok() && ticket::verify_chosen_options(original, xml).is_ok() {
+            validated = retry;
+        }
+    }
     let xml = std::str::from_utf8(validated.get_xml()).map_err(spool_error)?;
     let paper = ticket::verify_ticket(xml, wanted, landscape)?;
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
-    if let Some(chosen_xml) = &chosen_xml {
+    let neutral_content_only = if let Some(chosen_xml) = &chosen_xml {
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
-        ticket::verify_chosen_grey(xml, capabilities_xml, job)?;
-    }
-    Ok((validated, paper))
+        ticket::verify_chosen_grey(xml, capabilities_xml, job)?
+    } else {
+        false
+    };
+    Ok((validated, paper, neutral_content_only))
 }
 
 /// The ticket with the driver's vendor namespaces under the prefixes the driver declares them with
@@ -356,7 +389,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     let read = &read;
     // The worker is joined before `dir` is dropped: the spooler reads the file.
     let result = crate::progress::run(progress, move |sender| {
-        let (mut ticket, mut paper) = driver_ticket(&device, job, first, landscape)?;
+        let (mut ticket, mut paper, mut neutral_content_only) = driver_ticket(&device, job, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
         // Jobs of one copy each, for collated copies that can't be one job.
@@ -369,7 +402,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
             let offered = driver_offers(&device);
             if ticket::repeats_collated(job, count, offered) {
                 let single = Job { copies: 1, ..job.clone() };
-                (ticket, paper) = driver_ticket(&device, &single, first, landscape)?;
+                (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 // Two-sided as the driver will print it, the queue's default included.
@@ -442,14 +475,19 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
                     spool_error(message)
                 })?;
         }
-        Ok((repeat, jobs))
+        Ok((repeat, jobs, neutral_content_only))
     });
     drop(dir);
-    Ok(match result? {
+    let (repeat, jobs, neutral_content_only) = result?;
+    let mut receipt = match (repeat, jobs) {
         (Some(repeat), _) => format!("spooled {count} sheet(s) {} times, collated", repeat.copies),
         (None, jobs) if jobs > 1 => format!("spooled {count} sheet(s) as {jobs} jobs, one per collated copy"),
         _ => format!("spooled {count} sheet(s)"),
-    })
+    };
+    if neutral_content_only {
+        receipt.push_str(" in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed");
+    }
+    Ok(receipt)
 }
 
 #[cfg(test)]
