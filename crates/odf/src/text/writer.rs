@@ -179,9 +179,10 @@ fn close_lists(out: &mut String, stack: &mut Vec<ListPart>, depth: usize) {
     }
 }
 
-/// The `xml:id` of the list markup `xml` (kept as read) begins with, if it does.
+/// The `xml:id` of the list markup `xml` (kept as read) begins with, if it does (the drawings that
+/// stand before it, as read, are not its).
 fn list_xml_id(xml: &str) -> Option<String> {
-    let head = xml.strip_prefix("<text:list")?.split('>').next()?;
+    let head = xml.get(super::kept::leading_drawings(xml)..)?.strip_prefix("<text:list")?.split('>').next()?;
     let at = head.find("xml:id=\"")? + "xml:id=\"".len();
     let len = head.get(at..)?.find('"')?;
     head.get(at..at + len).map(str::to_string)
@@ -988,6 +989,17 @@ impl Writer {
                         _ => None,
                     };
                     let (opens, closes) = (wrap_of(start).map(|w| (w.0.clone(), 0)), wrap_of(end.saturating_sub(1)).map(|w| (Vec::new(), w.1)));
+                    // Drawings its first item kept with its markup stand before the list, as read: a list item
+                    // holds paragraphs, not frames (they are page-anchored, so where they are written
+                    // matters to the page they appear on).
+                    let first_item = match blocks.get(start) {
+                        Some(FBlock::Para(q)) if self.group_whole(q) => q.kept.as_deref().and_then(|xml| {
+                            let lead = super::kept::leading_drawings(xml);
+                            let (before, rest) = (xml.get(..lead)?, xml.get(lead..)?);
+                            (lead > 0 && self.kept_markup(before, out)).then(|| Para { kept: Some(std::sync::Arc::from(rest)), ..q.clone() })
+                        }),
+                        _ => None,
+                    };
                     let _ = self.open_wrap(opens.as_ref(), out);
                     self.list_styles.push(kinds);
                     let lname = format!("{}L{}", self.prefix, self.list_styles.len());
@@ -1037,7 +1049,7 @@ impl Writer {
                         } else if stack.last() == Some(&ListPart::None) {
                             list_part(out, &mut stack, ListPart::Header);
                         }
-                        self.para_in(q, chain(start + qi), out);
+                        self.para_in(first_item.as_ref().filter(|_| qi == 0).unwrap_or(q), chain(start + qi), out);
                     }
                     close_lists(out, &mut stack, 0);
                     self.close_wrap(closes.as_ref(), 0, out);

@@ -924,6 +924,31 @@ pub(super) fn sequences(xml: &str) -> BTreeSet<String> {
     out
 }
 
+/// How many bytes at the start of `xml` (a paragraph's markup kept as read) are drawings: whole
+/// `draw:` elements before the paragraph itself, which are page-anchored frames before the
+/// document's first paragraph, kept with that paragraph's own markup (see `Body::loose`). 0 for
+/// markup that starts with the paragraph.
+pub(super) fn leading_drawings(xml: &str) -> usize {
+    let (mut depth, mut lead, mut ended) = (0usize, 0usize, false);
+    events_at(xml.as_bytes(), |ev, at| {
+        if ended {
+            return;
+        }
+        match ev {
+            Ev::Start(q, _) if depth == 0 && !q.starts_with("draw:") => ended = true,
+            Ev::Start(..) => depth += 1,
+            Ev::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    lead = at.1;
+                }
+            }
+            Ev::Text(_) => {}
+        }
+    });
+    lead
+}
+
 /// The kept definitions markup naming `start` needs, each once, what they name included:
 /// `(automatic, common, font faces)`, by name (with its name space's suffix, see `space`), as kept. `None` when one of them makes a page
 /// start (`style:master-page-name`): WordCraft names its master pages afresh, so such markup is
@@ -1015,5 +1040,18 @@ mod tests {
         let d: BTreeMap<String, Arc<str>> =
             [("auto:A".to_string(), Arc::from(r#"<style:style style:name="A" style:parent-style-name="A"/>"#))].into();
         assert_eq!(needed(&d, ["A".to_string()].into(), false).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn the_drawings_in_front_of_a_paragraph_are_told_from_it() {
+        let boxed = r#"<draw:frame text:anchor-type="page"><draw:text-box><text:p>in</text:p></draw:text-box></draw:frame>"#;
+        let rule = r#"<draw:line svg:x1="0cm" svg:y1="0cm"/>"#;
+        let para = r#"<text:p>body <draw:frame text:anchor-type="as-char"/></text:p>"#;
+        assert_eq!(leading_drawings(para), 0);
+        assert_eq!(leading_drawings(&format!("{boxed}{para}")), boxed.len());
+        assert_eq!(leading_drawings(&format!("{boxed}{rule}{boxed}{para}")), 2 * boxed.len() + rule.len());
+        assert_eq!(leading_drawings(""), 0);
+        // Cut off in the middle of one: only the whole ones before it count.
+        assert_eq!(leading_drawings(&format!("{boxed}<draw:frame><draw:text-box>")), boxed.len());
     }
 }
