@@ -68,7 +68,7 @@ fn design(page: u8, width: i32, height: i32, plotter: bool) -> Vec<u8> {
 fn large_image() -> Vec<u8> {
     const SIDE: usize = 4096;
     let mut bytes = vec![0; SIDE * SIDE / 8];
-    for (row, pixels) in bytes.chunks_exact_mut(SIDE / 8).enumerate() {
+    for (row, pixels) in bytes.as_chunks_mut::<{ SIDE / 8 }>().0.iter_mut().enumerate() {
         for (col, value) in pixels.iter_mut().enumerate() {
             if (row / 512 + col / 64).is_multiple_of(2) {
                 *value = u8::MAX;

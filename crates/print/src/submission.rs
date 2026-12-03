@@ -119,6 +119,7 @@ impl Failure {
         Self::OutcomeUnknown { message: message.into(), status: None, receipt: None }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_status(mut self, code: Option<NativeStatus>) -> Self {
         let (Self::NotSubmitted { status, .. } | Self::OutcomeUnknown { status, .. }) = &mut self;
         *status = code;
