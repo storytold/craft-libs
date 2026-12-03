@@ -1123,3 +1123,82 @@ fn fixed_extent_single_fill_preserves_minimum_when_shrunk() {
         seen.borrow().rect
     );
 }
+
+#[trial]
+fn fixed_extent_shortcut_preserves_live_min_and_new_filling_views() {
+    use craft_ui::contract::{MemoProps, MemoView, Mount, ShellPane};
+    use craft_ui_test_kit::body::Slab;
+
+    // Adding a preceding fixed child or growing the leaf's minimum while the shortcut is active must preserve Proposal::Min.
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let show_fixed = Rc::new(Cell::new(false));
+    let min_h = Rc::new(Cell::new(70.0_f32));
+    let (seen_ref, fixed_ref, min_ref) = (Rc::clone(&seen), Rc::clone(&show_fixed), Rc::clone(&min_h));
+    let mut min_fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 100.0));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("live_min_pane").at(rect))).fixed_extent();
+        Slab::new(props).id_salt("live_min_pane").show(ui, |ui, _| {
+            if fixed_ref.get() {
+                Probe::new(&Rc::new(RefCell::new(Seen::default()))).size(Vec2::new(40.0, 50.0)).id_salt("prefix_fixed").show(ui);
+            }
+            Probe::new(&seen_ref).size(Vec2::new(40.0, min_ref.get())).sizing(Sizing::Fill).id_salt("live_min_leaf").show(ui);
+        });
+    });
+    min_fixture.settle().idle(2);
+    show_fixed.set(true);
+    min_fixture.idle(1);
+    assert!(
+        seen.borrow().rect.height() >= 70.0 - SLACK,
+        "preceding fixed child must not clamp single Fill child below its minimum 70.0: {:?}",
+        seen.borrow().rect
+    );
+
+    show_fixed.set(false);
+    min_h.set(40.0);
+    min_fixture.settle().idle(2);
+    min_h.set(120.0);
+    min_fixture.idle(1);
+    assert!(
+        seen.borrow().rect.height() >= 120.0 - SLACK,
+        "growing single Fill child minimum above pane room must preserve 120.0: {:?}",
+        seen.borrow().rect
+    );
+
+    // Two newly shown filling MemoViews in a settled empty fixed_extent pane must share room equally.
+    thread_local! {
+        static VIEW_A: RefCell<Seen> = RefCell::new(Seen::default());
+        static VIEW_B: RefCell<Seen> = RefCell::new(Seen::default());
+    }
+    #[derive(MemoProps)]
+    struct NewFill {
+        which: u8,
+    }
+    fn new_fill(props: &mut NewFill, ui: &mut egui::Ui) {
+        if props.which == 0 {
+            VIEW_A.with(|s| Probe::new(s).sizing(Sizing::Fill).id_salt("new_fill_a").show(ui));
+        } else {
+            VIEW_B.with(|s| Probe::new(s).sizing(Sizing::Fill).id_salt("new_fill_b").show(ui));
+        }
+    }
+    let show_views = Rc::new(Cell::new(false));
+    let show_ref = Rc::clone(&show_views);
+    let mut views_fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("new_views_pane").at(rect))).fixed_extent();
+        Slab::new(props).id_salt("new_views_pane").show(ui, |ui, _| {
+            if show_ref.get() {
+                MemoView::new("new_a", NewFill { which: 0 }, new_fill).show(ui);
+                MemoView::new("new_b", NewFill { which: 1 }, new_fill).show(ui);
+            }
+        });
+    });
+    views_fixture.settle().idle(2);
+    show_views.set(true);
+    views_fixture.idle(1);
+    let rect_a = VIEW_A.with(|s| s.borrow().rect);
+    let rect_b = VIEW_B.with(|s| s.borrow().rect);
+    assert!(
+        (rect_a.height() - 100.0).abs() <= 2.0 && (rect_b.height() - 100.0).abs() <= 2.0,
+        "two newly-shown filling MemoViews in fixed_extent must split room equally: {rect_a:?} vs {rect_b:?}"
+    );
+}

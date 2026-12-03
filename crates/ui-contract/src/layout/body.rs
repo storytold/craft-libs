@@ -532,8 +532,15 @@ fn main_fill(ui: &Ui, env: &Env, id: Id, axis: Axis, weight: f32) -> MainFill {
         count_fill(ui.ctx(), body, weight);
         return MainFill::Measuring;
     }
-    track_fill(ui.ctx(), body, weight);
-    MainFill::Room(layout_memory::fill_least(ui.ctx(), id, axis))
+    let tracked = track_fill(ui.ctx(), body, weight);
+    let least = if tracked {
+        let tag = if axis == Axis::X { "least_x" } else { "least_y" };
+        pass_state::with::<FillCounts, _>(ui.ctx(), |counts| counts.0.remove(&sub(id, tag)))
+            .map_or_else(|| layout_memory::fill_least(ui.ctx(), id, axis), |(least, _)| least)
+    } else {
+        layout_memory::fill_least(ui.ctx(), id, axis)
+    };
+    MainFill::Room(least)
 }
 
 /// Adds `weight` to `body`'s active real-pass `FillCounts` entry, returning `false` if `run_sharing` is not tracking
@@ -597,6 +604,24 @@ pub(crate) fn ask_fill_share(ctx: &egui::Context, env: &Env, axis: Axis, weight:
 /// and in the real run alike.
 pub(crate) fn fill_share(env: &Env, axis: Axis) -> Option<f32> {
     env.fill_body.filter(|(_, along)| *along == axis).and(env.fill_share)
+}
+
+/// Whether a real-pass leaf filling `axis` inside `env` needs its live `Proposal::Min` recorded for `main_fill`
+/// because `run_sharing` is tracking fills without a `share` record (`fixed_extent` shortcut).
+pub(crate) fn needs_fill_least(ctx: &egui::Context, env: &Env, axis: Axis) -> bool {
+    !measure::active(ctx)
+        && shares_along(env, axis)
+        && env.fill_body.is_some_and(|(body, along)| {
+            along == axis && env.fill_share.is_none() && pass_state::with::<FillCounts, _>(ctx, |counts| counts.0.contains_key(&body))
+        })
+}
+
+/// Records the live `Proposal::Min` extent of leaf `id` along `axis` for `main_fill` under `fixed_extent`.
+pub(crate) fn note_leaf_least(ctx: &egui::Context, id: Id, axis: Axis, least: f32) {
+    let tag = if axis == Axis::X { "least_x" } else { "least_y" };
+    pass_state::with::<FillCounts, _>(ctx, |counts| {
+        counts.0.insert(sub(id, tag), (least, 0));
+    });
 }
 
 /// Whether the children placed under `env` run in the first sweep of a measuring run of a body that shares its main
@@ -841,6 +866,13 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
                     });
                 }
                 None => {
+                    if !measure::active(&ctx) {
+                        pass_state::with::<RowLines, _>(&ctx, |rows| {
+                            if let Some(took) = rows.0.get_mut(&row) {
+                                took.shrinks = true;
+                            }
+                        });
+                    }
                     let installed = Env::install_for(ui, own_room);
                     show(ui, level);
                     Env::restore(&ctx, installed);
@@ -2292,10 +2324,11 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
     let line = on_line(id, row_line(&ctx, sizing, id, shared), shared);
-    let track_row = !sizing && layout_memory::measured(&ctx, sub(id, "line")).is_none();
+    let track_row = !sizing && layout_memory::measured(&ctx, sub(id, "row_deps")).is_none();
     if track_row {
         pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.insert(id, LineTook::default()));
     }
+    let mut row_height = 0.0_f32;
     let inner = run_sharing(ui, env, id, Axis::X, child::row_layout(rtl, false), |ui, sweep| {
         let row = sweep.derive_local(|scoped| {
             scoped.row_room = Some(room.width());
@@ -2306,12 +2339,20 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
         let installed = Env::install_for(ui, row.clone());
         let inner = run_shrinking(ui, &row, id, &mut body);
         Env::restore(&ctx, installed);
+        row_height = ui.min_rect().height();
         record_line(ui, sizing, id, shared, env.first_line);
         inner
     });
     if track_row {
         let took = pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
-        if took.items >= 2 || took.shrinks {
+        let own = (took.height() > 0.0).then(|| (took.centre.unwrap_or(0.0), took.height()));
+        let measured_line = on_line(id, own, shared);
+        let measured_height = measured_line.height.unwrap_or(0.0);
+        let line_changed = line.settled
+            && ((measured_line.centre.unwrap_or(0.0) - line.centre.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
+                || (measured_height - line.height.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
+                || row_height > line.height.unwrap_or(0.0) + ONE_LINE_SLACK);
+        if took.items >= 2 || took.shrinks || line_changed {
             layout_memory::ask_discard(&ctx);
             pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(sub(id, "needs_share"), (0.0, took.items)));
         }
