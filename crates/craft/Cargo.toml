@@ -539,6 +539,7 @@ geom = ["dep:craft-geom"]
 
 gif = ["dep:craft-gif"]
 gif-frames = ["gif", "craft-gif/frames"]
+
 gis = ["dep:craft-gis"]
 
 gpu = ["dep:craft-gpu"]
