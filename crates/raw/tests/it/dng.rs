@@ -607,10 +607,25 @@ fn non_finite_float_samples_decode_as_levels() {
 }
 
 #[test]
+fn integer_fractional_white_level_is_rounded() {
+    let mut raw = synthetic(16, 12, None, 1);
+    raw.white = vec![16383.5];
+    let bytes = write_dng(&raw, &DngWriteOptions::default()).unwrap();
+    let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+    assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![16384])));
+
+    let mut rgb = synthetic(16, 12, None, 3);
+    rgb.white = vec![16383.5, 16384.4, 4095.5];
+    let bytes = write_dng(&rgb, &DngWriteOptions::default()).unwrap();
+    let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+    assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![16384, 16384, 4096])));
+}
+
+#[test]
 fn fractional_white_level_is_rejected() {
     let mut raw = synthetic(16, 12, None, 1);
     raw.data = RawData::F32(vec![0.5; 16 * 12]);
-    for bad in [0.75, 1.0 / 32768.0, 1.5, 0.0, -1.0, 1e-5] {
+    for bad in [0.75, 1.0 / 32768.0, 1.5, 0.0, -1.0, 1e-5, f32::NAN] {
         raw.white = vec![bad];
         let err = write_dng(&raw, &DngWriteOptions::default()).unwrap_err();
         assert!(

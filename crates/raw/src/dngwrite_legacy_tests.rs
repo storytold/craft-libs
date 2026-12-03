@@ -159,21 +159,7 @@ pub fn write_dng(raw: &RawImage, opts: &DngWriteOptions) -> Result<Vec<u8>> {
     if !b.delta_v.is_empty() {
         ifd.set(t::BLACK_LEVEL_DELTA_V, Value::SRational(b.delta_v.iter().map(|&v| srational(v as f64)).collect()));
     }
-    // DNG Specification (Tag 50717 WhiteLevel): must be SHORT or LONG. Emitting RATIONAL
-    // for floating-point images was non-conformant and caused third-party decoders to reject
-    // files (#3191). Real-world float DNGs use whole-number saturation limits (e.g. 1, 15488).
-    // Fractional white levels are rejected rather than rescaled to avoid calibration and opcode
-    // table drift (e.g. OpcodeList1 gain maps).
-    if matches!(raw.data, RawData::F32(_)) && (0..cpp).any(|s| raw.white_at(s) >= u32::MAX as f32) {
-        return Err(RawError::Unsupported("white level above LONG range".into()));
-    }
-    if !(0..cpp).all(|s| {
-        let w = raw.white_at(s);
-        w.is_finite() && w >= 1.0 && w.fract() == 0.0
-    }) {
-        return Err(RawError::Unsupported("fractional white level".into()));
-    }
-    let white: Vec<u32> = (0..cpp).map(|s| raw.white_at(s) as u32).collect();
+    let white = super::long_white_levels(&raw.data, cpp, |s| raw.white_at(s))?;
     let max_white = white.iter().copied().max().unwrap_or(0);
     ifd.set(t::WHITE_LEVEL, Value::Long(white));
     let a = raw.active_area;

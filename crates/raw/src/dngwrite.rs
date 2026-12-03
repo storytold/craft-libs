@@ -119,6 +119,29 @@ fn rat_vec(v: &[f64]) -> Value {
     Value::Rational(v.iter().map(|&x| rational(x)).collect())
 }
 
+/// Validates and converts per-channel white levels into DNG Tag 50717 (`SHORT`/`LONG`) integers.
+///
+/// Integer data retains legacy rounding and clamping; float data rejects non-finite, fractional,
+/// non-positive, or out-of-range values rather than rescaling so calibration and `OpcodeList1` gain
+/// maps remain aligned with sample values.
+fn long_white_levels(data: &RawData, cpp: usize, white_at: impl Fn(usize) -> f32) -> Result<Vec<u32>> {
+    match data {
+        RawData::F32(_) => (0..cpp)
+            .map(|s| {
+                let w = white_at(s);
+                if w >= u32::MAX as f32 {
+                    return Err(RawError::Unsupported("white level above LONG range".into()));
+                }
+                if !w.is_finite() || w < 1.0 || w.fract() != 0.0 {
+                    return Err(RawError::Unsupported("fractional white level".into()));
+                }
+                Ok(w as u32)
+            })
+            .collect(),
+        RawData::U16(_) => Ok((0..cpp).map(|s| white_at(s).round().clamp(0.0, u32::MAX as f32) as u32).collect()),
+    }
+}
+
 /// Colour tags copied by value, with potentially large profile tables borrowed.
 pub struct DngColor<'a> {
     pub illuminant: [u16; 2],
@@ -334,21 +357,7 @@ fn write_image(raw: &DngImage<'_>, opts: &DngWriteOptions, lossy: Option<LossyTi
     if !b.delta_v.is_empty() {
         ifd.set(t::BLACK_LEVEL_DELTA_V, Value::SRational(b.delta_v.iter().map(|&v| srational(v as f64)).collect()));
     }
-    // DNG Specification (Tag 50717 WhiteLevel): must be SHORT or LONG. Emitting RATIONAL
-    // for floating-point images was non-conformant and caused third-party decoders to reject
-    // files (#3191). Real-world float DNGs use whole-number saturation limits (e.g. 1, 15488).
-    // Fractional white levels are rejected rather than rescaled to avoid calibration and opcode
-    // table drift (e.g. OpcodeList1 gain maps).
-    if matches!(raw.data, RawData::F32(_)) && (0..cpp).any(|s| raw.white_at(s) >= u32::MAX as f32) {
-        return Err(RawError::Unsupported("white level above LONG range".into()));
-    }
-    if !(0..cpp).all(|s| {
-        let w = raw.white_at(s);
-        w.is_finite() && w >= 1.0 && w.fract() == 0.0
-    }) {
-        return Err(RawError::Unsupported("fractional white level".into()));
-    }
-    let white: Vec<u32> = (0..cpp).map(|s| raw.white_at(s) as u32).collect();
+    let white = long_white_levels(raw.data, cpp, |s| raw.white_at(s))?;
     let max_white = white.iter().copied().max().unwrap_or(0);
     ifd.set(t::WHITE_LEVEL, Value::Long(white));
     // A table still to be applied (OpcodeList1 has to run on the stored codes first) is written
