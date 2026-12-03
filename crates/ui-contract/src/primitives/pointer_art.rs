@@ -82,6 +82,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             tip_marks(&pen, *centre || marks_only, *badge, edge, ink);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
+        PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, ink),
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
@@ -157,6 +158,11 @@ const ARROW_TRIANGLES: [[usize; 3]; 5] = [[0, 1, 2], [0, 2, 5], [0, 5, 6], [2, 3
 const ARROW_TIP_ANGLE: f32 = 11.0 * PI / 8.0;
 /// The path-text pointer's triangle toward a grabbable start; the end's is its mirror.
 const GRAB_TRIANGLE: [[f32; 2]; 3] = [[3.0, -4.0], [8.0, 0.0], [3.0, 4.0]];
+/// The precise crosshair: its arms run from the first to the second distance from the hotspot, and its centre dot is
+/// twice this across. A one-point line and dot leave an empty three-point gap between them, the whole 17 points
+/// across.
+const PRECISE_ARM: [f32; 2] = [3.5, 8.5];
+const PRECISE_DOT: f32 = 0.5;
 /// The top-left corner of the tool icon beside a crosshair.
 const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
 /// The top-left corner of the tool icon beside an arrow: under the arrow's body, which is drawn over it.
@@ -306,6 +312,24 @@ pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
         return;
     }
     pen.lines(width, color, &[Line::Segment(v([-arm, 0.0]), v([arm, 0.0])), Line::Segment(v([0.0, -arm]), v([0.0, arm]))]);
+}
+
+/// The precise painting crosshair: a dot of `width` on the hotspot and four arms of `width` in `color` that stop short
+/// of it, each over a halo a hairline wider on every side, ends included, so the gap stays empty on any ground. Rules,
+/// so the one-pixel marks stay crisp at every scale.
+pub(crate) fn precise_crosshair(pen: &Pen, width: f32, color: Color32) {
+    let [from, to] = PRECISE_ARM;
+    let dot = PRECISE_DOT * width;
+    for (grow, width, color) in [(pen.thin, width + pen.thin * 2.0, pen.halo), (0.0, width, color)] {
+        if color.a() == 0 {
+            continue;
+        }
+        let stroke = Stroke::new(width, color);
+        pen.push(Mark::Rule(v([-dot - grow, 0.0]), v([dot + grow, 0.0]), stroke));
+        for axis in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+            pen.push(Mark::Rule(axis * (from - grow), axis * (to + grow), stroke));
+        }
+    }
 }
 
 /// A brush tip's marks on the pointer: the centre mark when `centre`, a crosshair of `PaintedCursor::CENTRE_ARM` arms
