@@ -2,12 +2,12 @@
 
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-use crate::Error;
+use crate::submission::Failure;
 
 pub(crate) fn run<T: Send>(
     progress: &mut dyn FnMut(usize, usize),
-    work: impl FnOnce(SyncSender<(usize, usize)>) -> Result<T, Error> + Send,
-) -> Result<T, Error> {
+    work: impl FnOnce(SyncSender<(usize, usize)>) -> Result<T, Failure> + Send,
+) -> Result<T, Failure> {
     // A slow UI callback must not accumulate one queued event per PDF sheet. The sender must
     // ignore disconnection: dropping a progress receiver does not cancel an already-started job.
     let (sender, receiver) = sync_channel(1);
@@ -15,13 +15,13 @@ pub(crate) fn run<T: Send>(
         let worker = std::thread::Builder::new()
             .name("print job".into())
             .spawn_scoped(scope, move || work(sender))
-            .map_err(|e| Error::Spool(format!("the print job could not be started: {e}")))?;
+            .map_err(|e| Failure::not_submitted(format!("the print job could not be started: {e}")))?;
         // Own the receiver here so unwinding a callback closes it before scope joins the
         // worker; otherwise a bounded sender could block forever during that join.
         for (processed, sheets) in receiver {
             progress(processed, sheets);
         }
-        worker.join().map_err(|_| Error::Spool("the print job stopped unexpectedly; check the printer's queue before printing again".into()))?
+        worker.join().map_err(|_| Failure::unknown("the print job stopped unexpectedly"))?
     })
 }
 

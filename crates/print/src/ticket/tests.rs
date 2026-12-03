@@ -29,6 +29,63 @@ fn a_vendor_namespace_gets_the_prefix_the_driver_declares_it_with() {
 /// A second vendor namespace, next to [`BROTHER`].
 const OTHER: &str = "http://example.com/other";
 
+#[trial]
+fn unreliable_copy_driver_uses_the_qualified_devmode_profile() {
+    let caps = |namespace: &str, profile: &str| {
+        format!(
+            r#"<psf:PrintCapabilities xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" xmlns:oem="{namespace}">
+                <psf:ParameterDef name="{profile}"/>
+                <psf:Feature name="psk:DocumentCollate">
+                    <psf:Option name="psk:Collated"/><psf:Option name="psk:Uncollated"/>
+                </psf:Feature>
+            </psf:PrintCapabilities>"#
+        )
+    };
+    let base = "http://schemas.microsoft.com/windows/printing/oemdriverpt/";
+    let profile = "oem:PageDevmodeSnapshot";
+    for version in ["1.0.0.1", "12.0.5.123"] {
+        let namespace = format!("{base}KONICA_MINOLTA Universal PCL/{version}/");
+        let advertised = offered(&caps(&namespace, profile));
+        assert_eq!(advertised.collate, Some(true));
+        assert!(advertised.software_copies);
+        assert!(!offered(&caps(&namespace, "oem:OtherParameter")).software_copies);
+    }
+    for different in ["KONICA_MINOLTA Universal PS/1.0.0.1/", "KONICA_MINOLTA Universal PCL XL/1.0.0.1/", "KONICA_MINOLTA Universal PCL//"] {
+        assert!(!offered(&caps(&format!("{base}{different}"), profile)).software_copies);
+    }
+    assert!(!offered(&caps(OTHER, profile)).software_copies);
+    assert!(!offered("<unreadable").software_copies);
+}
+
+#[cfg(windows)]
+#[trial]
+fn repeated_copies_need_a_known_effective_default_for_duplex_capable_drivers() {
+    let ticket = |features: &str| format!(r#"<psf:PrintTicket xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}">{features}</psf:PrintTicket>"#);
+    let long_edge = r#"<psf:Feature name="psk:DocumentDuplex"><psf:Option name="psk:TwoSidedLongEdge"/></psf:Feature>"#;
+    let job_simplex = r#"<psf:Feature name="psk:JobDuplexAllDocumentsContiguously"><psf:Option name="psk:OneSided"/></psf:Feature>"#;
+    assert_eq!(one_job_sides(&ticket(long_edge), true), Some(true));
+    assert_eq!(one_job_sides(&ticket(job_simplex), true), Some(false));
+    assert_eq!(one_job_sides(&ticket(&format!("{long_edge}{job_simplex}")), true), None);
+    assert_eq!(one_job_sides(&ticket(""), true), None);
+    assert_eq!(one_job_sides(&ticket(""), false), Some(false));
+}
+
+#[trial]
+fn validating_a_named_form_rejects_another_option_of_the_same_size() {
+    let standard = brother("vendor").replace("psk:NorthAmericaLetter", "vendor:LeftFeed");
+    let right = standard.replace("vendor:LeftFeed", "vendor:RightFeed");
+    let other_namespace = standard.replace(BROTHER, OTHER);
+    let ambiguous = standard.replace("</psf:Option></psf:Feature>", "</psf:Option><psf:Option name=\"vendor:RightFeed\"/></psf:Feature>");
+    let same_form = brother("newprefix").replace("psk:NorthAmericaLetter", "newprefix:LeftFeed");
+    for equivalent_geometry in [&same_form, &right, &other_namespace] {
+        assert_eq!(verify_ticket(equivalent_geometry, Some((215_900, 279_400)), false), Ok((215_900, 279_400)));
+    }
+    assert!(verify_paper_form(&same_form, BROTHER, "LeftFeed").is_ok());
+    for changed in [&right, &other_namespace, &ambiguous] {
+        assert!(verify_paper_form(changed, BROTHER, "LeftFeed").is_err());
+    }
+}
+
 /// A ticket that names [`BROTHER`] with the prefix `a` and [`OTHER`] with `b` in its root, uses
 /// each in a `name`, and ends with `extra`.
 fn two_namespaces(a: &str, b: &str, extra: &str) -> String {
@@ -206,6 +263,25 @@ fn grey_pages_print_on_a_driver_that_has_no_grey_option() {
     let copies = Job { copies: 2, ..grey_pages.clone() };
     assert!(verify_job_options(&color, &copies, 3, caps(&["psk:Color"])).is_err(), "copy count");
     assert!(!Job::default().grey_pages, "off unless the caller says so");
+}
+
+#[trial]
+fn explicit_color_is_validated_after_a_grayscale_job() {
+    let mut job = Job { duplex: Some(Duplex::ShortEdge), ..Job::default() };
+    job.set_output_color(Some(OutputColor::Monochrome));
+    let gray = ticket_xml(&job, false);
+    job.set_output_color(Some(OutputColor::Color));
+    let color = ticket_xml(&job, false);
+    assert!(color.contains("psk:Color"));
+    assert!(color.contains("psk:TwoSidedShortEdge"));
+    assert!(verify_job_options(&color, &job, 3, Offered::default()).is_ok());
+    assert!(verify_job_options(&gray, &job, 3, Offered::default()).is_err());
+    assert!(verify_job_options(&without(&color, "PageOutputColor"), &job, 3, Offered::default()).is_err());
+    assert!(dialog_xml(&job, Grey::Monochrome).unwrap().contains("psk:Color"));
+    assert!(!driver_settings_xml(&gray, &job).unwrap().contains("PageOutputColor"));
+    job.set_output_color(None);
+    assert!(!ticket_xml(&job, false).contains("PageOutputColor"));
+    assert!(driver_settings_xml(&gray, &job).unwrap().contains("PageOutputColor"));
 }
 
 /// A ticket written for these tests in the shape of a converted driver dialog's settings: the
@@ -399,18 +475,55 @@ fn settings_that_are_not_a_ticket_are_refused() {
 
 #[trial]
 fn the_driver_dialog_opens_on_the_jobs_copies_and_collation() {
-    let job = Job { copies: 3, collate: false, duplex: Some(Duplex::LongEdge), grayscale: true, ..Job::default() };
-    let xml = dialog_xml(&job).unwrap();
+    let job = Job { copies: 3, collate: false, duplex: Some(Duplex::LongEdge), ..Job::default() };
+    let xml = dialog_xml(&job, Grey::Monochrome).unwrap();
     assert_eq!(schema_names(&xml), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate"]);
     for value in [">3<", "psk:Uncollated"] {
         assert!(xml.contains(value), "missing {value}");
     }
-    // The job's two-sided and grayscale choices stay out of the settings the dialog returns,
-    // so they do not outlast the job's own choice.
-    for value in ["TwoSided", "Grayscale", "Monochrome"] {
+    // The job's two-sided choice stays out of the settings the dialog returns, so it does not
+    // outlast the job's own choice; a colour job says nothing about colour.
+    for value in ["TwoSided", "PageOutputColor"] {
         assert!(!xml.contains(value), "{value} is the job's");
     }
-    assert_eq!(schema_names(&dialog_xml(&Job::default()).unwrap()), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate"]);
+    assert_eq!(schema_names(&dialog_xml(&Job::default(), Grey::Monochrome).unwrap()), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate"]);
+}
+
+/// storytold/pdfcraft#8986: a grayscale job's driver dialog opened on the driver's colour, and
+/// the colour mode kept in its settings won over the job's grey. It opens on the grey the driver
+/// lists.
+#[trial]
+fn a_grayscale_jobs_driver_dialog_opens_on_grey() {
+    let gray = Job { grayscale: true, duplex: Some(Duplex::LongEdge), ..Job::default() };
+    for (grey, option) in [(Grey::Monochrome, "psk:Monochrome"), (Grey::Grayscale, "psk:Grayscale")] {
+        let xml = dialog_xml(&gray, grey).unwrap();
+        assert_eq!(schema_names(&xml), ["psk:JobCopiesAllDocuments", "psk:DocumentCollate", "psk:PageOutputColor"]);
+        assert!(xml.contains(option), "{option}");
+        assert!(!xml.contains("TwoSided"), "two-sided stays the job's");
+    }
+}
+
+/// A driver that drops a supported grayscale choice may print a job whose pages are already gray.
+/// Keep that state distinct from a driver that actually accepted monochrome.
+#[trial]
+fn a_driver_that_keeps_color_can_only_print_grayscale_when_the_pages_are_gray() {
+    let gray = Job { grayscale: true, grey_pages: true, ..Job::default() };
+    let unprepared = Job { grey_pages: false, ..gray.clone() };
+    let asked = ticket_xml(&gray, false);
+    let color = asked.replace("psk:Monochrome", "psk:Color");
+    let dropped = without(&asked, "PageOutputColor");
+    let offers_grey = capabilities_xml(true, COLOR, COLLATE);
+    assert!(!verify_chosen_grey(&asked, &offers_grey, &gray).unwrap());
+    assert!(!verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray).unwrap());
+    for xml in [&color, &dropped] {
+        assert!(verify_chosen_grey(xml, &offers_grey, &gray).unwrap());
+        let refused = verify_chosen_grey(xml, &offers_grey, &unprepared);
+        assert!(matches!(&refused, Err(Error::Spool(m)) if m.contains("nothing was sent")), "{refused:?}");
+        assert!(verify_job_options(xml, &gray, 3, offered(&offers_grey)).is_ok());
+        assert!(verify_job_options(xml, &unprepared, 3, offered(&offers_grey)).is_err());
+        assert!(!verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray).unwrap());
+        assert!(!verify_chosen_grey(xml, &offers_grey, &Job::default()).unwrap());
+    }
 }
 
 /// A `name` with more than 255 spaces around its `=`, and an `xsi` attribute with a name over
@@ -583,4 +696,111 @@ fn two_partially_known_papers_that_agree_are_told_apart_by_their_names() {
     assert_eq!(matching_paper(&unnamed, 612.0, 1008.0), None, "nothing to tell them apart by");
     let same_name = [paper(215_900, 0, Some("Legal"), true), paper(215_900, 0, Some("Legal"), true)];
     assert_eq!(matching_paper(&same_name, 612.0, 1008.0), None, "two of the same name are ambiguous too");
+}
+
+/// The papers a driver lists reach an app as its own display names, in points, once each, and a
+/// size no printer takes is not offered (storytold/craft-libs#4863).
+#[trial]
+fn a_drivers_media_options_become_its_paper_list() {
+    let offer = |width, height, display_name, standard_name: Option<&str>| MediaOffer {
+        width,
+        height,
+        display_name,
+        standard_name: standard_name.map(str::to_string),
+    };
+    let papers = paper_catalog([
+        offer(210_000, 297_000, Some("A4 (210 x 297 mm)"), Some("ISOA4")),
+        offer(215_900, 279_400, None, Some("NorthAmericaLetter")),
+        offer(210_000, 297_000, Some("A4 (210 x 297 mm)"), Some("ISOA4")),
+        offer(100_000, 150_000, None, None),
+        offer(0, 297_000, Some("A side the driver keeps elsewhere"), None),
+        offer(10_000, 20_000, Some("A strip"), None),
+        offer(6_000_000, 297_000, Some("A banner over 200 inches"), None),
+    ]);
+    let names: Vec<&str> = papers.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names[..2], ["A4 (210 x 297 mm)", "NorthAmericaLetter"], "the display name first, else the standard one, in the driver's order");
+    assert_eq!(papers.len(), 3, "the repeated A4, the zero side, the strip and the banner are not papers");
+    assert!(papers[2].name.contains("pt"), "a size with no name is named by its size: {}", papers[2].name);
+    assert!(papers[0].width < papers[0].height && (papers[0].width - 595.28).abs() < 0.01, "points: {:?}", papers[0]);
+    assert!(paper_catalog([]).is_empty());
+}
+
+/// The same name at the same size is one paper, while the same name at another size is another.
+#[trial]
+fn a_paper_the_driver_lists_twice_is_listed_once() {
+    let offer = |width| MediaOffer { width, height: 297_000, display_name: Some("Custom"), standard_name: None };
+    assert_eq!(paper_catalog([offer(210_000), offer(210_020)]).len(), 1, "a hundredth of a millimetre apart is the same size");
+    assert_eq!(paper_catalog([offer(210_000), offer(215_000)]).len(), 2, "a different size under the same name is kept");
+}
+
+/// The signed A3 model has two private features and no standard duplex declaration.
+#[trial]
+fn konica_duplex_choices_are_checked_against_validated_sides_binding_and_orientation() {
+    const KM: &str = "http://www.konicaminolta.com/printschema/2006";
+    let caps = format!(
+        r#"<p:PrintCapabilities xmlns:p="{NS_PSF}" xmlns:k="{KM}"><p:Feature name="k:DocumentKMDuplex"><p:Option name="k:_1Sided"/><p:Option name="k:_2Sided"/></p:Feature><p:Feature name="k:DocumentBinding"><p:Option name="k:None"/><p:Option name="k:LeftBinding"/><p:Option name="k:TopBinding"/></p:Feature></p:PrintCapabilities>"#
+    );
+    assert_eq!(two_sided(&caps), Some(true));
+    let available = offered(&caps);
+    assert_eq!(available.duplex, Some(true));
+    for landscape in [false, true] {
+        for d in [Duplex::Off, Duplex::LongEdge, Duplex::ShortEdge] {
+            let job = Job { duplex: Some(d), ..Job::default() };
+            let xml = driver_xml(&job, landscape, &caps).unwrap();
+            assert!(xml.contains("km:DocumentKMDuplex"));
+            let expected = match (d, landscape) {
+                (Duplex::Off, _) => "_1Sided",
+                (Duplex::LongEdge, true) | (Duplex::ShortEdge, false) => "TopBinding",
+                _ => "LeftBinding",
+            };
+            assert!(xml.contains(expected));
+            verify_job_options(&xml, &job, 3, available).unwrap();
+            #[cfg(windows)]
+            assert_eq!(one_job_sides(&xml, false), Some(d != Duplex::Off));
+            let bad = xml.replace(expected, "None");
+            assert!(verify_job_options(&bad, &job, 3, available).is_err());
+            if d != Duplex::Off {
+                assert!(verify_job_options(&xml.replace("psk:PageOrientation", "psk:Other"), &job, 3, available).is_err());
+                verify_job_options(&xml.replace("km:LeftBinding", "km:RightBinding"), &job, 3, available).unwrap();
+            } else {
+                assert!(verify_job_options(&xml.replace("_1Sided", "_2Sided"), &job, 3, Offered { duplex: Some(false), ..available }).is_err());
+            }
+        }
+    }
+    let job = Job { duplex: Some(Duplex::LongEdge), ..Job::default() };
+    assert!(driver_xml(&job, false, &caps.replace("k:LeftBinding", "k:None")).is_err());
+    let other = caps.replace(KM, "urn:other");
+    assert_eq!(two_sided(&other), Some(false));
+    assert!(!driver_xml(&job, false, &other).unwrap().contains("km:"));
+    let standard = format!(r#"<p:Feature xmlns:s="{NS_PSK}" name="s:DocumentDuplex"><p:Option name="s:TwoSidedLongEdge"/></p:Feature>"#);
+    let both = caps.replace("</p:PrintCapabilities>", &(standard + "</p:PrintCapabilities>"));
+    assert!(driver_xml(&job, false, &both).unwrap().contains("psk:DocumentDuplex"));
+    assert!(!driver_xml(&Job::default(), false, &caps).unwrap().contains("DocumentKMDuplex"));
+}
+
+#[trial]
+fn default_form_preserves_the_driver_namespace_and_requires_one_named_option() {
+    let feature = r#"<f:Feature name="k:PageMediaSize"><f:Option name="v:Letter"/></f:Feature>"#;
+    let read = |features: &str| {
+        let xml = format!(r#"<f:PrintTicket xmlns:f="{NS_PSF}" xmlns:k="{NS_PSK}" xmlns:v="urn:driver">{features}</f:PrintTicket>"#);
+        super::selected_paper_form(&xml).unwrap()
+    };
+    assert_eq!(read(feature), Some(("urn:driver".into(), "Letter".into())));
+    assert_eq!(read(&feature.replace("v:Letter", "k:Letter")), Some((NS_PSK.into(), "Letter".into())));
+    assert_eq!(read(&feature.repeat(2)), None);
+    assert_eq!(read(&feature.replace(r#"<f:Option name="v:Letter"/>"#, r#"<f:Option name="v:Letter"/><f:Option name="k:Letter"/>"#)), None);
+    assert_eq!(read(&feature.replace("v:Letter", "unknown:Letter")), None);
+}
+
+/// storytold/pdfcraft#7207: whatever the job's scaling, the Windows ticket asks the driver for
+/// no scaling (Print Schema `PageScaling` = `None`), never a fit to the printable area. Shrink
+/// to fit is done on the sheets themselves (`sheets::Fit::Shrink`), not by the driver.
+#[trial]
+fn the_ticket_asks_the_driver_for_no_scaling() {
+    let no_scaling = r#"<psf:Feature name="psk:PageScaling"><psf:Option name="psk:None"/></psf:Feature>"#;
+    for scaling in [crate::Scaling::Exact, crate::Scaling::ShrinkToFit] {
+        let xml = ticket_xml(&Job { scaling, ..Job::default() }, false);
+        assert_eq!(xml.matches("PageScaling").count(), 1, "{scaling:?}: one scaling feature");
+        assert!(xml.contains(no_scaling), "{scaling:?}: {xml}");
+    }
 }
