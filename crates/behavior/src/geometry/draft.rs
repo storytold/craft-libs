@@ -158,6 +158,11 @@ pub struct OutlineDraft {
     /// Indices into `points` placed by a click in straight-segment mode or where ⌥ went down with the button held:
     /// the corners [`retract_clicked`](Self::retract_clicked) removes.
     clicked: Vec<usize>,
+    /// Where the button last went up in straight-segment mode.
+    last_release: Option<Point>,
+    /// Mixed: [`retract_clicked`](Self::retract_clicked) has removed corners since the last release, so releasing ⌥
+    /// closes the outline through [`last_release`](Self::last_release), as the reference application does.
+    retracted: bool,
     /// The pointer's last sample: the rubber band's free end.
     cursor: Option<Point>,
     /// The primary button is down.
@@ -190,6 +195,8 @@ impl OutlineDraft {
             points: Vec::new(),
             straight: Vec::new(),
             clicked: Vec::new(),
+            last_release: None,
+            retracted: false,
             cursor: None,
             down: false,
             polygonal: false,
@@ -452,6 +459,8 @@ impl OutlineDraft {
         }
         self.following = None;
         if self.polygonal {
+            self.retracted = false;
+            self.last_release = finite.then_some(at.at);
             return Some(DraftEvent::Changed);
         }
         self.close()
@@ -460,7 +469,9 @@ impl OutlineDraft {
     /// The held modifiers changed. Mixed: ⌥ pressed after the press (or pressed again after
     /// being released, when it was held at the press) turns straight segments on; with the
     /// button down the pointer's position is first added as a vertex. ⌥ released with the button
-    /// up closes the outline; with the button down freehand drawing goes on. Polygonal: a release
+    /// up closes the outline, after [`retract_clicked`](Self::retract_clicked) through the point of the last release
+    /// (the reference application's close; Backspace took it off the drawn outline but not off the close); with the
+    /// button down freehand drawing goes on. Polygonal: a release
     /// of ⇧ or ⌥ held since the first press gives the key its drawing role back; nothing is reported.
     pub fn mods_changed(&mut self, mods: Mods) -> Option<DraftEvent> {
         if self.kind == DraftKind::Polygonal {
@@ -476,6 +487,12 @@ impl OutlineDraft {
         let was = self.polygonal;
         let now = mods.alt && !self.alt_from_press;
         if was && !now && !self.down {
+            if self.retracted
+                && let Some(release) = self.last_release
+                && self.append(release)
+            {
+                self.straight.push(self.points.len() - 1);
+            }
             return self.close();
         }
         if !was
@@ -509,7 +526,8 @@ impl OutlineDraft {
     }
 
     /// The Lasso's retract: as [`retract`](Self::retract), except that a [`DraftKind::Mixed`] outline loses only its
-    /// clicked corners, newest first. The last one goes with the freehand points drawn after it; once none is left,
+    /// clicked corners, newest first. The last one goes with the freehand points drawn after it (releasing ⌥ afterwards
+    /// still closes through the last release: [`mods_changed`](Self::mods_changed)); once none is left,
     /// the freehand part and the start point stay and the call changes nothing (`None`), as in the reference
     /// application. An outline begun in straight-segment mode (⌥ with nothing selected) has no freehand part, so its
     /// start point still cancels. The other kinds retract as [`retract`](Self::retract) does.
@@ -521,6 +539,7 @@ impl OutlineDraft {
         self.points.truncate(corner);
         self.straight.retain(|&i| i < corner);
         self.clicked.retain(|&i| i < corner);
+        self.retracted = true;
         Some(DraftEvent::Changed)
     }
 
@@ -642,6 +661,8 @@ impl OutlineDraft {
         self.points.clear();
         self.straight.clear();
         self.clicked.clear();
+        self.last_release = None;
+        self.retracted = false;
         self.cursor = None;
         self.down = false;
         self.polygonal = false;
