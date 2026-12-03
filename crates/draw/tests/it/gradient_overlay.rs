@@ -84,6 +84,8 @@ fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
     let selected = Some(StopRef::Midpoint(StopRow::Color, 0));
     let neutral = diamond_outline(&mut s.fixture, midpoint.center());
 
+    // The canvas is its own Tab stop, ahead of the overlay's roving group.
+    s.fixture.key(Key::Tab, Modifiers::NONE).settle();
     s.fixture.key(Key::Tab, Modifiers::NONE).settle();
     for _ in 0..4 {
         if *s.selected.borrow() == selected {
@@ -92,6 +94,7 @@ fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
         s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
     }
     assert_eq!(*s.selected.borrow(), selected, "Page Down reaches the midpoint through the overlay's keyboard group");
+    assert_eq!(s.fixture.tree().focused_key(), midpoint.node, "keyboard navigation focuses the accessible midpoint");
     let keyboard = diamond_outline(&mut s.fixture, midpoint.center());
     assert!(keyboard.0 > neutral.0, "keyboard focus thickens the outline");
     assert_ne!(keyboard.1, neutral.1, "keyboard focus changes the outline color");
