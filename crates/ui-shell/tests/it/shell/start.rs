@@ -1206,6 +1206,35 @@ fn a_column_page_follows_its_page_sizes() {
     assert!(high.0 > low.0 && high.1 > low.1, "a larger margin lowers the column and a larger action height raises the pill: {low:?} {high:?}");
 }
 
+/// A Column page whose column fits its view does not scroll, even when the margin under the column does not fit: a
+/// wheel leaves the page where it is. A column taller than its view scrolls to its end with the whole margin under its
+/// last link.
+#[trial]
+fn a_column_page_scrolls_only_when_its_column_overflows() {
+    let margin = 60.0;
+    let mut sizes = AppSizes::default();
+    sizes.all.insert("size.page.margin".to_owned(), SizeValue::Number(margin));
+    let mut root = RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let (mut fixture, _) = column_page_in(Vec::new(), root);
+    fixture.room(egui::vec2(1600.0, 3000.0)).settle();
+    let end = fixture.by_label("Source").expect("the last link").rect.bottom();
+    // The title's move under a wheel to the end in a room `height` high, and the last link's rect after it.
+    let wheeled = |fixture: &mut Fixture, height: f32| {
+        fixture.room(egui::vec2(1600.0, height)).settle();
+        let title = fixture.by_label("Welcome").expect("the title").rect;
+        fixture.frame(vec![moved(title.center())]).frame(vec![craft_ui::testing::pointer::wheel(-2000.0)]).settle();
+        let after = fixture.by_label("Welcome").expect("the title stays known").rect;
+        (after.top() - title.top(), fixture.by_label("Source").expect("the last link").rect)
+    };
+    let (moved_by, _) = wheeled(&mut fixture, end + margin / 2.0);
+    assert!(moved_by.abs() < 0.5, "a column that fits does not scroll for the margin under it: moved {moved_by}");
+    let height = end - margin;
+    let (moved_by, source) = wheeled(&mut fixture, height);
+    assert!(moved_by < -1.0, "a column taller than the view scrolls: moved {moved_by}");
+    assert!(height - source.bottom() >= margin - 0.5, "the whole margin stands under the last link at the end: {source:?} in {height}");
+}
+
 /// A Column page takes its rhythm from the page sizes, which an app sets (VectorCraft's roomier Home): the subtitle
 /// under the title, New and Open under them and beside each other, the sections, a heading over its body and the links
 /// each stand further apart, and New and Open stand taller and wider.

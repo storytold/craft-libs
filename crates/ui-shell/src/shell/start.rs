@@ -854,6 +854,8 @@ impl StartScreen<'_> {
             // The page senses its own surface for the empty-room double click, as the other layouts do. The page margin
             // stands beside the column; `size.page.margin` above it and below it.
             let page_stack = Stack::new().fill().pad(Pad::Page).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
+            // The page pads only its sides, so its view is as high as its room.
+            let view = room.height();
             let shown = page_stack.show(ui, |ui, cx| {
                 if cx.surface_double_pressed() {
                     page.push(StartAction::Open);
@@ -881,7 +883,10 @@ impl StartScreen<'_> {
                         column_links(&page, ui, links_title.as_ref(), links);
                     });
                 });
-                ui.add_space(env.tokens.size.page.margin);
+                // Under a column that fits the view, the margin takes only the room left under it, so the page does not
+                // scroll to show empty room; under a column taller than the view it takes the whole margin.
+                let left = view - (ui.cursor().top() - room.top());
+                ui.add_space(if left >= 0.0 { margin.min(left) } else { margin });
             });
             return StartOutput { response: shown.output, actions: actions.into_inner() };
         }
