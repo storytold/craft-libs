@@ -1766,7 +1766,7 @@ pub(crate) mod hit_trials {
             let _ = Canvas::new("Sides").view(view).show_at(ui, room, |ui, body| {
                 let mut value = shown.borrow_mut();
                 let state = *value;
-                let mut control = TransformBox::new("Measured sides", Bind::bound(&mut *value), start, 0.0)
+                let control = TransformBox::new("Measured sides", Bind::bound(&mut *value), start, 0.0)
                     .rotate_zone(RotateZone::Band)
                     .rules(BoxRules::default().with_handles(BoxHandles::Sides))
                     .reference_point(false)
@@ -1800,7 +1800,14 @@ pub(crate) mod hit_trials {
         for k in [0, 2] {
             assert!(fixture.part_rect(id.get(), BOX.at(BoxPart::Edge(k).index())).is_none(), "Sides keeps top/bottom hidden");
         }
-        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        // The canvas around the box is the Tab stop before it.
+        for _ in 0..3 {
+            if fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()) {
+                break;
+            }
+            fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        }
+        assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()), "Tab reaches the box");
         for _ in 0..4 {
             fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
         }
