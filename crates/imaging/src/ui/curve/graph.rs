@@ -79,17 +79,22 @@ pub(super) fn input_slider_level(points: &[[f32; 2]], end: CurveEnd, level: f32,
     Some(level.clamp(lo, hi).round())
 }
 
-/// `curve` with the inputs of its end points at the input sliders' `values` (black, white), each kept by
-/// [`input_slider_level`]; the outputs stay. A mixed value leaves its end as it is.
+/// `curve` with the input of the end point whose slider moved at its slider's value in `values` (black, white), kept
+/// by [`input_slider_level`]; the outputs stay. The row reports every thumb's value, and a thumb that did not move
+/// reports its end's input unchanged: that end stays as it is, even nearer its neighbour than the bound allows, so a
+/// move of one slider never shifts the other end. A mixed value leaves its end as it is too.
 fn with_inputs(curve: &mut Curve, values: &[Mixed<f64>; 2], levels: f32) {
     let Curve::Points { points, .. } = curve else { return };
     for (end, value) in [CurveEnd::Black, CurveEnd::White].into_iter().zip(values) {
         let Some(&value) = value.same() else { continue };
-        let Some(level) = input_slider_level(points, end, value as f32, levels) else { continue };
         let at = match end {
             CurveEnd::Black => 0,
             CurveEnd::White => points.len().saturating_sub(1),
         };
+        if points.get(at).is_none_or(|point| f64::from(point[0]) == value) {
+            continue;
+        }
+        let Some(level) = input_slider_level(points, end, value as f32, levels) else { continue };
         if let Some(point) = points.get_mut(at) {
             point[0] = level;
         }

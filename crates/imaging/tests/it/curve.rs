@@ -392,6 +392,23 @@ fn an_end_point_keeps_four_levels_from_its_neighbour() {
     assert_eq!(rig.points(), vec![[251.0, 0.0], [255.0, 255.0]]);
 }
 
+/// Moving one input slider leaves the other end where it is, even where that end sits closer than 4 levels to its
+/// neighbour: the bound holds only for the end that moves.
+#[trial]
+fn one_input_slider_leaves_the_other_end_alone() {
+    let close = [[10.0, 0.0], [11.0, 128.0], [255.0, 255.0]];
+    let mut rig = rig_in(&close, sliders_in(room()));
+    rig.drag_slider(WHITE_SLIDER, 240.0);
+    assert_eq!(rig.points(), vec![[10.0, 0.0], [11.0, 128.0], [240.0, 255.0]], "a drag of the white slider");
+    let white = rig.slider(WHITE_SLIDER);
+    focus_sliders(&mut rig, white);
+    rig.fixture.frame(vec![moved(white - vec2(6.0, 0.0))]);
+    rig.fixture.frame(vec![turn(vec2(0.0, -10.0), egui::Modifiers::NONE)]);
+    assert_eq!(rig.points(), vec![[10.0, 0.0], [11.0, 128.0], [239.0, 255.0]], "a wheel turn on the white slider");
+    rig.drag_slider(BLACK_SLIDER, 20.0);
+    assert_eq!(rig.points()[0], [7.0, 0.0], "a move of the black slider itself keeps the bound");
+}
+
 /// Pencil mode has no end points to move: no sliders.
 #[trial]
 fn pencil_mode_shows_no_input_sliders() {
