@@ -1727,6 +1727,19 @@ pub(crate) mod hit_trials {
                     assert_eq!(hit(&measured, x, y), Some(BoxPart::Edge(edge)));
                     assert_eq!(hit(&legacy, x, y), None, "the default inside stays the tool's");
                 }
+                // Exactly on a band's outer and inner lines, on every side: resize wins the shared line.
+                for (x, y, edge) in [
+                    (150.0, 89.5, 0),
+                    (150.0, 110.5, 0),
+                    (310.5, 160.0, 1),
+                    (289.5, 160.0, 1),
+                    (250.0, 230.5, 2),
+                    (250.0, 209.5, 2),
+                    (89.5, 160.0, 3),
+                    (110.5, 160.0, 3),
+                ] {
+                    assert_eq!(hit(&measured, x, y), Some(BoxPart::Edge(edge)), "the band line at ({x}, {y})");
+                }
                 for (k, corner) in [[100.0, 100.0], [300.0, 100.0], [300.0, 220.0], [100.0, 220.0]].into_iter().enumerate() {
                     let dx = if corner[0] == 100.0 { -1.0 } else { 1.0 };
                     let dy = if corner[1] == 100.0 { -1.0 } else { 1.0 };
@@ -2130,7 +2143,13 @@ fn band_along(a: Pos2, b: Pos2, out: Vec2, width: f32) -> HitShape {
 /// How far inside the box a press still lies on a side's line, in screen points.
 const SIDE_LINE_INSIDE: f32 = 0.5;
 
+/// How far the measured resize shapes reach past their own lines, in screen points. Polygon hits are half-open (a
+/// point on a shape's bottom or right line falls outside it), so without this a point exactly on a band's line would
+/// go to the rotate ring or the inside on two sides and to the resize on the other two. Resize wins every shared line.
+const BAND_LINE: f32 = 1e-3;
+
 fn corner_square(quad: &[Pos2; 4], corner: usize, reach: f32) -> HitShape {
+    let reach = reach + BAND_LINE;
     let at = quad[corner];
     let a = (quad[(corner + 1) % 4] - at).normalized() * reach;
     let b = (quad[(corner + 3) % 4] - at).normalized() * reach;
@@ -2140,9 +2159,10 @@ fn corner_square(quad: &[Pos2; 4], corner: usize, reach: f32) -> HitShape {
 fn control_edge_band(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32) -> HitShape {
     let (a, b) = (quad[side], quad[(side + 1) % 4]);
     let Some(out) = outward(quad, side) else { return HitShape::segment(a, b) };
+    let outside = outside + BAND_LINE;
     let along = (b - a).normalized() * outside;
     // A short box must not let this side's inward band escape past its opposite side.
-    let inside = inside.min(control_interior(quad, side, out));
+    let inside = inside.min(control_interior(quad, side, out)) + BAND_LINE;
     HitShape::Polygon(vec![a - along - out * inside, b + along - out * inside, b + along + out * outside, a - along + out * outside])
 }
 
