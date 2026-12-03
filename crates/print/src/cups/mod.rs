@@ -18,6 +18,11 @@
 #[cfg(unix)]
 pub(crate) mod tests;
 
+pub(crate) mod media;
+#[cfg(unix)]
+pub use media::media_catalog;
+pub use media::{CustomMediaRange, MediaCatalog, MediaSize, media_catalog_at, parse_ppd_media};
+
 use super::{Duplex, Error, Job, Printer, Scaling};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -212,7 +217,19 @@ enum Stream {
     Tcp(TcpStream),
 }
 
-impl Stream {
+/// A connection a [`DeadlineReader`] drives: before each read and write it is given the time
+/// left as its timeout.
+trait Connection: Read + Write {
+    fn set_timeouts(&self, timeout: Duration) -> std::io::Result<()>;
+
+    /// One read after [`Self::set_timeouts`] failed with `error`: by default that error.
+    fn read_without_timeout(&mut self, error: std::io::Error, buf: &mut [u8]) -> std::io::Result<usize> {
+        let _ = buf;
+        Err(error)
+    }
+}
+
+impl Connection for Stream {
     fn set_timeouts(&self, timeout: Duration) -> std::io::Result<()> {
         let (read, write) = match self {
             #[cfg(unix)]
@@ -220,6 +237,23 @@ impl Stream {
             Stream::Tcp(s) => (s.set_read_timeout(Some(timeout)), s.set_write_timeout(Some(timeout))),
         };
         read.and(write)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn read_without_timeout(&mut self, error: std::io::Error, buf: &mut [u8]) -> std::io::Result<usize> {
+        // Darwin rejects timeout updates on a disconnected Unix socket even
+        // when a complete reply is still buffered. Never fall back to a
+        // blocking read: drain at most this buffer, or fail on WouldBlock.
+        // Every subsequent read rechecks the same absolute deadline.
+        if error.raw_os_error() == Some(22)
+            && let Stream::Unix(stream) = self
+        {
+            stream.set_nonblocking(true)?;
+            let result = stream.read(buf);
+            let restored = stream.set_nonblocking(false);
+            return result.and_then(|count| restored.map(|()| count));
+        }
+        Err(error)
     }
 }
 
@@ -511,7 +545,7 @@ pub(crate) fn post(endpoints: &[Server], path: &str, body: &[u8], timeout: Durat
 
 /// Send one IPP request and read the reply's body.
 fn exchange(stream: &mut Stream, authority: &str, path: &str, body: &[u8], timeout: Duration) -> Result<Vec<u8>, Error> {
-    let mut stream = DeadlineReader { stream, end: Instant::now() + timeout };
+    let mut stream = DeadlineReader { stream, end: Instant::now() + timeout, now: &Instant::now };
     let head = format!(
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -526,16 +560,18 @@ fn exchange(stream: &mut Stream, authority: &str, path: &str, body: &[u8], timeo
     Ok(reply)
 }
 
-/// One absolute deadline shared by request writes and reply reads after connection.
-struct DeadlineReader<'a> {
-    stream: &'a mut Stream,
+/// One absolute deadline shared by request writes and reply reads after connection, kept
+/// against the time `now` reads.
+struct DeadlineReader<'a, S = Stream> {
+    stream: &'a mut S,
     end: Instant,
+    now: &'a dyn Fn() -> Instant,
 }
-impl Write for DeadlineReader<'_> {
+impl<S: Connection> Write for DeadlineReader<'_, S> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let left = self
             .end
-            .checked_duration_since(Instant::now())
+            .checked_duration_since((self.now)())
             .filter(|d| !d.is_zero())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "CUPS exchange deadline exceeded"))?;
         self.stream.set_timeouts(left)?;
@@ -553,30 +589,15 @@ fn validate_reply_identity(request: &[u8], reply: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-impl Read for DeadlineReader<'_> {
+impl<S: Connection> Read for DeadlineReader<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let left = self
             .end
-            .checked_duration_since(Instant::now())
+            .checked_duration_since((self.now)())
             .filter(|d| !d.is_zero())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "CUPS reply deadline exceeded"))?;
-        #[cfg(not(target_os = "macos"))]
-        self.stream.set_timeouts(left)?;
-        #[cfg(target_os = "macos")]
         if let Err(error) = self.stream.set_timeouts(left) {
-            // Darwin rejects timeout updates on a disconnected Unix socket even
-            // when a complete reply is still buffered. Never fall back to a
-            // blocking read: drain at most this buffer, or fail on WouldBlock.
-            // Every subsequent read rechecks the same absolute deadline above.
-            if error.raw_os_error() == Some(22)
-                && let Stream::Unix(stream) = self.stream
-            {
-                stream.set_nonblocking(true)?;
-                let result = stream.read(buf);
-                let restored = stream.set_nonblocking(false);
-                return result.and_then(|count| restored.map(|()| count));
-            }
-            return Err(error);
+            return self.stream.read_without_timeout(error, buf);
         }
         self.stream.read(buf)
     }
@@ -861,6 +882,16 @@ impl<'a> Reader<'a> {
     fn u16(&mut self) -> Option<u16> {
         self.array::<2>().map(u16::from_be_bytes)
     }
+
+    fn attribute(&mut self) -> Option<(&'a str, &'a [u8])> {
+        let name_len = usize::from(self.u16()?);
+        if name_len > MAX_NAME {
+            return None;
+        }
+        let name = std::str::from_utf8(self.take(name_len)?).ok()?;
+        let value_len = usize::from(self.u16()?);
+        Some((name, self.take(value_len)?))
+    }
 }
 
 fn check_queue_limit(max_queues: usize) -> Result<(), Error> {
@@ -912,14 +943,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
             // are ignored). Group tags not in the registry and collections (the attributes
             // requested here are never collections) are refused, not guessed.
             0x10..=0x33 | 0x35..=0x4A => {
-                let name_len = r.u16().ok_or_else(malformed)?;
-                if usize::from(name_len) > MAX_NAME {
-                    return Err(malformed());
-                }
-                let name_bytes = r.take(usize::from(name_len)).ok_or_else(malformed)?;
-                let name = std::str::from_utf8(name_bytes).map_err(|_| malformed())?;
-                let value_len = r.u16().ok_or_else(malformed)?;
-                let value = r.take(usize::from(value_len)).ok_or_else(malformed)?;
+                let (name, value) = r.attribute().ok_or_else(malformed)?;
                 match (group, name, tag) {
                     (GROUP_PRINTER, "printer-name", TAG_NAME) => {
                         if let Some(printer) = std::str::from_utf8(value).ok().filter(|n| !n.is_empty() && n.len() <= MAX_NAME) {
