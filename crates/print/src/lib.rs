@@ -15,6 +15,7 @@ pub mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
 pub mod spool;
+pub mod submission;
 
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
@@ -942,10 +943,16 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
 /// PrintTicket provider, on macOS and Linux before `lp` starts. A cancelled job returns an error
 /// and nothing is sent.
 pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
+    submit_cancellable_with_receipt(pdf, job, progress, cancel).map(|receipt| receipt.message).map_err(|error| Error::Spool(error.to_string()))
+}
+
+/// Submit a job once, preserving the queue acknowledgement and any native failure status.
+/// Progress counts pages processed by the backend. The receipt confirms queue acceptance.
+pub fn submit_cancellable_with_receipt(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> submission::Outcome {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         let _ = progress;
-        submit_via(std::process::Command::new("lp"), pdf, job, cancel)
+        submit_via_with_receipt(std::process::Command::new("lp"), pdf, job, cancel)
     }
     #[cfg(windows)]
     {
@@ -954,7 +961,7 @@ pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize,
     #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
     {
         let _ = (pdf, job, progress, cancel);
-        Err(Error::Spool("printing to a printer isn't available on this platform yet; save the print-ready PDF instead".into()))
+        Err(submission::Failure::not_submitted("printing to a printer isn't available on this platform yet; save the print-ready PDF instead"))
     }
 }
 
@@ -963,18 +970,25 @@ pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize,
 /// The job goes to `lp` on stdin, never through a file: a predictable job folder in a shared
 /// temp directory lets another local user read printed documents or swap the file before `lp`
 /// reads it.
+#[cfg(test)]
+pub(crate) fn submit_via(lp: std::process::Command, pdf: &[u8], job: &Job, cancel: &Cancel) -> Result<String, Error> {
+    submit_via_with_receipt(lp, pdf, job, cancel).map(|receipt| receipt.message).map_err(|error| Error::Spool(error.to_string()))
+}
+
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-pub(crate) fn submit_via(mut lp: std::process::Command, pdf: &[u8], job: &Job, cancel: &Cancel) -> Result<String, Error> {
+pub(crate) fn submit_via_with_receipt(mut lp: std::process::Command, pdf: &[u8], job: &Job, cancel: &Cancel) -> submission::Outcome {
     use std::io::Write;
     use std::process::Stdio;
-    cancel.start_sending()?;
+    use submission::{Failure, NativeStatus, Receipt};
+
+    cancel.start_sending().map_err(|e| Failure::not_submitted(e.to_string()))?;
     let mut child = lp
         .args(lp_args(job))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Error::Spool(format!("the print spooler is not available: {e}")))?;
+        .map_err(|e| Failure::not_submitted(format!("the print spooler is not available: {e}")))?;
     let stdin = child.stdin.take();
     // Feed the job on its own thread while collecting the output, so neither side can fill a
     // pipe and wait on the other. Dropping `stdin` at the end closes it: the end of the job.
@@ -992,22 +1006,31 @@ pub(crate) fn submit_via(mut lp: std::process::Command, pdf: &[u8], job: &Job, c
                 // No thread to feed it: stop `lp` rather than leave it with an empty job.
                 let _ = child.kill();
                 let _ = child.wait();
-                Err(Error::Spool(format!("the print job could not be sent to the spooler: {e}")))
+                Err(Failure::unknown(format!("the print job could not be sent to the spooler: {e}")))
             }
         }
     });
     let (fed, out) = fed_and_out?;
-    let out = out.map_err(|e| Error::Spool(format!("the print spooler is not available: {e}")))?;
+    let out = out.map_err(|e| Failure::unknown(format!("could not retrieve the print spooler result: {e}")))?;
+    let status = NativeStatus::from_exit(out.status);
+    let mut receipt = Receipt::cups(job_message(&out.stdout));
+    let confirmed = receipt.job_id.is_some().then_some(receipt.clone());
     if !out.status.success() {
-        // `lp` may refuse before reading the job (an unknown printer); its message says why,
-        // and the broken pipe that leaves behind does not.
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(Error::Spool(if err.is_empty() { "the print job was refused".into() } else { err }));
+        // A nonzero process exit alone cannot show where the print request failed. A request id
+        // printed before it failed is still evidence that the queue received the job.
+        let error = String::from_utf8_lossy(&out.stderr);
+        let message = if error.trim().is_empty() { "the print command failed".to_owned() } else { error.trim().to_owned() };
+        return Err(Failure::OutcomeUnknown { message, status, receipt: confirmed });
     }
     match fed {
-        Ok(Ok(())) => Ok(job_message(&out.stdout)),
-        Ok(Err(e)) => Err(Error::Spool(format!("the print job could not be sent to the spooler: {e}"))),
-        Err(_) => Err(Error::Spool("the print job could not be sent to the spooler".into())),
+        Ok(Ok(())) => {
+            receipt.status = status;
+            Ok(receipt)
+        }
+        Ok(Err(error)) => {
+            Err(Failure::OutcomeUnknown { message: format!("the print job could not be sent to the spooler: {error}"), status, receipt: confirmed })
+        }
+        Err(_) => Err(Failure::OutcomeUnknown { message: "the print job could not be sent to the spooler".into(), status, receipt: confirmed }),
     }
 }
 

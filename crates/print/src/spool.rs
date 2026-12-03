@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::Job;
+use crate::submission::{Failure, Outcome, Receipt};
 
 /// The print job layer, run as host jobs. Desktop backends call the existing
 /// [`submit_cancellable`](crate::submit_cancellable) and [`printer_queues`](crate::printer_queues).
@@ -119,7 +120,17 @@ impl Spool {
     /// The job's copies are clamped to 1..=999, as [`Job::copies`] documents.
     pub fn submit(&self, pdf: Vec<u8>, job: Job) -> Receiver<Result<String, String>> {
         let job = Job { copies: job.copies.clamp(1, 999), ..job };
-        let pending = self.inner.backend.prepare(pdf, job);
+        self.enqueue(self.inner.backend.prepare(pdf, job).map(|result| result.map_err(|error| error.to_string())))
+    }
+
+    /// Submit once, with a queue acknowledgement or a diagnostic that distinguishes an ambiguous
+    /// outcome from a confirmed refusal. A disconnected receiver is not proof of non-submission.
+    pub fn submit_with_receipt(&self, pdf: Vec<u8>, job: Job) -> Receiver<Outcome> {
+        let job = Job { copies: job.copies.clamp(1, 999), ..job };
+        self.enqueue(self.inner.backend.prepare_with_receipt(pdf, job))
+    }
+
+    fn enqueue<T: Send + 'static>(&self, pending: Pending<T>) -> Receiver<T> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let done: Done = Arc::new((Mutex::new(Phase::Waiting), Condvar::new()));
         {
@@ -134,8 +145,7 @@ impl Spool {
             "print-submit",
             Box::new(move || {
                 let _finish = finish;
-                let sent = run().map_err(|error| error.to_string());
-                let _ = sender.send(sent);
+                let _ = sender.send(run());
             }),
         );
         receiver
@@ -178,6 +188,12 @@ pub trait SpoolBackend: Send + Sync {
     /// Prepares the print of `pdf` with `job`: how to cancel it and how to run it.
     fn prepare(&self, pdf: Vec<u8>, job: Job) -> Pending;
 
+    /// Prepares a print with queue evidence. An existing backend's untyped failure remains
+    /// ambiguous unless that backend implements a more precise classification.
+    fn prepare_with_receipt(&self, pdf: Vec<u8>, job: Job) -> Pending<Outcome> {
+        self.prepare(pdf, job).map(|result| result.map(Receipt::message).map_err(|error| Failure::unknown(error.to_string())))
+    }
+
     /// Whether the user chooses a printer for a job; false where the platform's own print dialog
     /// does (the browser). [`Spool::chooses_printer`] answers it.
     fn chooses_printer(&self) -> bool {
@@ -186,14 +202,21 @@ pub trait SpoolBackend: Send + Sync {
 }
 
 /// A prepared print: run it on a job, cancel it from anywhere.
-pub struct Pending {
+pub struct Pending<T = Result<String, crate::Error>> {
     /// Cancels the print. `true`: it will never be sent. `false`: it was already being sent,
     /// which completes as usual (or it has been sent).
     pub cancel: Box<dyn Fn() -> bool + Send + Sync>,
-    /// Sends the print and answers the job's id.
-    pub run: Box<dyn FnOnce() -> Result<String, crate::Error> + Send>,
+    /// Sends the print and answers with its result.
+    pub run: Box<dyn FnOnce() -> T + Send>,
     /// The print still ends with an answer after a cancel, which the caller waits for.
     pub waits_after_cancel: bool,
+}
+
+impl<T: 'static> Pending<T> {
+    fn map<R>(self, result: impl FnOnce(T) -> R + Send + 'static) -> Pending<R> {
+        let Self { cancel, run, waits_after_cancel } = self;
+        Pending { cancel, run: Box::new(move || result(run())), waits_after_cancel }
+    }
 }
 
 /// This platform's spooler: `lp` through [`submit_cancellable`](crate::submit_cancellable) on
@@ -219,17 +242,6 @@ impl SpoolBackend for SystemBackend {
     }
 
     fn prepare(&self, pdf: Vec<u8>, job: Job) -> Pending {
-        #[cfg(windows)]
-        {
-            // One process per job: a cancelled driver cannot keep another job's provider lock.
-            let submission = isolated::Submission::new();
-            let token = submission.clone();
-            Pending {
-                cancel: Box::new(move || submission.cancel()),
-                run: Box::new(move || token.submit(&pdf, &job).map_err(crate::Error::Spool)),
-                waits_after_cancel: true,
-            }
-        }
         #[cfg(target_arch = "wasm32")]
         {
             Pending {
@@ -242,13 +254,35 @@ impl SpoolBackend for SystemBackend {
                 waits_after_cancel: false,
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.prepare_with_receipt(pdf, job)
+            .map(|result| result.map(|receipt| receipt.message).map_err(|error| crate::Error::Spool(error.to_string())))
+    }
+
+    fn prepare_with_receipt(&self, pdf: Vec<u8>, job: Job) -> Pending<Outcome> {
+        #[cfg(windows)]
+        {
+            // One process per job: a cancelled driver cannot keep another job's provider lock.
+            let submission = isolated::Submission::new();
+            let token = submission.clone();
+            Pending { cancel: Box::new(move || submission.cancel()), run: Box::new(move || token.submit(&pdf, &job)), waits_after_cancel: true }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (pdf, job);
+            Pending {
+                cancel: Box::new(|| true),
+                run: Box::new(|| Err(Failure::not_submitted("the browser's print dialog does not expose a queue receipt"))),
+                waits_after_cancel: false,
+            }
+        }
         #[cfg(not(any(windows, target_arch = "wasm32")))]
         {
             let cancel = crate::Cancel::new();
             let token = cancel.clone();
             Pending {
                 cancel: Box::new(move || cancel.cancel()),
-                run: Box::new(move || crate::submit_cancellable(&pdf, &job, &mut |_, _| {}, &token)),
+                run: Box::new(move || crate::submit_cancellable_with_receipt(&pdf, &job, &mut |_, _| {}, &token)),
                 waits_after_cancel: false,
             }
         }
