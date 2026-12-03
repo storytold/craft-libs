@@ -698,6 +698,11 @@ impl Writer {
         if !self.group_whole(p) {
             return false;
         }
+        // A paragraph that starts a page (the model says so) is written as read only when its own
+        // style starts it: a break after the paragraph before is written with the model's.
+        if p.page_break && !super::kept::breaks_before(&self.kept_defs, xml) {
+            return false;
+        }
         self.kept_markup(xml, out)
     }
 
