@@ -30,9 +30,12 @@ pub fn sniff(bytes: &[u8]) -> bool {
             '}' | ']' => depth = depth.saturating_sub(1),
             '"' => {
                 let Some(end) = string_end(t, i) else { return false };
-                if depth == 1 && &t[i..end] == "\"type\"" {
-                    let value = t[end..].trim_start().strip_prefix(':').map(str::trim_start).and_then(|v| v.strip_prefix('"'));
-                    return value.is_some_and(|v| TYPES.iter().any(|ty| v.strip_prefix(ty).is_some_and(|r| r.starts_with('"'))));
+                if depth == 1
+                    && &t[i..end] == "\"type\""
+                    && let Some(value) = t[end..].trim_start().strip_prefix(':')
+                {
+                    let name = value.trim_start().strip_prefix('"');
+                    return name.is_some_and(|v| TYPES.iter().any(|ty| v.strip_prefix(ty).is_some_and(|r| r.starts_with('"'))));
                 }
                 while chars.next().is_some_and(|(j, _)| j + 1 < end) {}
             }
