@@ -66,6 +66,7 @@ pub(crate) struct EnvFacts {
     content_column: bool,
     given_column: bool,
     unbounded: (bool, bool),
+    room_from_scroll_y: bool,
     row_room: Option<f32>,
     rank_short: Option<f32>,
     row_line: Option<crate::runtime::env::RowLine>,
@@ -89,6 +90,7 @@ impl EnvFacts {
             content_column: env.content_column,
             given_column: env.given_column,
             unbounded: env.unbounded,
+            room_from_scroll_y: env.room_from_scroll_y,
             row_room: env.row_room,
             rank_short: env.rank_short,
             row_line: env.row_line,
@@ -251,12 +253,32 @@ impl<'b> BodyHooks<'b> {
 
     /// Whether the container fills a height its parent sizes from its content, in a room of finite height: it takes
     /// its content height, at most that room. A body that scrolls along the height keeps to the room by scrolling.
+    /// A room that is a y-scrolling view's share (`Scoped::room_from_scroll_y`) caps nothing: the view scrolls to the
+    /// content height, so a mixer's strips taller than the view stay whole and scroll.
     pub(super) fn capped(&self, props: &ContainerProps, env: &Env, at: ShowAt) -> bool {
         matches!((at, &props.mount), (ShowAt::Flow, Mount::Inline))
             && self.sizing(props).fills_height()
             && env.content.1
             && self.room.y.is_finite()
+            && !env.room_from_scroll_y
             && !scroll_of(props).is_some_and(|scroll| scroll.vertical_on())
+    }
+
+    /// Whether the body's children see their room height as a y-scrolling view's share (`Scoped::room_from_scroll_y`).
+    /// A container that sets a height of its own clears it for its subtree: a room height, a least line height, or a
+    /// fixed extent (a rect, a pane). Otherwise a container that fills the height of a `Stack` body scrolling along y,
+    /// and so is handed a share of what the view shows (`layout::view_room`), sets it; any other keeps its place's.
+    pub(super) fn passes_scroll_room(&self, props: &ContainerProps, (ui, env): (&Ui, &Env), at: ShowAt) -> bool {
+        if props.room_height.is_some() || props.least_height.is_some() || self.fixed_height {
+            return false;
+        }
+        let shares_view = matches!(at, ShowAt::Flow)
+            && self.sizing(props).fills_height()
+            && self.line_height(props, env, at).is_none()
+            && !crate::layout::flow_room(ui, env).y.is_finite()
+            && crate::layout::shares_y(env)
+            && crate::layout::view_room(ui, env, craft_behavior::Axis::Y).is_some();
+        shares_view || env.room_from_scroll_y
     }
 
     /// Whether a capped container is given its room, so it lays its children out as given the height there and the

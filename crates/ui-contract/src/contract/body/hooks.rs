@@ -321,6 +321,7 @@ impl BodyHooks<'_> {
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at);
         self.fixed_height = self.fixed_height(props, at);
+        self.scroll_room = self.passes_scroll_room(props, (ui, env), at);
         self.least_width = self.least_width_of(props, env, scx.tokens);
         self.passes = self.passes_width(props, env, at);
         self.framed = self.framed(props, at);
@@ -2277,6 +2278,7 @@ impl BodyHooks<'_> {
         self.content_capped = self.capped(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
+        self.scroll_room = self.passes_scroll_room(&props, (at.ui, at.place), at.at);
         self.least_width = self.least_width_of(&props, at.env, at.scx.tokens);
         self.passes = self.passes_width(&props, at.env, at.at);
         self.framed = self.framed(&props, at.at);

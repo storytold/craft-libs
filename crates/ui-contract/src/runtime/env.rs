@@ -120,6 +120,7 @@ pub(crate) struct Flow {
     shares: Option<craft_behavior::Axis>,
     least: bool,
     unbounded: (bool, bool),
+    room_from_scroll_y: bool,
     cell_fills: CellFill,
     fits: bool,
     egui_cell: bool,
@@ -275,6 +276,11 @@ pub struct Scoped {
     /// a child that fills there takes its content size, except the children that fill the main axis of a body that
     /// shares it: they share what the view shows, at least their content size (`layout::view_room`).
     pub(crate) unbounded: (bool, bool),
+    /// The room height of the scope is the share of a y-scrolling view that a body filling its height was handed
+    /// (`layout::view_room`), and no container between that body and the scope set a height of its own (a room height,
+    /// a least line height or a fixed extent). A content-sized container that fills the height here is not capped at
+    /// that room (`BodyHooks::capped`): the view scrolls to whatever it takes.
+    pub(crate) room_from_scroll_y: bool,
     /// The view of the innermost scroll area, for the children that run only in view (`contract::Lazy`).
     pub(crate) lazy: Option<crate::runtime::lazy::View>,
     /// The id of the collection item the scope shows: its root is not a Tab stop (17.3).
@@ -516,6 +522,7 @@ impl Scoped {
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
         self.unbounded = (false, false);
+        self.room_from_scroll_y = false;
         self.lazy = None;
         self.glyphs = GlyphRole::Control;
         self.item = None;
@@ -693,6 +700,7 @@ impl Scoped {
             shares: self.shares(),
             least: self.least,
             unbounded: self.unbounded,
+            room_from_scroll_y: self.room_from_scroll_y,
             cell_fills: self.cell_fills,
             fits: self.view_fits(),
             egui_cell: self.egui_cell,
@@ -856,6 +864,7 @@ impl Env {
                 scroll_owner: None,
                 fallback_collection: None,
                 unbounded: (false, false),
+                room_from_scroll_y: false,
                 lazy: None,
                 item: None,
                 row: None,

@@ -88,6 +88,8 @@ impl BodyHooks<'_> {
         // row's probe for its units' leasts) leaves that axis unbounded, so its children never take a width from an
         // infinite rect.
         scoped.unbounded = (scoped.unbounded.0 && !self.room.x.is_finite(), scoped.unbounded.1 && !self.room.y.is_finite());
+        // Its room height is a y-scrolling view's share, handed on until a container sets a height of its own.
+        scoped.room_from_scroll_y = self.scroll_room;
         // An inside label and a filling cell are their control's alone: a container shows neither to what it holds.
         scoped.inside_label = None;
         scoped.cell_fills = crate::runtime::env::CellFill::Own;
