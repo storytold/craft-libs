@@ -47,6 +47,17 @@ enum Inner {
     /// The decoder, and what the packets read so far say of the track's packets.
     #[cfg(feature = "ac3-decode")]
     Ac3(Box<ac3::Decoder>, Ac3Packets),
+    /// A 7.1 E-AC-3 track: each complete six-block access unit (the independent 5.1 core and its
+    /// dependent rear pair) decodes with the programme decoder. A unit it cannot assemble decodes
+    /// as before, through the core decoder, and its programme is placed in the same eight channels.
+    #[cfg(feature = "ac3-decode")]
+    Eac3Programme {
+        programme: Box<ac3::ProgrammeDecoder>,
+        core: Box<ac3::Decoder>,
+        shape: Ac3Packets,
+        /// Whether the core decoder took the previous unit, whose overlap the next one continues.
+        core_last: bool,
+    },
     #[cfg(feature = "opus-decode")]
     Opus {
         dec: Box<opus::Decoder>,
@@ -227,6 +238,18 @@ impl TrackDecoder {
             }
             #[cfg(feature = "ac3-decode")]
             CodecId::Ac3 | CodecId::Eac3 => match ac3::parse_header(first) {
+                Ok(h) if eac3_access_units(first).first().is_some_and(|unit| eac3_programme_7_1(unit)) => (
+                    Inner::Eac3Programme {
+                        programme: Box::new(ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1)),
+                        core: Box::default(),
+                        shape: Ac3Packets::of(lookahead),
+                        core_last: false,
+                    },
+                    CodecId::Eac3,
+                    h.sample_rate,
+                    ChannelLayout::SURROUND_7_1,
+                    SampleFormat::Compressed,
+                ),
                 Ok(h) => {
                     let codec = if h.is_eac3() { CodecId::Eac3 } else { CodecId::Ac3 };
                     (Inner::Ac3(Box::default(), Ac3Packets::of(lookahead)), codec, h.sample_rate, ac3_layout(&h), SampleFormat::Compressed)
@@ -436,6 +459,54 @@ impl TrackDecoder {
                 shape.varies |= !partial && frames > 0 && shape.first > 0 && frames != shape.first;
                 out
             }
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme { programme, core, shape, core_last } => {
+                let mut out: Vec<Vec<f32>> = Vec::new();
+                for unit in eac3_access_units(packet) {
+                    // Each unit decodes on its own: a complete 7.1 unit through the programme
+                    // decoder, any other (for example one without its dependent substream) through
+                    // the core decoder, placed in the same eight channels. A decoder's overlap is
+                    // only valid for the unit right before; on a switch it starts clean.
+                    if ac3_syncframes(unit).any(|h| h.strmtyp == 1) {
+                        if *core_last {
+                            programme.reset();
+                        }
+                        if let Ok(f) = programme.decode(unit) {
+                            self.sample_rate = f.sample_rate;
+                            append(&mut out, f.channels)?;
+                            *core_last = false;
+                            continue;
+                        }
+                    }
+                    if !*core_last {
+                        core.reset();
+                    }
+                    *core_last = true;
+                    let mut p = 0;
+                    while let Some(rest) = unit.get(p..).filter(|r| !r.is_empty()) {
+                        let f = match core.decode(rest) {
+                            Ok(f) => f,
+                            Err(e) if out.is_empty() => return Err(e.into()),
+                            Err(_) => {
+                                partial = true;
+                                break;
+                            }
+                        };
+                        p += f.header.frame_bytes.max(1);
+                        shape.short |= f.header.is_primary() && f.header.samples() < AC3_FRAME_SAMPLES;
+                        if !f.channels.is_empty() {
+                            self.sample_rate = f.header.sample_rate;
+                            append(&mut out, into_7_1(f.channels, ac3_layout(&f.header)))?;
+                        }
+                    }
+                    if partial {
+                        break;
+                    }
+                }
+                let frames = out.first().map_or(0, Vec::len);
+                shape.varies |= !partial && frames > 0 && shape.first > 0 && frames != shape.first;
+                out
+            }
             #[cfg(feature = "opus-decode")]
             Inner::Opus { dec, order } => {
                 let out = dec.decode(Some(packet))?;
@@ -493,7 +564,7 @@ impl TrackDecoder {
             #[cfg(feature = "flac-decode")]
             Inner::Flac(track) => track.packet_frames(data),
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(..) => Some(ac3_packet_frames(data)),
+            Inner::Ac3(..) | Inner::Eac3Programme { .. } => Some(ac3_packet_frames(data)),
             #[cfg(feature = "mpa-decode")]
             // a packet lost before any has decoded is a frame
             Inner::Mpa { .. } => Some(match mpa_packet_frames(data) {
@@ -530,9 +601,9 @@ impl TrackDecoder {
             #[cfg(feature = "flac-decode")]
             Inner::Flac(..) => None,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(_, shape) if shape.varies => None,
+            Inner::Ac3(_, shape) | Inner::Eac3Programme { shape, .. } if shape.varies => None,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(_, shape) => Some(match (self.last_frames, shape.first) {
+            Inner::Ac3(_, shape) | Inner::Eac3Programme { shape, .. } => Some(match (self.last_frames, shape.first) {
                 (0, 0) => AC3_FRAME_SAMPLES,
                 (0, n) | (n, _) => n,
             }),
@@ -588,9 +659,9 @@ impl TrackDecoder {
             #[cfg(feature = "flac-decode")]
             Inner::Flac(..) => 0,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(_, shape) if shape.short => usize::MAX,
+            Inner::Ac3(_, shape) | Inner::Eac3Programme { shape, .. } if shape.short => usize::MAX,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(..) => AC3_FRAME_SAMPLES,
+            Inner::Ac3(..) | Inner::Eac3Programme { .. } => AC3_FRAME_SAMPLES,
             #[cfg(feature = "opus-decode")]
             Inner::Opus { .. } => 3840,
             #[cfg(feature = "mpa-decode")]
@@ -617,6 +688,12 @@ impl TrackDecoder {
             Inner::Flac(..) => {}
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(d, _) => d.reset(),
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme { programme, core, core_last, .. } => {
+                programme.reset();
+                core.reset();
+                *core_last = false;
+            }
             #[cfg(feature = "opus-decode")]
             Inner::Opus { dec, .. } => dec.reset(),
             #[cfg(feature = "mpa-decode")]
@@ -893,6 +970,53 @@ pub(crate) fn aac_layout(channel_config: u8, channels: usize) -> ChannelLayout {
 /// MPEG audio: mono, or stereo (also for dual channel and joint stereo).
 pub(crate) fn mpa_layout(h: &mpa::Header) -> ChannelLayout {
     if h.channels() == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO }
+}
+
+/// The access units of an AC-3 / E-AC-3 packet: each primary syncframe with the syncframes that
+/// follow it before the next primary one. A packet whose first syncframe does not parse is one unit.
+#[cfg(feature = "ac3-decode")]
+fn eac3_access_units(packet: &[u8]) -> Vec<&[u8]> {
+    let mut units = Vec::new();
+    let (mut start, mut p) = (0, 0);
+    while let Some(h) = packet.get(p..).and_then(|rest| ac3::parse_header(rest).ok()) {
+        if h.is_primary() && p > start {
+            units.push(&packet[start..p]);
+            start = p;
+        }
+        p += h.frame_bytes.max(1);
+    }
+    if start < packet.len() {
+        units.push(&packet[start..]);
+    }
+    units
+}
+
+/// A decoded programme in `layout` placed in 7.1 WAVE order (L, R, C, LFE, Lrs, Rrs, Ls, Rs):
+/// speakers 7.1 lacks are dropped and missing ones are silent. Unassigned two-channel audio goes to
+/// the fronts.
+#[cfg(feature = "ac3-decode")]
+fn into_7_1(channels: Vec<Vec<f32>>, layout: ChannelLayout) -> Vec<Vec<f32>> {
+    let target = ChannelLayout::SURROUND_7_1.mask().unwrap_or(0x63F);
+    let len = channels.first().map_or(0, Vec::len);
+    let mut out = vec![vec![0.0; len]; 8];
+    let speakers: Vec<u32> = match layout.mask() {
+        Some(mask) => (0..32).map(|bit| 1u32 << bit).filter(|b| mask & b != 0).collect(),
+        None => vec![0x1, 0x2],
+    };
+    for (samples, speaker) in channels.into_iter().zip(speakers) {
+        if target & speaker != 0 {
+            let slot = (target & (speaker - 1)).count_ones() as usize;
+            out[slot] = samples;
+        }
+    }
+    out
+}
+
+/// Whether `packet` is one complete E-AC-3 7.1 access unit: independent substream zero carrying
+/// 3/2+LFE, followed by the dependent rear pair that [`ac3::ProgrammeDecoder`] assembles.
+#[cfg(feature = "ac3-decode")]
+fn eac3_programme_7_1(packet: &[u8]) -> bool {
+    ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1).decode(packet).is_ok()
 }
 
 #[cfg(feature = "ac3-decode")]
