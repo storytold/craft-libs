@@ -6,7 +6,7 @@
 //!
 //! | Kind | Direction | Fields |
 //! |---|---|---|
-//! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
+//! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices), `provider?` (`true`: it supports the optional file provider) |
 //! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs) |
 //! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
@@ -30,6 +30,7 @@
 //! `web` (wasm32 only) is the bridge an app's web shell calls, and
 //! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose writes go to the
 //! page through that bridge when one hosts the app and download otherwise.
+//! [`provider`] carries the metadata for the optional provider extension on the same transport.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -41,6 +42,7 @@ pub mod files;
 pub mod link;
 #[cfg(target_arch = "wasm32")]
 pub mod popup;
+pub mod provider;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
