@@ -89,7 +89,7 @@ impl<'a> Cursor<'a> {
     /// A node mask of `words` 64-bit words.
     pub(crate) fn mask(&mut self, words: usize) -> Result<Vec<u64>> {
         let bytes = self.bytes(words.checked_mul(8).ok_or(VdbError::LimitExceeded("mask size"))?)?;
-        Ok(bytes.chunks_exact(8).map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).collect())
+        Ok(bytes.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect())
     }
 }
 
