@@ -32,8 +32,8 @@ const HANDLE: PartKey = PartKey::new("handle");
 /// A layer slice's mark after its number, as a share of the number's height.
 const LAYER_MARK: f32 = 0.45;
 
-/// Dash only the visible part of each edge. Keep the phase from the original perimeter so it
-/// stays put when the canvas is panned or an edge is partly outside the viewport.
+/// Dash only the visible part of each edge. Keep axis-aligned dots on fixed screen pixels,
+/// and preserve the perimeter phase on rotated outlines when they are partly clipped.
 fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: f32, color: DataColor) {
     if !clip.is_positive() {
         return;
@@ -49,7 +49,6 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
     let edges = || quad.iter().copied().zip(quad.iter().copied().cycle().skip(1));
     let axis_aligned = edges().all(|(a, b)| a.x == b.x || a.y == b.y);
     let mut traversed = 0.0;
-    let mut pixel_phase = 0;
     for (a, b) in edges() {
         let (a, b) = (point(a), point(b));
         let level = a.y == b.y;
@@ -64,8 +63,14 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
                 let (start, end) = (at(start), at(end));
                 let (lo, hi) = (start.min(end), start.max(end));
                 let reversed = if along(a) > along(b) { 1 } else { 0 };
-                let phase = if axis_aligned { pixel_phase } else { (traversed * ppp).round() as i64 };
-                let first = lo + (at(a) - reversed - phase - lo).rem_euclid(2);
+                let phase = if axis_aligned {
+                    // A corner can snap to the next pixel while the adjacent edge stays put.
+                    // Anchor each edge along its own screen axis so its dots do not shift.
+                    i64::from(!level)
+                } else {
+                    at(a) - reversed - (traversed * ppp).round() as i64
+                };
+                let first = lo + (phase - lo).rem_euclid(2);
                 let dots = (first..hi)
                     .step_by(2)
                     .map(|i| {
@@ -90,11 +95,7 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
                 draw.dashed(&[screen(start), screen(end)], Dashes::even(pixel).phase(offset), StrokeWidth::Hairline, color);
             }
         }
-        if axis_aligned {
-            // Count the snapped endpoints of the whole edge, even when it is outside the clip.
-            let length = at(a).abs_diff(at(b));
-            pixel_phase = (pixel_phase + (length % 2) as i64) % 2;
-        } else {
+        if !axis_aligned {
             traversed += a.distance(b);
         }
     }
@@ -669,11 +670,11 @@ pub(crate) mod tests {
         let color = Color32::from(Srgba::rgb(0.2, 0.4, 0.6));
         let dot_color = DataColor::new(color);
         for clip_top in [0.0, 10.0] {
-            // With the second clip the top edge is entirely offscreen but still sets the right edge's phase.
+            // With the second clip the top edge is entirely offscreen.
             let clip = Rect::from_min_max(Pos2::new(0.0, clip_top), Pos2::new(24.0, 24.0));
             let expected: Vec<_> = (0..10).map(|i| 8.5 + i as f32).filter(|&y| y >= clip_top).collect();
-            for (left, right) in [(0.1, 20.35), (0.13, 20.38)] {
-                // Both pairs of endpoints snap to the same device pixels even though their raw lengths round differently.
+            for (left, right) in [(0.1, 20.35), (0.13, 20.38), (0.24, 20.35), (0.26, 20.37)] {
+                // The last pair snaps the left edge's endpoint by one pixel while the right edge stays put.
                 let quad = [Pos2::new(left, 8.0), Pos2::new(right, 8.0), Pos2::new(right, 18.0), Pos2::new(left, 18.0)];
                 let paint = |draw: &Draw<'_>| dotted_outline(draw, &quad, clip, 2.0, dot_color);
                 let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::OnPanel, paint);
