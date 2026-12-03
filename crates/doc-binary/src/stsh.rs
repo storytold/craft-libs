@@ -426,18 +426,28 @@ pub(crate) fn parse(table: &[u8], fc: u32, lcb: u32) -> Result<Vec<RawStyle>, Do
         let name = built_in_name(sti).map_or(name, str::to_owned);
         out.push(RawStyle { stk, istd_base, name, id: String::new(), papx, chpx });
     }
-    // Styles are keyed by the id their name gives. A style whose name gives an id already taken (a
-    // character style named like a paragraph style, or names that differ only in case) would
-    // overwrite the first one's formatting, so it also takes its index. Paragraph styles go
-    // first and keep the plain id.
+    assign_ids(&mut out);
+    Ok(out)
+}
+
+/// Styles are keyed by the id their name gives. A style whose name gives an id already taken (a
+/// character style named like a paragraph style, or names that differ only in case) would
+/// overwrite the first one's formatting, so it also takes its index; if that is taken too (a
+/// style literally named like the result), it keeps counting. Paragraph styles go first and keep
+/// the plain id.
+pub(crate) fn assign_ids(out: &mut [RawStyle]) {
     let mut taken = std::collections::HashSet::new();
     let paragraphs_first = (0..out.len()).filter(|&i| out[i].stk != 2).chain((0..out.len()).filter(|&i| out[i].stk == 2));
     for i in paragraphs_first.collect::<Vec<_>>() {
         let plain = crate::fmt::style_id(&out[i].name);
-        let free = out[i].name.is_empty() || taken.insert(plain.clone());
-        out[i].id = if free { plain } else { format!("{plain} ({i})") };
+        let mut id = plain.clone();
+        let mut n = i;
+        while !out[i].name.is_empty() && !taken.insert(id.clone()) {
+            id = format!("{plain} ({n})");
+            n += out.len().max(1);
+        }
+        out[i].id = id;
     }
-    Ok(out)
 }
 
 /// Font names from the `SttbfFfn` at `table[fc..fc+lcb]` ([MS-DOC] §2.9.286): an STTB

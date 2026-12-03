@@ -386,6 +386,7 @@ fn stylesheet(word: &[u8], fc: u32, lcb: u32) -> (Vec<RawStyle>, Vec<StyleFacts>
         styles.push(style);
         facts.push(fact);
     }
+    crate::stsh::assign_ids(&mut styles);
     (styles, facts)
 }
 
