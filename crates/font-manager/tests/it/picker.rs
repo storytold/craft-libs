@@ -635,24 +635,34 @@ fn escape_discards_the_font_filter_without_picking_or_changing_recents() {
 
 #[trial]
 fn escape_ends_a_keyboard_font_preview_without_discarding_its_query() {
-    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]), vec![]);
-    let original = seen.borrow().family.clone();
-    let field = fx.by_label("Font family").expect("the family field");
-    fx.click(&field);
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT]);
+    let (mut fx, seen) = rig_with(catalog, vec![], FontPickerSettings::default(), Some(FontFilters::default()));
+    let original = String::from("Ubuntu");
+    seen.borrow_mut().family = original.clone();
     fx.settle();
-    fx.type_text("Ha");
+    let field = |fx: &Fixture| fx.by_label("Font family").expect("the family field");
+    let shows_query = |fx: &Fixture| {
+        let rect = field(fx).rect;
+        fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == "n")
+    };
+    fx.click(&field(&fx));
     fx.settle();
+    // Two matches let Down move the lead instead of stepping past the only row.
+    fx.type_text("n");
+    fx.settle();
+    assert!(fx.by_label("Favorite Inter").is_some() && fx.by_label("Favorite Ubuntu").is_some());
+    assert_eq!(seen.borrow().preview, None, "typing has not previewed a family");
     fx.key(Key::ArrowDown, Modifiers::NONE);
     fx.settle();
-    assert_eq!(seen.borrow().preview.as_deref(), Some("Hack"));
-    assert!(present(&fx, "Ha"));
+    assert!(matches!(seen.borrow().preview.as_deref(), Some("Inter" | "Ubuntu")), "Down previews a matching family");
+    assert!(shows_query(&fx));
 
     fx.key(Key::Escape, Modifiers::NONE);
     fx.settle();
     assert_eq!(seen.borrow().preview, None);
     assert_eq!(seen.borrow().family, original);
     assert!(seen.borrow().picks.is_empty());
-    assert!(present(&fx, "Ha"), "Escape ends the preview while keeping the field's draft");
+    assert!(shows_query(&fx), "Escape ends the preview while keeping the field's draft");
 }
 
 /// A `Plain` picker over `family` with `recent` families, `actions` rows and the face `shown_as`.
