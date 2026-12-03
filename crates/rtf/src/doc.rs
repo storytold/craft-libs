@@ -70,4 +70,6 @@ mod tests;
 #[cfg(test)]
 mod tests_fields;
 #[cfg(test)]
+mod tests_merged_text;
+#[cfg(test)]
 mod tests_shapes;

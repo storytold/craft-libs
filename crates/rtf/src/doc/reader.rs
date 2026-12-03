@@ -520,6 +520,11 @@ impl Reader {
                 && let Some(prev) = out.last_mut()
             {
                 prev.colspan = (prev.colspan + 1).min(63);
+                // What the merged-away cell holds stays, after what the cell it joins holds.
+                if c.text().is_empty() {
+                    continue;
+                }
+                prev.blocks.append(&mut c.blocks);
                 continue;
             }
             out.push(c);
@@ -542,6 +547,19 @@ impl Reader {
         if !self.table.is_empty() {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);
+            // Text in a cell merged into the one above it stays, in the cell it joins.
+            for r in 1..rows.len() {
+                for ci in 0..rows[r].len() {
+                    if !rows[r][ci].covered || rows[r][ci].text().is_empty() {
+                        continue;
+                    }
+                    let top = (0..r).rev().find(|&up| rows[up].get(ci).is_some_and(|c| !c.covered));
+                    if let Some(top) = top {
+                        let mut moved = std::mem::take(&mut rows[r][ci].blocks);
+                        rows[top][ci].blocks.append(&mut moved);
+                    }
+                }
+            }
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
