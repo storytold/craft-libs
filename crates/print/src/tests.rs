@@ -142,6 +142,20 @@ fn printer_options_come_from_the_ppd() {
 }
 
 #[trial]
+fn explicit_grayscale_wins_over_saved_cups_colour_options() {
+    let mut job = Job { options: vec![("Print-Color-Mode".into(), "color".into()), ("InputSlot".into(), "Tray2".into())], ..Job::default() };
+    for apple in [false, true] {
+        for grayscale in [false, true] {
+            job.grayscale = grayscale;
+            let args = spool::lp_args_for(&job, apple);
+            let modes: Vec<_> = args.iter().filter(|arg| arg.to_ascii_lowercase().starts_with("print-color-mode=")).map(String::as_str).collect();
+            assert_eq!(modes, [if grayscale { "print-color-mode=monochrome" } else { "Print-Color-Mode=color" }]);
+            assert!(args.iter().any(|arg| arg == "InputSlot=Tray2"));
+        }
+    }
+}
+
+#[trial]
 fn a_job_naming_no_tray_asks_macos_for_auto_select() {
     // storytold/pdfcraft#3752: CUPS gives a job that names no tray the PPD's default tray. A Xerox
     // queue defaulting to an empty Tray 1 kept every job waiting at the printer ("Tray 1 is
