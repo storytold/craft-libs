@@ -1046,3 +1046,46 @@ fn width_steps_by_one_and_shift_jumps_to_the_limits() {
     settings.step_width(1, false);
     assert_eq!(settings.width, MagneticSettings::default().width, "a width that is no number goes back to the default");
 }
+
+/// The cursor `rig` shows now, after one pass.
+fn cursor_now<T: Reports + 'static>(rig: &mut Rig<T>) -> Option<craft_behavior::Cursor>
+where
+    for<'a> SelectToolPass<'a, T>: CanvasTool,
+{
+    let ctx = rig.fixture().ctx().clone();
+    rig.fixture().frame(Vec::new());
+    craft_ui::runtime::cursor::current(&ctx)
+}
+
+// While a marquee drags the selection outline the cursor is the plain arrow, as in the reference application, and
+// Shift or Alt pressed mid-drag does not change it; a Cmd drag of the pixels keeps its own arrow, and the Lasso's
+// outline drag (not measured) keeps the move cursor (photocraft#18122).
+#[trial]
+fn a_marquee_outline_drag_shows_the_plain_arrow() {
+    use craft_behavior::{Cursor, CursorIcon, PaintedCursor};
+    let selected = || Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0));
+    for kind in [MarqueeKind::Rectangle, MarqueeKind::Ellipse, MarqueeKind::SingleRow, MarqueeKind::SingleColumn] {
+        let mut outline = rig("Marquee", MarqueeTool::new(kind), selected());
+        down(&mut outline, (150.0, 150.0), NONE);
+        drag_to(&mut outline, (170.0, 160.0), NONE);
+        assert_eq!(cursor_now(&mut outline), Some(Cursor::System(CursorIcon::Default)), "{kind:?}: the outline drag");
+        for (held, mods) in [(Modifiers::SHIFT, Mods::SHIFT), (Modifiers::ALT, Mods::ALT)] {
+            hold(&mut outline, held);
+            drag_to(&mut outline, (175.0, 165.0), mods);
+            assert_eq!(cursor_now(&mut outline), Some(Cursor::System(CursorIcon::Default)), "{kind:?}: {mods:?} mid-drag");
+        }
+        hold(&mut outline, Modifiers::NONE);
+        up(&mut outline, (175.0, 165.0), NONE);
+
+        let mut pixels = rig("Marquee", MarqueeTool::new(kind), selected());
+        hold(&mut pixels, Modifiers::COMMAND);
+        down(&mut pixels, (150.0, 150.0), Mods::CMD);
+        drag_to(&mut pixels, (170.0, 160.0), Mods::CMD);
+        assert_eq!(cursor_now(&mut pixels), Some(Cursor::Painted(PaintedCursor::arrow(true))), "{kind:?}: the pixel drag");
+    }
+
+    let mut lasso = rig("Lasso", LassoTool::new(), selected());
+    down(&mut lasso, (150.0, 150.0), NONE);
+    drag_to(&mut lasso, (170.0, 160.0), NONE);
+    assert_eq!(cursor_now(&mut lasso), Some(Cursor::System(CursorIcon::Move)), "the Lasso's outline drag");
+}
