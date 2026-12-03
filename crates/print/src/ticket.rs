@@ -207,25 +207,27 @@ pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
     })
 }
 
-/// With settings chosen in the driver's dialog, a grayscale job is refused when the driver offers
-/// grey (`capabilities_xml`) and `validated`, its ticket after the dialog's settings and the job's
-/// were merged, prints in colour: a vendor's own colour mode in the dialog's settings won over the
-/// job's grey. Pages the caller already made grey ([`Job::grey_pages`]) do not excuse it, as they
-/// do for a driver with no grey option ([`verify_job_options`]), since the driver can print grey
-/// and the app's Grayscale box says it does.
-pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job) -> Result<(), Error> {
-    if !job.grayscale || offered(capabilities_xml).grey != Some(true) {
-        return Ok(());
-    }
-    let document = crate::xml::parse(validated).map_err(spool_error)?;
-    let grey = document
-        .root_element()
-        .children()
+fn gray_option_in(root: roxmltree::Node<'_, '_>) -> bool {
+    root.children()
         .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageOutputColor"))
         .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))))
-        .is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"));
-    if grey {
-        Ok(())
+        .is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"))
+}
+
+/// Read the driver's standard output mode without inferring it from rendered page colors.
+pub(crate) fn ticket_is_grey(xml: &str) -> Result<bool, Error> {
+    Ok(gray_option_in(crate::xml::parse(xml).map_err(spool_error)?.root_element()))
+}
+
+/// A checked grayscale request can rely on page content only when the caller supplied gray pages
+/// and the driver won't retain its grayscale setting. Report that case to the caller, since the
+/// driver still controls toner and accounting. Otherwise dropping a supported request is an error.
+pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job) -> Result<bool, Error> {
+    if !job.grayscale || offered(capabilities_xml).grey != Some(true) || ticket_is_grey(validated)? {
+        return Ok(false);
+    }
+    if job.grey_pages {
+        Ok(true)
     } else {
         Err(spool_error(
             "the printer's driver kept the colour chosen in its dialog over this job's grayscale; nothing was sent (choose grey in the printer's Properties, or turn grayscale off)",
@@ -620,11 +622,7 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
     // Pages the caller has already made grey print grey whatever the driver does with colour, so
     // grey on the driver is best-effort: a driver with no grey option (Microsoft Print to PDF), or
     // only a vendor's own (storytold/pdfcraft#5806), still prints.
-    if job.grayscale
-        && !job.grey_pages
-        && !monochrome_only
-        && !option("PageOutputColor").is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"))
-    {
+    if job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
         return Err(refused("grayscale"));
     }
     Ok(())
