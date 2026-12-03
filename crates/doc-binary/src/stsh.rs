@@ -14,6 +14,8 @@ pub(crate) struct RawStyle {
     /// Zero-based index of the parent style; 0x0FFF = none.
     pub(crate) istd_base: u16,
     pub(crate) name: String,
+    /// The id the model keys the style by: its name's id, made unique among the styles.
+    pub(crate) id: String,
     /// Paragraph-formatting UPX grpprl (paragraph styles).
     pub(crate) papx: Vec<u8>,
     /// Character-formatting UPX grpprl (paragraph and character styles).
@@ -422,7 +424,18 @@ pub(crate) fn parse(table: &[u8], fc: u32, lcb: u32) -> Result<Vec<RawStyle>, Do
         }
         // A built-in style goes by its built-in name ("Normal", "heading 1"), as in Word.
         let name = built_in_name(sti).map_or(name, str::to_owned);
-        out.push(RawStyle { stk, istd_base, name, papx, chpx });
+        out.push(RawStyle { stk, istd_base, name, id: String::new(), papx, chpx });
+    }
+    // Styles are keyed by the id their name gives. A style whose name gives an id already taken (a
+    // character style named like a paragraph style, or names that differ only in case) would
+    // overwrite the first one's formatting, so it also takes its index. Paragraph styles go
+    // first and keep the plain id.
+    let mut taken = std::collections::HashSet::new();
+    let paragraphs_first = (0..out.len()).filter(|&i| out[i].stk != 2).chain((0..out.len()).filter(|&i| out[i].stk == 2));
+    for i in paragraphs_first.collect::<Vec<_>>() {
+        let plain = crate::fmt::style_id(&out[i].name);
+        let free = out[i].name.is_empty() || taken.insert(plain.clone());
+        out[i].id = if free { plain } else { format!("{plain} ({i})") };
     }
     Ok(out)
 }
