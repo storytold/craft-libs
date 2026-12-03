@@ -9,6 +9,29 @@
 //! **Consent.** Turning on the font store's downloading is the person's decision. Their own click on a button that
 //! installs or fetches the list is that consent ([`consent`]); a click an automation client injected never is, and
 //! once downloading is on an agent may install.
+//!
+//! The bar and the consent together, as an app's frame shows them (`store`, `start_install`, `start_fetch` and
+//! `hide_for` are the app's own):
+//!
+//! ```ignore
+//! let bar = MissingPackBar::new(message, offer).state(state).error(error);
+//! let response = bar.show(ui);
+//! if response.dismissed {
+//!     hide_for(document, language);
+//! }
+//! if response.clicked {
+//!     // The click's own pass says whether it was the person's: only theirs may turn downloading on.
+//!     let decided = consent(store.downloads_on(), response.injected, || store.enable_downloads());
+//!     if decided.is_on() {
+//!         match offer {
+//!             BarOffer::Install { .. } => start_install(pack),
+//!             BarOffer::Get => start_fetch(language),
+//!         }
+//!     } else if let Some(why) = decided.message(&Env::of(ui).words::<LanguagePackWords>()) {
+//!         show_error(why);
+//!     }
+//! }
+//! ```
 
 use crate::contract::{Politeness, Show as _, ShowContainer as _};
 use crate::display::{Progress, Text};
