@@ -28,7 +28,7 @@ pub fn on_menu_event(ctx: &Context, id: &str) -> bool {
 
 #[cfg(feature = "ui")]
 fn quit_id() -> egui::Id {
-    egui::Id::new("craft-quit.quit-asked")
+    egui::Id::unique("craft-quit.quit-asked")
 }
 
 /// True once after [`on_menu_event`] asked the root window to close for Quit: an app with several
@@ -318,9 +318,10 @@ mod tests {
     fn the_app_learns_once_that_a_root_close_is_a_quit() {
         let ctx = Context::default();
         assert!(!take_quit_asked(&ctx), "a close box is not a quit");
-        let _ = ctx.run_ui(RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
             on_menu_event(ui.ctx(), QUIT_MENU_ID);
         });
+        out.textures_delta.clear(); // not painted
         assert!(take_quit_asked(&ctx));
         assert!(!take_quit_asked(&ctx), "reported once");
     }
