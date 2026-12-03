@@ -927,6 +927,52 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
         }
         0x01B8 => report.warn(Warning::Hyperlinks),
+        // WsBool: fFitToPage.
+        0x0081 => st.sheet.page.fit_to_page = c.u16()? & 0x0100 != 0,
+        // Setup: paper, scale, first page, fit, flags, then the header and footer margins.
+        0x00A1 => {
+            let p = &mut st.sheet.page;
+            let (paper, scale, first, fit_w, fit_h, flags) = (c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?);
+            c.skip(4)?;
+            p.has_setup = true;
+            // fNoPls: the printer fields (paper size, scale, orientation) were never set and mean nothing.
+            let printer = flags & 0x04 == 0;
+            p.paper_size = (printer && paper != 0).then_some(paper);
+            p.scale = if printer && (10..=400).contains(&scale) { scale } else { 100 };
+            p.first_page = (flags & 0x80 != 0).then_some(first);
+            (p.fit_width, p.fit_height) = (fit_w, fit_h);
+            p.over_then_down = flags & 0x01 != 0;
+            // Bit 1 is fPortrait; fNoOrient (0x40) and fNoPls leave the orientation unset: portrait.
+            p.landscape = flags & 0x02 == 0 && flags & 0x40 == 0 && printer;
+            if let (Ok(h), Ok(f)) = (c.f64(), c.f64()) {
+                p.header_margin = h.clamp(0.0, 50.0);
+                p.footer_margin = f.clamp(0.0, 50.0);
+            }
+        }
+        0x0026 => st.sheet.page.left = c.f64()?.clamp(0.0, 50.0),
+        0x0027 => st.sheet.page.right = c.f64()?.clamp(0.0, 50.0),
+        0x0028 => st.sheet.page.top = c.f64()?.clamp(0.0, 50.0),
+        0x0029 => st.sheet.page.bottom = c.f64()?.clamp(0.0, 50.0),
+        0x0083 => st.sheet.page.center_h = c.u16()? != 0,
+        0x0084 => st.sheet.page.center_v = c.u16()? != 0,
+        0x002B => st.sheet.page.gridlines = c.u16()? != 0,
+        0x002A => st.sheet.page.headings = c.u16()? != 0,
+        // Header and Footer: empty records mean no text.
+        0x0014 | 0x0015 => {
+            let text = if c.remaining() > 0 { c.string().unwrap_or_default() } else { String::new() };
+            budget.text(text.len())?;
+            if rec.id == 0x0014 { st.sheet.page.header = text } else { st.sheet.page.footer = text }
+        }
+        // Manual page breaks: a count, then (row or column, start, end) three times.
+        0x001B | 0x001A => {
+            let n = usize::from(c.u16()?);
+            let mut at = Vec::new();
+            for _ in 0..n.min(c.remaining() / 6) {
+                at.push(u32::from(c.u16()?));
+                c.skip(4)?;
+            }
+            if rec.id == 0x001B { st.sheet.page.row_breaks = at } else { st.sheet.page.col_breaks = at }
+        }
         0x00B0 => report.warn(Warning::PivotTables),
         _ => {}
     }
