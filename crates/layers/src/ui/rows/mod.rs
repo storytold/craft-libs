@@ -66,6 +66,8 @@ craft_ui::words! {
         no_layer: "blendRows.noLayer" = "No layer is selected";
         /// Why the blend mode, Opacity and Fill are disabled on the Background.
         background: "blendRows.background" = "The Background layer has no blend mode, opacity or fill";
+        /// Why a host has temporarily disabled a control.
+        unavailable: "blendRows.unavailable" = "This control is unavailable";
     }
 }
 
@@ -136,7 +138,13 @@ impl<'a> BlendRows<'a> {
         let props = properties.unwrap_or(&fallback);
         let editable = live && props.editable;
         let no_layer = words.no_layer.clone();
-        let unavailable = if live { words.background.clone() } else { no_layer.clone() };
+        let unavailable = if !live {
+            no_layer.clone()
+        } else if !enabled {
+            words.unavailable.clone()
+        } else {
+            words.background.clone()
+        };
 
         let mut events = Vec::new();
         let block = Stack::new().fill_width().enabled(enabled).show(ui, |ui, _| {
@@ -175,13 +183,14 @@ impl<'a> BlendRows<'a> {
                             } else {
                                 None
                             };
+                            let disabled_reason = reason.unwrap_or(if live { &words.unavailable } else { &no_layer });
                             let name = name.clone();
                             let button = ToggleButton::new(name.clone(), Bind::given(held.get(kind) || included))
                                 .icon(IconId::new(icon))
                                 .icon_only()
                                 .size(ControlSize::Sm)
                                 .enabled(live && lock_buttons_enabled && reason.is_none())
-                                .tooltip(TooltipSpec::new(name).disabled_text(reason.map_or_else(|| no_layer.clone(), |reason| reason.clone())))
+                                .tooltip(TooltipSpec::new(name).disabled_text(disabled_reason.clone()))
                                 .show(ui);
                             if let Some(on) = button.value() {
                                 events.push(LayerPropertyEdit::Lock { kind, on: *on });
