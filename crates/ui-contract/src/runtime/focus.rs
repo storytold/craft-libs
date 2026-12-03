@@ -257,6 +257,16 @@ pub(crate) struct State {
     /// A text widget in a scope that gives focus back to its opener, held one more pass: the scope the Escape closes is
     /// closing by the next pass, and its restoration needs the widget to still hold the focus.
     surrender_deferred: Option<Id>,
+    /// A commit of the focused draft asked for outside a pass or before this pass's focus stage (`commit_focused`);
+    /// the next `begin` applies it once, after `PressState::rotate` cleared the last pass's.
+    commit_requested: bool,
+    /// The focused text parts that ended their run holding typed text not yet committed: in the running pass, or in the
+    /// last one between passes.
+    drafts: Vec<Id>,
+    /// `drafts` of the pass before the running one, which an ask inside a pass reads.
+    last_drafts: Vec<Id>,
+    /// This viewport's `begin` ran and its `end` has not: a commit asked for now applies to the running pass.
+    in_pass: bool,
 }
 
 fn viewport(ctx: &Context) -> ViewportId {
@@ -1240,6 +1250,52 @@ pub(crate) fn commit_now(ctx: &Context) -> Option<Id> {
     with(ctx, |state| state.press.commit_now)
 }
 
+/// Marks the focused text part's draft for commit in this pass: a command fired by a chord, a root close request or a
+/// file drop ends it as `End::Blur` before the app reads the pass's output. Asked for before this pass's focus stage
+/// (the drop step) or between passes (the close hold), it applies in the next `begin`, so the first pass to run takes
+/// it once; asked for after it (the board's fire step), it applies at once.
+pub(crate) fn commit_focused(ctx: &Context) {
+    with(ctx, |state| {
+        if state.in_pass {
+            commit_focused_stop(state);
+        } else {
+            state.commit_requested = true;
+        }
+    });
+}
+
+/// Whether this pass's `commit_now` was asked for by a close, a chord or a drop rather than by the press.
+pub(crate) fn commit_asked(ctx: &Context) -> bool {
+    with(ctx, |state| state.press.commit_asked)
+}
+
+/// Whether a commit asked for outside a pass still waits for the next pass to apply it.
+pub(crate) fn commit_pending(ctx: &Context) -> bool {
+    with(ctx, |state| state.commit_requested)
+}
+
+/// Records that the text part of `id`, focused or under its open edit menu, holds typed text not yet committed, for
+/// `draft_held` until the next pass.
+pub(crate) fn note_draft(ctx: &Context, id: Id) {
+    with(ctx, |state| state.drafts.push(id));
+}
+
+/// Whether a text part held typed text not yet committed at the end of the last pass, with the focus or under its
+/// open edit menu.
+pub(crate) fn draft_held(ctx: &Context) -> bool {
+    with(ctx, |state| !(if state.in_pass { &state.last_drafts } else { &state.drafts }).is_empty())
+}
+
+/// Sets `commit_now` to the focused stop when it is a text stop, as a press that leaves it does (`classify_press`),
+/// against the running pass's focus; with the focus elsewhere (an edit menu), to a text part that holds a draft.
+fn commit_focused_stop(state: &mut State) {
+    let focused = state.stop_of_focus().filter(|rec| rec.stop.text).map(|rec| rec.stop.id);
+    if let Some(id) = focused.or_else(|| state.drafts.first().or(state.last_drafts.first()).copied()) {
+        state.press.commit_now = Some(id);
+        state.press.commit_asked = true;
+    }
+}
+
 /// Whether the component `owner` opened a layer that keeps the focus on it (a dropdown) and the layer is shown: its
 /// list takes Escape before the component does.
 pub(crate) fn holds_anchored_layer(ctx: &Context, owner: Id) -> bool {
@@ -1329,8 +1385,14 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach)
     let (acts, announcements, host_focus) = with(ctx, |state| {
         state.own_arrival = None;
         state.awaited = None;
+        state.last_drafts = std::mem::take(&mut state.drafts);
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
+        state.in_pass = true;
+        // After the press classification, which sets `commit_now` for a press only: a requested commit adds to it.
+        if std::mem::take(&mut state.commit_requested) {
+            commit_focused_stop(state);
+        }
         (acts, announcements, host_focus)
     });
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
@@ -1411,6 +1473,7 @@ fn settle_given(ctx: &Context, app_widget: impl Fn(Id) -> bool) {
 /// moves it off a stop that was not registered, and records what the next input hook reads.
 pub(crate) fn end(ctx: &Context) {
     let viewport = viewport(ctx);
+    with(ctx, |state| state.in_pass = false);
     take_app_widgets(ctx, None);
     report_undrawn_canvases(ctx);
     // A field held a pass for the scope it sits in lets go now, unless that scope is going away with focus in the field:

@@ -37,7 +37,9 @@ pub use words::CanvasWords;
 pub use tool::tool_probe;
 pub use tool::{CanvasTool, NoTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRegion, ViewEase};
 pub use tool_groups::{PickStep, tool_pick};
-pub use tool_host::{ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, tool_pass};
+pub use tool_host::{
+    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoomStep, tool_pass,
+};
 
 mod raster_source;
 pub use raster_source::{PixelRect, RasterSource};
@@ -108,22 +110,24 @@ use crate::contract::{
 use crate::primitives::{EditorPurpose, ImeStamp};
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::Label;
-use crate::runtime::focus::{EditSet, KeyUse, NudgeMods};
+use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
 use crate::runtime::lock_keys;
 use crate::runtime::measure;
+use crate::runtime::memory::{global, with_session};
 use crate::runtime::motion::{Animate as _, spec};
+use crate::runtime::overlay::{self, OpenFilter};
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{
-    CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent, Metrics, Mixed,
-    MultiTap, PartKey, PointerButton, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme,
+    Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
+    Metrics, Mixed, MultiTap, PartKey, PointerButton, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
 use navigate::MiddleAutoscroll;
 use std::sync::Arc;
-use zoom_motion::{Steer, ViewMotion};
+use zoom_motion::{MiddleContent, Steer, ViewMotion};
 
 pub(crate) const BACKGROUND: PartKey = PartKey::new("background");
 
@@ -243,8 +247,19 @@ pub struct Canvas<'a> {
     /// while typing. The editor keeps its text editing chords. Ignored without [`editor`](Self::editor).
     #[prop]
     editor_command_keys: bool,
+    /// While the canvas has the keyboard (without an editor part) it keeps Tab, as a node graph's `keeps_tab` does:
+    /// the app's Tab binding in a scope around the canvas (a node search) runs instead of the focus moving on.
+    #[prop]
+    keeps_tab: bool,
+    /// The colour the canvas lies on, in place of the theme's `surface.canvas`: a graph editor's own ground, which
+    /// stays one grey whatever the theme. `None`: the theme's canvas surface.
+    #[prop]
+    ground: Option<crate::style::DataColor>,
     /// The editor part's inputs of this pass, taken once in `update`: `tool_pass` is built from a shared `Cx`.
     editor_input: Arc<[EditorInput]>,
+    /// The wheel share of a canvas without a view, taken once in `update` for its tool ([`CanvasTool::wheel`]), as
+    /// `editor_input` is.
+    tool_wheel: Option<Wheel>,
     /// The rulers' units and zero point, published to the body in its [`CanvasSpace`].
     rulers: Option<CanvasRulers>,
     /// The zero point of the rulers given to `with_rulers`, which the space publishes in `rulers`.
@@ -285,6 +300,19 @@ pub struct Canvas<'a> {
     tool_regions: Vec<ToolRegion>,
     /// The slot the body's paint reserved for the picture, published in the [`CanvasSpace`]; none in a measuring pass.
     picture: Option<crate::primitives::PaintSlot>,
+    /// What the canvas shows, as a key the app makes of it (the document, and the graph or page of it on view): in the
+    /// first pass that shows a key and whenever it changes, the canvas takes the keyboard, so an opened document's keys
+    /// work at once. It waits while a popup or modal layer it is not drawn in takes the keys (the dialog that opened
+    /// the document), then takes it, and leaves the focus where it is when a text field or shortcut recorder holds it.
+    #[prop(name = "focus_on_show")]
+    shown: Option<u64>,
+}
+
+/// The key a canvas with `focus_on_show` last showed, and whether it still owes itself the keyboard for it.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShownFocus {
+    key: Option<u64>,
+    owed: bool,
 }
 
 /// How a pass's view commands move the view.
@@ -320,8 +348,10 @@ struct Settled {
     mark: Option<Pos2>,
     /// A press that stopped an autoscroll is down: it reaches no tool.
     swallowing: bool,
-    /// The screen point a wheel or pinch zoom of this pass kept still ([`CanvasSpace::zoom_anchor`]).
-    zoom_anchor: Option<Pos2>,
+    /// The screen point a wheel or pinch zoom of this pass kept still and its accompanying pan.
+    zoom_anchor: Option<ZoomAnchor>,
+    /// The user moved the view this pass ([`CanvasOutput::navigated`]).
+    navigated: bool,
 }
 
 impl<'a> Canvas<'a> {
@@ -347,7 +377,10 @@ impl<'a> Canvas<'a> {
             editor: None,
             inactive_edits: EditSet::NONE,
             editor_command_keys: false,
+            keeps_tab: false,
+            ground: None,
             editor_input: Arc::from([]),
+            tool_wheel: None,
             pasteboard: PasteboardColor::Default,
             precise_cursors: false,
             rulers: None,
@@ -360,6 +393,7 @@ impl<'a> Canvas<'a> {
             follows_pointer: false,
             tool_regions: Vec::new(),
             picture: None,
+            shown: None,
         }
         .label(label)
         .ltr_axis()
@@ -379,7 +413,8 @@ impl<'a> Canvas<'a> {
     /// zoom that eases. Its controls register parts in the canvas root's screen space through
     /// `CanvasView::to_screen`. The view sets no body transform: a body of components that keep canvas-space geometry
     /// (a node graph) also sets `transform(view.layer_transform())`, which exists for an unrotated, unmirrored,
-    /// square view only.
+    /// square view only. That transform applies from the body's min, so a document point shown through it lands at
+    /// `to_screen` of the point, and a collection in the body builds the items the transformed viewport shows.
     ///
     /// A canvas with a view is its body's scroll owner: the page keys a control focused in it leaves scroll the view
     /// as the canvas's own do, and focus arriving at a control off the view brings the control into view.
@@ -417,8 +452,9 @@ impl<'a> Canvas<'a> {
     }
 
     /// Publishes the view commands' state for this canvas and applies the ones the app queued, then the ones routed to
-    /// it, in order, to `view`: the view they ask for, and how the pass moves to it.
-    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool)> {
+    /// it, in order, to `view`: the view they ask for, how the pass moves to it, whether it zoomed, and whether a fired command (the
+    /// user's, by key or button) changed it.
+    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool, bool)> {
         self.props.command_scope?;
         let pixels_per_point = cx.env.scale().0;
         let scheme = cx.env.get::<ZoomScheme>();
@@ -438,8 +474,11 @@ impl<'a> Canvas<'a> {
                 ViewRequest::Place(_) => placed |= changed,
             }
         }
+        let mut fired = false;
         while let Some((command, _)) = cx.take_command::<ViewCommands>() {
-            zoomed |= command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme) && command.zooms();
+            let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
+            fired |= changed;
+            zoomed |= changed && command.zooms();
         }
         let motion = if placed {
             CommandMotion::Jump
@@ -448,18 +487,22 @@ impl<'a> Canvas<'a> {
         } else {
             CommandMotion::Keep
         };
-        (next != view || zoomed).then_some((next, motion, zoomed))
+        (next != view || zoomed).then_some((next, motion, zoomed, fired))
     }
 
     /// The target the app gave, fitted with the theme's margin (`space.inset.fit`).
     fn target(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
         let margin = f64::from(cx.style.fit_margin);
-        self.document.map(|target| ViewTarget { fit_margin: margin, ..target })
+        self.document.map(|mut target| {
+            target.fit_margin = target.fit_margin_override.unwrap_or(margin);
+            target
+        })
     }
 
-    /// The document's size, from the target the app gave.
+    /// The document's size, from the target the app gave; `None` for a document with no edges
+    /// ([`ViewTarget::unbounded`]), so nothing clamps the view to edges and no page key pages it.
     fn document_size(&self) -> Option<Size> {
-        self.document.map(|target| target.document)
+        self.document.filter(|target| !target.is_unbounded()).map(|target| target.document)
     }
 
     /// What bounds the view with Overscroll off: the document's size and how far past its edges it may scroll.
@@ -547,13 +590,8 @@ impl<'a> Canvas<'a> {
         }
         // Under Autoscroll the middle button's press on the background (no tool region holds it) is the autoscroll's;
         // elsewhere a middle drag pans the view 1:1.
-        let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
-        let held_pan = middle && self.middle_pans(on_region) && press.phase.is_drag();
-        if held_pan {
-            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
-        }
-        let (_, drag) = self.background_press(cx);
-        if let Some(delta) = drag {
+        let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region, &mut motion);
+        if let Some(delta) = middle_pan {
             pan(&mut view, delta);
             jumped = true;
         }
@@ -568,6 +606,11 @@ impl<'a> Canvas<'a> {
             motion.scrolled_in = motion.autoscroll.mark().map(|_| frame_nr);
         }
         let auto_scrolling = motion.autoscroll.mark().is_some() || held_pan;
+        // The user's moves so far (the wheel, its ease and glide, a middle pan or autoscroll); the first fit is in
+        // `at_start`, and a reveal for focus is not the user's move. A later pass of the frame takes no wheel and no
+        // press and steps the clock by zero, so it navigates only by its own input. A tool's hand pan is not counted
+        // here: it is reported on `ToolHostResponse::pan`.
+        let mut navigated = view != at_start;
         // As its body's scroll owner the canvas shows a control focus arrives at, and applies the page keys a focused
         // control leaves as its own.
         if let Some(by) = cx.take_reveal(area) {
@@ -591,7 +634,9 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
-                jumped |= key.apply(&mut view, document);
+                let paged = key.apply(&mut view, document);
+                jumped |= paged;
+                navigated |= paged;
             }
         }
         // A pan or a scroll takes over from an ease, here or in a tool.
@@ -604,8 +649,9 @@ impl<'a> Canvas<'a> {
             steer = Some(Steer::Stop);
         }
         let before = view;
-        if let Some((next, motion, command_zoomed)) = self.view_commands(cx, Some(view)) {
+        if let Some((next, motion, command_zoomed, fired)) = self.view_commands(cx, Some(view)) {
             zoomed |= command_zoomed;
+            navigated |= fired;
             // A view command's zoom keeps its own point (the centre), not the wheel's.
             if next.zoom != view.zoom {
                 zoom_anchor = None;
@@ -625,6 +671,7 @@ impl<'a> Canvas<'a> {
             }
         }
         let target = clamped(view, self.scroll_bounds(cx), &self.navigation);
+        let navigated = navigated && target != at_start;
         if glide != Vec2::ZERO {
             motion.glide.moved(target != before_glide);
         }
@@ -653,7 +700,7 @@ impl<'a> Canvas<'a> {
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
         let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
-        Settled { target, shown, easing, zoomed, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor }
+        Settled { target, shown, easing, zoomed, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor, navigated }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -684,8 +731,21 @@ impl<'a> Canvas<'a> {
                     let scheme = cx.env.get::<ZoomScheme>();
                     read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme, &self.navigation);
                     if view.zoom != zoom {
-                        read.zoom_anchor = anchor;
+                        read.zoom_anchor = anchor.map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
                     }
+                }
+            }
+            // The classifier picks zoom when a touch-screen pinch also moves its contact centre.
+            // Apply the translation after the zoom. A pure touch pan already moved the view above.
+            if matches!(action, WheelAction::Zoom(_))
+                && self.navigation.touch_gestures
+                && wheel.touch_pan != Vec2::ZERO
+                && wheel.touch_pan.is_finite()
+            {
+                pan(view, wheel.touch_pan);
+                read.jumped = true;
+                if let Some(anchor) = &mut read.zoom_anchor {
+                    anchor.pinch_pan = wheel.touch_pan;
                 }
             }
         }
@@ -800,7 +860,10 @@ impl<'a> Canvas<'a> {
             Some(settled) => (settled.shown, settled.target, settled.easing, settled.keys, settled.wheel, settled.zoom_anchor),
             None => (self.given?, self.given?, false, BodyKeys::default(), None, None),
         };
-        let mut space = CanvasSpace::new(target, pixels_per_point).with_follows_pointer(self.follows_pointer).with_zoom_anchor(zoom_anchor);
+        let mut space = CanvasSpace::new(target, pixels_per_point)
+            .with_follows_pointer(self.follows_pointer)
+            .with_zoom_anchor(zoom_anchor.map(|anchor| anchor.at))
+            .with_pinch_pan(zoom_anchor.map_or(Vec2::ZERO, |anchor| anchor.pinch_pan));
         space.set_view(target);
         if easing {
             space.ease_through(shown);
@@ -828,6 +891,78 @@ impl<'a> Canvas<'a> {
         self.snap.clone().map(|snap| snap.at(&view, os))
     }
 
+    /// The pan of this pass's middle drag, and its grabbing cursor: a drag of the background's own middle press
+    /// ([`background_press`](Self::background_press)), else one that began over what the canvas draws. The second
+    /// value: the background's own middle press is a held pan.
+    fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool, motion: &mut ViewMotion) -> (Option<Vec2>, bool) {
+        let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
+        let held_pan = middle && self.middle_pans(on_region) && press.phase.is_drag();
+        if held_pan {
+            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+        }
+        let (_, drag) = self.background_press(cx);
+        let over_content = if drag.is_none() && !middle {
+            self.middle_drag_over_content(cx, motion)
+        } else {
+            motion.middle_content = None;
+            None
+        };
+        if over_content.is_some() {
+            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+        }
+        (drag.or(over_content), held_pan)
+    }
+
+    /// A middle press over content may not reach the background arena. The innermost canvas at the press
+    /// origin can own the fallback, but not a bar or a control that actually holds the middle press.
+    fn middle_drag_over_content(&self, cx: &Cx<'_, Self>, motion: &mut ViewMotion) -> Option<Vec2> {
+        let ctx = &cx.response.ctx;
+        let input = crate::runtime::pointer::frame(ctx);
+        if self.view.is_none() || !self.middle_pans(false) || measure::active(ctx) || !input.buttons.contains(Buttons::MIDDLE) {
+            motion.middle_content = None;
+            return None;
+        }
+        if let Some(start) = input.press.filter(|start| start.button == PointerButton::Middle) {
+            let hits = crate::runtime::pointer::shapes_at(ctx, start.origin);
+            let on_bar = hits.iter().any(|(_, part)| part.is_some_and(scrollbars::is_bar_part));
+            let top = ctx.layer_id_at(start.origin);
+            let owner = with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
+                canvases
+                    .last
+                    .iter()
+                    .rev()
+                    .find(|canvas| {
+                        hits.iter().any(|(owner, _)| *owner == canvas.id)
+                            || (canvas.screen.contains(start.origin) && top.is_some_and(|layer| canvas.transformed_children.contains(&layer.id)))
+                    })
+                    .map(|canvas| canvas.id)
+            });
+            motion.middle_content = (!on_bar && owner == Some(cx.core.id)).then(|| MiddleContent {
+                origin: start.origin,
+                dragging: false,
+                hit_owners: hits.into_iter().map(|(id, _)| id).collect(),
+            });
+        }
+        let content = motion.middle_content.as_mut()?;
+        let at = input.pos?;
+        // A part holding this button owns it even when it doesn't belong to the canvas background.
+        if !content.dragging && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
+            motion.middle_content = None;
+            return None;
+        }
+        let delta = if content.dragging {
+            input.delta
+        } else if at.distance(content.origin) >= input.slop {
+            content.dragging = true;
+            at - content.origin
+        } else {
+            Vec2::ZERO
+        };
+        let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
+        let scale = ctx.layer_transform_to_global(cx.response.layer_id).map_or(1.0, |map| map.scaling);
+        (delta != Vec2::ZERO).then_some(delta * (sign / scale))
+    }
+
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
     fn pressed(&self, cx: &Cx<'_, Self>) -> (PressState, bool) {
         let region = (0..self.tool_regions.len() as u64)
@@ -840,18 +975,21 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Whether a middle drag of a press on the background, or on a tool region when `on_region`, pans the view: under
-    /// [`MiddleButton::AutoScroll`] a press away from the tool regions belongs to the autoscroll instead.
+    /// Whether a middle drag of a press on the background, or on a tool region when `on_region`, pans the view of a
+    /// canvas with a view: under [`MiddleButton::AutoScroll`] a press away from the tool regions belongs to the
+    /// autoscroll instead. Only `settle` asks, which runs for a canvas with a view only, so a canvas without one
+    /// never pans and never starts an autoscroll.
     fn middle_pans(&self, on_region: bool) -> bool {
         on_region || self.navigation.middle_button != MiddleButton::AutoScroll
     }
 
     /// The press on the background part, or on the tool region that holds it, as the canvas reports it, and the pan of a
-    /// middle-button drag: a middle press pans the view ([`middle_pans`](Self::middle_pans)), or belongs to the
-    /// autoscroll, and is never a tool press. Under Invert Middle the drag pans the other way, as the autoscroll does.
+    /// middle-button drag: on a canvas with a view a middle press pans the view ([`middle_pans`](Self::middle_pans)),
+    /// or belongs to the autoscroll, and is never a tool press. On a canvas without a view there is nothing to pan:
+    /// a middle press is a tool press. Under Invert Middle the drag pans the other way, as the autoscroll does.
     fn background_press(&self, cx: &Cx<'_, Self>) -> (PressState, Option<Vec2>) {
         let (press, on_region) = self.pressed(cx);
-        let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
+        let middle = self.view.is_some() && press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         let pans = self.middle_pans(on_region);
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
         match press.phase {
@@ -880,6 +1018,7 @@ impl<'a> Canvas<'a> {
             snap: self.snapped(cx.env.shell().os),
             scroll_bounds: self.scroll_bounds(cx),
             navigation: self.navigation,
+            wheel: self.tool_wheel,
             editor_input: self.editor_input.clone(),
             editor: cx.editor_handle(),
             pasted: self.pasted.clone(),
@@ -892,6 +1031,31 @@ impl<'a> Canvas<'a> {
         self.props = self.props.transform(transform);
         self
     }
+
+    /// Takes the keyboard for a key [`focus_on_show`](Self::focus_on_show) shows for the first time, once no popup or
+    /// modal layer the canvas is not drawn in takes the keys. A text field or shortcut recorder that holds the focus
+    /// then keeps it. A measuring run decides nothing.
+    fn focus_on_show_step(&self, cx: &mut Cx<'_, Self>) {
+        let Some(key) = self.shown else { return };
+        let ctx = cx.core.ctx.clone();
+        if measure::active(&ctx) {
+            return;
+        }
+        let slot = global("craft-ui canvas focus on show", cx.core.id);
+        let mut held = with_session(&ctx, slot, |held: &mut ShownFocus| *held);
+        if held.key != Some(key) {
+            held = ShownFocus { key: Some(key), owed: true };
+        }
+        // Read only while owed, so a settled canvas does not rerun for every layer that opens
+        let covered = || overlay::any_open(&ctx, OpenFilter::Keys) && !overlay::drawing_top_modal(&ctx);
+        if held.owed && !covered() {
+            held.owed = false;
+            if !focus::focused_rec(&ctx).is_some_and(|rec| focus::takes_letters(&rec.stop.keys)) {
+                cx.request_focus(FocusRequest::Take);
+            }
+        }
+        with_session(&ctx, slot, |slot: &mut ShownFocus| *slot = held);
+    }
 }
 
 /// What a canvas reports: its response and the press the tool got.
@@ -902,8 +1066,9 @@ pub struct CanvasOutput {
     pub zoomed: bool,
     /// The canvas's response.
     pub response: Response,
-    /// The press on the background part: a press no canvas control claimed. A middle-button press pans the view and
-    /// is never a tool press, so this is idle while one runs.
+    /// The press on the background part: a press no canvas control claimed. On a canvas with a view a middle-button
+    /// press pans the view and is never a tool press, so this is idle while one runs; on a canvas without a view it
+    /// is reported as any other press.
     pub press: PressState,
     /// The view on screen and the interface scale, for a canvas given a view.
     pub space: Option<CanvasSpace>,
@@ -920,6 +1085,9 @@ pub struct CanvasOutput {
     pub autoscroll: Option<Pos2>,
     /// What the rulers given to [`Canvas::with_rulers`] reported in this pass.
     pub rulers: Option<RulersOutput>,
+    /// True when the user moved the view this pass (wheel, pinch, middle or hand pan, a view command, the overscroll
+    /// settle of those); false for queued requests and the first-show fit.
+    pub navigated: bool,
 }
 
 impl CanvasOutput {
@@ -953,6 +1121,8 @@ pub struct ToolPass {
     pub view: Option<CanvasView>,
     pub(crate) snap: Option<Snap>,
     pub(crate) scroll_bounds: Option<ViewTarget>,
+    /// The wheel share of a canvas without a view, which the host offers its tool ([`CanvasTool::wheel`]).
+    pub(crate) wheel: Option<Wheel>,
     pub(crate) navigation: NavigationOptions,
     /// The editor part's inputs of this pass, in the order they arrived; the body applies them to its own document.
     pub editor_input: Arc<[EditorInput]>,
@@ -1046,7 +1216,10 @@ impl Component for Canvas<'_> {
                 let keys = KeyUse::of(Input::Editor).with_chrome_key(true).with_moves().with_inactive(self.inactive_edits);
                 if self.editor_command_keys { keys.with_command_keys() } else { keys }
             }
-            None => Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges)),
+            None => {
+                let keys = Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges));
+                if self.keeps_tab { keys.with_keep(KeepKeys::Tab) } else { keys }
+            }
         };
         keys.with_claims(self.key_claims)
     }
@@ -1067,6 +1240,9 @@ impl Component for Canvas<'_> {
     /// Reserves the slot the picture paints into, under every canvas control of the body (`CanvasSpace::paint_picture`),
     /// and shows the rulers over the canvas's rect.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(ground) = self.ground {
+            ui.draw().data_fill(&crate::primitives::PaintShape::Rect(cx.content_rect, egui::CornerRadius::ZERO), ground);
+        }
         self.picture = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
             let pass = self.tool_pass(cx);
@@ -1082,6 +1258,9 @@ impl Component for Canvas<'_> {
 
     /// The view of this pass, kept for the body and `finish`.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let ctx = &cx.response.ctx;
+        let screen = ctx.layer_transform_to_global(cx.response.layer_id).map_or(cx.visible, |map| map * cx.visible);
+        remember_middle_canvas(ctx, cx.core.id, screen);
         // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
         self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
         self.pasted = match cx.clipboard().paste() {
@@ -1105,8 +1284,11 @@ impl Component for Canvas<'_> {
             Some(settled)
         } else {
             self.view_commands(cx, None);
+            // With a view `settle` takes the wheel; without one it is the tool's, taken once here as `editor_input` is.
+            self.tool_wheel = cx.take_wheel();
             None
         };
+        self.focus_on_show_step(cx);
     }
 
     /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view hides an outer canvas's
@@ -1153,6 +1335,8 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
+        let children = crate::runtime::pointer::transformed_sublayers(&cx.response.ctx, cx.response.layer_id);
+        remember_middle_canvas_children(&cx.response.ctx, cx.core.id, children);
         let pass = self.tool_pass(&cx);
         let multi_tap = cx.take_multi_tap();
         let autoscroll = self.settled.and_then(|settled| settled.mark);
@@ -1167,8 +1351,58 @@ impl Component for Canvas<'_> {
             auto_scrolling,
             autoscroll,
             rulers: self.ruler_output,
+            navigated: self.settled.is_some_and(|settled| settled.navigated),
         }
     }
+}
+
+/// Canvas registration follows container order: outer canvases before nested ones. The pointer's hit record
+/// is from the last pass, so its matching canvas list must be from that same pass.
+#[derive(Clone, Default)]
+struct MiddleCanvases {
+    pass: Option<u64>,
+    last: Vec<MiddleCanvas>,
+    current: Vec<MiddleCanvas>,
+}
+
+#[derive(Clone)]
+struct MiddleCanvas {
+    id: egui::Id,
+    screen: Rect,
+    /// The ids of the transformed layers under the canvas (`pointer::transformed_sublayers`).
+    transformed_children: Vec<egui::Id>,
+}
+
+fn middle_canvases_key(ctx: &Context) -> egui::Id {
+    global("craft-ui middle content canvases", ctx.viewport_id())
+}
+
+fn remember_middle_canvas(ctx: &Context, id: egui::Id, screen: Rect) {
+    if measure::active(ctx) {
+        return;
+    }
+    let Some(pass) = frame::running(ctx) else { return };
+    with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
+        if canvases.pass != Some(pass.pass_nr) {
+            canvases.last = std::mem::take(&mut canvases.current);
+            canvases.pass = Some(pass.pass_nr);
+        }
+        canvases.current.push(MiddleCanvas { id, screen, transformed_children: Vec::new() });
+    });
+}
+
+/// A node graph's transformed body sits on its own egui layer and hides the canvas's background hit.
+/// Remember child layers at the end of the canvas, while egui still has this pass's sublayer hierarchy.
+/// An untransformed child (for example a popup) is not canvas content.
+fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, children: Vec<egui::Id>) {
+    if measure::active(ctx) {
+        return;
+    }
+    with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
+        if let Some(canvas) = canvases.current.iter_mut().rev().find(|canvas| canvas.id == id) {
+            canvas.transformed_children = children;
+        }
+    });
 }
 
 impl Container for Canvas<'_> {}
@@ -1178,6 +1412,7 @@ impl Container for Canvas<'_> {}
 /// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
 fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     if let Some(target) = bounds
+        && !target.is_unbounded()
         && !navigation.overscroll
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
@@ -1204,7 +1439,8 @@ fn pay_wheel_zoom(
         let action = WheelAction::Zoom(factor);
         let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, navigation), view.zoom);
         let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme, navigation);
-        WheelRead { jumped, zoom_anchor: anchor.filter(|_| view.zoom != zoom), zoomed: true, ..WheelRead::default() }
+        let zoom_anchor = anchor.filter(|_| view.zoom != zoom).map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
+        WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });
     paid.unwrap_or_default()
 }
@@ -1233,7 +1469,14 @@ struct WheelRead {
     /// Whether the view moved at once.
     jumped: bool,
     /// The screen point a zoom kept still.
-    zoom_anchor: Option<Pos2>,
+    zoom_anchor: Option<ZoomAnchor>,
     /// Whether the wheel zoomed or turned the view.
     zoomed: bool,
+}
+
+/// The anchor selected before clamping and the accepted translation from the same sample.
+#[derive(Clone, Copy, Debug)]
+struct ZoomAnchor {
+    at: Pos2,
+    pinch_pan: Vec2,
 }

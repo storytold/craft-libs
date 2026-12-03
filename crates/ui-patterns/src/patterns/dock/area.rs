@@ -1444,7 +1444,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The group's size goes on the drag here, outside the view, whose measuring runs see no size; so does the
         // press, which a floating rail's window keeps under the pointer when it is dropped on empty room.
         if let Some(&press) = sent.first() {
-            drag::amend::<GroupDrag<P>>(ui.ctx(), |drag| {
+            let ctx = ui.ctx();
+            let viewport = ctx.viewport_id();
+            let host = WindowHost::of(ctx);
+            // The floating layout and its drop target are in the main window's coordinates.
+            let press = if viewport != ViewportId::ROOT
+                && let Some(palette) = host.facts(viewport)
+                && let Some(main) = host.facts(ViewportId::ROOT)
+            {
+                let local = ctx.layer_transform_to_global(ui.layer_id()).map_or(press, |to_viewport| to_viewport * press);
+                local + (palette.inner.min - main.inner.min)
+            } else {
+                press
+            };
+            drag::amend::<GroupDrag<P>>(ctx, |drag| {
                 drag.source = Some(size);
                 drag.press = Some(press);
             });

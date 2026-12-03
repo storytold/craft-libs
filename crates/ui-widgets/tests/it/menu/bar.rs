@@ -53,6 +53,23 @@ impl Rig {
     }
 }
 
+/// Regression: a view's own bar (`in_view`) followed the app menu's placement, so where the app menu lives in the OS
+/// bar at the top of the screen (macOS) it showed nothing, as the app menu's bar rightly does there.
+#[trial]
+fn a_views_own_bar_shows_its_titles_where_the_app_menu_lives_in_the_os_bar() {
+    for in_view in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })];
+            MenuBar::new("Menu", titles).in_view(in_view).keyboard(false).show(ui);
+        });
+        fixture.os(Os::Mac);
+        fixture.settle();
+        assert_eq!(fixture.by_label("File").is_some(), in_view, "in_view {in_view}: the bar shows its titles only as a view's own bar");
+    }
+}
+
 #[trial]
 fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     let mut rig = rig(Direction::Ltr);
