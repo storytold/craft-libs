@@ -2,6 +2,22 @@ use super::builder::decls;
 use super::import::PAGE_FONT;
 use super::{Align, Fmt, Rgb, model, parse_color};
 
+/// A font-size keyword in points ([CSS Fonts 4] absolute- and relative-size keywords); `None`
+/// when it is not one.
+fn font_size_keyword_pt(v: &str) -> Option<f32> {
+    match v {
+        "xx-small" => Some(7.0),
+        "x-small" => Some(7.5),
+        "small" | "smaller" => Some(10.0),
+        "medium" => Some(12.0),
+        "large" | "larger" => Some(13.5),
+        "x-large" => Some(18.0),
+        "xx-large" => Some(24.0),
+        "xxx-large" => Some(36.0),
+        _ => None,
+    }
+}
+
 /// A CSS length (or font-size keyword) in points; `None` when it is not one.
 pub fn css_len_pt(v: &str) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
@@ -21,18 +37,15 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
     } else if let Some(x) = v.strip_suffix('%') {
         num(x).map(|p| p * 0.12)
     } else {
-        match v.as_str() {
-            "xx-small" => Some(7.0),
-            "x-small" => Some(7.5),
-            "small" | "smaller" => Some(10.0),
-            "medium" => Some(12.0),
-            "large" | "larger" => Some(13.5),
-            "x-large" => Some(18.0),
-            "xx-large" => Some(24.0),
-            "xxx-large" => Some(36.0),
-            _ => num(&v).map(|p| p * 0.75),
-        }
+        font_size_keyword_pt(&v).or_else(|| num(&v).map(|p| p * 0.75))
     }
+}
+
+/// A CSS length in points, without the font-size keywords [`css_len_pt`] also accepts:
+/// `letter-spacing` and `vertical-align` allow a length but not a font-size keyword.
+fn css_length_pt(v: &str) -> Option<f32> {
+    let v = v.trim().to_ascii_lowercase();
+    if font_size_keyword_pt(&v).is_some() { None } else { css_len_pt(&v) }
 }
 
 pub(super) fn strip_important(v: &str) -> &str {
@@ -581,6 +594,135 @@ fn apply_font_family(v: &str, f: &mut Fmt) {
     }
 }
 
+/// What a valid `font-variant` declaration does to small caps.
+enum SmallCaps {
+    /// An inherited value (`inherit` or `unset`): keep what the element inherited.
+    Keep,
+    /// The declaration sets small caps.
+    Set(bool),
+}
+
+/// Split a `font-variant` value into its whitespace-separated tokens, keeping a functional
+/// notation such as `styleset(a, b)` together. `None` when parentheses do not balance.
+fn font_variant_tokens(v: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut depth = 0usize;
+    for c in v.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                token.push(c);
+            }
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                token.push(c);
+            }
+            c if depth == 0 && c.is_ascii_whitespace() => {
+                if !token.is_empty() {
+                    tokens.push(std::mem::take(&mut token));
+                }
+            }
+            _ => token.push(c),
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    if tokens.is_empty() { None } else { Some(tokens) }
+}
+
+fn is_caps_keyword(t: &str) -> bool {
+    matches!(t, "small-caps" | "all-small-caps" | "petite-caps" | "all-petite-caps" | "unicase" | "titling-caps")
+}
+
+/// The other `font-variant` sub-properties' keywords ([CSS Fonts 4] §6).
+fn is_other_variant_keyword(t: &str) -> bool {
+    matches!(
+        t,
+        "common-ligatures"
+            | "no-common-ligatures"
+            | "discretionary-ligatures"
+            | "no-discretionary-ligatures"
+            | "historical-ligatures"
+            | "no-historical-ligatures"
+            | "contextual"
+            | "no-contextual"
+            | "lining-nums"
+            | "oldstyle-nums"
+            | "proportional-nums"
+            | "tabular-nums"
+            | "diagonal-fractions"
+            | "stacked-fractions"
+            | "ordinal"
+            | "slashed-zero"
+            | "jis78"
+            | "jis83"
+            | "jis90"
+            | "jis04"
+            | "simplified"
+            | "traditional"
+            | "full-width"
+            | "proportional-width"
+            | "ruby"
+            | "historical-forms"
+            | "sub"
+            | "super"
+            | "text"
+            | "emoji"
+            | "unicode"
+    )
+}
+
+/// A functional alternate such as `stylistic(1)`, `styleset(a, b)` or `character-variant(x)`.
+fn is_variant_function(t: &str) -> bool {
+    const NAMES: [&str; 6] = ["stylistic(", "styleset(", "character-variant(", "swash(", "ornaments(", "annotation("];
+    NAMES.iter().any(|prefix| {
+        t.strip_prefix(prefix).and_then(|args| args.strip_suffix(')')).is_some_and(|args| !args.is_empty() && !args.contains(['(', ')']))
+    })
+}
+
+/// The small-caps effect of a `font-variant` value ([CSS Fonts 3] syntax), or `None` when the
+/// value is invalid CSS and must be ignored.
+fn font_variant_small_caps(v: &str) -> Option<SmallCaps> {
+    let tokens = font_variant_tokens(v)?;
+    if tokens.len() == 1 {
+        match tokens[0].as_str() {
+            "normal" | "none" | "initial" => return Some(SmallCaps::Set(false)),
+            "inherit" | "unset" => return Some(SmallCaps::Keep),
+            _ => {}
+        }
+    } else if tokens.iter().any(|t| matches!(t.as_str(), "normal" | "none" | "initial" | "inherit" | "unset")) {
+        // These stand alone or cannot be combined with a variant keyword.
+        return None;
+    }
+
+    let mut caps_seen = false;
+    let mut small_caps = false;
+    for token in &tokens {
+        if is_caps_keyword(token) {
+            if caps_seen {
+                return None;
+            }
+            caps_seen = true;
+            small_caps = token == "small-caps";
+        } else if !is_other_variant_keyword(token) && !is_variant_function(token) {
+            return None;
+        }
+    }
+    Some(SmallCaps::Set(small_caps))
+}
+
+fn apply_font_variant(v: &str, f: &mut Fmt) {
+    match font_variant_small_caps(v) {
+        Some(SmallCaps::Set(caps)) => f.extra.get_or_insert_with(Default::default).small_caps = Some(caps),
+        Some(SmallCaps::Keep) | None => {}
+    }
+}
+
 pub(super) fn apply_style(
     css: &str,
     f: &mut Fmt,
@@ -644,16 +786,12 @@ pub(super) fn apply_style(
                     spacing_rel = None;
                 } else if is_relative_len(&lv) {
                     spacing_rel = Some(lv.clone());
-                } else if let Some(p) = css_len_pt(v).filter(|p| p.is_finite()) {
+                } else if let Some(p) = css_length_pt(v).filter(|p| p.is_finite()) {
                     f.extra.get_or_insert_with(Default::default).spacing = Some(p.clamp(-1584.0, 1584.0));
                     spacing_rel = None;
                 }
             }
-            "font-variant" => {
-                // The shorthand permits several variant keywords; `small-caps` among them
-                // selects it ([CSS Fonts 3]).
-                f.extra.get_or_insert_with(Default::default).small_caps = Some(lv.split_whitespace().any(|t| t == "small-caps"));
-            }
+            "font-variant" => apply_font_variant(&lv, f),
             "font-family" => apply_font_family(v, f),
             "vertical-align" => {
                 f.sup = lv == "super";
@@ -666,7 +804,7 @@ pub(super) fn apply_style(
                 } else if is_relative_len(&lv) {
                     own_shift_rel = Some(lv.clone());
                     own_shift = None;
-                } else if let Some(p) = css_len_pt(v).filter(|p| p.is_finite()) {
+                } else if let Some(p) = css_length_pt(v).filter(|p| p.is_finite()) {
                     own_shift = Some(p);
                     own_shift_rel = None;
                 }
