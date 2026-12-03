@@ -135,3 +135,9 @@ fn a_record_cut_anywhere_is_skipped_without_a_panic() {
         assert!(wb.sheets[0].hyperlinks.len() <= 1, "cut at {cut}");
     }
 }
+
+#[test]
+fn a_file_link_keeps_every_level_up() {
+    let (wb, _) = read(&[hlink([0, 0, 0, 0], HAS_MONIKER, &[&file_moniker(65, "a.dat", None)])]);
+    assert_eq!(wb.sheets[0].hyperlinks[0].target, format!("{}a.dat", "../".repeat(65)));
+}

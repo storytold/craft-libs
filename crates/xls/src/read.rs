@@ -929,14 +929,19 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
         }
         0x01B8 => match crate::link::hlink(&c.rest()) {
-            Some(h) if st.sheet.hyperlinks.len() < MAX_LINKS => st.sheet.hyperlinks.push(h),
+            Some(h) if st.sheet.hyperlinks.len() < MAX_LINKS => {
+                budget.text(h.target.len() + h.location.len())?;
+                st.sheet.hyperlinks.push(h);
+            }
             _ => report.warn(Warning::Hyperlinks),
         },
         // TipText: the tooltip of the hyperlink over the same cells.
         0x0800 => {
+            // It follows its HLink directly, so only the last link is checked.
             if let Some((range, tip)) = crate::link::tip(&c.rest())
-                && let Some(h) = st.sheet.hyperlinks.iter_mut().rev().find(|h| h.range == range)
+                && let Some(h) = st.sheet.hyperlinks.last_mut().filter(|h| h.range == range)
             {
+                budget.text(tip.len())?;
                 h.tooltip = Some(tip);
             }
         }

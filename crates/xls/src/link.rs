@@ -50,7 +50,7 @@ fn utf16(b: &[u8]) -> String {
 
 /// A file moniker's path, with the `..\` its anti-moniker count stands for put back.
 fn file_path(b: &mut Bytes<'_>) -> Option<String> {
-    let up = usize::from(b.u16()?).min(64);
+    let up = usize::from(b.u16()?);
     let ansi_len = usize::try_from(b.u32()?).ok()?;
     let ansi = b.take(ansi_len)?;
     b.take(2 + 2 + 20)?; // end server, version, reserved
@@ -108,7 +108,12 @@ pub(crate) fn hlink(data: &[u8]) -> Option<Hyperlink> {
         return None;
     }
     let range = Range::new(CellRef::new(u32::from(r0), u32::from(c0)), CellRef::new(u32::from(r1.max(r0)), u32::from(c1.max(c0))));
-    Some(Hyperlink { range, target: slashes(target), location, tooltip: None })
+    let target = slashes(target);
+    // A target past the limit (restored parent directories included) is not kept, rather than cut.
+    if target.chars().count() > MAX_CHARS {
+        return None;
+    }
+    Some(Hyperlink { range, target, location, tooltip: None })
 }
 
 /// A TipText record: its FrtHeader, the cells, then the tip in UTF-16 up to a null. The cells
