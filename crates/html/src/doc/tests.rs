@@ -1272,6 +1272,35 @@ fn mark_is_a_highlight_while_a_span_background_stays_shading() {
     }
 }
 
+/// A `<mark>` that states its own background shows that colour, not the default yellow: its own
+/// `background-color`, or one on a span inside it, replaces the highlight (storytold/wordcraft#8694).
+#[test]
+fn a_mark_that_states_its_own_background_is_not_a_highlight() {
+    let doc =
+        import(r#"<p><mark style="background-color:#ff0000">own</mark></p><p><mark><span style="background-color:#ff0000">inside</span></mark></p>"#);
+    let runs = |i: usize| match &*doc.body[i] {
+        craft_wordmodel::Block::Para(p) => p.runs.clone(),
+        b => panic!("expected paragraph, got {b:?}"),
+    };
+    for (i, what) in [(0, "the mark's own background"), (1, "a span's background inside the mark")] {
+        let marked = runs(i);
+        assert!(!marked.is_empty(), "expected a run for {what}");
+        for r in &marked {
+            assert_eq!(r.props.highlight, None, "{what} replaces the highlight");
+            assert_eq!(r.props.shading, Some(craft_wordmodel::Rgb(255, 0, 0)), "{what} stays visible as shading");
+        }
+    }
+}
+
+/// HTML has no highlight of its own, so a flow's highlight goes out as the background colour it
+/// paints, as a document's highlight does (storytold/wordcraft#8694).
+#[test]
+fn a_flows_highlight_exports_as_a_background_colour() {
+    let flow = parse("<p><mark>marked</mark></p>");
+    let html = export_flow(&flow, "en");
+    assert!(html.to_ascii_lowercase().contains("background-color:#ffff00"), "the mark stays yellow: {html}");
+}
+
 /// Verify that table background colors cascade down to cell shading through implicit or explicit
 /// row groups (`tbody`, `thead`, `tfoot`), but do not leak into cell character shading.
 #[test]

@@ -157,6 +157,13 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
     sides.contains(&true)
 }
 
+/// Whether the element states a background of its own: a `bgcolor` attribute or a `background`
+/// or `background-color` declaration. Such an element replaces the background it would inherit,
+/// a `<mark>`'s default yellow included, as browsers show.
+fn declares_background(attrs: &[(String, String)], css: &str) -> bool {
+    attr(attrs, "bgcolor").is_some() || decls(css).any(|(name, _)| matches!(name.as_str(), "background" | "background-color"))
+}
+
 /// A declaration block's declarations, at most [`MAX_DECLS`]: (property in lower case, value
 /// without `!important`).
 pub(super) fn decls(css: &str) -> impl Iterator<Item = (String, &str)> {
@@ -1242,6 +1249,11 @@ impl<'r> Builder<'r> {
             .last()
             .and_then(|e| if !self.page && matches!(e.name.as_str(), "body" | "html") { None } else { e.fmt.background.or(e.block_background) });
         apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
+        if declares_background(attrs, css) {
+            // Its own background replaces the one it would inherit; a highlight paints over
+            // character shading, so it would hide this element's colour.
+            fmt.highlight = None;
+        }
         if kind == ElKind::Pre {
             preserve = true;
         }

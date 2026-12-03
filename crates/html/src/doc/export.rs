@@ -103,7 +103,9 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
     if let Some(c) = f.color {
         css.push(format!("color:#{}", c.hex()));
     }
-    if let Some(c) = f.background {
+    // HTML has no highlight of its own, so a highlight goes out as the background colour it
+    // paints, as a document's highlight does.
+    if let Some(c) = f.background.or_else(|| f.highlight.and_then(craft_wordmodel::props::Highlight::rgb)) {
         css.push(format!("background-color:#{}", c.hex()));
     }
     if let Some(s) = f.size {
