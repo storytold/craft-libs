@@ -623,7 +623,7 @@ pub(crate) mod tests {
                 Shape::Vec(children) => pending.extend(children),
                 Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
                 Shape::Mesh(mesh) => {
-                    let quads = mesh.vertices.chunks_exact(4).filter(|quad| quad.iter().all(|v| v.color == color));
+                    let quads = mesh.vertices.as_chunks::<4>().0.iter().filter(|quad| quad.iter().all(|v| v.color == color));
                     dots.extend(quads.map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())));
                 }
                 _ => {}
