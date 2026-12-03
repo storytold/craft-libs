@@ -120,6 +120,8 @@ pub enum CountMark {
 pub enum PaintedCursor {
     /// A crosshair.
     Crosshair,
+    /// Four separate dots around an open hotspot.
+    FourDots,
     /// A circle of `radius` points: a round brush tip at this zoom.
     #[non_exhaustive]
     Circle {
