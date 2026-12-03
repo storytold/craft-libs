@@ -5,13 +5,11 @@
 mod konica;
 
 use crate::Error;
+use crate::windows_paper::PAPER_TOLERANCE;
 use crate::{Duplex, Job, OutputColor};
 
 pub(crate) const NS_PSF: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
 pub(crate) const NS_PSK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
-
-/// Paper sizes, in micrometres, this close are the same paper (a quarter of a millimetre).
-pub(crate) const PAPER_TOLERANCE: u32 = 250;
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -698,22 +696,25 @@ fn expanded(node: roxmltree::Node<'_, '_>, value: &str) -> Expanded {
     (node.lookup_namespace_uri(prefix).map(str::to_string), local.to_string())
 }
 
+/// A unique, namespace-qualified PageMediaSize selected by the driver.
+#[cfg(any(windows, test))]
+pub(crate) fn selected_paper_form(xml: &str) -> Result<Option<(String, String)>, Error> {
+    let document = crate::xml::parse(xml).map_err(spool_error)?;
+    let mut features = document.root_element().children().filter(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"));
+    let Some(feature) = features.next().filter(|_| features.next().is_none()) else { return Ok(None) };
+    let mut options = feature.children().filter(|node| node.has_tag_name((NS_PSF, "Option")));
+    let selected = options.next().filter(|_| options.next().is_none()).and_then(|option| {
+        let (namespace, name) = expanded(option, option.attribute("name")?);
+        namespace.filter(|ns| !ns.is_empty() && !name.is_empty()).map(|ns| (ns, name))
+    });
+    Ok(selected)
+}
+
 /// A driver may accept a ticket while replacing its media option by another of the same size.
 /// Compare expanded names so a change of prefix alone does not count as a replacement.
 #[cfg(any(windows, test))]
 pub(crate) fn verify_paper_form(xml: &str, namespace: &str, name: &str) -> Result<(), Error> {
-    let document = crate::xml::parse(xml).map_err(spool_error)?;
-    let mut options = document
-        .root_element()
-        .children()
-        .filter(|node| node.has_tag_name((NS_PSF, "Feature")) && named(*node, "PageMediaSize"))
-        .flat_map(|feature| feature.children().filter(|node| node.has_tag_name((NS_PSF, "Option"))));
-    let kept = options.next().is_some_and(|node| {
-        node.attribute("name").is_some_and(|value| {
-            let (selected_namespace, selected_name) = expanded(node, value);
-            selected_namespace.as_deref() == Some(namespace) && selected_name == name
-        })
-    }) && options.next().is_none();
+    let kept = selected_paper_form(xml)?.is_some_and(|(ns, local)| ns == namespace && local == name);
     if kept {
         Ok(())
     } else {
@@ -971,11 +972,14 @@ fn value_start(xml: &str, attribute: std::ops::Range<usize>) -> Option<usize> {
     let quote = text.get(equals..)?.find(['"', '\''])?;
     Some(attribute.start + equals + quote + 1)
 }
-/// The widest unprintable margin of the paper, in micrometres, from PrintCapabilities computed
-/// for the job's ticket (`PageImageableSize`). The largest of the four, so content centred inside
-/// it is clear of every edge whichever way the driver measures. `None` when the driver doesn't say.
-#[cfg(windows)]
-pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+/// The driver-reported printable rectangle and sheet dimensions, in micrometres.
+pub(crate) struct ImageableMetrics {
+    pub(crate) size: (u32, u32),
+    pub(crate) origin: (u32, u32),
+    pub(crate) extent: (u32, u32),
+}
+
+pub(crate) fn imageable_metrics(capabilities_xml: &str) -> Option<ImageableMetrics> {
     let document = crate::xml::parse(capabilities_xml).ok()?;
     let imageable = document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "PageImageableSize"))?;
     let width = integer(&document, imageable, "Property", "ImageableSizeWidth")?;
@@ -983,6 +987,13 @@ pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
     let area = imageable.children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "ImageableArea"))?;
     let (x, y) = (integer(&document, area, "Property", "OriginWidth")?, integer(&document, area, "Property", "OriginHeight")?);
     let (w, h) = (integer(&document, area, "Property", "ExtentWidth")?, integer(&document, area, "Property", "ExtentHeight")?);
+    Some(ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) })
+}
+
+/// Largest unprintable edge of the job's paper, so centred content clears all four.
+#[cfg(windows)]
+pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+    let ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) } = imageable_metrics(capabilities_xml)?;
     let right = width.checked_sub(x)?.checked_sub(w)?;
     let bottom = height.checked_sub(y)?.checked_sub(h)?;
     Some(x.max(y).max(right).max(bottom))

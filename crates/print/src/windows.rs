@@ -151,7 +151,8 @@ fn resolve_paper_form<'a>(
         .filter(|media| media_micrometres(media) == form.size && media.display_name() == form.display_name.as_deref() && matches.next().is_none())
         .ok_or_else(|| spool_error("the printer no longer offers the selected paper form; refresh the printer's papers and choose again"))?;
     if scaling == Scaling::Exact {
-        let distance = |points, micrometres| ticket::micrometres(points).is_some_and(|side| side.abs_diff(micrometres) <= ticket::PAPER_TOLERANCE);
+        let distance =
+            |points, micrometres| ticket::micrometres(points).is_some_and(|side| side.abs_diff(micrometres) <= crate::windows_paper::PAPER_TOLERANCE);
         let (width, height) = form.size;
         if !(distance(sheet.0, width) && distance(sheet.1, height) || distance(sheet.0, height) && distance(sheet.1, width)) {
             return Err(spool_error("the selected paper form does not match the document's sheet size; choose matching paper or fit the sheets"));
@@ -217,6 +218,88 @@ fn select_device(devices: Vec<PrinterDevice>, requested: Option<&str>, default: 
         .into_iter()
         .find(|p| p.name() == name)
         .ok_or_else(|| spool_error(format!("the printer is not available: {name} (reopen Print to refresh the list)")))
+}
+
+/// At most one bounded set of media and margin queries per catalog, as in CadCraft #2171.
+const MAX_CATALOG_PAPERS: usize = 256;
+const MAX_CATALOG_MARGIN_QUERIES: usize = 64;
+
+pub(crate) fn paper_catalog(name: &str) -> Option<crate::WindowsPaperCatalog> {
+    let device = select_device(PrinterDevice::all().ok()?, Some(name), None).ok()?;
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(&device, None).ok()?
+    };
+    crate::xml::parse(std::str::from_utf8(&xml).ok()?).ok()?;
+    let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&xml).ok()? };
+    let papers = capabilities
+        .page_media_sizes()
+        .filter(|media| {
+            let size = media.size();
+            !size.is_roll() && size.width_in_micron() != 0 && size.height_in_micron() != 0
+        })
+        .take(MAX_CATALOG_PAPERS)
+        .enumerate()
+        .map(|(index, media)| catalog_paper(&device, media, index < MAX_CATALOG_MARGIN_QUERIES))
+        .collect();
+    Some(crate::WindowsPaperCatalog { default_key: default_media_key(&device), papers })
+}
+
+fn catalog_paper(device: &PrinterDevice, media: PageMediaSize, ask_margins: bool) -> crate::WindowsPaper {
+    let size = media.size();
+    let (width, height) = (size.width_in_micron(), size.height_in_micron());
+    let key = media.option().name.as_ref().map(|name| name.local_name.clone()).unwrap_or_default();
+    let name = media.display_name().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(&key).to_owned();
+    let margins = if ask_margins {
+        let ticket = PrintTicket::from(media);
+        catalog_printable_area(device, &ticket, (width, height))
+    } else {
+        None
+    };
+    crate::WindowsPaper { key, name, width, height, margins }
+}
+
+fn catalog_printable_area(device: &PrinterDevice, ticket: &PrintTicket, size: (u32, u32)) -> Option<[f64; 4]> {
+    let metrics = imageable_for_ticket(device, ticket)?;
+    crate::windows_paper::reported_margins(size, metrics.size, metrics.origin, metrics.extent)
+}
+
+fn imageable_for_ticket(device: &PrinterDevice, ticket: &PrintTicket) -> Option<ticket::ImageableMetrics> {
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(device, Some(ticket)).ok()?
+    };
+    ticket::imageable_metrics(std::str::from_utf8(&xml).ok()?)
+}
+
+pub(crate) fn exact_form_margins(form: &WindowsPaperForm, job: &Job, sheet: (f64, f64)) -> Option<[f64; 4]> {
+    if job.scaling != Scaling::Exact {
+        return None;
+    }
+    let size = (ticket::micrometres(sheet.0)?, ticket::micrometres(sheet.1)?);
+    let device = select_device(PrinterDevice::all().ok()?, job.printer.as_deref(), default_printer().as_deref()).ok()?;
+    let (ticket, _, _) = driver_ticket(&device, job, Some(form), sheet, sheet.0 > sheet.1 + SAME).ok()?;
+    let metrics = imageable_for_ticket(&device, &ticket)?;
+    crate::windows_paper::exact_margins(size, metrics.size, metrics.origin, metrics.extent)
+}
+
+fn default_media_key(device: &PrinterDevice) -> Option<String> {
+    let ticket = {
+        let _provider = print_ticket_provider();
+        let mut builder = PrintTicketBuilder::new(device).ok()?;
+        builder.merge(PrintTicket::default()).ok()?;
+        builder.build().ok()?
+    };
+    ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?.map(|(_, local)| local)
+}
+
+pub(crate) fn form_from_driver_settings(settings: &crate::DriverSettings) -> Option<(String, String)> {
+    let device = select_device(PrinterDevice::all().ok()?, Some(settings.printer()), None).ok()?;
+    let ticket = {
+        let _provider = print_ticket_provider();
+        PrintTicket::from_dev_mode(&device, settings.dev_mode().as_bytes()).ok()?
+    };
+    ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?
 }
 
 /// The ticket the driver accepted: [`ticket::ticket_xml_with`] with the driver's own paper option for

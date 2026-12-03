@@ -777,3 +777,17 @@ fn konica_duplex_choices_are_checked_against_validated_sides_binding_and_orienta
     assert!(driver_xml(&job, false, &both).unwrap().contains("psk:DocumentDuplex"));
     assert!(!driver_xml(&Job::default(), false, &caps).unwrap().contains("DocumentKMDuplex"));
 }
+
+#[trial]
+fn default_form_preserves_the_driver_namespace_and_requires_one_named_option() {
+    let feature = r#"<f:Feature name="k:PageMediaSize"><f:Option name="v:Letter"/></f:Feature>"#;
+    let read = |features: &str| {
+        let xml = format!(r#"<f:PrintTicket xmlns:f="{NS_PSF}" xmlns:k="{NS_PSK}" xmlns:v="urn:driver">{features}</f:PrintTicket>"#);
+        super::selected_paper_form(&xml).unwrap()
+    };
+    assert_eq!(read(feature), Some(("urn:driver".into(), "Letter".into())));
+    assert_eq!(read(&feature.replace("v:Letter", "k:Letter")), Some((NS_PSK.into(), "Letter".into())));
+    assert_eq!(read(&feature.repeat(2)), None);
+    assert_eq!(read(&feature.replace(r#"<f:Option name="v:Letter"/>"#, r#"<f:Option name="v:Letter"/><f:Option name="k:Letter"/>"#)), None);
+    assert_eq!(read(&feature.replace("v:Letter", "unknown:Letter")), None);
+}

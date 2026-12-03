@@ -38,8 +38,11 @@ pub(crate) mod tests;
 pub(crate) mod ticket;
 #[cfg(windows)]
 pub(crate) mod windows;
+mod windows_paper;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
+
+pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
 /// Callers perform ICC conversion and compose page pixels/vector strokes. Other platforms
