@@ -6,6 +6,7 @@ pub(crate) mod adjustment_kinds;
 pub(crate) mod blur_pins;
 pub(crate) mod channels_delete;
 pub(crate) mod channels_memo;
+pub(crate) mod channels_shortcuts;
 pub(crate) mod color_range;
 pub(crate) mod contour_field;
 pub(crate) mod curve;
