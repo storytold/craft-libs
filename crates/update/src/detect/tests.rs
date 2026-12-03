@@ -234,3 +234,15 @@ fn a_flatpark_flatpak_is_externally_managed_without_asking_its_remotes() {
     assert!(found.externally_managed);
     assert_eq!(found.origin.as_deref(), Some("flatpark"));
 }
+
+/// An uninstall entry is an app's only under the publisher that app's packages name: a
+/// redistribution with its own publisher finds its own MSI and never the official one's.
+#[trial]
+fn an_installer_entry_must_carry_the_apps_own_publisher() {
+    let official = App::by_id("photocraft").unwrap();
+    assert!(is_installer_entry(official, official.name, crate::app::PUBLISHER));
+    let redistributed = App { publisher: "Someone Else", ..*official };
+    assert!(is_installer_entry(&redistributed, redistributed.name, "Someone Else"));
+    assert!(!is_installer_entry(&redistributed, redistributed.name, crate::app::PUBLISHER));
+    assert!(!is_installer_entry(official, official.name, "Someone Else"));
+}
