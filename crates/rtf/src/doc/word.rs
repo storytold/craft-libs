@@ -522,12 +522,17 @@ impl Reader {
                 self.font_cur = value;
                 self.font_name.clear();
                 self.font_cp_cur = None;
+                self.font_ansi_cur = false;
             }
             // ANSI_CHARSET (0) is Windows-1252, whatever `\ansicpg` says for the document.
-            "fcharset" => self.font_cp_cur = if value == 0 { Some(ANSI_CODE_PAGE) } else { crate::codepage::charset_code_page(value) },
+            "fcharset" => {
+                self.font_cp_cur = if value == 0 { Some(ANSI_CODE_PAGE) } else { crate::codepage::charset_code_page(value) };
+                self.font_ansi_cur = value == 0;
+            }
             "cpg" => {
                 if let Some(cp) = u16::try_from(value).ok().filter(|cp| crate::codepage::is_text_code_page(*cp)) {
                     self.font_cp_cur = Some(cp);
+                    self.font_ansi_cur = false;
                 }
             }
             _ => {}
@@ -610,7 +615,7 @@ impl Reader {
                     self.record_created_part(word, value);
                 } else if self.st.dest != Dest::Created {
                     if word == "plain" {
-                        self.st.cp = self.font_cps.get(&self.deff).copied().filter(|cp| *cp != ANSI_CODE_PAGE);
+                        self.st.cp = self.font_cps.get(&self.deff).copied().filter(|_| !self.font_ansi.contains(&self.deff));
                     } else if text {
                         return false;
                     }

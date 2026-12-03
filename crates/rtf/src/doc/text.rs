@@ -21,6 +21,9 @@ impl Reader {
             self.fonts.insert(self.font_cur, name);
             if let Some(cp) = self.font_cp_cur.take() {
                 self.font_cps.insert(self.font_cur, cp);
+                if std::mem::take(&mut self.font_ansi_cur) {
+                    self.font_ansi.insert(self.font_cur);
+                }
             }
         }
     }
@@ -29,11 +32,10 @@ impl Reader {
     /// document's (Windows-1252 when none is named).
     fn code_page(&self) -> u16 {
         // Text that selects no font is in the document's code page: an ANSI default font does not override `\ansicpg`.
-        self.st.cp.or_else(|| self.font_cps.get(&self.deff).copied().filter(|cp| *cp != ANSI_CODE_PAGE)).unwrap_or(if self.ansicpg == 0 {
-            ANSI_CODE_PAGE
-        } else {
-            self.ansicpg
-        })
+        self.st
+            .cp
+            .or_else(|| self.font_cps.get(&self.deff).copied().filter(|_| !self.font_ansi.contains(&self.deff)))
+            .unwrap_or(if self.ansicpg == 0 { ANSI_CODE_PAGE } else { self.ansicpg })
     }
 
     /// A byte of 8-bit text (`\'hh` or raw): a single-byte code page decodes it at once; a

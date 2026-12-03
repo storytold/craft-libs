@@ -31,3 +31,10 @@ fn a_font_keeps_its_code_page_across_a_new_paragraph_until_plain() {
     let t = texts(r"{\rtf1\ansi\ansicpg1251\deff0{\fonttbl{\f0 A;}{\f1\fcharset0 B;}}\f1 \'b2\par\pard \'b2\par\plain \'b2\par}");
     assert_eq!(t, ["\u{b2}", "\u{b2}", "\u{0406}"]);
 }
+
+#[test]
+fn an_explicit_code_page_of_the_default_font_applies_to_text_that_selects_no_font() {
+    // `\cpg1252` names the code page outright; it is not the ANSI charset standing in for the document's.
+    let t = texts(r"{\rtf1\ansi\ansicpg1251\deff0{\fonttbl{\f0\cpg1252 A;}}\'b2\par}");
+    assert_eq!(t, ["\u{b2}"]);
+}
