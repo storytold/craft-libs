@@ -84,6 +84,10 @@ pub struct SliderField<'a> {
     common: Common,
     value: Bind<'a, f64>,
     range: RangeInclusive<f64>,
+    /// Clear the numeric display and accessible values while disabled, retaining the bound value. Enabled rows
+    /// keep their ordinary formatting; mixed values do not stand in for an unavailable value.
+    #[prop]
+    empty_when_disabled: bool,
     /// An independent range for the numeric child; by default it shares the slider's range.
     #[prop]
     numeric_range: Option<RangeInclusive<f64>>,
@@ -228,6 +232,7 @@ impl<'a> SliderField<'a> {
             common: Common::new(),
             value,
             range,
+            empty_when_disabled: false,
             numeric_range: None,
             layout: SliderFieldLayout::Stacked,
             scale: SliderScale::Linear,
@@ -276,8 +281,9 @@ impl<'a> SliderField<'a> {
     }
 
     /// What the children are built from, apart from the binding and the track face.
-    fn look(&self) -> Look {
+    fn look(&self, enabled: bool) -> Look {
         Look {
+            empty_number: self.empty_when_disabled && !enabled,
             track_press: self.track_press,
             range: self.range.clone(),
             typed_range: self.typed_range.clone(),
@@ -320,6 +326,7 @@ enum FieldMarks {
 
 /// What a `SliderField` builds its two children from.
 struct Look {
+    empty_number: bool,
     track_press: TrackPress,
     range: RangeInclusive<f64>,
     /// The number field's range, when wider than the track's.
@@ -385,6 +392,7 @@ impl Look {
             bind = bind.check_with(check, BindCheck::validity);
         }
         let slider = Slider::new(bind, self.range.clone())
+            .empty_access_value(self.empty_number)
             .track_press(self.track_press)
             .scale(self.scale)
             .fill(self.fill)
@@ -428,9 +436,13 @@ impl Look {
     /// The number field showing `shown`, with the composite's check as the slider has it. `length_scale` is
     /// [`Look::length_scale`]'s answer.
     fn field<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, length_scale: Option<f64>) -> NumberField<'c> {
-        let number = match shown {
-            Mixed::Same(value) => Mixed::Same(Some(value)),
-            Mixed::Mixed => Mixed::Mixed,
+        let number = if self.empty_number {
+            Mixed::Same(None)
+        } else {
+            match shown {
+                Mixed::Same(value) => Mixed::Same(Some(value)),
+                Mixed::Mixed => Mixed::Mixed,
+            }
         };
         let mut bind = Bind::given(number);
         if let Some(reset) = self.reset {
@@ -557,7 +569,7 @@ impl Component for SliderField<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let shown = shown_of(cx.value());
         let name = cx.label();
-        let look = self.look();
+        let look = self.look(cx.resolved.enabled);
         let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
         let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
         if cx.proposal == Proposal::Ideal {
@@ -580,7 +592,7 @@ impl Component for SliderField<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(policy) = self.key_policy.filter(|policy| policy.is_valid()) else { return };
-        let helper = self.look().slider(&cx.label(), shown_of(cx.value()), None, None);
+        let helper = self.look(cx.resolved.enabled).slider(&cx.label(), shown_of(cx.value()), None, None);
         while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
             if !cx.resolved.enabled || cx.resolved.read_only || (cx.gesture().is_some() && !cx.in_wheel_run()) {
                 continue;
@@ -597,7 +609,7 @@ impl Component for SliderField<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shown = shown_of(cx.value());
         let name = cx.label();
-        let look = self.look();
+        let look = self.look(cx.resolved.enabled);
         let (track, field) = match self.layout {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider

@@ -131,6 +131,8 @@ pub struct Slider<'a> {
     /// technology reads it, and so does a viewer that shows the value beside the slider.
     #[prop(into)]
     value_text: Option<Label>,
+    // An unavailable composite retains its painted thumb but has no value to announce.
+    empty_access_value: bool,
     /// Paints the groove with `face`, a component shown as the look of the track (a colour gradient). The fill is not
     /// drawn over it.
     #[prop]
@@ -192,6 +194,7 @@ impl<'a> Slider<'a> {
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
+            empty_access_value: false,
             track_face: None,
             trim: None,
             short: false,
@@ -202,6 +205,12 @@ impl<'a> Slider<'a> {
     pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
         self.key_policy = Some(policy);
         self.scalar_delegate = true;
+        self
+    }
+
+    /// A disabled composite can hide its unavailable value without changing the bound value or thumb.
+    pub(crate) fn empty_access_value(mut self, empty: bool) -> Self {
+        self.empty_access_value = empty;
         self
     }
 
@@ -503,7 +512,7 @@ impl Component for Slider<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let scale = self.track_scale();
         let range = scale.min..=scale.max;
-        let numeric = match cx.value() {
+        let numeric = match cx.value().filter(|_| !self.empty_access_value) {
             Some(value) => Numeric::new(*value, range),
             None => Numeric::empty(range),
         };
@@ -523,6 +532,9 @@ impl Component for Slider<'_> {
 
     /// The app's words for the shown value when it gives them, else the value as the slider words it.
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
+        if self.empty_access_value {
+            return None;
+        }
         let value = cx.value()?;
         match &self.value_text {
             Some(text) => Some(cx.env.resolve(text).as_str().to_owned()),
