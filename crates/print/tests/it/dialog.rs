@@ -342,7 +342,13 @@ fn a_refused_print_keeps_a_held_dialog_open_until_a_value_changes() {
     assert!(print_disabled(&fixture), "Print waits disabled for the app's answer");
     assert_eq!(host.borrow().held_state(id), Some(HeldOk::Waiting));
 
-    on_print(&host, |dialog| dialog.answer_ok(Err(Label::from(REFUSED))));
+    let (_, warnings) = craft_testkit::log::warnings(|| {
+        on_print(&host, |dialog| dialog.answer_ok(Err(Label::from(REFUSED))));
+        // A late worker reply after the refusal has already been shown must not log a second error.
+        on_print(&host, |dialog| dialog.answer_ok(Err(Label::from("late reply"))));
+    })
+    .expect("capture print dialog warnings");
+    assert_eq!(warnings, [format!("Print dialog refused the request: {REFUSED}")]);
     assert_eq!(host.borrow().held_state(id), Some(HeldOk::Refused(Label::from(REFUSED))));
     fixture.idle(4);
     assert!(host.borrow().is_open::<HostedPrint>(), "a refusal keeps the dialog open");
