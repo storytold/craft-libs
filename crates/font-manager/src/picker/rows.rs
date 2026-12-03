@@ -625,6 +625,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
+    let starts_with_recents = !plain && matches!(slots.first(), Some(Slot::Family { row, .. }) if row.recent);
     let current = match picker.current_host.as_deref() {
         Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
         None => slots.iter().position(|slot| matches!(slot, Slot::Family { row, .. } if row.family == family)),
@@ -718,6 +719,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .columns(columns.clone())
                         .header(false)
                         .selection(Bind::given(selection))
+                        .reset_scroll_on_open(starts_with_recents)
                         .rows_stamp(stamp.finish())
                         .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
                             Slot::Gap(_) => ListRow::separator(),

@@ -1112,7 +1112,7 @@ struct Library {
 }
 
 /// A library list with Hack as a recent family: the shown picker and the catalog of Inter (two styles) and Hack (one).
-fn library_rig() -> (Fixture, Rc<RefCell<Library>>) {
+fn library_rig(served: Vec<String>) -> (Fixture, Rc<RefCell<Library>>) {
     let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
     let mut settings = FontPickerSettings::default();
     settings.recent = vec!["Hack".to_owned()];
@@ -1122,7 +1122,11 @@ fn library_rig() -> (Fixture, Rc<RefCell<Library>>) {
     let mut fx = Fixture::new(move |ui| {
         let mut state = shown.borrow_mut();
         let Library { family, settings } = &mut *state;
-        FontPicker::new("Font family", Bind::bound(family), &catalog).settings(Bind::bound(settings)).filters(Bind::bound(&mut filters)).show(ui);
+        FontPicker::new("Font family", Bind::bound(family), &catalog)
+            .settings(Bind::bound(settings))
+            .filters(Bind::bound(&mut filters))
+            .served(&served)
+            .show(ui);
     });
     fx.in_room(Room::Window);
     fx.settle();
@@ -1324,7 +1328,7 @@ fn every_sample_sits_on_one_baseline_inside_its_band() {
 /// to open (a recent row included), the sample after the name; and a rule, not blank room, ends the recent group.
 #[trial]
 fn family_names_line_up_after_the_star_and_before_the_sample() {
-    let (fx, _) = library_rig();
+    let (fx, _) = library_rig(Vec::new());
     let banner = fx.by_label("Font preview: Inter").expect("the banner names the current family").rect;
     let names: Vec<egui::Rect> = fx
         .texts()
@@ -1353,7 +1357,7 @@ fn family_names_line_up_after_the_star_and_before_the_sample() {
 /// A click on a row's star stars the family without picking it or closing the list.
 #[trial]
 fn a_star_flips_the_favourite_without_picking_or_closing() {
-    let (mut fx, state) = library_rig();
+    let (mut fx, state) = library_rig(Vec::new());
     let star = fx.by_label("Favorite Hack").expect("Hack's star");
     fx.click(&star);
     fx.settle();
@@ -1365,7 +1369,7 @@ fn a_star_flips_the_favourite_without_picking_or_closing() {
 
 #[trial]
 fn secondary_click_on_a_library_family_records_the_pick_but_its_star_does_not() {
-    let (mut fx, state) = library_rig();
+    let (mut fx, state) = library_rig(Vec::new());
     fx.key(Key::F10, Modifiers::SHIFT);
     fx.settle();
     assert!(present(&fx, "Favorite Inter"), "the keyboard context request leaves the list open");
@@ -1407,10 +1411,37 @@ fn secondary_click_on_a_library_style_commits_the_family_and_style_once() {
     assert!(!present(&fx, "SemiBold"), "the style pick closes the list");
 }
 
+#[trial]
+fn reopening_a_scrolled_font_library_shows_recents_and_keeps_the_current_keyboard_choice() {
+    let served = (0..60).map(|i| format!("Zulu Fixture {i:02}")).collect();
+    let (mut fx, state) = library_rig(served);
+    let recent = fx.by_label("Hack").expect("the recent font starts in view");
+    fx.frame(vec![moved(recent.rect.center())]);
+    for _ in 0..5 {
+        fx.frame(vec![wheel_lines(-6.0)]);
+    }
+    fx.settle();
+    assert!(!present(&fx, "Hack"), "the open list stays scrolled past its recent group");
+
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    let hack = fx.by_label("Hack").expect("reopening brings the recent font back into view").rect;
+    let inter = fx.by_label("Inter").expect("the current font is still in the regular list").rect;
+    assert!(hack.top() < inter.top(), "the recent group is above the regular list");
+
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(state.borrow().family, "Inter", "scrolling to the recent group does not make it the keyboard choice");
+    assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "Enter picked the current family");
+}
+
 /// The class column is a list of options: a class narrows the list, All Classes brings every family back.
 #[trial]
 fn a_class_narrows_the_list_and_all_classes_restores_it() {
-    let (mut fx, _) = library_rig();
+    let (mut fx, _) = library_rig(Vec::new());
     let monospace = fx.by_label("Monospace").expect("the Monospace class");
     fx.click(&monospace);
     fx.settle();

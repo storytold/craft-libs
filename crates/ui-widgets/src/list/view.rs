@@ -211,6 +211,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
+    /// Starts the list at its scroll origin when its containing overlay opens, keeping its normal keyboard lead.
+    #[must_use]
+    pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
+        self.items.reset_scroll_on_open = on;
+        self
+    }
+
     /// A row drag carries `map` of it, for the drop targets of type `P`; a row the map gives `None` for does not drag
     /// unless a reorder rule is set. The drag stays one session with one ghost.
     #[must_use]

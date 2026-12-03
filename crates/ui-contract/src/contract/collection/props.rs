@@ -340,6 +340,8 @@ pub struct CollectionProps {
     /// Which end of the rows a collection that scrolls its own rows stays at while rows are added; `End` keeps the offset
     /// at the end as long as the user left it there.
     pub scroll_anchor: ScrollAnchor,
+    /// Reset the collection's unbound scroll when its containing overlay opens.
+    pub reset_scroll_on_open: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -454,6 +456,7 @@ impl CollectionProps {
             picks_beside_current: false,
             select_under_drag: false,
             scroll_anchor: ScrollAnchor::Start,
+            reset_scroll_on_open: false,
         }
     }
 
