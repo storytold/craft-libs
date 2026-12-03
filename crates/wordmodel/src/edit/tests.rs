@@ -1077,3 +1077,23 @@ fn a_paragraph_break_or_an_object_is_refused_in_a_covered_cell() {
     assert!(d.insert_object(&at_cell(1, 0), object, &Default::default()).is_err());
     assert_eq!(text_in(&d, 1, 0), "");
 }
+
+#[test]
+fn typing_in_a_covered_cell_whose_merged_cell_starts_with_a_table_is_refused() {
+    let mut d = merged_column();
+    // A table before the merged cell's paragraph.
+    d.insert_block(StoryRef::Body, &Path(vec![1, 0, 0, 0]), Block::Table(Table::new(1, 1, 50.0))).unwrap();
+    assert!(d.insert_text(&at_cell(1, 0), "typed", &Default::default()).is_err());
+    assert_eq!(text_in(&d, 1, 0), "");
+}
+
+#[test]
+fn a_continuation_cell_in_the_first_row_takes_its_own_text() {
+    let mut d = merged_column();
+    // An orphan: a continuation with no cell above it.
+    let mut t = Table::new(1, 1, 100.0);
+    t.rows[0].cells[0].props.vmerge = crate::props::VMerge::Continue;
+    d.insert_block(StoryRef::Body, &Path::top(2), Block::Table(t)).unwrap();
+    let pos = Pos { story: StoryRef::Body, path: Path(vec![2, 0, 0, 0]), off: 0 };
+    assert!(d.insert_text(&pos, "typed", &Default::default()).is_ok());
+}
