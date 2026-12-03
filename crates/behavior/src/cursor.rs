@@ -113,6 +113,35 @@ pub enum CountMark {
     Delete,
 }
 
+/// How thick a brush tip's ring is drawn, in hairlines (the theme's thin stroke) across: 1, 2, 2.5 and 3. The ring
+/// keeps its two tones (a light line on a dark halo) at every weight; [`ExtraBold`](Self::ExtraBold) is a hairline
+/// light line on a halo a hairline wider on each side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum OutlineWeight {
+    /// One hairline.
+    Thin,
+    /// Two hairlines.
+    Normal,
+    /// Two and a half hairlines: as wide as Normal along the axes, heavier on the diagonals.
+    Bold,
+    /// Three hairlines.
+    #[default]
+    ExtraBold,
+}
+
+impl OutlineWeight {
+    /// The width of the ring in hairlines.
+    pub const fn hairlines(self) -> f32 {
+        match self {
+            OutlineWeight::Thin => 1.0,
+            OutlineWeight::Normal => 2.0,
+            OutlineWeight::Bold => 2.5,
+            OutlineWeight::ExtraBold => 3.0,
+        }
+    }
+}
+
 /// A cursor the overlay host paints. Geometry is in screen points around the pointer (a tool scales its brush
 /// radius by the zoom it set); colours come from semantic tokens the overlay host picks.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,8 +154,11 @@ pub enum PaintedCursor {
     /// A circle of `radius` points: a round brush tip at this zoom.
     #[non_exhaustive]
     Circle {
-        /// The radius.
+        /// The radius of the ring's centre line at [`OutlineWeight::ExtraBold`]. A thinner ring keeps that ring's
+        /// outer edge and is thinner inside it, so the circle looks as large at every weight.
         radius: f32,
+        /// How thick the ring is drawn.
+        weight: OutlineWeight,
         /// A crosshair of [`CENTRE_ARM`](PaintedCursor::CENTRE_ARM) arms on the pointer.
         centre: bool,
         /// A mark centred on the pointer.
@@ -137,6 +169,8 @@ pub enum PaintedCursor {
     Outline {
         /// The rings.
         rings: Vec<Vec<Pos2>>,
+        /// How thick the rings are drawn.
+        weight: OutlineWeight,
         /// A crosshair of [`CENTRE_ARM`](PaintedCursor::CENTRE_ARM) arms on the pointer.
         centre: bool,
         /// A mark centred on the pointer.
@@ -232,14 +266,14 @@ impl PaintedCursor {
     /// The arm of the centre mark of a circle or an outline, in points.
     pub const CENTRE_ARM: f32 = 3.0;
 
-    /// A circle of `radius` points, with no centre mark and no badge.
+    /// A circle of `radius` points, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub const fn circle(radius: f32) -> Self {
-        PaintedCursor::Circle { radius, centre: false, badge: None }
+        PaintedCursor::Circle { radius, weight: OutlineWeight::ExtraBold, centre: false, badge: None }
     }
 
-    /// App shapes as closed rings, with no centre mark and no badge.
+    /// App shapes as closed rings, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub fn outline(rings: Vec<Vec<Pos2>>) -> Self {
-        PaintedCursor::Outline { rings, centre: false, badge: None }
+        PaintedCursor::Outline { rings, weight: OutlineWeight::ExtraBold, centre: false, badge: None }
     }
 
     /// A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer; any other cursor
@@ -247,8 +281,18 @@ impl PaintedCursor {
     #[must_use]
     pub fn marked(self, centre: bool, badge: Option<CursorBadge>) -> Self {
         match self {
-            PaintedCursor::Circle { radius, .. } => PaintedCursor::Circle { radius, centre, badge },
-            PaintedCursor::Outline { rings, .. } => PaintedCursor::Outline { rings, centre, badge },
+            PaintedCursor::Circle { radius, weight, .. } => PaintedCursor::Circle { radius, weight, centre, badge },
+            PaintedCursor::Outline { rings, weight, .. } => PaintedCursor::Outline { rings, weight, centre, badge },
+            other => other,
+        }
+    }
+
+    /// A circle or an outline drawn at `weight`; any other cursor unchanged.
+    #[must_use]
+    pub fn weighted(self, weight: OutlineWeight) -> Self {
+        match self {
+            PaintedCursor::Circle { radius, centre, badge, .. } => PaintedCursor::Circle { radius, weight, centre, badge },
+            PaintedCursor::Outline { rings, centre, badge, .. } => PaintedCursor::Outline { rings, weight, centre, badge },
             other => other,
         }
     }
