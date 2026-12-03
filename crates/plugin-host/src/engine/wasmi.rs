@@ -319,6 +319,8 @@ impl WasmiInstance {
 
 impl Instance for WasmiInstance {
     fn call(&mut self, export: Export, args: &[i32], budget: &Budget) -> Result<i64, Trap> {
+        // A call refused before it runs must not leave the last call's numbers behind.
+        self.stats = CallStats::default();
         if args.len() != export.arity() {
             return Err(Trap::BadArity { export, expected: export.arity(), got: args.len() });
         }
