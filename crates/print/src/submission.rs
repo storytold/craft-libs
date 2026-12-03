@@ -150,6 +150,11 @@ impl std::fmt::Display for Failure {
                         Some(id) => write!(out, " (queue job {id})")?,
                         None => write!(out, " (queue receipt: {})", receipt.message)?,
                     }
+                    if let Some(acknowledgement) = receipt.status
+                        && Some(acknowledgement) != *status
+                    {
+                        write!(out, " (queue acknowledgement: {acknowledgement})")?;
+                    }
                 }
                 if let Some(status) = status {
                     write!(out, " ({status})")?;

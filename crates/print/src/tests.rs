@@ -55,6 +55,27 @@ fn lp_failure_after_acceptance_preserves_the_request_id_and_exit() {
 }
 
 #[trial]
+fn unknown_outcome_reports_the_queue_acknowledgement_and_worker_failure() {
+    use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+
+    let acknowledgement = NativeStatus::WindowsHResult(0);
+    let diagnostic = |status| {
+        Failure::OutcomeUnknown {
+            message: "the print helper stopped".into(),
+            receipt: Some(Receipt { job_id: Some(JobId::Windows(3)), message: "accepted".into(), status: Some(acknowledgement) }),
+            status,
+        }
+        .to_string()
+    };
+
+    let failed = diagnostic(Some(NativeStatus::ProcessExit(-1)));
+    assert!(failed.contains("queue job 3") && failed.contains("queue acknowledgement: Windows HRESULT 0x00000000"));
+    assert!(failed.contains("process exit 0xffffffff") && failed.contains("Check the printer's queue"));
+    assert!(diagnostic(None).contains("queue acknowledgement: Windows HRESULT 0x00000000"));
+    assert_eq!(diagnostic(Some(acknowledgement)).matches("Windows HRESULT").count(), 1);
+}
+
+#[trial]
 fn print_jobs_reach_lp_on_stdin_never_through_a_shared_temp_folder() {
     // The job used to be written to `<temp>/craft-print-<pid>/job-<time>.pdf` and handed to `lp`
     // by name. In a shared /tmp another local user can predict that folder, create it first (or
