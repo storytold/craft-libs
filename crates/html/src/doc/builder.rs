@@ -1248,12 +1248,20 @@ impl<'r> Builder<'r> {
             // overridden or cleared by CSS declarations in apply_style.
             fmt.background = attr(attrs, "bgcolor").and_then(parse_color);
         }
-        let parent_bg = self
-            .stack
-            .last()
-            .and_then(|e| if !self.page && matches!(e.name.as_str(), "body" | "html") { None } else { e.fmt.background.or(e.block_background) });
+        let parent_bg = self.stack.last().and_then(|e| {
+            if !self.page && matches!(e.name.as_str(), "body" | "html") {
+                return None;
+            }
+            // What the parent paints: its highlight before its shading, so `background: inherit`
+            // inside a `<mark>` inherits the mark's yellow as it did when it was a background.
+            e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
+        });
         apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
-        if own_background(css, parent_bg).is_some() {
+        if kind != ElKind::Inline {
+            // A background does not inherit from an inline ancestor into a block (#1786), and
+            // neither does a `<mark>`'s default highlight.
+            fmt.highlight = None;
+        } else if own_background(css, parent_bg).is_some() {
             // A background of its own replaces the one it would inherit, a `<mark>`'s default
             // yellow included; a highlight paints over character shading, so it would hide it.
             fmt.highlight = None;

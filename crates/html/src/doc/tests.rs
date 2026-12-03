@@ -1292,6 +1292,61 @@ fn a_mark_that_states_its_own_background_is_not_a_highlight() {
     }
 }
 
+/// Every way a `<mark>`'s yellow meets a background, and the colour that shows: what the old
+/// code painted, with a plain `<mark>` now a highlight instead of shading
+/// (storytold/wordcraft#8694). `None` shading with a `None` highlight is uncoloured text.
+#[test]
+fn a_marks_yellow_meets_every_background_as_it_did() {
+    use craft_wordmodel::props::Highlight::Yellow;
+    let red = Some(craft_wordmodel::Rgb(255, 0, 0));
+    let yellow = Some(craft_wordmodel::Rgb(255, 255, 0));
+    for (html, want_shading, want_highlight, what) in [
+        (r#"<p><mark>x</mark></p>"#, None, Some(Yellow), "a plain mark"),
+        (r#"<p><mark style="background-color:#ff0000">x</mark></p>"#, red, None, "the mark's own background"),
+        (r#"<p><mark bgcolor="red">x</mark></p>"#, None, Some(Yellow), "an inline bgcolor, which is never applied"),
+        (r#"<p><mark style="background-color:not-a-color">x</mark></p>"#, None, Some(Yellow), "a colour the parser drops"),
+        (r#"<p><mark><span style="background-color:#ff0000">x</span></mark></p>"#, red, None, "a painted child"),
+        (r#"<p><mark><span style="background:none">x</span></mark></p>"#, None, Some(Yellow), "a transparent child"),
+        (r#"<p><mark><span style="background-color:inherit">x</span></mark></p>"#, yellow, None, "a child inheriting the mark"),
+        (r#"<p><span style="background-color:#ff0000"><mark>x</mark></span></p>"#, red, Some(Yellow), "a painted parent"),
+        (
+            r#"<p><span style="background-color:#ff0000"><mark><span style="background-color:inherit">x</span></mark></span></p>"#,
+            yellow,
+            None,
+            "a child inheriting through the mark",
+        ),
+        (r#"<p><mark><mark>x</mark></mark></p>"#, None, Some(Yellow), "a nested mark"),
+    ] {
+        let doc = import(html);
+        let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
+        assert!(!p.runs.is_empty(), "expected a run for {what}");
+        for r in &p.runs {
+            assert_eq!(r.props.shading, want_shading, "shading of {what}: {html}");
+            assert_eq!(r.props.highlight, want_highlight, "highlight of {what}: {html}");
+        }
+    }
+}
+
+/// A `<mark>`'s default does not cross into a block, as its background did not (#1786): a block
+/// inside a mark takes its own background, or none (storytold/wordcraft#8694).
+#[test]
+fn a_marks_highlight_does_not_cross_into_a_block() {
+    let red = Some(craft_wordmodel::Rgb(255, 0, 0));
+    for (html, want_block_shading, what) in [
+        (r#"<mark><div>x</div></mark>"#, None, "a plain block"),
+        (r#"<mark><div bgcolor="red">x</div></mark>"#, red, "a block's bgcolor"),
+        (r#"<mark><div style="background-color:#ff0000">x</div></mark>"#, red, "a block's CSS background"),
+    ] {
+        let doc = import(html);
+        let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
+        assert_eq!(p.props.shading, want_block_shading, "block shading of {what}: {html}");
+        for r in &p.runs {
+            assert_eq!(r.props.highlight, None, "{what} takes no highlight: {html}");
+            assert_eq!(r.props.shading, None, "{what} takes no run shading: {html}");
+        }
+    }
+}
+
 /// A mark's highlight survives what paints no background of its own: a `bgcolor` attribute an
 /// inline element never applies, a transparent child, and a colour the CSS parser drops
 /// (storytold/wordcraft#8694).
