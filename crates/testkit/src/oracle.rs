@@ -18,7 +18,7 @@
 //! Windows drive-relative paths use the captured current directory on the same drive, or that
 //! drive's current directory otherwise. Returned executable paths are absolute.
 //!
-//! A file the OS can start is, on Windows, one whose extension is `.com`, `.exe`, `.bat` or `.cmd`
+//! A file passes the candidate check when it is, on Windows, one whose extension is `.com`, `.exe`, `.bat` or `.cmd`
 //! in any case, and on Unix one the current process has permission to execute. On Windows a file
 //! whose extension is not `.exe` does not count when a file, folder or link with `.exe` appended to
 //! its whole name exists beside it, such as `tool.com.exe` beside `tool.com`, because `Command::new` would start
@@ -180,6 +180,9 @@ impl OracleError {
             Self::InvalidVariable { variable } => Self::InvalidVariable { variable: variable.clone() },
             Self::Missing { program } => Self::Missing { program: program.clone() },
             Self::InvalidExplicitPath { variable, path } => Self::InvalidExplicitPath { variable: variable.clone(), path: path.clone() },
+            Self::Start { path, source } if candidate_rejected(source) => {
+                Self::Start { path: path.clone(), source: io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected) }
+            }
             Self::Start { path, source } => Self::Start { path: path.clone(), source: copy_io(source) },
             Self::Timeout { path, timeout } => Self::Timeout { path: path.clone(), timeout: *timeout },
             Self::OutputLimit { path, limit } => Self::OutputLimit { path: path.clone(), limit: *limit },
@@ -869,6 +872,42 @@ mod tests {
         let expected = Oracle { program: "tool".into(), path: key.1.clone(), version: "retry succeeded".into() };
         assert_eq!(cached_probe(key.clone(), || {}, || Ok(expected.clone())).unwrap(), expected);
         assert_eq!(cached_probe(key, || {}, || Err(OracleError::Missing { program: "tool".into() })).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_shared_failed_probe_keeps_a_rejected_candidate_for_the_waiting_caller() {
+        let folder = Scratch::new("shared-rejected-probe");
+        let input = search("tool", None, None, &[]);
+        let key = (Key::new(&input, "--version", ProbeLimits::VERSION), folder.path().join("tool"));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let leased = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                cached_probe(
+                    key.clone(),
+                    || {},
+                    || {
+                        started_tx.send(()).unwrap();
+                        leased.wait();
+                        Err(OracleError::Start { path: key.1.clone(), source: io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected) })
+                    },
+                )
+            });
+            started_rx.recv().unwrap();
+            let second = scope.spawn(|| {
+                cached_probe(
+                    key.clone(),
+                    || {
+                        leased.wait();
+                    },
+                    || Err(OracleError::Missing { program: "tool".into() }),
+                )
+            });
+            for result in [first.join().unwrap(), second.join().unwrap()] {
+                let Err(OracleError::Start { source, .. }) = result else { panic!("expected the shared probe failure") };
+                assert!(candidate_rejected(&source));
+            }
+        });
     }
 
     #[test]
