@@ -1066,7 +1066,10 @@ impl Body<'_> {
                 if let Inline::Text(_, f) = i {
                     if p.kind == Kind::Code {
                         f.code = false;
-                        f.font = None;
+                        // The font is the style's, but a run that names another (not a monospaced one) keeps it.
+                        if f.font.as_deref().is_none_or(model::is_mono) {
+                            f.font = None;
+                        }
                     }
                     if f.size == style_size {
                         f.size = None;

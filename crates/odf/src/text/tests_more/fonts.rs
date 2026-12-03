@@ -73,3 +73,21 @@ fn each_font_is_declared_with_its_kind() {
     let fonts: Vec<_> = back.body[0].as_para().unwrap().runs.iter().map(|r| r.props.font.clone()).collect();
     assert_eq!(fonts, [Some("Courier New".to_string()), Some("Georgia".to_string())]);
 }
+
+#[test]
+fn a_run_in_a_code_paragraph_that_names_a_proportional_font_keeps_it() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Preformatted_20_Text" style:display-name="Preformatted Text" style:family="paragraph"><style:text-properties fo:font-family="'Fixed Face'" style:font-pitch="fixed"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties fo:font-family="'Wide Sans'"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="Preformatted_20_Text">code <text:span text:style-name="T1">prose</text:span></text:p></office:text></office:body></office:document-content>"#
+    );
+    let doc = import(&package(&content, Some(&styles))).unwrap();
+    let p = doc.body[0].as_para().unwrap();
+    let font_of =
+        |word: &str| p.run_ranges().find(|(r, _)| p.text.get(r.clone()).is_some_and(|t| t.contains(word))).and_then(|(_, c)| c.font.clone());
+    assert_eq!(font_of("prose").as_deref(), Some("Wide Sans"), "the run's own font is read");
+    // Written from the model alone, as after an edit, the font is still the run's.
+    let saved = crate::text::tests::export_model(&doc).unwrap();
+    assert!(crate::text::tests::entry(&saved, "content.xml").contains("Wide Sans"));
+}
