@@ -52,6 +52,17 @@ struct BodyRuns {
     runs: Vec<(Id, u32)>,
 }
 
+/// The derived values built in a pass, by component id, with the pass that counted them.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+pub(crate) struct DerivedBuilds {
+    pass: u64,
+    builds: Vec<(Id, u32)>,
+    /// The frame `frame_builds` counts, and the builds of every pass of it.
+    frame: u64,
+    frame_builds: Vec<(Id, u32)>,
+}
+
 /// How many contributions the measuring runs of a pass made that stand, with the pass that counted them.
 #[cfg(feature = "testing")]
 #[derive(Default)]
@@ -100,8 +111,19 @@ struct LeastRuns {
     runs: Vec<(Id, u32)>,
 }
 
-/// Runs `f` as a measuring run. Nested calls are fine.
+/// Runs `f` as a measuring run, for code outside the framework that measures before it shows (an app that sizes a rect
+/// by `Show::measure_in` and then shows the component with `show_at`). Nested calls are fine.
+///
+/// What `f` measures is its own: it joins no kept transcript of the body around it, in that body's measuring run or in
+/// its real run alike. Otherwise the body's measuring run would keep it as one of the body's components while the
+/// real run, measuring outside every transcript, never asks it, and the body would read as changed every frame.
 pub fn run<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    measuring(ctx, || super::layout_memory::boundary(ctx, true, f))
+}
+
+/// Runs `f` as a measuring run whose measures join the transcript of the body whose measuring run is open around it:
+/// the framework's own measuring runs. Nested calls are fine.
+pub(crate) fn measuring<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     /// Restores the depth when the run ends, by a panic too: a context used after a caught panic is not measuring.
     struct Open<'a>(&'a Context, u32);
     impl Drop for Open<'_> {
@@ -235,35 +257,6 @@ pub fn body_runs(ctx: &Context) -> Vec<(Id, u32)> {
     store::with::<BodyRuns, _>(ctx, |log| log.runs.clone())
 }
 
-/// Adjacent leaf measures whose environment and style steps were reused in the current pass.
-#[cfg(feature = "testing")]
-#[derive(Default)]
-struct PreparedLeafCounts {
-    pass: u64,
-    count: u32,
-}
-
-#[cfg(feature = "testing")]
-pub(crate) fn count_prepared_leaf(ctx: &Context) {
-    if active(ctx) || uncounted(ctx) {
-        return;
-    }
-    let pass = ctx.cumulative_pass_nr();
-    store::with::<PreparedLeafCounts, _>(ctx, |counts| {
-        if counts.pass != pass {
-            *counts = PreparedLeafCounts { pass, count: 0 };
-        }
-        counts.count += 1;
-    });
-}
-
-/// Adjacent leaf measures whose steps were reused in the last pass.
-#[cfg(feature = "testing")]
-pub fn last_pass_prepared_leaves(ctx: &Context) -> u32 {
-    let last = ctx.cumulative_pass_nr().saturating_sub(1);
-    store::with::<PreparedLeafCounts, _>(ctx, |counts| if counts.pass == last { counts.count } else { 0 })
-}
-
 /// Counts a run of a component of the type `name` in this pass, measuring or real. Counts nothing without `testing`.
 pub(crate) fn count_run(ctx: &Context, name: &'static str) {
     #[cfg(feature = "testing")]
@@ -378,6 +371,30 @@ pub fn chord_texts(ctx: &Context) -> u32 {
     last_totals(ctx, |log| log.chord_texts, 0)
 }
 
+/// Counts a component's `Access` built for its report in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_access_build(ctx: &Context) {
+    totals(ctx, |log| log.access_builds += 1);
+}
+
+/// The `Access` values the reports of the last pass built: none for a component whose report has no reader of them.
+#[cfg(feature = "testing")]
+pub fn last_pass_access_builds(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.access_builds, 0)
+}
+
+/// Counts a tooltip text built in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_tip_text(ctx: &Context) {
+    totals(ctx, |log| log.tip_texts += 1);
+}
+
+/// The tooltip texts built in the last pass: only for a tooltip the pointer or the keyboard wants, or one still shown.
+#[cfg(feature = "testing")]
+pub fn last_pass_tip_texts(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.tip_texts, 0)
+}
+
 /// What a command resolution was for.
 #[cfg(feature = "testing")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +418,18 @@ pub(crate) fn count_resolve(ctx: &Context, what: Resolve) {
 #[cfg(feature = "testing")]
 pub fn last_pass_resolves(ctx: &Context, what: Resolve) -> u32 {
     last_totals(ctx, |log| log.resolves[what as usize], 0)
+}
+
+/// Counts a reader's read of a command's state in this pass, kept or resolved.
+#[cfg(feature = "testing")]
+pub(crate) fn count_command_read(ctx: &Context) {
+    totals(ctx, |log| log.command_reads += 1);
+}
+
+/// The reads of command states the readers of the last pass made, kept or resolved.
+#[cfg(feature = "testing")]
+pub fn last_pass_command_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.command_reads, 0)
 }
 
 /// Counts a kept resolution a wake walked to compare its key.
@@ -506,7 +535,8 @@ pub fn last_frame_memo_runs(ctx: &Context) -> Vec<(&'static str, Id, MemoRun)> {
     pass_state::with::<MemoLog, _>(ctx, |log| if log.frame == last { log.frame_runs.clone() } else { Vec::new() })
 }
 
-/// Bytes fed into memo keys in one pass, and the layouts, measure asks and chord texts of that pass.
+/// Bytes fed into memo keys in one pass, and the layouts, measure asks, chord texts, `Access` values and tooltip texts
+/// of that pass.
 #[cfg(feature = "testing")]
 #[derive(Default)]
 pub(crate) struct Totals {
@@ -514,7 +544,10 @@ pub(crate) struct Totals {
     key_bytes: usize,
     text_layouts: u32,
     chord_texts: u32,
+    access_builds: u32,
+    tip_texts: u32,
     resolves: [u32; 3],
+    command_reads: u32,
     wake_walks: u32,
     asks: Vec<(&'static str, u32)>,
 }
@@ -567,6 +600,47 @@ pub(crate) fn count_memo_key_bytes(ctx: &Context, bytes: usize) {
 #[cfg(feature = "testing")]
 pub fn last_pass_memo_key_bytes(ctx: &Context) -> usize {
     last_totals(ctx, |log| log.key_bytes, 0)
+}
+
+/// Counts a build of a derived value of the component `id` in this pass (`runtime::derived`).
+#[cfg(feature = "testing")]
+pub(crate) fn count_derived(ctx: &Context, id: Id) {
+    if uncounted(ctx) {
+        return;
+    }
+    let pass = ctx.cumulative_pass_nr();
+    let frame = super::egui::pass::frame_nr(ctx, super::egui::pass::current_viewport(ctx));
+    pass_state::with::<DerivedBuilds, _>(ctx, |log| {
+        if log.frame != frame {
+            log.frame = frame;
+            log.frame_builds.clear();
+        }
+        if log.pass != pass {
+            log.pass = pass;
+            log.builds.clear();
+        }
+        for builds in [&mut log.builds, &mut log.frame_builds] {
+            match builds.iter_mut().find(|(of, _)| *of == id) {
+                Some((_, count)) => *count += 1,
+                None => builds.push((id, 1)),
+            }
+        }
+    });
+}
+
+/// The components that built a derived value in any pass of the last frame, and how many builds each.
+#[cfg(feature = "testing")]
+pub fn last_frame_derived_builds(ctx: &Context) -> Vec<(Id, u32)> {
+    let last = super::egui::pass::frame_nr(ctx, super::egui::pass::current_viewport(ctx)).saturating_sub(1);
+    pass_state::with::<DerivedBuilds, _>(ctx, |log| if log.frame == last { log.frame_builds.clone() } else { Vec::new() })
+}
+
+/// The components that built a derived value in the last pass, and how many builds each; empty when that pass built
+/// none.
+#[cfg(feature = "testing")]
+pub fn last_pass_derived_builds(ctx: &Context) -> Vec<(Id, u32)> {
+    let last = ctx.cumulative_pass_nr().saturating_sub(1);
+    pass_state::with::<DerivedBuilds, _>(ctx, |log| if log.pass == last { log.builds.clone() } else { Vec::new() })
 }
 
 /// Counts a text layout handed to egui (`text_layout::layout`, `layout_with`) in this pass.

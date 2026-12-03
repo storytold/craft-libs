@@ -1,7 +1,9 @@
 //! `show_viewport_immediate`, viewport-builder conversion, viewport facts and window commands.
 
 use craft_host::target::{Backend, WindowChrome};
-use egui::{Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel};
+use egui::{
+    Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel, X11WindowType,
+};
 
 /// Whether the integration opens OS viewports: false where egui embeds them in the root (web, tests).
 pub(crate) fn available(ctx: &Context) -> bool {
@@ -35,18 +37,33 @@ pub(crate) struct Spec<'a> {
     pub resizable: bool,
     /// Whether the window has a taskbar or Dock entry.
     pub taskbar: bool,
-    /// Whether the window opens hidden; [`show`] reveals it.
+    /// Whether the window opens hidden; [`set_visible`] reveals it.
     pub hidden: bool,
+    /// Whether the window takes OS focus when it opens.
+    pub active: bool,
+    /// Whether pointer input passes through the window.
+    pub passes_pointer: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
+    /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
+    pub x11_type: X11WindowType,
 }
 
 /// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call.
 pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, mut body: impl FnMut(&mut Ui) -> T) -> T {
     let mut builder =
         ViewportBuilder::default().with_title(spec.title).with_resizable(spec.resizable).with_taskbar(spec.taskbar).with_window_level(spec.level);
+    if spec.x11_type != X11WindowType::Normal {
+        builder = builder.with_window_type(spec.x11_type);
+    }
     if spec.hidden {
         builder = builder.with_visible(false);
+    }
+    if !spec.active {
+        builder = builder.with_active(false);
+    }
+    if spec.passes_pointer {
+        builder = builder.with_mouse_passthrough(true);
     }
     if !spec.app_id.is_empty() {
         builder = builder.with_app_id(spec.app_id);
@@ -74,9 +91,9 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     ctx.show_viewport_immediate(id, builder, |ui, _| body(ui))
 }
 
-/// Makes the hidden viewport `id` visible.
-pub(crate) fn show(ctx: &Context, id: ViewportId) {
-    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(true));
+/// Shows or hides the window of viewport `id`.
+pub(crate) fn set_visible(ctx: &Context, id: ViewportId, visible: bool) {
+    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(visible));
 }
 
 /// The viewport id of the container `id`.
@@ -168,6 +185,16 @@ pub(crate) fn raise(ctx: &Context, viewport: ViewportId) {
     ctx.request_repaint_of(viewport);
 }
 
+/// Brings `viewport`'s window in front of the app's other windows without giving it focus, by standing it above every
+/// window and then back at `level`, its own level. egui-winit ignores `Focus` for a window that has focus, and the
+/// window holding a modal usually has it; on Windows the level change also puts the window in front of the ordinary
+/// windows that were made ordinary before it. A Wayland compositor gives clients no stacking control.
+pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
+    command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+    command(ctx, viewport, ViewportCommand::WindowLevel(level));
+    ctx.request_repaint_of(viewport);
+}
+
 /// Cancels an OS close request of the running viewport so the owner can decide.
 pub(crate) fn cancel_close(ctx: &Context) {
     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -230,11 +257,15 @@ fn movable_id(viewport: ViewportId) -> egui::Id {
 
 /// Whether the OS may move the running viewport's window from where the pointer is in this pass: what the move bands
 /// of the pass wrote (the body step writes it for every move band of an OS window, `true` only where a press would go
-/// to the band), else what the app wrote with [`write_movable`], else true.
+/// to the band), else what the app wrote with [`write_movable`], else true. Read between passes (by an integration or
+/// a test after the frame), it answers for the viewport's last pass: egui counts a pass when it ends, so there the
+/// pass number has already moved past the pass that wrote the flag.
 #[doc(hidden)]
 pub fn movable(ctx: &Context) -> bool {
-    match movable_record(ctx) {
-        Some((pass, movable)) if pass == pass_number(ctx) => movable,
+    let number = pass_number(ctx);
+    let latest = if crate::runtime::frame::running(ctx).is_some() { Some(number) } else { number.checked_sub(1) };
+    match (movable_record(ctx), latest) {
+        (Some((pass, movable)), Some(latest)) if pass == latest => movable,
         _ => true,
     }
 }

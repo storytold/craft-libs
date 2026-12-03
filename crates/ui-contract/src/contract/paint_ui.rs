@@ -3,7 +3,7 @@
 
 use super::label::{self, LeafLabel};
 use super::run::{self, FaceSource, ShowAt};
-use super::{ContentPainter, Cx, Show, TipFn};
+use super::{BodyCx, ContentPainter, Cx, Inner, Show, ShowContainer, TipFn};
 use super::{InsideLabel, SideLabel};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::text_adapter;
@@ -52,6 +52,8 @@ pub struct PaintUi<'a> {
     /// The fade `steps::fade` began (`DisabledLook::Faded`): the faces paint their enabled look, and the children
     /// shown from here lie under the component's veil.
     pub(crate) fade: Option<super::steps::Fade>,
+    /// The composite has a node (`CxCore::node`): its step 16 fills its parts' sub-nodes from the faces' records.
+    pub(crate) node: bool,
     /// The children's `Ui`, built on the first child under `sub(id, "children")`.
     pub(crate) kids: Option<Ui>,
 }
@@ -60,9 +62,13 @@ impl PaintUi<'_> {
     /// The content-paint API: text, rules, surfaces and shapes, recorded for the later steps. While the component
     /// paints its Disabled state (`DisabledLook::States`), its data colours paint at `Opacity::DISABLED`.
     pub fn draw(&self) -> Draw<'_> {
-        Draw::new(self.ui.painter(), self.record, DrawEnv { tokens: &self.env.tokens, direction: self.env.direction, ink: self.ink })
-            .text_direction(self.env.text_direction)
-            .data(self.data)
+        Draw::new(
+            self.ui.painter(),
+            self.record,
+            DrawEnv { tokens: &self.env.tokens, direction: self.env.direction, ink: self.ink, mark: self.env.get::<crate::primitives::FlagMark>() },
+        )
+        .text_direction(self.env.text_direction)
+        .data(self.data)
     }
 
     /// Shows the selection part `part` (`PartsCx::selectable_text`): `run` in `rect`, painted as `Draw::text`
@@ -128,7 +134,8 @@ impl PaintUi<'_> {
             env.active,
             env.key,
             env.line_ratio,
-        );
+        )
+        .surface_ink(env.ink);
         f(&cx)
     }
 
@@ -148,6 +155,13 @@ impl PaintUi<'_> {
         self.child_with(id, rect, child, None, None)
     }
 
+    /// Makes the child shown with `key` the one a click on the composite's label focuses, in place of the composite's
+    /// first stop, such as the number field of a row whose slider comes first in Tab order. A child with no stop this
+    /// pass leaves the first stop.
+    pub fn label_target(&mut self, key: impl Hash + Debug) {
+        access::scope::label_target(self.ui.ctx(), self.id, self.id.with(key));
+    }
+
     /// Shows a child with rich tooltip content.
     pub fn child_with_tip<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, child: C, tip: impl FnOnce(&mut Ui)) -> C::Output {
         self.child_with(self.id.with(key), rect, child, Some(Box::new(tip)), None)
@@ -161,56 +175,58 @@ impl PaintUi<'_> {
         let env = Env::of(self.ui);
         let mut child = child;
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
-        let at = LeafLabel { id, owner: self.id, parent: Some(self.id), row: rect, text: &label, side: &side, under: &under };
+        // Without a node of its own the composite leaves the label to the node its own `Ui` sits under.
+        let parent = self.node.then_some(self.id);
+        let at = LeafLabel { id, owner: self.id, parent, row: rect, egui_cell: false, text: &label, side: &side, under: &under };
         let ctx = self.ui.ctx().clone();
         layout_memory::boundary(&ctx, true, || {
             let placed = crate::layout::ColumnGroup::field(&mut *self.ui, |ui| label::leaf(ui, &env, &at, &mut child, None));
             let mut control = placed.control;
-            let mut prepared = None;
             if child.fills() != Some(craft_behavior::Axis::Y) {
-                // The minimum measure above may have changed the child's enabled state. In that
-                // case `under` can differ from what the child inherits when it is shown.
-                let ideal = if self.fade.is_none() && under.enabled == self.enabled {
-                    let (ideal, kept) = run::measure_under_prepared(&mut child, &*self.ui, id, craft_behavior::Proposal::Ideal, &under);
-                    prepared = kept;
-                    ideal
-                } else {
-                    run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under))
-                };
+                let ideal = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
                 control.max.y = control.max.y.min(control.min.y + ideal.y);
             }
-            let output = self.child_with_prepared(id, control, child, None, under.inside.clone(), prepared);
+            let output = self.child_with(id, control, child, None, under.inside.clone());
             placed.finish(&ctx);
             output
         })
     }
 
+    /// Shows a container component with its `body` at a physical rect, with id `cx.key(key)`: the container runs as
+    /// [`ShowContainer::show_at`] runs it, so a body function written for an egui `Ui` (a field group of labelled
+    /// fields) serves a composite that paints through `PaintUi` too. The container's `Ui` is pinned left to right, as
+    /// [`child`](Self::child)'s is.
+    pub fn container<C: ShowContainer, R>(
+        &mut self,
+        key: impl Hash + Debug,
+        rect: Rect,
+        container: C,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    ) -> Inner<C::Output, R> {
+        let id = self.id.with(key);
+        self.in_kids(None, |kids, _| super::Props::id(container, id).show_at(kids, rect, body))
+    }
+
     /// Shows `child` at `rect` under the composite's `enabled` and `size`, and `inside`, the inside label of the side
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
-        self.child_with_prepared(id, rect, child, tip, inside, None)
+        self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 
-    fn child_with_prepared<C: Show>(
-        &mut self,
-        id: Id,
-        rect: Rect,
-        child: C,
-        tip: Option<TipFn<'_>>,
-        inside: Option<Arc<InsideLabel>>,
-        prepared: Option<run::PreparedLeaf<C>>,
-    ) -> C::Output {
+    /// Runs `show` in the children's `Ui`, with the env it installs there: the composite's `enabled` and `size`, and
+    /// `inside`, the inside label of the side label the child is the control of.
+    fn in_kids<R>(&mut self, inside: Option<Arc<InsideLabel>>, show: impl FnOnce(&mut Ui, Env) -> R) -> R {
         let scope = sub(self.id, "children");
         let parent = &mut *self.ui;
+        // The kids' `Ui` holds no entry of its own: they inherit the env of the composite's `Ui`.
+        let outer = Env::of(parent);
         let kids = self.kids.get_or_insert_with(|| {
             let builder = egui::UiBuilder::new().layout(child::pinned_layout()).scope_id(scope).max_rect(self.rect);
-            alloc::child(parent, access::with_parent(builder, self.id))
+            // Without a node of its own the composite leaves its children to the node its own `Ui` sits under.
+            alloc::child(parent, if self.node { access::with_parent(builder, self.id) } else { builder })
         });
         let ctx = kids.ctx().clone();
-        let source = Env::of(kids);
-        let child = super::Props::id(child, id);
-        let prepared = prepared.filter(|prepared| self.fade.is_none() && prepared.matches(&child, &source));
-        let env = super::cx::child_env(&source, &super::cx::Under { enabled: self.enabled, size: self.size, inside });
+        let env = super::cx::child_env(&outer, &super::cx::Under { enabled: self.enabled, size: self.size, inside });
         // A child shown while the owner's fade runs lies under the owner's veil, so a faded child adds none of its own.
         let env = match self.fade {
             Some(_) => {
@@ -221,13 +237,10 @@ impl PaintUi<'_> {
             }
             None => env,
         };
-        let installed = Env::install_for(kids, env);
+        let installed = Env::install_for(kids, env.clone());
         // The child sits in a rect its owner chose, and the owner's own measure answers for it: no body's transcript
         // holds it.
-        let output = layout_memory::boundary(&ctx, true, || match prepared {
-            Some(prepared) => run::show_leaf_prepared(&mut Some(child), kids, ShowAt::Rect(rect), tip, prepared),
-            None => run::show_leaf(&mut Some(child), kids, ShowAt::Rect(rect), tip),
-        });
+        let output = layout_memory::boundary(&ctx, true, || show(kids, env));
         Env::restore(&ctx, installed);
         output
     }
@@ -260,10 +273,21 @@ impl PaintUi<'_> {
     }
 
     /// Paints `face` for `part`; a `reported` face gives the part's sub-node its facts (`steps::report_parts`).
+    /// The face paints under the composite's resolved size, the size `MeasureCx::face` measured it at: a composite
+    /// sized apart from its scope (`ControlSize::Sm` in an `Md` scope) lays its parts out at its own size, and a face
+    /// painted at the scope's size would not fit them.
     fn face_with<C: Show>(&mut self, part: PartRef, face: C, ink: Option<&Stateful<StyleColor>>, reported: bool) {
         let Some(result) = self.results.get(&(part.key, part.index)) else {
             debug_assert!(false, "face for a part `parts` did not declare");
             return;
+        };
+        let size = self.size;
+        let sized;
+        let env = if self.env.size == size {
+            self.env
+        } else {
+            sized = self.env.derive_local(|scoped| scoped.size = size);
+            &sized
         };
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
@@ -276,15 +300,14 @@ impl PaintUi<'_> {
             flags: self.flags,
             enabled: self.enabled,
             faded: self.fade.is_some(),
+            reported: reported && self.node,
         };
-        let record = run::paint_face(self.ui, self.env, &source, part, face);
+        let (baseline, record) = run::paint_face(self.ui, env, &source, part, face);
         let mut own = self.record.borrow_mut();
-        if let Some(baseline) = record.baseline {
+        if let Some(baseline) = baseline {
             own.baseline.get_or_insert(baseline);
         }
-        if reported {
-            own.faces.push(record);
-        }
+        own.faces.extend(record);
     }
 
     /// Reserves an empty shape at the end of the component's layer, clipped to `clip`, for shapes added later by code

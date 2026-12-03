@@ -3,15 +3,21 @@
 
 use craft_behavior::GesturePhase;
 use craft_text::ui::DocUnit;
-use craft_text::ui::ruler::{GapDrag, GapEdge, RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
+use craft_text::ui::ruler::{
+    GapDrag, GapEdge, ParagraphModel, RulerItem, RulerNumbers, RulerValues, TabAlign, TabLeader, TabStop, TextRuler, TextRulerWords,
+};
+use craft_theme::ComponentSet;
 use craft_ui::buttons::Button;
 use craft_ui::canvas::Rulers;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
+use craft_ui::popover::Popover;
+use craft_ui::primitives::RulerFace;
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Which of `labels` holds the focus.
@@ -48,6 +54,92 @@ fn the_ruler_is_one_tab_stop_whose_page_keys_pick_and_arrows_move() {
     assert_eq!(focused(&fixture, &labels), Some("After"), "Tab leaves the ruler: its markers and stops are one stop");
 }
 
+/// The model controls the selector's cycle and the one list used by paint, parts, hits and keyboard focus.
+#[trial]
+fn a_text_box_ruler_cycles_four_kinds_and_has_neither_the_right_marker_nor_its_part() {
+    let model = Rc::new(Cell::new(ParagraphModel::Document));
+    let kind = Rc::new(Cell::new(TabAlign::Left));
+    let values = Rc::new(RefCell::new(RulerValues { left_indent: 35.0, first_line_indent: 20.0, right_indent: 80.0, ..Default::default() }));
+    let corner = Rc::new(Cell::new(None::<egui::Rect>));
+    let words = Rc::new(RefCell::new(None::<std::sync::Arc<TextRulerWords>>));
+    let discard = Rc::new(Cell::new(false));
+    let (shown_model, shown_kind, shown_values) = (model.clone(), kind.clone(), values.clone());
+    let (shown_corner, shown_words, shown_discard) = (corner.clone(), words.clone(), discard.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if shown_discard.take() {
+            ui.ctx().request_discard("the selector release reruns its frame");
+        }
+        *shown_words.borrow_mut() = Some(craft_ui::runtime::env::Env::of(ui).words::<TextRulerWords>());
+        let stage = craft_ui::testing::stage(ui);
+        let (strip, _, corner) = Rulers::strips(ui, stage);
+        shown_corner.set(Some(corner));
+        let out = TextRuler::new("Ruler", Bind::bound(&mut *shown_values.borrow_mut()), 300.0)
+            .model(shown_model.get())
+            .kind(shown_kind.get())
+            .corner(corner)
+            .scale(1.0)
+            .show_at(ui, strip.union(corner));
+        if let Some(next) = out.kind {
+            shown_kind.set(next);
+        }
+    });
+    fixture.settle();
+    let words = words.borrow().clone().unwrap();
+    let right = fixture.by_label(words.right_indent.as_str()).expect("the document model has a right marker").rect;
+    let has_triangle = |shapes: Vec<egui::Shape>| {
+        shapes.iter().any(|shape| match shape {
+            egui::Shape::Path(path) => path.closed && path.points.len() == 3 && path.points.iter().all(|point| right.contains(*point)),
+            _ => false,
+        })
+    };
+    assert!(has_triangle(fixture.frame_shapes()), "the document's right marker is painted");
+    let click_corner = |fixture: &mut Fixture, back: bool| {
+        let at = corner.get().unwrap().center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![if back { pointer::secondary(at, true) } else { pointer::press(at) }]);
+        discard.set(true);
+        fixture.frame(vec![if back { pointer::secondary(at, false) } else { pointer::release(at) }]).settle();
+    };
+    for expected in [TabAlign::Center, TabAlign::Right, TabAlign::Decimal, TabAlign::Bar, TabAlign::Left] {
+        click_corner(&mut fixture, false);
+        assert_eq!(kind.get(), expected, "the document cycle includes the bar");
+    }
+
+    model.set(ParagraphModel::TextBox);
+    fixture.settle();
+    assert!(fixture.by_label(words.right_indent.as_str()).is_none(), "the right-indent accessibility part is absent");
+    assert!(!has_triangle(fixture.frame_shapes()), "the right triangle is absent too");
+    let labels = [words.first_line_indent.as_str(), words.hanging_indent.as_str(), words.left_indent.as_str()];
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture, &labels), Some(labels[0]));
+    for expected in [labels[1], labels[2], labels[2]] {
+        fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        assert_eq!(focused(&fixture, &labels), Some(expected), "Page Down stops after the left box");
+    }
+    for expected in [TabAlign::Center, TabAlign::Right, TabAlign::Decimal, TabAlign::Left] {
+        click_corner(&mut fixture, false);
+        assert_eq!(kind.get(), expected, "the text-box cycle wraps before the bar");
+    }
+    for expected in [TabAlign::Decimal, TabAlign::Right, TabAlign::Center, TabAlign::Left] {
+        click_corner(&mut fixture, true);
+        assert_eq!(kind.get(), expected, "the secondary button reverses the same cycle");
+    }
+    for back in [false, true] {
+        kind.set(TabAlign::Bar);
+        fixture.settle();
+        click_corner(&mut fixture, back);
+        assert_eq!(kind.get(), TabAlign::Left, "an unlisted kind starts at the first in either direction");
+    }
+    let before = values.borrow().clone();
+    fixture.click_at(right.center()).settle();
+    assert_eq!(values.borrow().right_indent, before.right_indent, "the old marker's position cannot edit the right indent");
+    assert!(values.borrow().stops.len() > before.stops.len(), "that position is bare strip and places a stop");
+    model.set(ParagraphModel::Document);
+    fixture.settle();
+    assert!(fixture.by_label(words.right_indent.as_str()).is_some());
+    assert!(has_triangle(fixture.frame_shapes()));
+}
+
 /// While a column border drag runs, holding Alt writes the widths of the columns between the borders.
 #[trial]
 fn alt_in_a_column_border_drag_shows_the_column_widths() {
@@ -66,6 +158,81 @@ fn alt_in_a_column_border_drag_shows_the_column_widths() {
     fixture.hold(Modifiers::NONE).idle(2);
     assert_eq!(fixture.texts().len(), without, "letting Alt go hides them");
     fixture.release_at(border + Vec2::new(6.0, 0.0)).settle();
+}
+
+/// The centres of the left stops' sliders, left to right.
+fn stop_centres(fixture: &Fixture) -> Vec<egui::Pos2> {
+    let mut found: Vec<egui::Pos2> = fixture
+        .by_role(Role::SLIDER)
+        .into_iter()
+        .filter(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.starts_with("Left Tab at")))
+        .map(|target| target.center())
+        .collect();
+    found.sort_by(|a, b| a.x.total_cmp(&b.x));
+    found
+}
+
+#[trial]
+fn a_command_drag_moves_every_stop_and_keeps_their_spacing_within_the_column() {
+    let id = egui::Id::unique("ruler");
+    let stops = [72.0, 144.0, 216.0].map(|at| TabStop::new(at, TabAlign::Left, TabLeader::None)).to_vec();
+    let values = Rc::new(RefCell::new(RulerValues { stops, ..Default::default() }));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextRuler::new("Ruler", Bind::bound(&mut *shown.borrow_mut()), 300.0).id(id).show(ui);
+    });
+    fixture.settle();
+    let grabbed = stop_centres(&fixture)[1];
+    let by = Vec2::new(600.0, 0.0);
+    fixture.hold(Modifiers::COMMAND);
+    fixture.drag_hold_at(grabbed, by).idle(2);
+    let drag = TextRuler::dragging(fixture.ctx(), id).expect("the drag is running");
+    assert_eq!(drag.item, RulerItem::Stop(1), "the grabbed stop keeps its index");
+    assert!((drag.position - 228.0).abs() < 0.01, "the highest stop stops at the column width: {}", drag.position);
+    fixture.release_at(grabbed + by).settle();
+    fixture.hold(Modifiers::NONE).idle(2);
+    let moved: Vec<f32> = values.borrow().stops.iter().map(|stop| stop.position).collect();
+    assert_eq!(moved.len(), 3);
+    for (got, want) in moved.iter().zip([156.0, 228.0, 300.0]) {
+        assert!((got - want).abs() < 0.01, "every stop moved by one offset: {moved:?}");
+    }
+    assert_eq!(TextRuler::dragging(fixture.ctx(), id), None, "no drag after the release");
+}
+
+#[trial]
+fn dragging_is_none_off_the_ruler_after_escape_and_once_the_ruler_stops_showing() {
+    let id = egui::Id::unique("ruler");
+    let values = Rc::new(RefCell::new(RulerValues { stops: vec![TabStop::new(72.0, TabAlign::Left, TabLeader::None)], ..Default::default() }));
+    let (shown, visible) = (values.clone(), Rc::new(Cell::new(true)));
+    let show = visible.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if show.get() {
+            TextRuler::new("Ruler", Bind::bound(&mut *shown.borrow_mut()), 300.0).id(id).show(ui);
+        }
+    });
+    fixture.settle();
+    let from = stop_centres(&fixture)[0];
+    fixture.drag_hold_at(from, Vec2::new(20.0, 0.0)).idle(2);
+    assert!(TextRuler::dragging(fixture.ctx(), id).is_some(), "a drag on the ruler is reported");
+    fixture.frame(vec![egui::Event::PointerMoved(from + Vec2::new(20.0, 200.0))]).idle(1);
+    assert_eq!(TextRuler::dragging(fixture.ctx(), id), None, "off the ruler");
+    // Back on the ruler before the release: a stop released off the ruler is cleared, and the next drags need it.
+    fixture.frame(vec![egui::Event::PointerMoved(from + Vec2::new(20.0, 0.0))]);
+    fixture.release_at(from + Vec2::new(20.0, 0.0)).settle();
+
+    let from = stop_centres(&fixture)[0];
+    fixture.drag_hold_at(from, Vec2::new(20.0, 0.0)).idle(2);
+    assert!(TextRuler::dragging(fixture.ctx(), id).is_some());
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(2);
+    assert_eq!(TextRuler::dragging(fixture.ctx(), id), None, "after Escape");
+    fixture.release_at(from + Vec2::new(20.0, 0.0)).settle();
+
+    let from = stop_centres(&fixture)[0];
+    fixture.drag_hold_at(from, Vec2::new(20.0, 0.0)).idle(2);
+    assert!(TextRuler::dragging(fixture.ctx(), id).is_some());
+    visible.set(false);
+    fixture.idle(2);
+    assert_eq!(TextRuler::dragging(fixture.ctx(), id), None, "once the ruler stops showing");
 }
 
 /// The ruler's rect on screen: its start edge is where zero sits when the ruler runs at scale 1 with no corner.
@@ -155,7 +322,7 @@ fn ruler_numbers_skip_margins_and_markers_thin_out_mirror_for_rtl_and_keep_clear
         }));
         let mut fixture = Fixture::new(move |ui| {
             let stage = craft_ui::testing::stage(ui);
-            let (strip, _) = Rulers::strips(ui, stage);
+            let (strip, _, _) = Rulers::strips(ui, stage);
             let origin = if rtl { strip.max.x - ORIGIN * scale } else { strip.min.x + ORIGIN * scale };
             TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), WIDTH).origin(origin).scale(scale).right_to_left(rtl).show_at(ui, strip);
         });
@@ -191,6 +358,41 @@ fn ruler_numbers_skip_margins_and_markers_thin_out_mirror_for_rtl_and_keep_clear
     }
 }
 
+/// Document numbers count from a zero ahead of the column (a slide's edge) across the whole strip: numbers stand in
+/// the margins too, and the number at the column's start edge is the zero's distance, not 0.
+#[trial]
+fn document_numbers_count_from_the_zero_across_the_whole_strip() {
+    const ORIGIN: f32 = 150.0;
+    const WIDTH: f32 = 150.0;
+    let show = |numbers: RulerNumbers| {
+        let values = Rc::new(RefCell::new(RulerValues::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let stage = craft_ui::testing::stage(ui);
+            let (strip, _, _) = Rulers::strips(ui, stage);
+            TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), WIDTH)
+                .unit(DocUnit::new(UnitKind::Inches, 96.0))
+                .origin(strip.min.x + ORIGIN)
+                .scale(1.0)
+                .numbers(numbers)
+                .show_at(ui, strip);
+        });
+        fixture.settle();
+        fixture
+    };
+    let in_margins = |fixture: &Fixture| {
+        let ruler = ruler_rect(fixture);
+        numbers(fixture).iter().filter(|number| number.max.x < ruler.min.x + ORIGIN || number.min.x > ruler.min.x + ORIGIN + WIDTH).count()
+    };
+    assert_eq!(in_margins(&show(RulerNumbers::Column)), 0, "column numbers stay in the column");
+    // The zero at the strip's start, the column's origin ahead of the column.
+    let document = show(RulerNumbers::document(ORIGIN));
+    assert!(in_margins(&document) > 0, "document numbers stand in the margins too");
+    let labels = |fixture: &Fixture| -> Vec<f64> { fixture.texts().iter().filter_map(|text| text.text.trim().parse::<f64>().ok()).collect() };
+    let column_top = labels(&show(RulerNumbers::Column)).into_iter().fold(0.0, f64::max);
+    let document_top = labels(&document).into_iter().fold(0.0, f64::max);
+    assert!(document_top > column_top, "the numbers count from the zero, past the column's own width: {document_top} against {column_top}");
+}
+
 /// A ruler cut to an extent (a page's x range) paints its ticks over that extent only: the tick rule's labelled step
 /// beyond each end stays off the strip, as nothing of the ruler shows past the page.
 #[trial]
@@ -202,7 +404,7 @@ fn a_ruler_cut_to_an_extent_paints_no_tick_past_it() {
     let seen = strip_at.clone();
     let mut fixture = Fixture::new(move |ui| {
         let stage = craft_ui::testing::stage(ui);
-        let (strip, _) = Rulers::strips(ui, stage);
+        let (strip, _, _) = Rulers::strips(ui, stage);
         *seen.borrow_mut() = Some(strip);
         TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), 140.0)
             .unit(DocUnit::new(UnitKind::Inches, 96.0))
@@ -239,7 +441,7 @@ fn the_ruler_column_is_lighter_than_its_margins() {
     let seen = strip_at.clone();
     let mut fixture = Fixture::new(move |ui| {
         let stage = craft_ui::testing::stage(ui);
-        let (strip, _) = Rulers::strips(ui, stage);
+        let (strip, _, _) = Rulers::strips(ui, stage);
         *seen.borrow_mut() = Some(strip);
         TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), WIDTH)
             .origin(strip.min.x + ORIGIN)
@@ -313,4 +515,166 @@ fn a_tab_stop_gesture_is_primary_only_cancellable_and_a_drag_off_the_ruler_clear
     let at = stop(&fixture);
     fixture.drag_at(at, Vec2::new(0.0, 80.0));
     assert!(values.borrow().stops.is_empty(), "a release well away from the strip clears the stop");
+}
+
+/// A double click on a stop asks for the Tabs dialog; a second press that goes on to drag the stop moves it and asks
+/// for no dialog.
+#[trial]
+fn a_double_click_on_a_stop_opens_the_tabs_dialog_and_a_double_press_that_drags_does_not() {
+    let ruler = || {
+        let values = Rc::new(RefCell::new(RulerValues { stops: vec![TabStop::new(100.0, TabAlign::Left, TabLeader::None)], ..Default::default() }));
+        let opened = Rc::new(Cell::new(false));
+        let (shown, seen) = (values.clone(), opened.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = TextRuler::new("Ruler", Bind::bound(&mut *shown.borrow_mut()), 300.0).scale(1.0).show(ui);
+            seen.set(seen.get() || out.open_tabs_dialog);
+        });
+        fixture.settle();
+        (fixture, values, opened)
+    };
+
+    let (mut fixture, values, opened) = ruler();
+    let stop = stop_centres(&fixture)[0];
+    let first = values.borrow().clone();
+    fixture.click_at(stop).click_at(stop).settle();
+    assert!(opened.get(), "a double click on a stop opens the Tabs dialog");
+    assert_eq!(*values.borrow(), first, "a double click moves no stop");
+
+    let (mut fixture, values, opened) = ruler();
+    let stop = stop_centres(&fixture)[0];
+    let first = values.borrow().clone();
+    fixture.click_at(stop).drag_at(stop, Vec2::new(24.0, 0.0)).settle();
+    assert_ne!(*values.borrow(), first, "the second press dragged the stop");
+    assert!(!opened.get(), "a double press that drags opens no dialog");
+}
+
+/// What one frame of a page-wide ruler painted: its strip, its tick marks and its numbers.
+struct Painted {
+    strip: egui::Rect,
+    ticks: Vec<egui::Rect>,
+    numbers: Vec<egui::Rect>,
+}
+
+/// The tick marks among `shapes`: thin upright lines inside `strip`.
+fn tick_marks(shapes: &[egui::Shape], strip: egui::Rect) -> Vec<egui::Rect> {
+    shapes
+        .iter()
+        .map(egui::Shape::visual_bounding_rect)
+        .filter(|rect| rect.is_finite() && rect.width() <= 2.0 && rect.height() > 0.0)
+        .filter(|rect| strip.expand(0.5).contains_rect(*rect))
+        .collect()
+}
+
+/// A page-wide ruler in inches, shown with `face` when given, in a fixture whose root takes `set`; `popup` shows it in
+/// an open popover inside a scope that sets the productivity set.
+fn page_ruler(set: ComponentSet, face: Option<RulerFace>, popup: bool) -> (Fixture, Rc<RefCell<Option<egui::Rect>>>) {
+    let values = Rc::new(RefCell::new(RulerValues::default()));
+    let strip_at: Rc<RefCell<Option<egui::Rect>>> = Rc::new(RefCell::new(None));
+    let seen = strip_at.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let ruler = |ui: &mut egui::Ui| {
+            let stage = craft_ui::testing::stage(ui);
+            let (strip, _, _) = Rulers::strips(ui, stage);
+            *seen.borrow_mut() = Some(strip);
+            let mut values = values.borrow_mut();
+            let mut ruler = TextRuler::new("Ruler", Bind::bound(&mut *values), 432.0)
+                .unit(DocUnit::new(UnitKind::Inches, 96.0))
+                .origin(strip.min.x + 72.0)
+                .extent(egui::Rangef::new(strip.min.x, strip.min.x + 576.0))
+                .scale(1.0);
+            if let Some(face) = face {
+                ruler = ruler.face(face);
+            }
+            ruler.show_at(ui, strip);
+        };
+        if popup {
+            with_env(
+                ui,
+                |env| {
+                    env.values.set(ComponentSet::Productivity);
+                },
+                |ui| {
+                    Popover::new("Card", Bind::given(true)).show(ui, |ui, _| ruler(ui));
+                },
+            );
+        } else {
+            ruler(ui);
+        }
+    });
+    fixture.set(set);
+    fixture.settle();
+    (fixture, strip_at)
+}
+
+/// The latest paint of `fixture`.
+fn painted(fixture: &mut Fixture, strip_at: &Rc<RefCell<Option<egui::Rect>>>) -> Painted {
+    let shapes = fixture.frame_shapes();
+    let strip = strip_at.borrow().expect("the ruler showed");
+    Painted { strip, ticks: tick_marks(&shapes, strip), numbers: numbers(fixture) }
+}
+
+/// Whether the ruler paints the centred face: every tick is centred on the strip's middle line and clear of its edges,
+/// and every number is centred on that line with no tick under it.
+fn centred(p: &Painted) -> bool {
+    let middle = p.strip.center().y;
+    !p.ticks.is_empty()
+        && !p.numbers.is_empty()
+        && p.ticks.iter().all(|tick| (tick.center().y - middle).abs() < 1.0 && tick.max.y < p.strip.max.y - 1.0)
+        && p.numbers.iter().all(|number| (number.center().y - middle).abs() < 1.0)
+        && p.numbers.iter().all(|number| !p.ticks.iter().any(|tick| number.x_range().contains(tick.center().x)))
+}
+
+/// Whether the ruler paints the edge face: every tick rises from the strip's bottom edge.
+fn edge(p: &Painted) -> bool {
+    !p.ticks.is_empty() && p.ticks.iter().all(|tick| (tick.max.y - p.strip.max.y).abs() < 1.0)
+}
+
+/// With no face given, the component set picks it: the productivity set's ruler centres its marks on a bar and puts numbers
+/// in place of the whole-unit ticks, the creative set's hangs them from the strip's bottom edge.
+#[trial]
+fn the_component_set_picks_the_ruler_face() {
+    let (mut fixture, strip) = page_ruler(ComponentSet::Productivity, None, false);
+    let productivity = painted(&mut fixture, &strip);
+    assert!(
+        centred(&productivity),
+        "the productivity set paints the centred face: ticks {:?}, numbers {:?}",
+        productivity.ticks,
+        productivity.numbers
+    );
+    let (mut fixture, strip) = page_ruler(ComponentSet::Creative, None, false);
+    let creative = painted(&mut fixture, &strip);
+    assert!(edge(&creative), "the creative set paints the edge face: ticks {:?}", creative.ticks);
+}
+
+/// A face given on the ruler wins over the component set.
+#[trial]
+fn a_given_face_wins_over_the_component_set() {
+    let (mut fixture, strip) = page_ruler(ComponentSet::Productivity, Some(RulerFace::Edge), false);
+    let given_edge = painted(&mut fixture, &strip);
+    assert!(edge(&given_edge), "the edge face under the productivity set: ticks {:?}", given_edge.ticks);
+    let (mut fixture, strip) = page_ruler(ComponentSet::Creative, Some(RulerFace::Centred), false);
+    let given_centred = painted(&mut fixture, &strip);
+    assert!(centred(&given_centred), "the centred face under the creative set: ticks {:?}", given_centred.ticks);
+}
+
+/// A scope's component set reaches a popup opened inside it, though the root's set is another.
+#[trial]
+fn a_scopes_component_set_reaches_a_popup_opened_inside_it() {
+    let (mut fixture, strip) = page_ruler(ComponentSet::Creative, None, true);
+    let in_popup = painted(&mut fixture, &strip);
+    assert!(centred(&in_popup), "the popup's ruler takes the scope's productivity set: ticks {:?}", in_popup.ticks);
+}
+
+/// A set change restyles the ruler in the frame it arrives in, in one pass, and the frame after asks for nothing more.
+#[trial]
+fn a_component_set_change_restyles_the_ruler_in_one_pass_and_then_rests() {
+    let (mut fixture, strip) = page_ruler(ComponentSet::Creative, None, false);
+    assert!(edge(&painted(&mut fixture, &strip)));
+    fixture.set(ComponentSet::Productivity);
+    let changed = painted(&mut fixture, &strip);
+    assert!(centred(&changed), "the frame of the change paints the productivity face");
+    assert_eq!(fixture.passes(), 1, "the change takes one pass");
+    fixture.idle(1);
+    assert_eq!(fixture.passes(), 1);
+    assert!(!fixture.repaint_requested(), "an idle frame after the change asks for no repaint");
 }

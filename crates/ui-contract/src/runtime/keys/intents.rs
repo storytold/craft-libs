@@ -1,29 +1,48 @@
 //! The intents routed to a component and what it leaves untaken: Submit, Cancel, Escape and context requests.
 
 use super::route::push;
-use super::{Stage, current};
+use super::{Nudge, Source, Stage, current, with};
 use crate::runtime::focus::{self};
 use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
-use craft_behavior::{AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, PartRef};
+use craft_behavior::{AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, OwnerClass, PartRef};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Vec2};
 use std::sync::Arc;
+
+type PlacedAccess = (AccessRequest, Option<usize>, Option<Arc<crate::runtime::access::text::Report>>);
 
 /// An owned copy of the intents routed to one id this pass; read through `cx.intents()`.
 #[derive(Clone, Debug, Default)]
 pub struct Intents {
     items: Vec<(Intent, bool)>,
-    /// The place among the frame's events of each of `items` that came from one press or text (`keys::Item::place`);
-    /// read by index, so an item pushed without one has none.
-    places: Vec<Option<usize>>,
+    /// The press or text each of `items` came from (`keys::Item::source`); read by index, so an item pushed without
+    /// one has none.
+    sources: Vec<Option<Source>>,
+    reported: Vec<Option<Arc<crate::runtime::access::text::Report>>>,
+    /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
+    numeric_parts: Vec<PartRef>,
     took_arrows: Vec<NavMove>,
-    nudge: Option<(Vec2, Mods)>,
+    scalar_moves: Vec<((NavMove, MoveMods), bool)>,
+    scalar_at: usize,
+    nudge: Option<Nudge>,
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
+    /// The node an AccessKit Click named: the component's own (`None`) or a part's.
+    access_click: Option<Option<PartRef>>,
     whole_reset: bool,
 }
 
 impl Intents {
+    /// Takes an AccessKit Click on the component's own node or on `part`'s, once per pass: a text part reports it as
+    /// a click on the text, as it reports a pointer click.
+    pub(crate) fn take_access_click_on(&mut self, part: PartRef) -> bool {
+        let on = self.access_click.is_some_and(|clicked| clicked.is_none_or(|clicked| clicked == part));
+        if on {
+            self.access_click = None;
+        }
+        on
+    }
+
     /// Queues an intent for this pass, as the key stage does for its own.
     pub(crate) fn push(&mut self, intent: Intent) {
         self.items.push((intent, false));
@@ -70,6 +89,14 @@ impl Intents {
         }
     }
 
+    /// Leaves an intent this pass's taker took to the enclosing scope, in the same pass: the next taker gets it. No
+    /// input is queued or copied.
+    pub(crate) fn pass_on(&mut self, intent: Intent) {
+        if let Some((_, taken)) = self.items.iter_mut().find(|(item, taken)| *taken && item.same_kind(&intent)) {
+            *taken = false;
+        }
+    }
+
     /// Takes an intent equal to `intent` in every field, once per pass: `Intent::delete(false, Granularity::Grapheme)`
     /// takes Backspace and leaves Delete, which `take` would also take.
     pub fn take_exact(&mut self, intent: &Intent) -> bool {
@@ -82,25 +109,39 @@ impl Intents {
         }
     }
 
-    /// Takes the next move.
+    /// Takes one scalar-row move selected by the canonical router, independently of ordinary focused navigation.
+    #[doc(hidden)]
+    pub fn take_scalar_move(&mut self) -> Option<(NavMove, MoveMods)> {
+        let item = self.scalar_moves.get_mut(self.scalar_at)?;
+        self.scalar_at += 1;
+        item.1 = true;
+        Some(item.0)
+    }
+
+    /// Takes the next move, whichever it is: for a component that acts on every move. A move taken is the component's,
+    /// so the Page Up, Page Down, Home and End it takes never reach the scroll owner around it (a page view under a
+    /// focused page part); a component that acts on some moves takes those with [`take_move_where`](Self::take_move_where)
+    /// and leaves the rest. Untaken focusable numeric Increment and Decrement requests become plain Forward and Back moves;
+    /// components that need the requested part take those access requests first.
     pub fn take_move(&mut self) -> Option<(NavMove, MoveMods)> {
         self.take_move_where(|_, _| true)
     }
 
-    /// Takes the next move that `wanted` accepts; the others stay for a later taker, or for the scroll owner around a
-    /// focused component when they scroll (9.2 rule 5).
+    /// Takes the next move that `wanted` accepts, including the numeric request fallback of [`take_move`](Self::take_move);
+    /// the others stay for a later taker, or for the scroll owner around a focused component when they scroll (9.2 rule 5).
     pub fn take_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods) -> bool) -> Option<(NavMove, MoveMods)> {
-        let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Move(mv, mods) if wanted(*mv, *mods)))?;
-        self.items[at].1 = true;
-        match self.items[at].0 {
-            Intent::Move(mv, mods) => {
-                if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
-                    self.took_arrows.push(mv);
-                }
-                Some((mv, mods))
+        let (at, mv, mods) = self.items.iter().enumerate().find_map(|(at, (item, taken))| {
+            if *taken {
+                return None;
             }
-            _ => None,
+            let (mv, mods) = move_of(item, &self.numeric_parts)?;
+            wanted(mv, mods).then_some((at, mv, mods))
+        })?;
+        self.items[at].1 = true;
+        if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
+            self.took_arrows.push(mv);
         }
+        Some((mv, mods))
     }
 
     /// The arrow moves `take_move` took this pass: the run step checks that the component holds those keys.
@@ -132,6 +173,24 @@ impl Intents {
         }
     }
 
+    /// Takes the next release of `key` this pass, with where the pointer was when the key went up (`None` when the
+    /// window has not seen the pointer). A release comes in arrival order with the presses routed around it: read
+    /// [`peek`](Self::peek) to tell whether it came before or after them. A release of a key whose press the window did
+    /// not see is not routed.
+    pub fn take_release(&mut self, key: Key) -> Option<Option<egui::Pos2>> {
+        let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Release { key: up, .. } if *up == key))?;
+        self.items[at].1 = true;
+        match self.items[at].0 {
+            Intent::Release { pointer, .. } => Some(pointer),
+            _ => None,
+        }
+    }
+
+    /// The first intent not yet taken, in the order the runtime routed them; reads without taking.
+    pub fn peek(&self) -> Option<&Intent> {
+        self.items.iter().find(|(_, taken)| !taken).map(|(item, _)| item)
+    }
+
     /// Takes the next edit command.
     pub fn take_edit(&mut self) -> Option<EditCommand> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Edit(_)))?;
@@ -154,7 +213,14 @@ impl Intents {
 
     /// Takes the physical arrow nudge for canvas content: a unit direction and the modifiers.
     pub fn take_nudge(&mut self) -> Option<(Vec2, Mods)> {
-        self.nudge.take()
+        self.nudge.take().map(|nudge| (nudge.direction, nudge.mods))
+    }
+
+    /// The keys that were down when the arrow of the nudge not yet taken went down, the arrow not among them; empty
+    /// without one. Unlike `keys::held`, which is the state after the frame's input, it keeps the order of the frame's
+    /// events: a key let go after the arrow in the same frame was held with it, and one pressed after it was not.
+    pub fn nudge_held(&self) -> &[Key] {
+        self.nudge.as_ref().map_or(&[], |nudge| &nudge.held)
     }
 
     /// Takes the chords this pass's presses spell, for a component whose key use is `KeyUse::RECORDER`; empty for any
@@ -189,10 +255,10 @@ impl Intents {
     }
 
     /// Takes the next intent an editor reads as input: typed text, a move, a delete, an edit command, Enter as a
-    /// newline, Tab and Shift+Tab, and Escape as a cancel. An arrow move the editor's `keep` does not keep stays for the
-    /// component's navigation (18.4), and with `KeepKeys::None` so do Home, End and the page keys: the editor is
-    /// a part of a grid that navigates until a cell opens. With it, the place among the frame's events of the press or
-    /// text it came from, `None` for an intent of no one event.
+    /// newline with its Shift, Tab and Shift+Tab, and Escape as a cancel. An arrow move the editor's `keep` does not
+    /// keep stays for the component's navigation (18.4), and with `KeepKeys::None` so do Home, End and the page keys:
+    /// the editor is a part of a grid that navigates until a cell opens. With it, the place among the frame's events of
+    /// the press or text it came from, `None` for an intent of no one event.
     pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>)> {
         let kept = |item: &Intent| match item {
             Intent::Move(NavMove::Up | NavMove::Down, _) => matches!(keep, focus::KeepKeys::BlockArrows | focus::KeepKeys::Tab),
@@ -200,18 +266,26 @@ impl Intents {
             Intent::Move(NavMove::Start | NavMove::End | NavMove::PageUp | NavMove::PageDown, _) => keep != focus::KeepKeys::None,
             _ => true,
         };
-        let at = self.items.iter().position(|(item, taken)| !taken && kept(item) && editor_input_of(item).is_some())?;
+        let at = self.items.iter().position(|(item, taken)| !taken && kept(item) && editor_input_of(item, false).is_some())?;
         self.items[at].1 = true;
-        editor_input_of(&self.items[at].0).map(|input| (input, self.places.get(at).copied().flatten()))
+        let source = self.sources.get(at).copied().flatten();
+        editor_input_of(&self.items[at].0, source.is_some_and(|source| source.shift)).map(|input| (input, source.map(|source| source.place)))
     }
 
     /// Takes the next `Intent::Access` request that `wanted` accepts.
     #[doc(hidden)]
     pub fn take_access_where(&mut self, wanted: impl Fn(&AccessRequest) -> bool) -> Option<AccessRequest> {
+        self.take_access_placed_where(wanted).map(|(request, _, _)| request)
+    }
+
+    /// Takes the next matching AccessKit request with its place among the frame's events, if it has one.
+    pub(crate) fn take_access_placed_where(&mut self, wanted: impl Fn(&AccessRequest) -> bool) -> Option<PlacedAccess> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Access(request) if wanted(request)))?;
         self.items[at].1 = true;
         match &self.items[at].0 {
-            Intent::Access(request) => Some(request.clone()),
+            Intent::Access(request) => {
+                Some((request.clone(), self.sources.get(at).copied().flatten().map(|source| source.place), self.reported.get(at).cloned().flatten()))
+            }
             _ => None,
         }
     }
@@ -227,13 +301,25 @@ impl Intents {
     }
 }
 
-fn editor_input_of(intent: &Intent) -> Option<EditorInput> {
+/// Numeric requests retain their target until a component chooses default navigation.
+fn move_of(intent: &Intent, numeric_parts: &[PartRef]) -> Option<(NavMove, MoveMods)> {
+    match intent {
+        Intent::Move(mv, mods) => Some((*mv, *mods)),
+        Intent::Access(request) if request.target.is_some_and(|part| numeric_parts.contains(&part)) => {
+            crate::runtime::egui::access::step_move(request.action).map(|mv| (mv, MoveMods::PLAIN))
+        }
+        _ => None,
+    }
+}
+
+/// The editor input of `intent`, from a press with Shift held when `shift`.
+fn editor_input_of(intent: &Intent, shift: bool) -> Option<EditorInput> {
     match intent {
         Intent::Text(text) => Some(EditorInput::Text(Arc::clone(text))),
         Intent::Move(mv, mods) => Some(EditorInput::Move(*mv, *mods)),
         Intent::Delete { forward, by, shift, .. } => Some(EditorInput::delete_with_shift(*forward, *by, *shift)),
         Intent::Edit(command) => Some(EditorInput::Edit(*command)),
-        Intent::Submit => Some(EditorInput::Newline),
+        Intent::Submit => Some(EditorInput::newline(shift)),
         Intent::Tab => Some(EditorInput::Tab),
         Intent::BackTab => Some(EditorInput::BackTab),
         Intent::Cancel => Some(EditorInput::Cancel),
@@ -244,13 +330,18 @@ fn editor_input_of(intent: &Intent) -> Option<EditorInput> {
 /// The intents routed to `id` this pass, with physical horizontal moves read in the component's direction.
 #[doc(hidden)]
 pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
-    let routed = current(ctx, |stage| stage.routed.get(&id).cloned()).unwrap_or_default();
+    let routed = current(ctx, |stage| {
+        stage.intents_read = true;
+        stage.routed.get(&id).cloned()
+    })
+    .unwrap_or_default();
     let flip = |mv| match (rtl, mv) {
         (true, NavMove::Back) => NavMove::Forward,
         (true, NavMove::Forward) => NavMove::Back,
         (_, mv) => mv,
     };
-    let places = routed.items.iter().map(|item| item.place).collect();
+    let sources = routed.items.iter().map(|item| item.source).collect();
+    let reported = routed.items.iter().map(|item| item.reported.clone()).collect();
     let items = routed
         .items
         .into_iter()
@@ -261,47 +352,69 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         .collect();
     Intents {
         items,
-        places,
+        sources,
+        reported,
+        numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
+        scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),
+        scalar_at: 0,
         nudge: routed.nudge,
         chords: routed.chords,
         set_value: routed.set_value,
+        access_click: routed.access_click,
         whole_reset: routed.whole_reset,
     }
 }
 
-/// Offers the window's intents to `take` while nothing in the window has framework focus or the focused stop is the
-/// window's document canvas (`KeyUse::chrome_key`) or one of its canvas controls (`focus::is_canvas_member`), and
-/// writes back what it left untaken. `take` returns whether it took any. `false` when another stop is focused or
-/// nothing was taken.
+/// Offers the window's intents and the focused framework stop's unused Escape to `take`, and writes back what it
+/// left untaken. `take` returns whether it took any.
 ///
 /// The window's intents are the keys the runtime routes to no component this pass: an Escape (`Intent::Cancel`)
-/// or a plain Enter (`Intent::Submit`) while no framework stop is focused, and the arrows' nudge; with the document
-/// canvas or a canvas control focused, the Escape that stop, the canvas's sessions, its tool and every scope around
-/// it left. A component or a
+/// or a plain Enter (`Intent::Submit`) while no framework stop is focused, and the arrows' nudge; with a framework
+/// stop focused, its unused Escape, unless it is a text field, and, with a canvas or a control in it focused, its unused
+/// Enter. A component or a
 /// scope that runs earlier in the pass takes them first (an open dialog takes the Escape that closes it, a canvas
 /// session the one that ends it), so an app that hosts the runtime reads them last in its UI to see what no
 /// component took. `rtl` reads horizontal moves in the window's direction.
 pub fn with_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents) -> bool) -> bool {
-    let canvas = match focus::focused_rec(ctx) {
-        Some(rec) if rec.stop.keys.chrome_key || focus::is_canvas_member(ctx, &rec) => Some(rec.stop.id),
-        Some(_) => return false,
-        None => None,
-    };
+    offer_window_intents(ctx, rtl, take)
+}
+
+/// Offers window intents to a canvas while the canvas or one of its controls has focus, or nothing has focus.
+/// Other focused controls get the opportunity to use their Escape before the window reads it.
+pub fn with_canvas_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents) -> bool) -> bool {
+    if focus::focused_rec(ctx).is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, &rec)) {
+        return false;
+    }
+    offer_window_intents(ctx, rtl, take)
+}
+
+fn offer_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents) -> bool) -> bool {
+    // A focused text field keeps the Escape it does not use, so typing in a palette's field never closes the
+    // palette; the document's editor and a canvas control lend it as any other control does.
+    let focused = focus::focused_rec(ctx)
+        .filter(|rec| rec.stop.keys.owner != OwnerClass::Text || rec.stop.keys.is_document_editor() || focus::is_canvas_member(ctx, rec))
+        .map(|rec| (rec.stop.id, rec.stop.keys.chrome_key || focus::is_canvas_member(ctx, &rec)));
     let mut window = intents_of(ctx, None, rtl);
-    // The focused canvas's or canvas control's leftover Escape is offered as the window's; it stays in that stop's
-    // slot until taken.
-    let lent_cancel = canvas
-        .filter(|canvas| !window.items.iter().any(|(item, _)| *item == Intent::Cancel) && holds(ctx, Some(*canvas), &Intent::Cancel))
-        .map(|canvas| {
-            window.items.push((Intent::Cancel, false));
-            (canvas, window.items.len() - 1)
-        });
+    // The focused stop's leftover Escape, and a focused canvas's leftover Enter, stay in its slot until taken: a canvas
+    // routes Enter to its tool and leaves the rest to the scopes around it, as it does Escape.
+    let mut lent = Vec::new();
+    if let Some((id, canvas)) = focused {
+        for intent in [Intent::Cancel, Intent::Submit] {
+            if (intent == Intent::Cancel || canvas) && !window.items.iter().any(|(item, _)| *item == intent) && holds(ctx, Some(id), &intent) {
+                window.items.push((intent.clone(), false));
+                lent.push((intent, window.items.len() - 1));
+            }
+        }
+    }
     let taken = take(&mut window);
-    if let Some((canvas, at)) = lent_cancel {
-        let (_, cancel_taken) = window.items.remove(at);
-        if cancel_taken && !crate::runtime::measure::active(ctx) {
-            current(ctx, |stage| take_from(stage, Some(canvas), &Intent::Cancel));
+    for (intent, at) in lent.into_iter().rev() {
+        let (_, lent_taken) = window.items.remove(at);
+        if lent_taken
+            && !crate::runtime::measure::active(ctx)
+            && let Some((id, _)) = focused
+        {
+            current(ctx, |stage| take_from(stage, Some(id), &intent));
         }
     }
     if taken {
@@ -407,7 +520,29 @@ pub(crate) fn lent_taken(ctx: &Context) -> u64 {
 
 /// Takes the window's untaken `Cancel` (Escape) while nothing has focus.
 pub(crate) fn take_window_cancel(ctx: &Context) -> bool {
-    with_window_intents(ctx, false, |window| window.take(Intent::Cancel))
+    with_canvas_window_intents(ctx, false, |window| window.take(Intent::Cancel))
+}
+
+/// The end hook's hand-on: an Escape that nothing in the running window took, not even a reader of its intents, is the
+/// Cancel of the window it was opened from, where its spec says so (`WindowSpec::hands_on_cancel`). That window reads it
+/// in its next pass, which is requested. A popup or a modal open in the running window keeps the Escapes it leaves.
+pub(crate) fn hand_on_cancel(ctx: &Context) {
+    let Some(opener) = crate::runtime::windows::cancel_to(ctx) else { return };
+    if crate::runtime::overlay::popup_or_modal_open(ctx) {
+        return;
+    }
+    let mut left = 0;
+    with_window_intents(ctx, false, |window| {
+        while window.take(Intent::Cancel) {
+            left += 1;
+        }
+        left > 0
+    });
+    if left > 0 {
+        let mods = current(ctx, |stage| stage.escape_mods).unwrap_or(Mods::NONE);
+        with(ctx, opener, |stage| stage.handed_cancels.extend(std::iter::repeat_n(mods, left)));
+        crate::runtime::egui::repaint::request_of(ctx, opener);
+    }
 }
 
 /// Writes back what a component left untaken, so a scope's `Submit` and `Cancel` rules see it.
@@ -420,6 +555,8 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         let Some(routed) = stage.routed.get_mut(&id) else { return };
         let mut taken = intents.items.iter().map(|(_, taken)| *taken);
         routed.items.retain(|_| !taken.next().unwrap_or(false));
+        let mut scalar_taken = intents.scalar_moves.iter().map(|(_, taken)| *taken);
+        routed.scalar_moves.retain(|_| !scalar_taken.next().unwrap_or(false));
         if intents.nudge.is_none() {
             routed.nudge = None;
         }
@@ -428,6 +565,9 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         }
         if intents.set_value.is_none() {
             routed.set_value = None;
+        }
+        if intents.access_click.is_none() {
+            routed.access_click = None;
         }
     });
 }

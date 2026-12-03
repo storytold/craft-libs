@@ -2,29 +2,41 @@
 //! group's header controls and its tabs add none. The dock's chrome (each group's tab row, each column's bar) and the
 //! host's memoized bodies are memoized views: at rest they replay, and a change runs only the views it reaches.
 
-use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Floating, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_behavior::dock::{Column, DockEdge, Group};
+use craft_behavior::{Axis, Proposal};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, MemoProps, MemoView, Role, Show as _};
-use craft_ui::docking::{DockConfig, DockPanels, PanelDrag, PanelSpec};
+use craft_ui::contract::{Bind, BodyCx, MemoProps, MemoView, PlainData, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::docking::{DockConfig, DockPanels, GroupAt, PanelDrag, PanelSpec, PanelSpecs};
 use craft_ui::menu::PanelRow;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
-use craft_ui::testing::in_audit_run;
+use craft_ui::sections::Panel;
 use craft_ui::testing::pointer::{moved, press};
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_memo_runs, last_pass_runs, trial};
+use craft_ui::testing::{
+    Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_derived_builds, last_pass_memo_key_bytes, last_pass_memo_runs,
+    last_pass_runs, trial,
+};
+use craft_ui::testing::{audit_replays, in_audit_run};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+
+/// Panels named by their number, which count the specs the dock reads.
+#[derive(PlainData)]
+struct Named;
+
+impl PanelSpecs<usize> for Named {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        SPEC_READS.with(|reads| reads.set(reads.get() + 1));
+        PanelSpec::new(format!("Panel {panel}"))
+    }
+}
 
 struct Panels;
 
 impl DockPanels<usize> for Panels {
-    fn spec(&self, panel: &usize) -> PanelSpec {
-        PanelSpec::new(format!("Panel {panel}"))
-    }
-
     fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
 
     /// A host row, so each group shows its panel menu button and its menu.
@@ -37,9 +49,10 @@ impl DockPanels<usize> for Panels {
 fn settled_runs(groups: usize, tabs: usize) -> Vec<(&'static str, u32)> {
     let group = |at: usize| Node::tabs((tabs * at..tabs * (at + 1)).collect(), 0);
     let root = (1..groups).fold(group(0), |left, at| Node::split(Axis::X, SplitSize::Ratio(0.5), left, group(at)));
-    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Named);
     let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut workspace), &mut Panels, DockConfig::default()).show(ui);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, DockConfig::default()).show(ui);
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(1);
     last_pass_runs(fixture.ctx())
@@ -82,6 +95,13 @@ fn a_settled_dock_group_runs_the_same_whatever_its_tab_count() {
 thread_local! {
     /// The panels whose memoized bodies ran on this trial's thread, in order.
     static BODY_RUNS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The panel specs the docks read on this trial's thread.
+    static SPEC_READS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Takes the count of specs the docks read since the last call.
+fn spec_reads() -> u32 {
+    SPEC_READS.with(|reads| reads.replace(0))
 }
 
 /// Takes the panels whose bodies ran since the last call.
@@ -103,19 +123,25 @@ fn panel_body(props: &mut BodyProps, ui: &mut Ui) {
     Button::new(format!("Body {}", props.panel)).show(ui);
 }
 
-/// Panels whose bodies are memoized views, named by `labels`; `plain` is a panel whose body is not, which counts its
-/// runs in `plain_runs`.
+/// The panels' names, by panel; the specs count their reads.
+#[derive(PlainData)]
+struct Labels(Vec<String>);
+
+impl PanelSpecs<usize> for Labels {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        SPEC_READS.with(|reads| reads.set(reads.get() + 1));
+        PanelSpec::new(self.0[*panel].clone())
+    }
+}
+
+/// Panels whose bodies are memoized views; `plain` is a panel whose body is not, which counts its runs in
+/// `plain_runs`.
 struct Memo {
-    labels: Rc<RefCell<Vec<String>>>,
     plain: Option<usize>,
     plain_runs: Rc<Cell<u32>>,
 }
 
 impl DockPanels<usize> for Memo {
-    fn spec(&self, panel: &usize) -> PanelSpec {
-        PanelSpec::new(self.labels.borrow()[*panel].clone())
-    }
-
     fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         if self.plain == Some(*panel) {
             self.plain_runs.set(self.plain_runs.get() + 1);
@@ -133,27 +159,29 @@ impl DockPanels<usize> for Memo {
 /// A settled dock whose panels are [`Memo`].
 struct MemoDock {
     fixture: Fixture,
-    labels: Rc<RefCell<Vec<String>>>,
+    labels: Rc<RefCell<Tracked<Labels>>>,
     plain_runs: Rc<Cell<u32>>,
-    workspace: Rc<RefCell<Workspace<usize>>>,
+    workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
     /// The panel each pass of the dock reported picked.
     picked: Rc<RefCell<Vec<usize>>>,
 }
 
 /// A settled dock over `layout` whose panels are [`Memo`], with `plain` a body that is not memoized.
 fn memo_dock(layout: Layout<usize>, plain: Option<usize>) -> MemoDock {
-    let labels = Rc::new(RefCell::new((0..32).map(|panel| format!("Panel {panel}")).collect::<Vec<_>>()));
+    let labels = Rc::new(RefCell::new(Tracked::new(Labels((0..32).map(|panel| format!("Panel {panel}")).collect()))));
     let plain_runs = Rc::new(Cell::new(0));
-    let workspace = Rc::new(RefCell::new(Workspace::new(layout)));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let picked = Rc::new(RefCell::new(Vec::new()));
-    let mut panels = Memo { labels: Rc::clone(&labels), plain, plain_runs: Rc::clone(&plain_runs) };
-    let (shown, seen) = (Rc::clone(&workspace), Rc::clone(&picked));
+    let mut panels = Memo { plain, plain_runs: Rc::clone(&plain_runs) };
+    let (shown, seen, named) = (Rc::clone(&workspace), Rc::clone(&picked), Rc::clone(&labels));
     let mut fixture = Fixture::new(move |ui| {
-        let output = DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &mut panels, DockConfig::default()).show(ui);
+        let specs = named.borrow();
+        let output = DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &*specs, &mut panels, DockConfig::default()).show(ui);
         seen.borrow_mut().extend(output.picked);
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(1);
     body_runs();
+    spec_reads();
     picked.borrow_mut().clear();
     MemoDock { fixture, labels, plain_runs, workspace, picked }
 }
@@ -176,7 +204,7 @@ fn full(groups: usize) -> Layout<usize> {
     let columns = vec![Column::new(vec![Group::new(vec![20], 0)]).with_width(240.0), iconic];
     let root = side_by_side(groups).root.expect("the groups");
     let root = Node::split(Axis::X, SplitSize::Ratio(0.7), root, Node::dock(DockEdge::End, columns));
-    let window = Floating::single(vec![22], 0, Rect::from_min_size(Pos2::new(200.0, 300.0), Vec2::new(300.0, 200.0)));
+    let window = Floating::single(100, vec![22], 0, Rect::from_min_size(Pos2::new(200.0, 300.0), Vec2::new(300.0, 200.0)));
     Layout::new(Some(root), vec![window])
 }
 
@@ -270,12 +298,79 @@ fn the_pointer_over_a_body_runs_only_that_body() {
     assert_eq!(memo_of(&fixture, "TabRow").0, 0, "no tab row ran: {:?}", memo_runs(&fixture));
 }
 
+/// An open flyout of an iconic column measures its group before it shows it, and the measure takes the shown run's
+/// memoized views: at rest the flyout's tab row and body replay in every call of the frame, its measure included, and
+/// the body keeps its place.
+#[trial]
+fn an_idle_open_flyout_replays_its_group_in_its_measure() {
+    let MemoDock { mut fixture, .. } = memo_dock(full(1), None);
+    let icon = fixture.by_label("Panel 21").expect("the iconic column's icon").rect.center();
+    fixture.click_at(icon).settle();
+    fixture.frame(vec![moved(Pos2::new(10.0, 590.0))]).idle(SETTLE);
+    let shown = fixture.by_label("Body 21").expect("the flyout shows panel 21's body").rect;
+    body_runs();
+    for frame in 0..3 {
+        fixture.frame(Vec::new());
+        let ran: Vec<_> = frame_memo_runs(&fixture).into_iter().filter(|(_, ran, _)| *ran > 0).collect();
+        assert_eq!(ran, Vec::new(), "frame {frame}: memoized views ran");
+        assert_eq!(body_runs(), Vec::<usize>::new(), "frame {frame}: no body ran");
+        let now = fixture.by_label("Body 21").expect("the flyout still shows panel 21's body").rect;
+        assert_eq!(now, shown, "frame {frame}: the body keeps its place");
+    }
+}
+
+/// Panels whose group of panel 21 is the host's view: a panel around a memoized body, measured at the flyout's width
+/// and shown in its rect.
+struct HostedView;
+
+impl DockPanels<usize> for HostedView {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&21) {
+            return None;
+        }
+        let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            let _ = MemoView::new("hosted", BodyProps { panel: 21 }, panel_body).show(ui);
+        };
+        match at {
+            GroupAt::Measure(width) => Some(Panel::new("Hosted").measure_in(ui, Proposal::Width(width), body).y),
+            GroupAt::Show(rect) => {
+                Panel::new("Hosted").show_at(ui, rect, body);
+                Some(rect.height())
+            }
+        }
+    }
+}
+
+/// A flyout whose group is the host's view measures that view under the ids it shows it with: at rest the view's
+/// memoized body replays in the measure as in the show.
+#[trial]
+fn an_idle_open_flyout_replays_the_hosts_view_in_its_measure() {
+    let labels = Tracked::new(Labels((0..32).map(|panel| format!("Panel {panel}")).collect()));
+    let mut workspace = Arc::new(Workspace::new(full(1)));
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut HostedView, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let icon = fixture.by_label("Panel 21").expect("the iconic column's icon").rect.center();
+    fixture.click_at(icon).settle();
+    fixture.frame(vec![moved(Pos2::new(10.0, 590.0))]).idle(SETTLE);
+    assert!(fixture.by_label("Body 21").is_some(), "the flyout shows the host's view");
+    body_runs();
+    for frame in 0..3 {
+        fixture.frame(Vec::new());
+        assert_eq!(frame_ran_ids(&fixture, "BodyProps"), Vec::new(), "frame {frame}: the host's view ran");
+        assert_eq!(body_runs(), Vec::<usize>::new(), "frame {frame}: no body ran");
+    }
+}
+
 /// Picking a tab from outside the dock runs that group's tab row and the body it now shows; every other view replays,
 /// and the frame after settles.
 #[trial]
 fn a_tab_switch_runs_only_its_group() {
     let MemoDock { mut fixture, workspace, .. } = memo_dock(side_by_side(3), None);
-    workspace.borrow_mut().apply(Action::activate(3), false, |_| Permissions::ALL).expect("panel 3 is shown");
+    Arc::make_mut(&mut workspace.borrow_mut()).apply(Action::activate(3), false, |_| Permissions::ALL).expect("panel 3 is shown");
     fixture.frame(Vec::new());
     let rows_ran = frame_ran_ids(&fixture, "TabRow");
     // The changed row runs in the real run; the discard pass its new size asks for measures it once (no measure of the
@@ -304,7 +399,7 @@ fn a_label_change_runs_only_its_groups_chrome() {
     const RENAMED: &str = "A renamed panel whose title is far too long to share its group's tab row with the other panel";
     let MemoDock { mut fixture, labels, .. } = memo_dock(side_by_side(3), None);
     assert!(fixture.by_label("More tabs").is_none(), "every group's tabs fit before the change");
-    labels.borrow_mut()[4] = RENAMED.to_owned();
+    labels.borrow_mut().edit(|labels| labels.0[4] = RENAMED.to_owned());
     fixture.frame(Vec::new());
     let rows_ran = frame_ran_ids(&fixture, "TabRow");
     assert_eq!(
@@ -352,7 +447,8 @@ fn a_click_on_a_replayed_tab_row_is_picked_once() {
     assert_eq!(*picked.borrow(), vec![1], "the click picked panel 1 once");
     fixture.frame(vec![egui::Event::PointerGone]).idle(SETTLE);
     assert_eq!(*picked.borrow(), vec![1], "no frame after the click picks again");
-    let layout = &workspace.borrow().layout;
+    let shown = workspace.borrow();
+    let layout = shown.layout();
     assert!(matches!(layout.root.as_ref(), Some(Node::Split { first, .. }) if matches!(&**first, Node::Tabs { active: 1, .. })), "panel 1 is shown");
 }
 
@@ -367,7 +463,8 @@ fn a_double_click_on_a_replayed_column_bar_collapses_its_column() {
     assert_eq!(memo_of(&fixture, "BarProps"), (0, 1), "the bar replays before the click");
     let band = fixture.by_label("Move panel column").expect("the column's band").center();
     fixture.click_at(band).click_at(band).settle();
-    let layout = &workspace.borrow().layout;
+    let shown = workspace.borrow();
+    let layout = shown.layout();
     let Some(Node::Split { second, .. }) = layout.root.as_ref() else { panic!("the split") };
     assert!(matches!(&**second, Node::Dock { columns, .. } if columns[0].iconic), "the column collapsed to icons: {layout:?}");
 }
@@ -383,7 +480,8 @@ fn a_tab_dropped_on_a_settled_group_lands_there() {
     fixture.frame(vec![moved(to)]);
     assert!(drag::mark(fixture.ctx()).is_some(), "the settled group's strip takes the drop in the frame the pointer arrives");
     fixture.release_at(to).idle(1);
-    let layout = &workspace.borrow().layout;
+    let shown = workspace.borrow();
+    let layout = shown.layout();
     let group = layout.place(&4).and_then(|place| layout.node_of(&place));
     assert!(matches!(group, Some(Node::Tabs { panels, .. }) if panels.contains(&0)), "the tab joined the third group: {group:?}");
 }
@@ -400,7 +498,7 @@ fn close_in_a_settled_groups_panel_menu_closes_the_panel() {
     let close = fixture.by_label("Close").expect("the menu's Close row");
     fixture.click(&close);
     fixture.frame(vec![egui::Event::PointerGone]);
-    assert!(workspace.borrow().layout.place(&2).is_none(), "Close closed the second group's panel");
+    assert!(workspace.borrow().layout().place(&2).is_none(), "Close closed the second group's panel");
 }
 
 /// Panels without versions whose bodies note the id of the `Ui` they run in.
@@ -409,10 +507,6 @@ struct Noted {
 }
 
 impl DockPanels<usize> for Noted {
-    fn spec(&self, panel: &usize) -> PanelSpec {
-        PanelSpec::new(format!("Panel {panel}"))
-    }
-
     fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         self.ids.borrow_mut().push((*panel, ui.scope_id()));
     }
@@ -423,16 +517,251 @@ impl DockPanels<usize> for Noted {
 #[trial]
 fn a_tab_moved_to_the_front_keeps_the_shown_bodys_ids() {
     let ids: Rc<RefCell<Vec<(usize, egui::Id)>>> = Rc::default();
-    let workspace = Rc::new(RefCell::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1], 0)), Vec::new()))));
-    let (shown, mut panels) = (Rc::clone(&workspace), Noted { ids: Rc::clone(&ids) });
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1], 0)), Vec::new())))));
+    let (shown, mut panels, specs) = (Rc::clone(&workspace), Noted { ids: Rc::clone(&ids) }, Tracked::new(Named));
     let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &mut panels, DockConfig::default()).show(ui);
+        DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, DockConfig::default()).show(ui);
     });
     fixture.room(Vec2::new(800.0, 600.0)).settle();
     let body_id = |ids: &RefCell<Vec<(usize, egui::Id)>>| ids.borrow().iter().rev().find(|(panel, _)| *panel == 0).map(|(_, id)| *id);
     let before = body_id(&ids).expect("panel 0's body ran");
-    workspace.borrow_mut().layout.root = Some(Node::tabs(vec![1, 0], 1));
+    *workspace.borrow_mut() = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1, 0], 1)), Vec::new())));
     ids.borrow_mut().clear();
     fixture.frame(Vec::new());
     assert_eq!(body_id(&ids), Some(before), "the shown body keeps its id when another tab moves to the front");
+}
+
+/// An idle dock reads no panel spec and builds nothing it derives: its specs, permissions and keys are kept while the
+/// workspace, the spec model and the lock are unchanged. That holds for a read-only dock too.
+#[trial]
+fn an_idle_dock_reads_no_spec_and_builds_nothing() {
+    let MemoDock { mut fixture, .. } = memo_dock(side_by_side(4), None);
+    for _ in 0..3 {
+        fixture.frame(Vec::new());
+        assert_eq!(last_pass_derived_builds(fixture.ctx()), Vec::new(), "an idle pass of a dock of 8 panels builds nothing");
+    }
+    assert_eq!(spec_reads(), 0, "and reads no spec");
+
+    let shown = Arc::new(Workspace::new(side_by_side(4)));
+    let specs = Tracked::new(Named);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::read_only("Shown", &shown, &specs, &mut Panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(1);
+    spec_reads();
+    for _ in 0..3 {
+        fixture.frame(Vec::new());
+        assert_eq!(last_pass_derived_builds(fixture.ctx()), Vec::new(), "an idle pass of a read-only dock builds nothing");
+    }
+    assert_eq!(spec_reads(), 0, "and reads no spec");
+}
+
+/// One workspace edit reads the specs once, in the frame of the edit, and none after.
+#[trial]
+fn one_workspace_edit_reads_the_specs_once() {
+    let MemoDock { mut fixture, workspace, .. } = memo_dock(side_by_side(4), None);
+    Arc::make_mut(&mut workspace.borrow_mut()).apply(Action::activate(3), false, |_| Permissions::ALL).expect("panel 3 is shown");
+    fixture.frame(Vec::new());
+    assert_eq!(spec_reads(), 8, "the edit reads each of the 8 panels' specs once: one build");
+    fixture.frame(Vec::new());
+    assert_eq!(last_pass_derived_builds(fixture.ctx()), Vec::new(), "the next pass builds nothing");
+    assert_eq!(spec_reads(), 0, "and reads no spec");
+}
+
+/// The key bytes of an idle pass of a dock whose single group holds `tabs` panels.
+fn idle_key_bytes(tabs: usize) -> usize {
+    let MemoDock { mut fixture, .. } = memo_dock(Layout::new(Some(Node::tabs((0..tabs).collect(), 0)), Vec::new()), None);
+    fixture.frame(Vec::new());
+    assert_eq!(last_pass_derived_builds(fixture.ctx()), Vec::new(), "an idle pass builds no derived value");
+    last_pass_memo_key_bytes(fixture.ctx())
+}
+
+/// An idle dock feeds the same key bytes whatever the number of its panels.
+#[trial]
+fn a_docks_idle_key_bytes_do_not_grow_with_its_panels() {
+    assert_eq!(idle_key_bytes(4), idle_key_bytes(32), "the tab row's key follows the dock's revisions, not its titles");
+}
+
+/// In the pass a click on another tab of the focused group picks its panel, `focused` names that panel, and so do the
+/// passes after it. Guards against a dock that named the panel the group drew in that pass, the one before the click.
+#[trial]
+fn a_tab_picked_in_the_focused_group_is_the_focused_panel() {
+    let labels = Tracked::new(Labels((0..32).map(|panel| format!("Panel {panel}")).collect()));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(side_by_side(2)))));
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (Rc::clone(&workspace), Rc::clone(&reported));
+    let mut panels = Memo { plain: None, plain_runs: Rc::new(Cell::new(0)) };
+    let mut fixture = Fixture::new(move |ui| {
+        let output = DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &labels, &mut panels, DockConfig::default()).show(ui);
+        seen.borrow_mut().push((output.focused, output.picked));
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(1);
+    // A click on a tab leaves key focus where it is: Tab moves it into the first group, whose shown panel is panel 0.
+    for _ in 0..4 {
+        if reported.borrow().last() == Some(&(Some(0), None)) {
+            break;
+        }
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
+    }
+    assert_eq!(reported.borrow().last(), Some(&(Some(0), None)), "Tab reaches the first group");
+    let tab = |fixture: &Fixture, name: &str| fixture.by_label(name).expect("the first group's tab");
+    let second = tab(&fixture, "Panel 1");
+    fixture.click(&second).idle(3);
+    assert_eq!(reported.borrow().last(), Some(&(Some(1), None)), "the clicked tab's group holds the focus");
+    reported.borrow_mut().clear();
+    let first = tab(&fixture, "Panel 0");
+    fixture.click(&first).idle(3);
+    let reported = reported.borrow();
+    let at = reported.iter().position(|(_, picked)| *picked == Some(0)).expect("the click picks panel 0");
+    assert!(reported[at..].iter().all(|(focused, _)| *focused == Some(0)), "from the pick on, panel 0 is focused: {reported:?}");
+}
+
+/// Panels whose bodies are memoized views and whose host views have versions ([`DockPanels::content`]), one per
+/// panel, in a list a trial moves.
+struct Versioned {
+    versions: Rc<RefCell<Vec<u64>>>,
+}
+
+impl DockPanels<usize> for Versioned {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let _ = MemoView::new(("body", *panel), BodyProps { panel: *panel }, panel_body).show(ui);
+    }
+
+    fn content(&self, panel: &usize) -> Option<u64> {
+        self.versions.borrow().get(*panel).copied()
+    }
+
+    fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![PanelRow::Separator]
+    }
+}
+
+/// A settled dock over `layout` whose panels are [`Versioned`], with the versions and what each pass reported focused.
+struct VersionedDock {
+    fixture: Fixture,
+    versions: Rc<RefCell<Vec<u64>>>,
+    workspace: Rc<RefCell<Arc<Workspace<usize>>>>,
+    focused: Rc<RefCell<Vec<Option<usize>>>>,
+    /// How many docked columns and gesture sources each pass reported.
+    reported: Rc<RefCell<Vec<(usize, usize)>>>,
+}
+
+fn versioned_dock(layout: Layout<usize>) -> VersionedDock {
+    let labels = Tracked::new(Labels((0..32).map(|panel| format!("Panel {panel}")).collect()));
+    let versions = Rc::new(RefCell::new(vec![0; 32]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let focused = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let mut panels = Versioned { versions: Rc::clone(&versions) };
+    let (shown, seen, counts) = (Rc::clone(&workspace), Rc::clone(&focused), Rc::clone(&reported));
+    let mut fixture = Fixture::new(move |ui| {
+        let output = DockArea::new("Dock", Bind::bound(&mut *shown.borrow_mut()), &labels, &mut panels, DockConfig::default()).show(ui);
+        seen.borrow_mut().push(output.focused);
+        counts.borrow_mut().push((output.columns.len(), output.sources.len()));
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(SETTLE);
+    body_runs();
+    spec_reads();
+    focused.borrow_mut().clear();
+    VersionedDock { fixture, versions, workspace, focused, reported }
+}
+
+/// The dock's containers: what a settled dock whose panels all have versions runs none of.
+const CONTAINERS: [&str; 4] = ["SplitArea", "DockColumn", "DockGroup", "IconicColumn"];
+
+/// At rest a dock whose panels all have versions runs none of its containers, whatever its groups and panels: the
+/// docked tree replays as one record, and the floating window's column as its own. The replayed tabs still paint.
+#[trial]
+fn an_idle_versioned_dock_runs_no_dock_container() {
+    let twelve = Layout::new(Some(Node::tabs((0..12).collect(), 0)), Vec::new());
+    for layout in [full(1), full(2), full(3), twelve] {
+        let VersionedDock { mut fixture, .. } = versioned_dock(layout);
+        fixture.frame(Vec::new());
+        assert_eq!(runs_of(&fixture, &CONTAINERS), 0, "an idle dock ran containers: {:?}", last_pass_runs(fixture.ctx()));
+        assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "the docked tree replays: {:?}", memo_runs(&fixture));
+        assert_eq!(body_runs(), Vec::<usize>::new(), "no body ran");
+        assert!(fixture.texts().iter().any(|text| text.text == "Panel 0"), "the replayed tabs paint their titles");
+    }
+    let VersionedDock { mut fixture, .. } = versioned_dock(full(2));
+    fixture.frame(Vec::new());
+    assert_eq!(memo_of(&fixture, "ColumnView"), (0, 1), "the floating window's column replays: {:?}", memo_runs(&fixture));
+}
+
+/// A new version of one docked column's panel runs that column and its group; the iconic column and the floating
+/// window's column replay.
+#[trial]
+fn a_panel_version_change_runs_only_its_column() {
+    let VersionedDock { mut fixture, versions, .. } = versioned_dock(full(2));
+    versions.borrow_mut()[20] += 1;
+    fixture.frame(Vec::new());
+    assert_eq!(memo_of(&fixture, "ColumnView"), (1, 2), "only panel 20's column ran: {:?}", memo_runs(&fixture));
+    assert_eq!(runs_of(&fixture, &["IconicColumn"]), 0, "the iconic column replays");
+    fixture.frame(Vec::new());
+    assert_eq!(runs_of(&fixture, &CONTAINERS), 0, "and the dock settles again: {:?}", last_pass_runs(fixture.ctx()));
+}
+
+/// The pointer over a docked column's body runs that column and that body; the other columns and bodies replay. The
+/// pointer over a group of the docked tree runs no column.
+#[trial]
+fn the_pointer_over_one_column_runs_only_that_column() {
+    let VersionedDock { mut fixture, .. } = versioned_dock(full(2));
+    let tree = fixture.by_label("Body 0").expect("a tree group's body").center();
+    fixture.frame(vec![moved(tree)]);
+    assert_eq!(memo_of(&fixture, "ColumnView").0, 0, "the pointer over the tree ran a column: {:?}", memo_runs(&fixture));
+    body_runs();
+    let body = fixture.by_label("Body 20").expect("the column's body").center();
+    fixture.frame(vec![moved(body)]);
+    assert_eq!(memo_of(&fixture, "ColumnView"), (1, 2), "only the column under the pointer ran: {:?}", memo_runs(&fixture));
+    // The tree body the pointer left runs once too; of the columns' bodies (panels 20 to 22) only panel 20's runs.
+    let columns: Vec<usize> = body_runs().into_iter().filter(|panel| *panel >= 20).collect();
+    assert_eq!(columns, vec![20], "only panel 20's body ran of the columns' bodies");
+}
+
+/// A pass that runs the docked tree without changing it builds no derived value (the docks' geometry and the tree's
+/// frames included); a column resize builds each of them once.
+#[trial]
+fn the_docks_geometry_builds_once_per_layout_change() {
+    let VersionedDock { mut fixture, workspace, .. } = versioned_dock(full(2));
+    let body = fixture.by_label("Body 0").expect("a tree group's body").center();
+    fixture.frame(vec![moved(body)]);
+    assert!(runs_of(&fixture, &["SplitArea"]) > 0, "the pointer over a tree group runs the tree");
+    assert_eq!(last_pass_derived_builds(fixture.ctx()), Vec::new(), "an unchanged layout builds nothing");
+    Arc::make_mut(&mut workspace.borrow_mut()).apply(Action::resize_column(20, 300.0), false, |_| Permissions::ALL).expect("the column resizes");
+    fixture.frame(Vec::new());
+    let builds = last_frame_derived_builds(fixture.ctx());
+    assert!(!builds.is_empty() && builds.iter().all(|(_, count)| *count == 1), "the resize builds each value once: {builds:?}");
+}
+
+/// Key focus resting in a group of a dock that replays is still reported, pass after pass.
+#[trial]
+fn a_replayed_group_reports_the_focus_it_holds() {
+    let VersionedDock { mut fixture, focused, .. } = versioned_dock(side_by_side(2));
+    for _ in 0..4 {
+        if focused.borrow().last() == Some(&Some(0)) {
+            break;
+        }
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
+    }
+    assert_eq!(focused.borrow().last(), Some(&Some(0)), "Tab reaches the first group");
+    focused.borrow_mut().clear();
+    fixture.idle(3);
+    assert_eq!(runs_of(&fixture, &CONTAINERS), 0, "the focused dock replays");
+    assert!(focused.borrow().iter().all(|panel| *panel == Some(0)), "every replay reports the focus: {:?}", focused.borrow());
+}
+
+/// The docked tree and its columns report each column and gesture source once in every pass, and replay what they
+/// ran: the replay audit runs the tree in place of each replay, at rest and through new rooms, where the docks' split
+/// area measures them before it shows them.
+#[trial]
+fn a_measured_versioned_dock_reports_each_column_and_source_once() {
+    let VersionedDock { mut fixture, reported, .. } = versioned_dock(full(2));
+    let settled = *reported.borrow().last().expect("the dock reported");
+    assert_eq!(settled.0, 2, "the dock's two columns are placed");
+    audit_replays(fixture.ctx(), true);
+    reported.borrow_mut().clear();
+    fixture.idle(4);
+    fixture.room(Vec2::new(1100.0, 600.0)).idle(4).room(Vec2::new(1200.0, 640.0)).idle(4);
+    audit_replays(fixture.ctx(), false);
+    let reported = reported.borrow();
+    assert!(reported.iter().all(|counts| *counts == settled), "every pass reports {settled:?}: {reported:?}");
 }

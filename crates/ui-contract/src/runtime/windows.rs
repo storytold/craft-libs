@@ -5,8 +5,9 @@
 
 use crate::runtime::cursor;
 use crate::runtime::egui::input::{self as raw_input, RawInput};
-use crate::runtime::egui::{pass, viewports};
+use crate::runtime::egui::{injected, pass, repaint, viewports};
 use crate::runtime::frame::PerViewport;
+use crate::runtime::ime;
 use crate::runtime::overlay;
 use crate::runtime::pass_state;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
@@ -15,7 +16,7 @@ use craft_window::desktop::Desktop;
 use craft_window::native::NativeWindow;
 use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
-use craft_window::system::WindowSystem;
+use craft_window::system::{HeldButtons, WindowSystem};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::sync::{Arc, Mutex};
 
@@ -48,12 +49,24 @@ pub use shell::shell_of;
 use shell::{refresh, window_info};
 #[cfg(feature = "testing")]
 pub(crate) use shell::{set_chrome, set_os};
-use spec::chrome_of;
+use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
-pub(crate) use viewport::{ViewportOpen, show_viewport, take_close_request, unplaced};
+pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
+#[cfg(feature = "suite")]
+pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
 const FLUSH_SECONDS: f64 = 1.0;
+
+/// Seconds after an app-modal layer opens until its window takes the keyboard from a window it blocks: an OS dialog
+/// the app opens with the modal (a file dialog) takes the focus a little later, and a focus request sent before then
+/// could bring the modal's window over it.
+const MODAL_FOCUS_WAIT: f64 = 0.2;
+
+/// How long, in seconds, the app is not away after a popup window that had the OS focus closed and handed it back to
+/// the window it was opened from: the OS takes the focus from the closed window at once and gives it to the opener
+/// only once it ran the request, a frame or more later.
+const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
 /// Install-time inputs and the cross-window records of one context.
 #[derive(Default)]
@@ -68,8 +81,8 @@ pub(crate) struct Shared {
     store: Option<Arc<Mutex<Store>>>,
     /// The system pointer read in `set_input`.
     system_pointer: Option<Pos2>,
-    /// The primary button and the command modifier as the system told them in `set_input`; `None` where it does not.
-    system_primary: Option<bool>,
+    /// The mouse buttons and the command modifier as the system told them in `set_input`; `None` where it does not.
+    system_buttons: Option<HeldButtons>,
     system_command: Option<bool>,
     /// The window the OS moves for a drag it was handed where the platform tracks such moves
     /// ([`Caps::OS_MOVES_TRACKED`]), until the move ends.
@@ -78,6 +91,8 @@ pub(crate) struct Shared {
     source_pointer: Option<Pos2>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
+    /// Where a root close that found a text field in focus stands.
+    close_commit: CloseCommit,
     last_flush: f64,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
@@ -86,11 +101,28 @@ pub(crate) struct Shared {
     desktop: Option<Desktop>,
     /// Whether the root window had focus in the last root pass.
     root_focused: bool,
-    /// Whether no window of the app had focus when the last frame's windows had all reported.
-    away: bool,
+    /// The app's state as the last root frame's windows reported it, which its palettes follow.
+    app: AppState,
+    /// The windows [`show_viewport`] showed in this root frame: with the root's, the app's windows. [`follow_activity`]
+    /// takes them at the end of the root pass, inside which every child window's pass ran.
+    shown: Vec<ViewportId>,
+    /// Whether a palette window stood lowered under an app-modal layer in this frame.
+    lowered: bool,
+    /// Where the raise of the modal's window above the palettes it lowered stands.
+    raise: Raise,
+    /// The pass time at which the modal's window takes the keyboard from a window it blocks, until then.
+    modal_focus: Option<f64>,
+    /// Whether the root window showed an app-modal or popup layer in the last root pass: palette windows are hidden
+    /// meanwhile, and one that opens meanwhile opens hidden.
+    palettes_yield: bool,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
     /// overlapping windows.
     stacking: Vec<ViewportId>,
+    /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
+    presses: Vec<(ViewportId, u64)>,
+    /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
+    /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
+    focus_handoff: Option<f64>,
 }
 
 /// One viewport's window record.
@@ -105,10 +137,13 @@ pub(crate) struct Record {
     chrome: Option<WindowChrome>,
     /// The caption buttons the app draws in this window.
     captions: Option<Captions>,
-    /// The level the window was opened with or last set to; a palette's egui level follows the app's activity.
+    /// The level the window was opened with or last set to; a palette's egui level follows the app's state.
     level: Option<WindowLevel>,
-    /// H4: whether the primary button is down as the viewport's events left the input hook.
-    primary_down: bool,
+    /// Whether the window is hidden because the app's state hides it (a palette while the main window is minimized or
+    /// the root window shows an app-modal or popup layer).
+    hidden: bool,
+    /// The buttons that are down as the viewport's events left the input hook.
+    buttons_down: Vec<egui::PointerButton>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -146,6 +181,25 @@ pub(crate) struct Record {
     seen: Option<Rect>,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
+    /// For a popup window ([`show_popup`]): the window its layer was opened from, while the layer shows.
+    opener: Option<ViewportId>,
+    /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
+    /// (`WindowSpec::hands_on_cancel`).
+    cancel_to: Option<ViewportId>,
+}
+
+/// The raise of the window holding an app-modal layer above the palettes the modal lowered. The raise goes out in the
+/// frame after a palette was built lowered: a raise in the same frame may reach the OS before the palette's new level
+/// does, and the palette, made an ordinary window after it, would stand in front again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Raise {
+    /// No palette has stood lowered under the open modal yet, or no modal is open.
+    #[default]
+    Waiting,
+    /// A palette stood lowered in the last frame: the modal's window is raised in this one.
+    Due,
+    /// The modal's window was raised.
+    Done,
 }
 
 /// Passes between searches for an OS window that was not found.
@@ -188,6 +242,11 @@ pub(crate) fn os_resizes(ctx: &Context, viewport: ViewportId) -> bool {
     chrome == WindowChrome::Inset && PerViewport::<Record>::with(ctx, viewport, |record| record.resizable != Some(false))
 }
 
+/// The window an Escape nothing in the running viewport's window takes goes to (`WindowSpec::hands_on_cancel`).
+pub(crate) fn cancel_to(ctx: &Context) -> Option<ViewportId> {
+    PerViewport::<Record>::with_existing(ctx, pass::current_viewport(ctx), |record| record.cancel_to).flatten()
+}
+
 /// Whether the app runs the move of `viewport`'s window (`Overlay::moved_by_app`).
 pub(crate) fn app_moves(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_by_app)
@@ -202,23 +261,35 @@ pub(crate) fn install(
     frame: Option<Decision>,
     app_id: String,
 ) {
+    // The watch may read the desktop's settings, so it is built outside the lock.
     let layouts = frame.as_ref().map(LayoutWatch::new);
-    let shell = match &frame {
-        Some(decision) => {
-            let window = (*shell.window).clone().chrome(chrome_of(&decision.frame));
-            shell.window(window)
-        }
-        None => shell,
-    };
     shared(ctx, |shared| {
         shared.shell = Some(shell);
         shared.app_id = app_id;
         shared.system = Some(system);
         shared.store = store;
-        shared.desktop = frame.as_ref().map(|decision| decision.desktop.clone());
-        shared.root_frame = frame.map(|decision| decision.frame);
-        shared.layouts = layouts;
+        match frame.zip(layouts) {
+            Some((decision, layouts)) => keep_root_frame(shared, decision, layouts),
+            None => {
+                shared.desktop = None;
+                shared.root_frame = None;
+                shared.layouts = None;
+            }
+        }
     });
+}
+
+/// Keeps `decision` as the root window's frame: the frame and desktop [`WindowHost::frame`] and
+/// [`WindowHost::desktop`] read, the caption layout watch `layouts` built for it, and the root shell window's chrome.
+/// `install` and [`WindowHost::set_root_frame`] both keep their decision through it.
+fn keep_root_frame(shared: &mut Shared, decision: Decision, layouts: LayoutWatch) {
+    shared.shell = shared.shell.take().map(|shell| {
+        let window = (*shell.window).clone().chrome(chrome_of(&decision.frame));
+        shell.window(window)
+    });
+    shared.desktop = Some(decision.desktop);
+    shared.root_frame = Some(decision.frame);
+    shared.layouts = Some(layouts);
 }
 
 /// Before the pass, from `set_input`, outside every egui lock: reads the OS services and refreshes the window
@@ -228,15 +299,32 @@ pub(crate) fn set_input(ctx: &Context) {
     let system = shared(ctx, |shared| shared.system.clone());
     let zoom = ctx.zoom_factor();
     let pointer = system.as_ref().and_then(|system| system.desktop_pointer()).map(|[x, y]| Pos2::new(x, y) / zoom);
-    let (primary, command) = system.map_or((None, None), |system| (system.primary_held(), system.command_held()));
+    let buttons = system.as_ref().and_then(|system| system.buttons_held());
+    let command = system.as_ref().and_then(|system| system.command_held());
+    let mut discard = false;
     for (viewport, facts) in viewports::reported(ctx) {
         refresh(ctx, viewport, facts);
+        discard |= ime::take_discard(ctx, viewport);
     }
     shared(ctx, |shared| {
         shared.system_pointer = pointer;
-        shared.system_primary = primary;
+        shared.system_buttons = buttons;
         shared.system_command = command;
     });
+    if discard && let Some(system) = &system {
+        system.discard_marked_text();
+    }
+}
+
+/// The system's bit of an egui pointer button.
+fn held_of(button: egui::PointerButton) -> HeldButtons {
+    match button {
+        egui::PointerButton::Primary => HeldButtons::PRIMARY,
+        egui::PointerButton::Secondary => HeldButtons::SECONDARY,
+        egui::PointerButton::Middle => HeldButtons::MIDDLE,
+        egui::PointerButton::Extra1 => HeldButtons::EXTRA1,
+        egui::PointerButton::Extra2 => HeldButtons::EXTRA2,
+    }
 }
 
 /// The least change of an inner size, in points, that counts as a resize: far under one physical pixel at any scale
@@ -257,18 +345,25 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// ([`Caps::OS_RESIZES_UNDECORATED`]), a size change of a window the OS may resize under a held primary press (the
 /// size of a window that is not resizable is the app's own). While the OS runs a tracked move
 /// ([`Caps::OS_MOVES_TRACKED`]) it sends no key events, so every window's modifiers are the system's command modifier
-/// alone. Reads only the raw input, the system's button and modifier state and the viewport's record. Returns whether
-/// it added an event.
+/// alone. A wheel turn with no pointer egui knows of is placed at the system pointer ([`locate_wheel`]). A button the
+/// system reports up that egui still holds, in a frame with no button event and with no injected step holding it, is
+/// released once, at the pointer's last position in the frame: the window never received its release, and a release at
+/// the press position would be a click. Where the system tells nothing, nothing is released. Reads only the raw input,
+/// the system's pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it
+/// added an event.
 pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let viewport = input.viewport_id;
     replay_caption_events(ctx, viewport, input);
+    let located = locate_wheel(ctx, input);
     let base = base_shell(ctx);
     let undecorated = base.caps.contains(Caps::OS_RESIZES_UNDECORATED) && window_info(ctx, viewport, &base).chrome == WindowChrome::Integrated;
     let size = viewports::inner_size_in(input, viewport);
     let pass = pass::pass_nr(ctx, viewport);
     let os_released =
         input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }));
-    let (held, command, tracked) = shared(ctx, |shared| (shared.system_primary, shared.system_command, shared.tracked_move));
+    let no_button_event = !input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { .. }));
+    let (buttons, command, tracked) = shared(ctx, |shared| (shared.system_buttons, shared.system_command, shared.tracked_move));
+    let primary_held = buttons.is_some_and(|held| held.contains(HeldButtons::PRIMARY));
     if tracked.is_some()
         && let Some(command) = command
     {
@@ -276,25 +371,85 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
+    let lost: Vec<egui::PointerButton> = match buttons {
+        Some(held) if no_button_event => {
+            let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
+            down.into_iter().filter(|button| !held.contains(held_of(*button)) && !injected::held_button(ctx, viewport, *button)).collect()
+        }
+        _ => Vec::new(),
+    };
     let (released, handed_off) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let resized =
             record.resizable != Some(false) && matches!((record.last_inner_size, size), (Some(before), Some(now)) if size_changed(before, now));
         record.last_inner_size = size.or(record.last_inner_size);
-        let handed_off = record.handoff.is_some_and(|handoff| handoff.released.is_none() && handoff.pass < pass) && held != Some(true);
+        let handed_off = record.handoff.is_some_and(|handoff| handoff.released.is_none() && handoff.pass < pass) && !primary_held;
         if handed_off {
             record.handoff = record.handoff.map(|handoff| HandOff { released: Some(pass), ..handoff });
         }
-        let release = record.primary_down && ((undecorated && resized) || (handed_off && !os_released));
-        if release {
-            raw_input::push_primary_release(input, record.last_pos.unwrap_or(Pos2::ZERO));
+        let primary = egui::PointerButton::Primary;
+        // A lost primary release already ends the press.
+        let release =
+            record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || (handed_off && !os_released));
+        if !lost.is_empty() {
+            let at = input
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerMoved(pos) => Some(*pos),
+                    _ => None,
+                })
+                .or(record.last_pos)
+                .unwrap_or(Pos2::ZERO);
+            for button in &lost {
+                raw_input::push_release(input, *button, at);
+            }
         }
-        raw_input::follow_primary(&input.events, &mut record.primary_down, &mut record.last_pos);
-        (release, handed_off)
+        if release {
+            raw_input::push_release(input, primary, record.last_pos.unwrap_or(Pos2::ZERO));
+        }
+        raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
+        (release || !lost.is_empty(), handed_off)
     });
     if handed_off && tracked == Some(viewport) {
         shared(ctx, |shared| shared.tracked_move = None);
     }
-    released
+    let pressed =
+        input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }));
+    if pressed {
+        let frame = pass::root_frame_nr(ctx);
+        shared(ctx, |shared| {
+            shared.presses.retain(|(_, at)| at + 1 >= frame);
+            shared.presses.push((viewport, frame));
+        });
+    }
+    released || located
+}
+
+/// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a
+/// wheel turn finds no pointer and scrolls nothing. When `input` turns the wheel, brings no pointer move or leave of its
+/// own, and egui knows no pointer in the viewport, a move to the system pointer (read in [`set_input`]) goes before
+/// the wheel, where that pointer lies inside the window. It acts on this input's own wheel event only: a rerun pass of
+/// the frame has no events, and the next pass knows the pointer, so the move is added once. Returns whether it added it.
+fn locate_wheel(ctx: &Context, input: &mut RawInput) -> bool {
+    let wheel = input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }));
+    let moved = input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
+    if !wheel || moved {
+        return false;
+    }
+    let viewport = input.viewport_id;
+    // egui pushes the viewport after this hook, so its pointer is read by id.
+    if ctx.input_for(viewport, |state| state.pointer.latest_pos()).is_some() {
+        return false;
+    }
+    let Some(inner) = input.viewports.get(&viewport).and_then(|info| info.inner_rect) else { return false };
+    let Some(desktop) = shared(ctx, |shared| shared.system_pointer) else { return false };
+    let local = Pos2::ZERO + (desktop - inner.min);
+    if !Rect::from_min_size(Pos2::ZERO, inner.size()).contains(local) {
+        return false;
+    }
+    input.events.insert(0, egui::Event::PointerMoved(local));
+    true
 }
 
 /// The begin hook (H5), where the viewport is current: refreshes its window info, and raises the modal's window
@@ -322,17 +477,28 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
     overlay::modal_viewport(ctx, pass::current_viewport(ctx))
 }
 
-/// Whether container `id`'s viewport mount shows in an OS window of its own this pass: OS viewports are available,
-/// and the window it opens from is neither full screen nor, on Wayland, maximized. A window opened over such a
-/// window covers it; the compositor then sends the covered window no frames, and the immediate viewport, drawn inside
-/// them, freezes. Otherwise the mount shows its fallback layer in the opener.
+/// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
+/// viewports are available, and the window it opens from is neither full screen nor, on Wayland, maximized. A window
+/// opened over such a window covers it; the compositor then sends the covered window no frames, and the immediate
+/// viewport, drawn inside them, freezes. Otherwise the mount shows its fallback layer in the opener. A spec that opens
+/// over a full-screen window ([`WindowSpec::over_full_screen`]) needs only the viewports: it stands beside its opener,
+/// usually on another display.
 ///
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
-pub(crate) fn mount_window(ctx: &Context, id: Id) -> bool {
+pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    if spec.is_some_and(|spec| spec.over_full_screen) {
+        return WindowHost::of(ctx).viewports_available();
+    }
     let current = pass::current_viewport(ctx);
     let opener = if current == viewports::viewport_id(id) { viewports::parent(ctx) } else { current };
     opens_over(ctx, opener)
+}
+
+/// Whether the viewport mount `id` opening as `spec` shows in an OS window of its own whose frame, title bar included,
+/// the OS draws. A mount without a spec takes its frame by rank and is not counted.
+pub(crate) fn os_title_bar(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    spec.is_some_and(|spec| spec::frame_of_spec(ctx, spec).0 == WindowChrome::Native) && mount_window(ctx, id, spec)
 }
 
 /// Whether a viewport mount opened from `opener`'s window shows in an OS window of its own: the rule of
@@ -348,6 +514,78 @@ fn opens_over(ctx: &Context, opener: ViewportId) -> bool {
         _ => false,
     };
     !covers
+}
+
+/// Where the layers opened in a palette window show: in popup windows of their own, placed in desktop points.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PopupRoom {
+    /// The palette window's inner top-left corner in desktop points: the origin of its viewport's points.
+    pub origin: Pos2,
+    /// The room its layers may take, in its viewport's points: the work area of the monitor the window is on, or where
+    /// no monitor is listed, the area the app's windows other than popups span.
+    pub room: Rect,
+}
+
+/// The room of the layers opened in the running viewport when it is a palette window (a dock window or a popup
+/// window, both at [`WindowLevel::Palette`]) that opens OS windows ([`opens_over`]) where the platform places them:
+/// every such layer shows in a popup window of its own. `None` in every other window, whose layers stay in it.
+pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
+    let viewport = pass::current_viewport(ctx);
+    if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) {
+        return None;
+    }
+    let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
+    let origin = facts.inner?.min;
+    let scale = host::scale_of(ctx, &facts).unwrap_or(1.0).max(f32::EPSILON);
+    let work = host::monitor_of(ctx, &facts).map(|monitor| {
+        let (pos, size) = monitor.work_px.unwrap_or((monitor.pos_px, monitor.size_px));
+        let min = Pos2::new(pos[0] as f32, pos[1] as f32) / scale;
+        Rect::from_min_size(min, Vec2::new(size[0] as f32, size[1] as f32) / scale)
+    });
+    // The popup windows themselves don't count: a popup's room never depends on where a popup stands.
+    let spanned = || {
+        let popup = |viewport: ViewportId| PerViewport::<Record>::with_existing(ctx, viewport, |record| record.opener.is_some()).unwrap_or(false);
+        viewports::reported(ctx)
+            .iter()
+            .filter(|(viewport, _)| !popup(*viewport))
+            .filter_map(|(_, facts)| facts.inner)
+            .fold(Rect::NOTHING, Rect::union)
+    };
+    let room = work.unwrap_or_else(spanned).translate(-origin.to_vec2());
+    Some(PopupRoom { origin, room })
+}
+
+/// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `popup` `appeared`
+/// in this one), in a window of the app other than the running viewport (the popup's opener, whose own presses its
+/// layer stack judges) and the popup window and the popup windows opened from it.
+pub(crate) fn pressed_elsewhere(ctx: &Context, popup: ViewportId, appeared: bool) -> bool {
+    let opener = pass::current_viewport(ctx);
+    let frame = pass::root_frame_nr(ctx);
+    let presses = shared(ctx, |shared| shared.presses.clone());
+    presses.into_iter().filter(|(_, at)| *at == frame || (!appeared && at + 1 == frame)).any(|(viewport, _)| {
+        if viewport == opener {
+            return false;
+        }
+        // A press in a popup window opened from the popup is inside its family.
+        !in_family(ctx, viewport, popup)
+    })
+}
+
+/// Whether `viewport`'s window is `window` or a popup window opened from it, at any depth.
+fn in_family(ctx: &Context, viewport: ViewportId, window: ViewportId) -> bool {
+    let mut at = Some(viewport);
+    while let Some(shown) = at {
+        if shown == window {
+            return true;
+        }
+        at = PerViewport::<Record>::with_existing(ctx, shown, |record| record.opener).flatten();
+    }
+    false
+}
+
+/// Whether no window of the app has focus, as the last root frame's windows reported ([`follow_activity`]).
+pub(crate) fn app_away(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.app.away)
 }
 
 /// Refuses the close request of the running viewport while an app-modal layer blocks it, and raises the modal's
@@ -388,6 +626,7 @@ pub(crate) fn end(ctx: &Context) {
     }
     shared(ctx, |shared| shared.close_requests.clear());
     follow_activity(ctx);
+    follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
     // The root window's placement is the app's `main` entry.
     if shared(ctx, |shared| shared.store.is_some()) {
@@ -396,11 +635,61 @@ pub(crate) fn end(ctx: &Context) {
     flush_store(ctx);
 }
 
+/// A root close the focused field's typed text has to reach the app before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CloseCommit {
+    #[default]
+    None,
+    /// The close was put off while the draft commits in this frame's pass; the next root frame asks again.
+    Deferred,
+    /// The close was asked again with the draft committed: the OS close an app's `Close` sends asks without a delay.
+    Asked,
+}
+
 /// Whether the root window was asked to close and nothing has cancelled it yet. Valid in the app's `logic`, which
-/// eframe runs while the window is minimized or hidden too.
+/// eframe runs while the window is minimized or hidden too. A close that finds a text field in focus is put off by one
+/// frame: its typed text commits in this frame's pass and the request comes back in the next, so the app's decision
+/// sees the draft in its document.
 #[doc(hidden)]
 pub fn root_close_requested(ctx: &Context) -> bool {
-    root_close_asked(ctx) && blocking_modal(ctx).is_none()
+    if pass::current_viewport(ctx) != ViewportId::ROOT || blocking_modal(ctx).is_some() {
+        return false;
+    }
+    let asked = root_close_asked(ctx);
+    match shared(ctx, |shared| shared.close_commit) {
+        // No pass has applied the commit yet (a hidden window runs only `logic`): the document lacks the draft.
+        CloseCommit::Deferred if crate::runtime::focus::commit_pending(ctx) => false,
+        CloseCommit::Deferred => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Asked);
+            true
+        }
+        CloseCommit::Asked if asked => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::None);
+            true
+        }
+        _ if asked && crate::runtime::focus::draft_held(ctx) => {
+            crate::runtime::focus::commit_focused(ctx);
+            viewports::cancel_close(ctx);
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred);
+            // A hidden or minimized window runs no pass to commit the draft in: it is shown for one.
+            if viewports::current(ctx).visible {
+                repaint::request_of(ctx, ViewportId::ROOT);
+            } else {
+                viewports::raise(ctx, ViewportId::ROOT);
+            }
+            false
+        }
+        _ => asked,
+    }
+}
+
+/// Closes the root window for a close [`root_close_requested`] asked again after its delay, which no OS request
+/// carries: the app let it close, so the window is asked to close once more.
+#[doc(hidden)]
+pub fn let_close(ctx: &Context) {
+    if !root_close_asked(ctx) && shared(ctx, |shared| shared.close_commit == CloseCommit::Asked) {
+        viewports::close(ctx, ViewportId::ROOT);
+    }
 }
 
 /// Whether the OS asked the root window to close and nothing has cancelled it yet, whatever an app-modal layer in
@@ -409,9 +698,14 @@ fn root_close_asked(ctx: &Context) -> bool {
     pass::current_viewport(ctx) == ViewportId::ROOT && viewports::current(ctx).close_requested && !viewports::close_cancelled(ctx)
 }
 
-/// Keeps the root window open and brings it forward, so the app can ask before it closes.
+/// Keeps the root window open and brings it forward, so the app can ask before it closes. The focused field's typed
+/// text commits in the next pass, so the next close request finds the document modified.
 #[doc(hidden)]
 pub fn hold_close(ctx: &Context) {
+    // A close asked again after its delay already committed the draft
+    if shared(ctx, |shared| std::mem::take(&mut shared.close_commit)) != CloseCommit::Asked {
+        crate::runtime::focus::commit_focused(ctx);
+    }
     viewports::cancel_close(ctx);
     viewports::raise(ctx, ViewportId::ROOT);
 }
@@ -465,36 +759,109 @@ fn flush_store(ctx: &Context) {
     }
 }
 
-/// Keeps the app's activity and the stacking order of its windows current from the windows' focus. A palette's
-/// window level follows the activity: the mounts build their viewports with the level of the moment, and a change
+/// Keeps the app's state and the stacking order of its windows current from the windows' facts. A palette's window
+/// level and visibility follow the state: the mounts build their viewports with the state of the moment, and a change
 /// asks for the next frame. Runs at the end of the root pass, inside which every child window's pass of the frame
-/// has run, so each window's focus is the one its own pass reported after its input batch. The root input's list of
-/// windows holds each child as of its previous pass, so it is not read for focus. The app is inactive when no
-/// window reports focus: the batch that took focus from one window gave it to no other.
+/// has run, so each window's focus is the one its own pass reported after its input batch. The app's windows are the
+/// root's and those the mounts showed in this frame, a window opened in it included. The app is away when every one
+/// of them reports that it has no focus: the batch that took focus from one window gave it to no other. A window
+/// with no facts yet is unknown, and the app is not away while one is.
+///
+/// Once a palette has stood lowered under an app-modal layer, the modal's window is raised above it, once per modal.
+/// A window that has the keyboard when a modal comes to block it drops the keys the modal needs, so the modal's window
+/// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
-    let windows = viewports::reported(ctx);
-    let focused: Vec<ViewportId> = windows
-        .iter()
-        .map(|(viewport, _)| *viewport)
-        .filter(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focused)))
-        .collect();
-    let changed = shared(ctx, |shared| {
-        shared.stacking.retain(|viewport| windows.iter().any(|(open, _)| open == viewport) && !focused.contains(viewport));
-        shared.stacking.extend(&focused);
-        let away = focused.is_empty();
-        std::mem::replace(&mut shared.away, away) != away
+    let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
+    let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).chain(shown).collect();
+    let focus: Vec<Option<bool>> =
+        windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();
+    let unfocused = focus.iter().all(|focus| *focus == Some(false));
+    let focused: Vec<ViewportId> = windows.iter().zip(&focus).filter(|(_, focus)| **focus == Some(true)).map(|(viewport, _)| *viewport).collect();
+    let modal = overlay::app_modal_viewport(ctx);
+    let minimized = viewports::current(ctx).minimized;
+    let now = pass::now(ctx);
+    // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
+    // its other popups stay open and its palettes keep their level.
+    let handoff = shared(ctx, |shared| {
+        if !focused.is_empty() {
+            shared.focus_handoff = None;
+        }
+        shared.focus_handoff.filter(|due| now < *due)
     });
-    if changed {
+    if let Some(due) = handoff.filter(|_| unfocused) {
+        repaint::request_after(ctx, ViewportId::ROOT, due - now);
+    }
+    let away = unfocused && handoff.is_none();
+    let (repaint, raise) = shared(ctx, |shared| {
+        shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
+        shared.stacking.extend(&focused);
+        let app = AppState { away, modal, minimized };
+        let lowered = std::mem::take(&mut shared.lowered);
+        let modal_changed = app.modal != shared.app.modal;
+        if modal_changed {
+            shared.modal_focus = app.modal.map(|_| now + MODAL_FOCUS_WAIT);
+        }
+        let (step, raise) = match shared.raise {
+            _ if modal_changed => (Raise::Waiting, None),
+            Raise::Waiting if lowered => (Raise::Due, None),
+            Raise::Due => (Raise::Done, app.modal),
+            step => (step, None),
+        };
+        shared.raise = step;
+        let changed = std::mem::replace(&mut shared.app, app) != app;
+        (changed || step == Raise::Due, raise)
+    });
+    if let Some(modal) = raise {
+        act(ctx, modal, WindowAction::Raise);
+    }
+    if let Some(modal) = modal {
+        focus_modal(ctx, modal, &windows);
+    }
+    if repaint {
+        ctx.request_repaint();
+    }
+}
+
+/// Gives the window of `modal`, the app's top modal, the OS focus when one of `windows` that it blocks still has it
+/// [`MODAL_FOCUS_WAIT`] after the modal opened; once per modal. With the focus elsewhere by then (in the modal's own
+/// window, in an OS dialog, in another app) nothing is sent.
+fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
+    let Some(due) = shared(ctx, |shared| shared.modal_focus) else { return };
+    let blocked = |viewport: ViewportId| overlay::modal_viewport(ctx, viewport) == Some(modal) && !in_family(ctx, viewport, modal);
+    let wait = due - pass::now(ctx);
+    if wait > 0.0 {
+        if windows.iter().any(|viewport| blocked(*viewport)) {
+            repaint::request_after(ctx, ViewportId::ROOT, wait);
+        }
+        return;
+    }
+    shared(ctx, |shared| shared.modal_focus = None);
+    let focused = |viewport: ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
+    };
+    if !focused(modal) && windows.iter().any(|viewport| focused(*viewport) && blocked(*viewport)) {
+        act(ctx, modal, WindowAction::Focus);
+    }
+}
+
+/// Records whether the root window shows an app-modal or popup layer: palette windows hide meanwhile, so a click on a
+/// palette cannot bring it over the layer, and the palettes' mounts hide and show them as they do for the app's state
+/// ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end of the root pass, where the
+/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it. A floating
+/// layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so the palettes stay.
+fn follow_overlays(ctx: &Context) {
+    let shows = overlay::popup_or_modal_open(ctx);
+    if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows) != shows) {
         ctx.request_repaint();
     }
 }
 
 /// On the root window's focus gain, re-reads the desktop's caption layout and gives the root frame the change.
 fn follow_layout(ctx: &Context, focused: bool) {
-    shared(ctx, |shared| {
+    let gained = shared(ctx, |shared| {
         let gained = focused && !std::mem::replace(&mut shared.root_focused, focused);
         if !gained {
-            return;
+            return false;
         }
         if let Some(layouts) = &mut shared.layouts
             && layouts.on_focus()
@@ -502,5 +869,9 @@ fn follow_layout(ctx: &Context, focused: bool) {
         {
             captions.layout = layouts.layout().clone();
         }
+        true
     });
+    if gained {
+        crate::runtime::env::system::set_active(ctx, true);
+    }
 }

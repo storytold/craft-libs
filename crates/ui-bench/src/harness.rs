@@ -89,8 +89,10 @@ fn run_frame(library: &dyn Library, ctx: &Context, scene: &mut dyn Scene, frame:
     library.before_frame(ctx);
     let (count, bytes) = allocations();
     let start = Instant::now();
-    let output = ctx.run_ui(raw, |ui| scene.show(ui, frame));
+    let mut output = ctx.run_ui(raw, |ui| scene.show(ui, frame));
     let passes = output.platform_output.num_completed_passes;
+    // This headless benchmark has no renderer to consume texture updates.
+    output.textures_delta.clear();
     drop(output);
     let seconds = start.elapsed().as_secs_f64();
     let (count_after, bytes_after) = allocations();
@@ -114,10 +116,11 @@ fn measure(library: &dyn Library, mut scene: Box<dyn Scene>) -> Measurement {
     )
 }
 
-/// Measures every scenario of [`SCENARIOS`] on `library`.
-pub fn run_all(library: &dyn Library) -> Report {
+/// Measures every scenario of [`SCENARIOS`] on `library`, or only the one called `only`.
+pub fn run_all(library: &dyn Library, only: Option<&str>) -> Report {
     let scenarios = SCENARIOS
         .iter()
+        .filter(|scenario| only.is_none_or(|name| scenario.name == name))
         .map(|scenario| {
             eprintln!("{}: {}", library.name(), scenario.name);
             let (equivalent, missing, measurement) = match library.build(scenario.name) {

@@ -127,17 +127,6 @@ const LINE: f32 = 20.0;
 struct Asked {
     ideal: Cell<usize>,
     min: Cell<usize>,
-    pair: Cell<usize>,
-    observed: Cell<(u64, u32, u32)>,
-}
-
-impl Asked {
-    fn note(&self, ctx: &egui::Context, pair: bool) {
-        let pass = ctx.cumulative_pass_nr();
-        let (old, count, pairs) = self.observed.get();
-        let (count, pairs) = if old == pass { (count, pairs) } else { (0, 0) };
-        self.observed.set((pass, count + 1, pairs + u32::from(pair)));
-    }
 }
 
 /// A leaf `IDEAL` wide that narrows to `LEAST`, whatever its room; it counts the measures it answers in measuring runs.
@@ -147,13 +136,12 @@ struct Stretch<'a> {
     common: Common,
     seen: &'a RefCell<Seen>,
     asked: &'a Asked,
-    paired: bool,
     track_input: bool,
 }
 
 impl<'a> Stretch<'a> {
     fn new(seen: &'a RefCell<Seen>, asked: &'a Asked) -> Self {
-        Stretch { common: Common::new(), seen, asked, paired: false, track_input: false }
+        Stretch { common: Common::new(), seen, asked, track_input: false }
     }
 }
 
@@ -167,7 +155,6 @@ impl Component for Stretch<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.asked.note(cx.ui.ctx(), false);
         if self.track_input {
             let _ = cx.column_room();
         }
@@ -176,25 +163,6 @@ impl Component for Stretch<'_> {
             count.set(count.get() + 1);
         }
         Vec2::new(width, LINE)
-    }
-
-    const PAIRED_MEASURE: bool = true;
-
-    fn measure_pair(&mut self, ideal: &MeasureCx<'_, Self>, least: &MeasureCx<'_, Self>) -> Option<(Vec2, Vec2)> {
-        if !self.paired {
-            return None;
-        }
-        self.asked.note(ideal.ui.ctx(), true);
-        assert_eq!(ideal.proposal, Proposal::Ideal);
-        assert_eq!(least.proposal, Proposal::Min);
-        if self.track_input {
-            let _ = ideal.column_room();
-            let _ = least.column_room();
-        }
-        if is_measuring(ideal.ui.ctx()) {
-            self.asked.pair.set(self.asked.pair.get() + 1);
-        }
-        Some((Vec2::new(IDEAL, LINE), Vec2::new(LEAST, LINE)))
     }
 
     fn sense(&self) -> Sense {
@@ -211,67 +179,6 @@ impl Component for Stretch<'_> {
 }
 
 #[trial]
-fn paired_measure_is_counted_once_as_a_measure_ask() {
-    let asked = Rc::new(Asked::default());
-    let shown = Rc::clone(&asked);
-    let mut fixture = Fixture::new(move |ui| {
-        let seen = RefCell::new(Seen::default());
-        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
-            let mut child = Stretch::new(&seen, &shown);
-            child.paired = true;
-            child.sizing(Sizing::FillWidth).id_salt("child").show(ui);
-        });
-    });
-    fixture.room(Vec2::new(240.0, 100.0)).frame(Vec::new());
-    let (pass, actual, pairs) = asked.observed.get();
-    assert_eq!(pass, fixture.ctx().cumulative_pass_nr().saturating_sub(1));
-    assert!(pairs > 0, "the final pass used the paired hook");
-    let counted = craft_ui::testing::last_pass_measure_asks(fixture.ctx())
-        .into_iter()
-        .find_map(|(name, count)| name.contains("Stretch").then_some(count))
-        .unwrap_or(0);
-    assert_eq!(counted, actual, "paired and separate calls are each counted once");
-}
-
-/// Compare the paired path with the legacy component calls through a nested filling body and its kept transcript.
-fn nested_pair(paired: bool) -> (Rect, Rect, usize, usize, usize) {
-    let seen = Rc::new(RefCell::new(Seen::default()));
-    let asked = Rc::new(Asked::default());
-    let (shown, counts) = (Rc::clone(&seen), Rc::clone(&asked));
-    let mut fixture = Fixture::new(move |ui| {
-        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
-            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("inner").show(ui, |ui, _| {
-                let mut child = Stretch::new(&shown, &counts);
-                child.paired = paired;
-                child.track_input = true;
-                child.sizing(Sizing::FillWidth).id_salt("child").show(ui);
-            });
-        });
-    });
-    fixture.room(Vec2::new(200.0, 100.0)).settle();
-    let rect = seen.borrow().rect;
-    let pairs = asked.pair.get();
-    let separate_calls = asked.ideal.get() + asked.min.get();
-    fixture.idle(3);
-    let after_idle = asked.pair.get();
-    fixture.room(Vec2::new(140.0, 100.0)).settle();
-    let resized = seen.borrow().rect;
-    (rect, resized, pairs, after_idle, separate_calls)
-}
-
-#[trial]
-fn paired_measure_matches_separate_calls_through_a_nested_body_and_replay() {
-    let (separate, separate_resized, _, _, separate_calls) = nested_pair(false);
-    let (paired, paired_resized, before_idle, after_idle, paired_calls) = nested_pair(true);
-    assert!(paired.width() > 0.0);
-    assert!((paired.size() - separate.size()).abs().max_elem() < 0.5, "paired {paired:?}, separate {separate:?}");
-    assert!((paired_resized.size() - separate_resized.size()).abs().max_elem() < 0.5, "paired {paired_resized:?}, separate {separate_resized:?}");
-    assert!(before_idle > 0, "the nested filling leaf used the paired path");
-    assert!(paired_calls < separate_calls, "paired calls {paired_calls}, separate calls {separate_calls}");
-    assert_eq!(before_idle, after_idle, "the kept transcript needs no new paired measure on idle frames");
-}
-
-#[trial]
 fn a_nested_body_reuses_a_settled_transcript_and_remeasures_after_its_room_changes() {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let asked = Rc::new(Asked::default());
@@ -284,23 +191,25 @@ fn a_nested_body_reuses_a_settled_transcript_and_remeasures_after_its_room_chang
                     swept.set(swept.get() + 1);
                 }
                 let mut child = Stretch::new(&shown, &counts);
-                child.paired = true;
                 child.track_input = true;
                 child.sizing(Sizing::FillWidth).id_salt("child").show(ui);
             });
         });
     });
+    // The measures the child answered in measuring runs.
+    let measured = |asked: &Asked| asked.ideal.get() + asked.min.get();
     fixture.room(Vec2::new(240.0, 100.0)).settle();
-    assert!(sweeps.get() > 0 && asked.pair.get() > 0, "the first layout measures the nested body");
+    assert!(sweeps.get() > 0 && measured(&asked) > 0, "the first layout measures the nested body");
     let before = seen.borrow().rect;
     sweeps.set(0);
-    asked.pair.set(0);
+    asked.ideal.set(0);
+    asked.min.set(0);
     fixture.idle(3);
     assert_eq!(sweeps.get(), 0, "a kept transcript skips nested measuring sweeps");
-    assert_eq!(asked.pair.get(), 0, "recorded inputs need no paired measurement on idle");
+    assert_eq!(measured(&asked), 0, "recorded inputs need no new measure on idle");
     assert_eq!(seen.borrow().rect, before, "replay keeps the same geometry");
     fixture.room(Vec2::new(140.0, 100.0)).settle();
-    assert!(sweeps.get() > 0 && asked.pair.get() > 0, "a changed room takes the measuring fallback");
+    assert!(sweeps.get() > 0 && measured(&asked) > 0, "a changed room takes the measuring fallback");
     let after = seen.borrow().rect;
     assert!((before.width() - after.width()).abs() > 0.5, "the changed input updates geometry: {before:?} -> {after:?}");
 }
@@ -402,6 +311,54 @@ fn fill_children_measure_once_per_sweep() {
     }
 }
 
+/// The rects of the two `Stretch`es that fill a 400-wide row after a probe 40 wide, with `weights` (`None` sets no
+/// weight), and the settled fixture; `asked` counts their measures.
+fn weighted(weights: [Option<f32>; 2], asked: Rc<[Asked; 2]>) -> ([Rect; 2], Fixture) {
+    let seen = Rc::new([RefCell::new(Seen::default()), RefCell::new(Seen::default())]);
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let fixed = RefCell::new(Seen::default());
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            Probe::new(&fixed).size(Vec2::new(40.0, LINE)).id_salt("fixed").show(ui);
+            for ((seen, asked), (weight, salt)) in shown.iter().zip(asked.iter()).zip(weights.into_iter().zip(LEAVES)) {
+                let leaf = Stretch::new(seen, asked).sizing(Sizing::FillWidth).id_salt(salt);
+                let leaf = if let Some(weight) = weight { leaf.fill_weight(weight) } else { leaf };
+                leaf.show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(400.0, 100.0)).settle();
+    let rects = [seen[0].borrow().rect, seen[1].borrow().rect];
+    (rects, fixture)
+}
+
+#[trial]
+fn children_that_fill_share_the_room_by_their_weights() {
+    let fresh = || Rc::new([Asked::default(), Asked::default()]);
+    let ([even_a, even_b], _) = weighted([None, None], fresh());
+    let even = even_a.width() + even_b.width();
+    assert!((even_a.width() - even_b.width()).abs() < 1.0, "unweighted children share equally: {even_a:?}, {even_b:?}");
+
+    let asked = fresh();
+    let ([a, b], mut fixture) = weighted([Some(55.0), Some(45.0)], Rc::clone(&asked));
+    let dump = format!("{a:?}, {b:?}");
+    assert!((a.width() - b.width() * 55.0 / 45.0).abs() < 1.0, "weights 55 and 45 split the room 55 : 45: {dump}");
+    assert!((a.width() + b.width() - even).abs() < 1.0, "weighted children share the same room the unweighted ones do: {dump}");
+    assert!(a.max.x <= b.min.x + 0.5, "the second follows the first: {dump}");
+    for asked in asked.iter() {
+        asked.ideal.set(0);
+        asked.min.set(0);
+    }
+    fixture.idle(3);
+    assert!(asked.iter().all(|asked| asked.ideal.get() == 0 && asked.min.get() == 0), "a settled weighted row measures nothing again");
+
+    for weights in [[Some(0.0), Some(f32::NAN)], [Some(-3.0), Some(f32::INFINITY)], [Some(2.0), Some(2.0)]] {
+        let ([a, b], _) = weighted(weights, fresh());
+        let dump = format!("{weights:?}: {a:?}, {b:?} against {even_a:?}, {even_b:?}");
+        assert!((a.width() - even_a.width()).abs() < 1.0 && (b.width() - even_b.width()).abs() < 1.0, "the equal split: {dump}");
+    }
+}
+
 /// What fills the start of the `content_row` rig.
 #[derive(Clone, Copy, Debug)]
 enum First {
@@ -452,4 +409,24 @@ fn a_fill_child_of_a_content_sized_row_takes_its_measured_width_and_the_next_mem
     }
     let [_, leaf, _] = content_row(First::Held);
     assert!(leaf.width() >= IDEAL - 0.5, "the held leaf shows at least its ideal: {leaf:?}");
+}
+
+/// A reveal of a rect a scroll body's view already shows moves nothing, so it asks for no second pass: a part that
+/// asks every frame must not make every frame run twice (egui's "request_discard has been called N frames in a row").
+#[trial]
+fn a_reveal_of_a_rect_in_a_scroll_bodys_view_runs_no_second_pass() {
+    let owner = egui::Id::unique("revealed body");
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+        Slab::new(props).id(owner).show(ui, |ui, _| {
+            Block::new(Vec2::new(40.0, 600.0)).show(ui);
+        });
+    };
+    frames.idle(4, &mut show);
+    let idle = frames.frame(vec![], &mut show);
+    for _ in 0..3 {
+        craft_ui::testing::contract::queue_reveal(&frames.ctx, owner, Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(20.0, 20.0)));
+        assert_eq!(frames.frame(vec![], &mut show), idle, "a reveal of a rect in view runs no extra pass");
+    }
 }

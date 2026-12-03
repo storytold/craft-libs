@@ -2,8 +2,8 @@
 //! lays its children out (6.3).
 
 use crate::contract::{
-    Access, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterPlace, FooterRegion, Gap, HeaderRegion, LabelScheme,
-    LeastWidth, Pad, Role, Scroll, Sizing, ThemeScope, WrapWidth,
+    Access, BodyCx, Bracket, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterPlace, FooterRegion, Gap, HeaderRegion, LabelScheme,
+    LeastWidth, MostHeight, Pad, PadEdges, Role, Scroll, Sizing, ThemeScope, WrapWidth,
 };
 use crate::layout::{BodyLayout, CellAlign, GridFit, RowAlign};
 use crate::style::{ComponentStyle, StyleCx};
@@ -95,6 +95,12 @@ macro_rules! layout_component {
             /// The padding tier around the children.
             pub fn pad(mut self, pad: Pad) -> Self {
                 self.props = self.props.pad(pad);
+                self
+            }
+
+            /// The edges the padding tier applies to (every edge by default).
+            pub fn pad_edges(mut self, edges: PadEdges) -> Self {
+                self.props = self.props.pad_edges(edges);
                 self
             }
 
@@ -201,20 +207,25 @@ layout_component!(
     /// a collection that fills it.
     Stack,
     StackStyleKey,
-    [command_scope, surface],
+    [command_scope, surface, fallback_collection],
     <'a> { header: Option<RegionFn<'a>>, footer: Option<RegionFn<'a>> }
 );
 layout_component!(
     /// Children side by side.
     Row,
     RowStyleKey,
-    []
+    [fit_rank, fallback_collection]
 );
 layout_component!(
     /// Children row-major over a column list: a child in flow takes the next cell.
+    ///
+    /// The cells are the grid's craft children. An egui container shown in the body (`ui.horizontal`, an
+    /// `egui::Grid`) is no cell: egui places it below the cells placed so far, and its children are not cells. The
+    /// rows after it are placed over it, since the grid's rows do not count it: show it as the last child, or put it
+    /// in a craft body (`Row`), which takes a cell.
     Grid,
     GridStyleKey,
-    []
+    [fallback_collection]
 );
 
 impl<'a> Stack<'a> {
@@ -269,11 +280,28 @@ impl<'a> Stack<'a> {
         self
     }
 
+    /// A divider rule between the body and the footer, in a band of its own. Set it after [`footer`](Stack::footer).
+    #[must_use]
+    pub fn footer_rule(mut self) -> Self {
+        if let Some(footer) = self.props.footer {
+            self.props = self.props.footer(footer.rule(true));
+        }
+        self
+    }
+
     /// The least width of the stack's content from the size role `least`: a stack sized from its content is at least
     /// that wide (a page's side menu, `LeastWidth::SideMenu`), and wider content still widens it.
     #[must_use]
     pub fn least_width(mut self, least: LeastWidth) -> Self {
         self.props = self.props.least_width(least);
+        self
+    }
+
+    /// The width of the stack's content from the size role `width`, neither more nor less: a stack sized from its
+    /// content beside a picture (a scene browser, `LeastWidth::SideMenu`) keeps that width whatever its rows hold.
+    #[must_use]
+    pub fn width(mut self, width: LeastWidth) -> Self {
+        self.props = self.props.least_width(width).most_width(width);
         self
     }
 
@@ -323,6 +351,30 @@ impl Row {
     /// Where the block of children sits along the row.
     pub fn align(mut self, align: RowAlign) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).align(align);
+        self
+    }
+
+    /// The row's line is at least `least` high, as a child of more than one line that high would make it: the
+    /// children that fill the line's height take at least it. A row of command groups keeps the height of its
+    /// rows of controls while its groups are shorter; a view's row of panels (`LeastHeight::ViewPanels`) keeps a
+    /// plot's height in every size set. Ignored by a row that wraps.
+    pub fn least_height(mut self, least: crate::contract::LeastHeight) -> Self {
+        self.props = self.props.least_height(least);
+        self
+    }
+
+    /// The row offers its children at most `most` of the room its flow offers, and takes their content height up to
+    /// it: a row of panels under a picture (`MostHeight::Share(0.5)`) leaves a short view the rest for the picture.
+    pub fn most_height(mut self, most: MostHeight) -> Self {
+        self.props = self.props.most_height(most);
+        self
+    }
+
+    /// Links the labelled rows of the first child to the child after them (width and height to their chain): that
+    /// child sits halfway between the first and the last row's controls, and `Bracket::Linked` draws the bracket
+    /// from the controls to it.
+    pub fn bracket(mut self, bracket: Bracket) -> Self {
+        self.props = self.props.bracket(bracket);
         self
     }
 }

@@ -1,11 +1,11 @@
 //! `LayersPanel`: the order of the rows, a filter over them and where a Smart Filter drop lands.
 
 use craft_behavior::EditEvent;
-use craft_layers::ui::filter::{FilterKind, LayerFilter};
+use craft_layers::ui::filter::LayerFilter;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey, LayerTree, SubRowGroup};
-use craft_ui::contract::Bind;
+use craft_layers::ui::tree::{LayerRowKey, LayerTree, SubRowGroup};
+use craft_ui::contract::{Bind, PlainData, Tracked};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Pos2, Vec2};
 use std::cell::RefCell;
@@ -22,17 +22,16 @@ const ONE_PANEL: Vec2 = by(400.0, 560.0);
 type Seen = Rc<RefCell<Vec<LayersEvent<u32>>>>;
 type Shared<T> = Rc<RefCell<T>>;
 
-/// What a rig holds: the fixture, the events its panel reported, the tree and the filter it shows.
-struct Rig<T> {
+/// What a rig holds: the fixture, the events its panel reported, and the tracked tree it shows.
+struct Rig<T: PlainData> {
     fixture: Fixture,
     seen: Seen,
-    tree: Shared<T>,
-    filter: Shared<LayerFilter>,
+    tree: Shared<Tracked<T>>,
 }
 
 fn rig_of<T: LayerTree<Id = u32> + 'static>(tree: T) -> Rig<T> {
     let seen: Seen = Rc::default();
-    let tree = Rc::new(RefCell::new(tree));
+    let tree = Rc::new(RefCell::new(Tracked::new(tree)));
     let filter: Shared<LayerFilter> = Rc::default();
     let (sink, shown, by) = (Rc::clone(&seen), Rc::clone(&tree), Rc::clone(&filter));
     let mut fixture = Fixture::new(move |ui| {
@@ -43,14 +42,14 @@ fn rig_of<T: LayerTree<Id = u32> + 'static>(tree: T) -> Rig<T> {
     });
     fixture.room(ONE_PANEL);
     fixture.settle();
-    Rig { fixture, seen, tree, filter }
+    Rig { fixture, seen, tree }
 }
 
 fn rig() -> Rig<FakeLayers> {
     rig_of(FakeLayers::sample())
 }
 
-impl<T> Rig<T> {
+impl<T: PlainData> Rig<T> {
     fn row(&self, label: &str) -> Target {
         self.fixture.by_label(label).unwrap_or_else(|| panic!("no row named {label}"))
     }
@@ -140,17 +139,23 @@ fn rows_are_listed_top_first_and_closed_groups_hide_their_layers() {
     assert_eq!(rig.order(&all), all);
 }
 
-/// A filter reads fields the tree revision does not cover, so it applies even while the revision stands.
+/// A filter copied into its own insertion slot is still a copy when Alt goes up
+/// before the deferred delivery pass.
 #[trial]
-fn a_filter_applies_even_while_the_tree_revision_stands() {
+fn a_filter_copy_keeps_the_release_modifier_after_alt_goes_up() {
     let mut rig = rig();
-    rig.tree.borrow_mut().revision = Some(1);
-    rig.filter.borrow_mut().kinds = vec![FilterKind::Pixel];
+    rig.tree.borrow_mut().layers[5].effects_open = true;
     rig.fixture.idle(3);
-    assert!(rig.fixture.by_label("Clipped").is_some());
-    rig.tree.borrow_mut().layers[1].info = LayerInfo::new("Clipped", LayerKind::Text);
-    rig.fixture.idle(3);
-    assert!(rig.fixture.by_label("Clipped").is_none(), "a kind change shows at the same revision");
+    let row = rig.row("Gaussian Blur").rect;
+    let from = row.center();
+    let to = Pos2::new(from.x, row.top() + row.height() * 0.2);
+    rig.seen.borrow_mut().clear();
+    rig.fixture.drag_hold_at(from, Vec2::new(0.0, row.height()));
+    rig.fixture.hold(egui::Modifiers::ALT).frame(vec![pointer::moved(to)]).idle(1);
+    assert!(craft_ui::runtime::drag::mark(rig.fixture.ctx()).is_some(), "Alt accepts the own-slot copy");
+    rig.fixture.frame_held(vec![pointer::release(to)]);
+    rig.fixture.hold(egui::Modifiers::NONE).idle(2);
+    assert_eq!(rig.drops(), [Landing::SubRows(6, SubRowGroup::SmartFilters, 0, 0, true)]);
 }
 
 /// A Smart Filter moves within its own object, with the slot counted after taking it out; effects keep their order.

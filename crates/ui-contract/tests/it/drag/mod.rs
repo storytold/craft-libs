@@ -3,19 +3,19 @@
 use craft_behavior::{DropOperation, PartKey, PressPhase};
 use craft_host::target::ShellInfo;
 use craft_ui::contract::{
-    Common, Component, Cx, DragPreview, DropMark, DropTarget, MeasureCx, OsFiles, PartsCx, Pointer as _, Props as _, Role, Show as _,
-    WindowDropTarget,
+    Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, Mount, OsFiles, Overlay, PartsCx, Pointer as _,
+    Props as _, Role, Show as _, ShowContainer as _, WindowDropTarget,
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, StyleCx};
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::pointer::{gone, moved, press, release};
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Frames, trial};
-use craft_ui_test_kit::windows::Windows;
+use craft_ui_test_kit::windows::{FilesOver, Windows};
 use egui::{Pos2, Rect, Response, Shape, Ui, Vec2, ViewportBuilder, ViewportId, ViewportInfo};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 const GRIP: PartKey = PartKey::new("grip");
@@ -44,7 +44,10 @@ struct Payload(u32);
 #[derive(Default)]
 struct Seen {
     dropped: Vec<(u32, DropOperation)>,
-    ended: Vec<DropOperation>,
+    /// How each drag the chip started ended: the operation (`None` with no taker) and the release point.
+    ended: Vec<(Option<DropOperation>, Pos2)>,
+    /// Drops a window-wide target took.
+    caught: usize,
 }
 
 /// Starts a drag from its grip and reads how the drop went.
@@ -77,8 +80,8 @@ impl Component for Chip<'_> {
         if matches!(cx.part(GRIP).press.phase, PressPhase::DragStart { .. }) {
             cx.start_drag(Payload(7), self.preview.clone());
         }
-        if let Some(op) = cx.drag_ended::<Payload>() {
-            self.seen.borrow_mut().ended.push(op);
+        if let Some(end) = cx.drag_ended::<Payload>() {
+            self.seen.borrow_mut().ended.push((end.op, end.at));
         }
     }
 
@@ -162,6 +165,52 @@ fn a_named_drag_shows_its_name_inside_a_region_mark_and_nothing_without_a_mark()
     frames.frame(vec![release(SLOT.center())], &mut show);
 }
 
+/// A drop lands where the button went up: the pointer moving on out of the target after the release, in the same
+/// frame, does not take the drop away from it.
+#[trial]
+fn a_drop_lands_where_the_button_went_up_though_the_pointer_moves_on_in_its_frame() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    let (from, to) = (CHIP.center(), SLOT.center());
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.idle(1, &mut show);
+    let away = Pos2::new(120.0, 200.0);
+    assert!(!SLOT.contains(away));
+    frames.frame(vec![release(to), moved(away)], &mut show);
+    frames.idle(2, &mut show);
+    let dropped: Vec<u32> = seen.borrow().dropped.iter().map(|(payload, _)| *payload).collect();
+    assert_eq!(dropped, [7], "the slot under the release takes the drop");
+}
+
+/// q150: a plain egui widget outside the contract starts a framework drag with `drag::start`, and a contract drop
+/// target under the release takes its payload.
+#[trial]
+fn a_plain_egui_widget_starts_a_drag_that_a_contract_target_takes() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        let tile = ui.interact(CHIP, ui.scope_id().with("tile"), egui::Sense::drag());
+        if tile.drag_started() {
+            let env = craft_ui::runtime::env::Env::of(ui);
+            drag::start(ui.ctx(), tile.id, &env.view(), Arc::new(Payload(7)), Vec::new(), DragPreview::None);
+        }
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().dropped, [(7, DropOperation::Move)], "the slot takes the widget's payload once");
+}
+
 /// The bounds of the text shapes among `shapes`.
 fn texts(shapes: &[Shape]) -> Vec<Rect> {
     shapes.iter().filter(|shape| matches!(shape, Shape::Text(_))).map(Shape::visual_bounding_rect).collect()
@@ -206,7 +255,241 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
     }
     let seen = seen.borrow();
     assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the other window's target took the drop once");
-    assert_eq!(seen.ended, vec![DropOperation::Move], "the source saw the operation once");
+    let ops: Vec<_> = seen.ended.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the operation once");
+}
+
+/// A release over a target in another window holds the session for that window's pass; when the target is gone by
+/// then and the pointer has moved on, the source still reads the end at the point the button went up.
+#[trial]
+fn a_drag_held_for_another_windows_target_that_does_not_take_it_ends_at_the_release_point() {
+    let seen = RefCell::new(Seen::default());
+    let slot_shown = Cell::new(true);
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                if slot_shown.get() {
+                    Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+                }
+            });
+        });
+    };
+    let over = Pos2::new(350.0, 135.0);
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+        frame(vec![moved(to)]);
+    }
+    frame(vec![]);
+    frame(vec![release(over)]);
+    slot_shown.set(false);
+    let away = Pos2::new(600.0, 500.0);
+    frame(vec![moved(away)]);
+    for _ in 0..3 {
+        frame(vec![moved(away + Vec2::new(10.0, 10.0))]);
+    }
+    let seen = seen.borrow();
+    assert!(seen.dropped.is_empty(), "the target was gone before it could take the drop");
+    assert_eq!(seen.ended.len(), 1, "the source saw the end once: {:?}", seen.ended);
+    let (op, at) = seen.ended[0];
+    assert_eq!(op, None, "no taker means no operation");
+    assert!((at - over).length() < 0.5, "the end is where the button went up, not where the pointer moved on: {at:?}");
+}
+
+/// The chip and the slot, the chip dragged from its centre to `to` over four frames.
+fn drag_chip_to(frames: &mut Frames, to: Pos2, show: &mut impl FnMut(&mut Ui)) {
+    let from = CHIP.center();
+    frames.frame(vec![moved(from)], &mut *show);
+    frames.frame(vec![press(from)], &mut *show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))], &mut *show);
+    }
+}
+
+/// q118: a drag released where no target takes it ends with no operation, at the point the button went up, in the
+/// source's layer space; the source reads it once.
+#[trial]
+fn a_drag_released_with_no_taker_ends_at_its_release_point() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    let open = Pos2::new(120.0, 200.0);
+    assert!(!SLOT.contains(open) && !CHIP.contains(open));
+    drag_chip_to(&mut frames, open, &mut show);
+    frames.frame(vec![release(open)], &mut show);
+    frames.idle(2, &mut show);
+    let seen = seen.borrow();
+    assert!(seen.dropped.is_empty(), "no target took the drop");
+    assert_eq!(seen.ended.len(), 1, "the source saw the end once: {:?}", seen.ended);
+    let (op, at) = seen.ended[0];
+    assert_eq!(op, None, "no taker means no operation");
+    assert!((at - open).length() < 0.5, "the end is where the button went up: {at:?}");
+}
+
+/// A drag let go with the pointer outside the window ends where the pointer last was in it, never at the origin.
+#[trial]
+fn a_drag_released_outside_the_window_ends_at_the_last_pointer_place() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    let open = Pos2::new(120.0, 200.0);
+    drag_chip_to(&mut frames, open, &mut show);
+    frames.frame(vec![gone(), release(open)], &mut show);
+    frames.idle(2, &mut show);
+    let seen = seen.borrow();
+    assert_eq!(seen.ended.len(), 1, "the source saw the end once: {:?}", seen.ended);
+    let (op, at) = seen.ended[0];
+    assert_eq!(op, None);
+    assert!((at - open).length() < 0.5, "the end is the last place the pointer was in the window: {at:?}");
+}
+
+/// q118: a drag cancelled with Escape reports no end, and the release that follows reports none either.
+#[trial]
+fn a_cancelled_drag_reports_no_end() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    assert!(drag::mark(&frames.ctx).is_some(), "the slot would take the drop");
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::Escape, egui::Modifiers::NONE)], &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    let seen = seen.borrow();
+    assert!(seen.dropped.is_empty(), "the cancelled drag drops nothing");
+    assert!(seen.ended.is_empty(), "a cancel is no end: {:?}", seen.ended);
+}
+
+/// A drop whose release already found its target is over for the user: an Escape in the frame its drop is delivered
+/// does not cancel it, and its mark does not paint in that frame.
+#[trial]
+fn an_escape_while_a_won_drop_is_delivered_keeps_the_drop() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    assert!(drag::mark(&frames.ctx).is_none(), "the released drag shows no mark while its drop waits");
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::Escape, egui::Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let dropped: Vec<u32> = seen.borrow().dropped.iter().map(|(payload, _)| *payload).collect();
+    assert_eq!(dropped, [7], "the slot that won the release takes the drop");
+}
+
+/// Sb-9 (3): a drag out of an OS window whose window-wide target (a tab strip's tear-off) takes what no other target
+/// does, released over a target in the main window in the frame after the pointer reached it: that target takes the
+/// drop, not the window-wide one. Released where no window lies, the window-wide target takes it.
+#[trial]
+fn a_drag_out_of_an_os_window_drops_on_a_main_window_target_before_its_own_windows_target() {
+    let run = |release_at: Pos2| {
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let other = ViewportId::from_hash_of("other");
+        let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+        windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+        windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(vec![], events, |ui| {
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                    Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(other_ui, CHIP);
+                    Catch { common: Common::new(), seen: &seen }.id_salt("catch").show_at(other_ui, SLOT);
+                });
+            });
+        };
+        let from = CHIP.center();
+        for _ in 0..2 {
+            frame(vec![]);
+        }
+        frame(vec![moved(from)]);
+        frame(vec![press(from)]);
+        for step in 1..=3 {
+            frame(vec![moved(from + (release_at - from) * (step as f32 / 3.0))]);
+        }
+        frame(vec![release(release_at)]);
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        seen.into_inner()
+    };
+    // The slot's centre in the main window, (250, 35), lies at (150, -65) in the OS window at (100, 100).
+    let over = run(Pos2::new(150.0, -65.0));
+    assert_eq!(over.dropped, vec![(7, DropOperation::Move)], "the main window's target took the drop");
+    assert_eq!(over.caught, 0, "the OS window's own window-wide target did not");
+    // (150, 600) in the OS window lies below both windows.
+    let away = run(Pos2::new(150.0, 600.0));
+    assert!(away.dropped.is_empty(), "no target lies there");
+    assert_eq!(away.caught, 1, "the window-wide target took the drop");
+}
+
+/// A window-wide target that takes every drop of the payload.
+struct Anywhere;
+
+impl WindowDropTarget<Payload> for Anywhere {
+    type Drop = ();
+
+    fn accept(&self, _: &Payload, _: DropOperation) -> Option<()> {
+        Some(())
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::Into(Rect::ZERO)
+    }
+}
+
+/// Takes every drop of the payload over its whole window.
+#[derive(Component)]
+struct Catch<'a> {
+    #[common]
+    common: Common,
+    seen: &'a RefCell<Seen>,
+}
+
+impl Component for Catch<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: CatchStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        SLOT.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if cx.window_drop_target(&Anywhere).is_some() {
+            self.seen.borrow_mut().caught += 1;
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
 }
 
 const LIST: Rect = Rect { min: Pos2::new(20.0, 100.0), max: Pos2::new(220.0, 220.0) };
@@ -226,8 +509,8 @@ fn names(files: &OsFiles) -> Vec<String> {
     files.files.iter().map(|file| file.name.clone()).collect()
 }
 
-/// A drop of files on the row under the pointer.
-struct OnRow;
+/// A drop of files on the row under the pointer; it takes them under a modal layer when it holds `true`.
+struct OnRow(bool);
 
 impl DropTarget<OsFiles> for OnRow {
     type Drop = (usize, Vec<String>);
@@ -239,10 +522,71 @@ impl DropTarget<OsFiles> for OnRow {
     fn mark(&self, (row, _): &Self::Drop) -> DropMark {
         DropMark::Into(Rect::from_min_size(LIST.min + Vec2::new(0.0, *row as f32 * ROW), Vec2::new(LIST.width(), ROW)))
     }
+
+    fn under_modal(&self) -> bool {
+        self.0
+    }
 }
 
-/// A drop of files anywhere in the window.
-struct OnWindow;
+/// A popup target registers before a modal opens later in the release pass. The release is
+/// resolved only after the current layer stack is known, so an older winning target cannot
+/// mutate the app underneath the new modal. Without the modal, the same drag is delivered.
+#[trial]
+fn a_popup_drop_waits_for_the_modal_shown_later_in_its_release_pass() {
+    use craft_ui::contract::overlay::{Dismiss, Outside};
+    for opens_modal in [false, true] {
+        let seen = RefCell::new(Seen::default());
+        let modal = Cell::new(false);
+        let slot = Cell::new(SLOT);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            let popup = Overlay::popover().placed(SLOT).dismiss(Dismiss::new().outside(Outside::Keep).focus_left(false).modal(false));
+            let props = ContainerProps::new().mount(Mount::Layer(popup));
+            Modal { common: Common::new(), props }.id_salt("popup").show(ui, |ui, body| {
+                let response = Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(body.rect) }.id_salt("slot").show_at(ui, body.rect);
+                slot.set(response.rect);
+            });
+            if modal.get() {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                Modal { common: Common::new(), props }.id_salt("alert").show(ui, |_, _| {});
+            }
+        };
+        frames.idle(2, &mut show);
+        let to = slot.get().center();
+        drag_chip_to(&mut frames, to, &mut show);
+        frames.idle(1, &mut show);
+        assert!(drag::mark(&frames.ctx).is_some(), "popup won before release");
+        modal.set(opens_modal);
+        frames.frame(vec![release(to)], &mut show);
+        assert!(seen.borrow().dropped.is_empty(), "no application mutation in the release pass");
+        // The release must remain refused even when the modal no longer shows in the delivery pass.
+        modal.set(false);
+        frames.idle(2, &mut show);
+        assert_eq!(seen.borrow().dropped.len(), usize::from(!opens_modal), "only a target left open at release takes the drop");
+    }
+}
+
+/// A drop of files anywhere in the window; it takes them under a modal layer when it holds `true`.
+struct OnWindow(bool);
+
+struct OnPositionalWindow;
+
+impl WindowDropTarget<OsFiles> for OnPositionalWindow {
+    type Drop = Vec<String>;
+
+    fn requires_pointer(&self) -> bool {
+        true
+    }
+
+    fn accept(&self, files: &OsFiles, _: DropOperation) -> Option<Self::Drop> {
+        Some(names(files))
+    }
+
+    fn mark(&self, _: &Self::Drop) -> DropMark {
+        DropMark::Into(WINDOW)
+    }
+}
 
 impl WindowDropTarget<OsFiles> for OnWindow {
     type Drop = Vec<String>;
@@ -254,6 +598,10 @@ impl WindowDropTarget<OsFiles> for OnWindow {
     fn mark(&self, _: &Self::Drop) -> DropMark {
         DropMark::Into(WINDOW)
     }
+
+    fn under_modal(&self) -> bool {
+        self.0
+    }
 }
 
 /// A list of rows that takes files on a row, with the window as the target of every other drop.
@@ -262,6 +610,171 @@ struct FileList<'a> {
     #[common]
     common: Common,
     landed: &'a RefCell<Landed>,
+    /// The targets take files under a modal layer.
+    under_modal: bool,
+}
+
+#[derive(Component)]
+struct RowOnly<'a> {
+    #[common]
+    common: Common,
+    landed: &'a RefCell<Landed>,
+}
+
+#[derive(Component)]
+struct WindowOnly<'a> {
+    #[common]
+    common: Common,
+    landed: &'a RefCell<Landed>,
+}
+
+#[derive(Component)]
+struct PositionalWindow<'a> {
+    #[common]
+    common: Common,
+    landed: &'a RefCell<Landed>,
+}
+
+impl Component for PositionalWindow<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PositionalWindowStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        WINDOW.size()
+    }
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(files) = cx.window_drop_target(&OnPositionalWindow) {
+            self.landed.borrow_mut().window.push(files);
+        }
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn positional_window_waits_for_pointer_to_choose_a_row() {
+    let landed = RefCell::new(Landed::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        PositionalWindow { common: Common::new(), landed: &landed }.id_salt("window").show_at(ui, WINDOW);
+        RowOnly { common: Common::new(), landed: &landed }.id_salt("rows").show_at(ui, LIST);
+    };
+    frames.idle(2, &mut show);
+    frames.hover_files(&["a.png"]);
+    frames.frame(vec![], &mut show);
+    frames.idle(2, &mut show);
+    frames.drop_files(&["a.png"]);
+    frames.frame(vec![], &mut show);
+    frames.idle(2, &mut show);
+    assert!(landed.borrow().window.is_empty(), "the window waits while the pointer is unknown");
+    frames.frame(vec![moved(LIST.center())], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(landed.borrow().rows.len(), 1, "the row under the pointer takes the drop");
+    assert!(landed.borrow().window.is_empty());
+}
+
+impl Component for WindowOnly<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: WindowOnlyStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        WINDOW.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(files) = cx.window_drop_target(&OnWindow(false)) {
+            self.landed.borrow_mut().window.push(files);
+        }
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Component for RowOnly<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: RowOnlyStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        LIST.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(row) = cx.drop_target(&OnRow(false)) {
+            self.landed.borrow_mut().rows.push(row);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn file_drop_uses_the_target_under_the_final_pointer() {
+    let landed = RefCell::new(Landed::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        WindowOnly { common: Common::new(), landed: &landed }.id_salt("window").show_at(ui, WINDOW);
+        RowOnly { common: Common::new(), landed: &landed }.id_salt("rows").show_at(ui, LIST);
+    };
+    frames.idle(2, &mut show);
+    frames.hover_files(&["a.png"]);
+    frames.frame(vec![moved(Pos2::new(400.0, 400.0))], &mut show);
+    frames.idle(1, &mut show);
+    frames.drop_files(&["a.png"]);
+    frames.frame(vec![moved(LIST.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(landed.borrow().rows.len(), 1, "the positional target takes the drop");
+    assert!(landed.borrow().window.is_empty(), "the previous window target must not take it");
+}
+
+#[trial]
+fn file_drop_without_pointer_waits_for_its_target() {
+    let landed = RefCell::new(Landed::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        RowOnly { common: Common::new(), landed: &landed }.id_salt("files").show_at(ui, LIST);
+    };
+    frames.idle(2, &mut show);
+    frames.hover_files(&["a.png"]);
+    frames.frame(vec![], &mut show);
+    frames.drop_files(&["a.png"]);
+    frames.frame(vec![], &mut show);
+    assert!(landed.borrow().rows.is_empty(), "the position is not known yet");
+    frames.frame(vec![moved(LIST.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(landed.borrow().rows.len(), 1, "the drop reaches the row once its position arrives");
+    assert!(landed.borrow().window.is_empty(), "the row takes the drop");
+}
+
+#[trial]
+fn window_file_drop_without_hover_or_pointer_does_not_wait_for_pointer() {
+    let landed = RefCell::new(Landed::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        FileList { common: Common::new(), landed: &landed, under_modal: false }.id_salt("files").show_at(ui, LIST);
+    };
+    frames.idle(2, &mut show);
+    frames.drop_files(&["a.png"]);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(landed.borrow().window.len(), 1, "the window receives the drop without a pointer");
 }
 
 impl Component for FileList<'_> {
@@ -278,10 +791,10 @@ impl Component for FileList<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        if let Some(row) = cx.drop_target(&OnRow) {
+        if let Some(row) = cx.drop_target(&OnRow(self.under_modal)) {
             self.landed.borrow_mut().rows.push(row);
         }
-        if let Some(files) = cx.window_drop_target(&OnWindow) {
+        if let Some(files) = cx.window_drop_target(&OnWindow(self.under_modal)) {
             self.landed.borrow_mut().window.push(files);
         }
     }
@@ -296,7 +809,7 @@ fn files_that_leave_the_window_end_the_drag_without_a_drop() {
     let landed = RefCell::new(Landed::default());
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
-        FileList { common: Common::new(), landed: &landed }.id_salt("files").show_at(ui, LIST);
+        FileList { common: Common::new(), landed: &landed, under_modal: false }.id_salt("files").show_at(ui, LIST);
     };
     frames.idle(2, &mut show);
     frames.hover_files(&["a.png"]);
@@ -306,6 +819,248 @@ fn files_that_leave_the_window_end_the_drag_without_a_drop() {
     frames.frame(vec![moved(LIST.center())], &mut show);
     assert!(drag::active::<OsFiles>(&frames.ctx).is_none(), "the drag ends when the files leave");
     assert!(landed.borrow().rows.is_empty() && landed.borrow().window.is_empty(), "nothing landed");
+}
+
+/// Files that hover in the pass right after a drop start a drag of their own, which their drop ends on the target under
+/// the pointer, with or without the pointer moving.
+#[trial]
+fn files_hovering_right_after_a_drop_drag_and_drop_on_their_own() {
+    let landed = RefCell::new(Landed::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        FileList { common: Common::new(), landed: &landed, under_modal: false }.id_salt("files").show_at(ui, LIST);
+    };
+    let row = |n: usize| LIST.min + Vec2::new(LIST.width() / 2.0, (n as f32 + 0.5) * ROW);
+    frames.idle(2, &mut show);
+    for (file, events) in [("a.png", vec![moved(row(0))]), ("b.png", vec![moved(row(1))]), ("c.png", vec![])] {
+        frames.hover_files(&[file]);
+        frames.frame(events, &mut show);
+        let held = drag::active::<OsFiles>(&frames.ctx).map(|files| names(&files));
+        assert_eq!(held, Some(vec![file.to_owned()]), "the hovering files are the payload, not the last drop's");
+        frames.drop_files(&[file]);
+        frames.frame(vec![], &mut show);
+    }
+    frames.frame(vec![], &mut show);
+    let on = |n: usize, file: &str| (n, vec![file.to_owned()]);
+    assert_eq!(landed.borrow().rows, vec![on(0, "a.png"), on(1, "b.png"), on(1, "c.png")], "each drop lands on its row");
+    assert!(drag::active::<OsFiles>(&frames.ctx).is_none(), "the last drop ends the drag");
+}
+
+/// A modal layer with an empty body, in the middle of the window.
+#[derive(Component)]
+#[component(container, unregistered)]
+struct Modal {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for Modal {
+    const ROLE: Role = Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ModalStyleKey) -> craft_ui_test_kit::contract::PlainStyle {
+        craft_ui_test_kit::contract::PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Modal {}
+
+/// What a file list whose targets take files `under_modal` took of a file dropped on its first row and one dropped
+/// beside it, while a modal layer is open.
+fn landed_under_a_modal(under_modal: bool) -> Landed {
+    let landed = RefCell::new(Landed::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        FileList { common: Common::new(), landed: &landed, under_modal }.id_salt("files").show_at(ui, LIST);
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+        Modal { common: Common::new(), props }.id_salt("alert").show(ui, |_, _| {});
+    };
+    frames.idle(2, &mut show);
+    for (file, at) in [("a.png", LIST.min + Vec2::new(LIST.width() / 2.0, ROW / 2.0)), ("b.png", Pos2::new(LIST.center().x, 500.0))] {
+        frames.hover_files(&[file]);
+        frames.frame(vec![moved(at)], &mut show);
+        frames.frame(vec![], &mut show);
+        frames.drop_files(&[file]);
+        frames.frame(vec![], &mut show);
+        frames.frame(vec![], &mut show);
+    }
+    landed.into_inner()
+}
+
+/// Tb-8 (4): a modal refuses OS files on the layers below it and on the window, unless the target says it takes them
+/// there (`DropTarget::under_modal`), as VectorCraft placed files dropped under its alert.
+#[trial]
+fn files_dropped_under_a_modal_land_only_on_targets_that_take_them_there() {
+    let refused = landed_under_a_modal(false);
+    assert!(refused.rows.is_empty() && refused.window.is_empty(), "by default the modal refuses the drops");
+    let taken = landed_under_a_modal(true);
+    assert_eq!(taken.rows, vec![(0, vec!["a.png".to_owned()])], "the row below the modal takes its file");
+    assert_eq!(taken.window, vec![vec!["b.png".to_owned()]], "the window takes the file dropped beside the row");
+}
+
+/// A drop is judged by the layers of the pass it lands in: a file hovered over a row while a modal is open, then
+/// dropped in the pass the modal stops showing in, lands on the row; one dropped in the pass a modal starts showing
+/// in is refused.
+#[trial]
+fn a_drop_follows_the_modal_state_of_its_own_pass() {
+    let landed = RefCell::new(Landed::default());
+    let modal = std::cell::Cell::new(true);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        FileList { common: Common::new(), landed: &landed, under_modal: false }.id_salt("files").show_at(ui, LIST);
+        if modal.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("alert").show(ui, |_, _| {});
+        }
+    };
+    let row = LIST.min + Vec2::new(LIST.width() / 2.0, ROW / 2.0);
+    frames.idle(2, &mut show);
+    frames.hover_files(&["a.png"]);
+    frames.frame(vec![moved(row)], &mut show);
+    frames.frame(vec![], &mut show);
+    modal.set(false);
+    frames.drop_files(&["a.png"]);
+    frames.frame(vec![], &mut show);
+    frames.frame(vec![], &mut show);
+    assert_eq!(landed.borrow().rows, vec![(0, vec!["a.png".to_owned()])], "the drop in the pass the modal closed lands on the row");
+
+    landed.borrow_mut().rows.clear();
+    frames.idle(2, &mut show);
+    frames.hover_files(&["b.png"]);
+    frames.frame(vec![moved(row)], &mut show);
+    frames.frame(vec![], &mut show);
+    modal.set(true);
+    frames.drop_files(&["b.png"]);
+    frames.frame(vec![], &mut show);
+    frames.frame(vec![], &mut show);
+    assert!(landed.borrow().rows.is_empty(), "the drop in the pass a modal opened is refused: {:?}", landed.borrow().rows);
+}
+
+/// A drop of files anywhere in the window, with each file's content.
+struct ReadOnWindow;
+
+impl WindowDropTarget<OsFiles> for ReadOnWindow {
+    type Drop = Vec<(String, Option<Vec<u8>>)>;
+
+    fn accept(&self, files: &OsFiles, _: DropOperation) -> Option<Self::Drop> {
+        Some(files.files.iter().map(|file| (file.name.clone(), file.bytes.as_deref().map(<[u8]>::to_vec))).collect())
+    }
+
+    fn mark(&self, _: &Self::Drop) -> DropMark {
+        DropMark::Into(WINDOW)
+    }
+}
+
+/// The drops a window took: the pass each landed in, with each file's name and content.
+type Drops = Vec<(usize, Vec<(String, Option<Vec<u8>>)>)>;
+
+/// A window that takes dropped files with their content, and the pass of its frame each drop landed in.
+#[derive(Component)]
+struct ReadDrop<'a> {
+    #[common]
+    common: Common,
+    landed: &'a RefCell<Drops>,
+    pass: usize,
+}
+
+impl Component for ReadDrop<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ReadDropStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        LIST.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(files) = cx.window_drop_target(&ReadOnWindow) {
+            self.landed.borrow_mut().push((self.pass, files));
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// L-54: a web page reads a dropped file's bytes only after the drop, so the drop used to reach its target with no
+/// bytes. The drag waits for the read: the drop frame delivers nothing, and the file arrives once, with its bytes, in
+/// the first pass after the bytes arrived and all layers of that pass were resolved; a rerun and later frames deliver nothing.
+#[trial]
+fn a_pathless_drop_is_delivered_once_its_bytes_are_read() {
+    let landed = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let pass = std::cell::Cell::new(0);
+    let mut show = |ui: &mut Ui| {
+        ReadDrop { common: Common::new(), landed: &landed, pass: pass.get() }.id_salt("window").show_at(ui, LIST);
+        pass.set(pass.get() + 1);
+    };
+    frames.idle(2, &mut show);
+    frames.hover_files(&["scan.pdf"]);
+    frames.idle(2, &mut show);
+    assert!(drag::active::<OsFiles>(&frames.ctx).is_some(), "the hovering file is the active payload");
+
+    frames.read_dropped("scan.pdf", b"%PDF-1.7");
+    pass.set(0);
+    frames.idle(1, &mut show);
+    assert!(landed.borrow().is_empty(), "the drop frame delivers nothing while the file is read");
+    assert!(drag::active::<OsFiles>(&frames.ctx).is_some(), "the drag waits for the read");
+
+    pass.set(0);
+    frames.idle(1, &mut show);
+    assert!(landed.borrow().is_empty(), "the bytes arrival pass still resolves the current layers");
+    pass.set(0);
+    let mut first = true;
+    let passes = frames.frame(Vec::new(), |ui| {
+        if std::mem::take(&mut first) {
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+        }
+        show(ui);
+    });
+    assert_eq!(passes, 2, "the delivery frame reruns");
+    let delivered = vec![(0, vec![("scan.pdf".to_owned(), Some(b"%PDF-1.7".to_vec()))])];
+    assert_eq!(*landed.borrow(), delivered, "the file arrives once, with its bytes, after layer resolution");
+
+    frames.idle(2, &mut show);
+    assert_eq!(*landed.borrow(), delivered, "later frames deliver nothing more");
+    assert!(drag::active::<OsFiles>(&frames.ctx).is_none(), "the drop ends the drag");
+}
+
+/// A browser hands a dropped file over by a relative name, which locates no file, with its bytes. The drop used to keep
+/// only that name as a path, so nothing could be opened; it lands with the bytes after the drop pass is resolved.
+#[trial]
+fn a_drop_by_relative_name_lands_with_its_bytes() {
+    let landed = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let pass = std::cell::Cell::new(0);
+    let mut show = |ui: &mut Ui| {
+        ReadDrop { common: Common::new(), landed: &landed, pass: pass.get() }.id_salt("window").show_at(ui, LIST);
+        pass.set(pass.get() + 1);
+    };
+    frames.idle(2, &mut show);
+    frames.hover_files(&["scan.pdf"]);
+    frames.idle(2, &mut show);
+
+    frames.drop_with_bytes("scan.pdf", b"%PDF-1.7");
+    pass.set(0);
+    frames.idle(1, &mut show);
+    assert!(landed.borrow().is_empty(), "the drop pass resolves the current layers");
+    frames.idle(1, &mut show);
+    let delivered = vec![(1, vec![("scan.pdf".to_owned(), Some(b"%PDF-1.7".to_vec()))])];
+    assert_eq!(*landed.borrow(), delivered, "the file lands once, with its bytes, after layer resolution");
+    frames.idle(2, &mut show);
+    assert_eq!(*landed.borrow(), delivered, "later passes deliver nothing more");
 }
 
 /// Where the window's inner rect sits on the desktop in the desktop-pointer trial.
@@ -321,8 +1076,8 @@ fn files_over_the_window_are_targeted_at_the_desktop_pointer_while_the_frame_has
     let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
     windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(WINDOW_AT, WINDOW.size())), ..ViewportInfo::default() });
     let frame = |events: Vec<egui::Event>, hovered: Vec<egui::HoveredFile>, dropped: Vec<String>| {
-        let _ = windows.frame_with_files(events, vec![], hovered, dropped, |ui| {
-            FileList { common: Common::new(), landed: &landed }.id_salt("files").show_at(ui, LIST);
+        let _ = windows.frame_with_files(events, vec![], FilesOver::Root, hovered, dropped, |ui| {
+            FileList { common: Common::new(), landed: &landed, under_modal: false }.id_salt("files").show_at(ui, LIST);
         });
         windows.ctx.has_requested_repaint()
     };
