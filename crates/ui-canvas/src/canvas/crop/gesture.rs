@@ -192,20 +192,26 @@ impl Rules {
                 let (snapped, lines) = snap.point(point, mods, GestureSnap::default());
                 let travel = if self.image && self.auto_center && !mods.alt { 0.5 } else { 1.0 };
                 let corner = matches!(part, BoxPart::Corner(_));
-                if corner && !lines.is_empty() && self.hold(mods) != AspectHold::Free {
+                let (by, mut lines) = if corner && !lines.is_empty() && self.hold(mods) != AspectHold::Free {
                     // The reach at the press view: the rule `Snap::at` sets the tolerance with; a crop drag never
                     // changes the zoom.
                     let Some(reach) = snap_tolerance(drag.press_view.as_ref().unwrap_or(view), mods, self.os, snap.options().suspend, false) else {
                         return (to, Vec::new());
                     };
                     match slid_along(point, point - candidate.center(), lines, reach) {
-                        Some((by, lines)) => (by, lines, travel),
+                        Some(correction) => correction,
                         // The diagonal meets no snapped line within reach: the handle stays where the drag put it.
                         None => return (to, Vec::new()),
                     }
                 } else {
-                    (snapped - point, lines, travel)
+                    (snapped - point, lines)
+                };
+                // An ordinary document crop handle snaps without displaying guides. Keep the lines
+                // used for calculating the correction, and preserve the modified and rotated paths.
+                if self.resize_grows && drag.at_press.angle == 0.0 && !mods.shift && !mods.alt {
+                    lines.clear();
                 }
+                (by, lines, travel)
             }
             Kind::Turn { .. } | Kind::Line { .. } => return (to, Vec::new()),
         };
