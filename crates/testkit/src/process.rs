@@ -878,7 +878,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::AtomicBool;
         static LIVE: ReaderSlots = ReaderSlots::new();
-        let held = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
+        let (run, slots) = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
         let changed = Arc::new(AtomicBool::new(false));
         let (events, observed) = mpsc::channel();
         let worker = {
@@ -895,7 +895,9 @@ mod tests {
         };
         assert!(observed.recv().unwrap().is_none(), "the run must wait for its slots");
         changed.store(true, Ordering::SeqCst);
-        drop(held);
+        // The slots go before their run, so the waiter never sees them retired.
+        drop(slots);
+        drop(run);
         let (result, seen) = loop {
             if let Some(finished) = observed.recv().unwrap() {
                 break finished;
@@ -960,33 +962,31 @@ mod tests {
     /// a deadline already reached.
     #[test]
     fn a_run_that_waited_is_not_admitted_past_its_deadline() {
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
+        use std::cell::Cell;
         static LIVE: ReaderSlots = ReaderSlots::new();
         let until = Instant::now() + Duration::from_secs(7200);
         let timeout = Duration::from_secs(1);
-        let held = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
+        let (run, slots) = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
         let (wait_started, release) = mpsc::channel::<()>();
-        let released = Arc::new(AtomicBool::new(false));
-        let releaser = {
-            let released = Arc::clone(&released);
-            std::thread::spawn(move || {
-                release.recv().unwrap();
-                released.store(true, Ordering::SeqCst);
-                drop(held);
-            })
-        };
-        // Before the slots are released the clock is an hour early. After, the check that follows
-        // the wait reads just before the deadline, and every later read is past it.
-        let mut reads_after = 0;
+        // The slots go before their run, so the waiter never sees them retired.
+        let releaser = std::thread::spawn(move || {
+            release.recv().unwrap();
+            drop(slots);
+            drop(run);
+        });
+        // The reads since the last notification: the one that sizes the wait and the check after it
+        // are before the deadline, and the one at admission, and any later one, is past it.
+        let reads = Cell::new(0);
         let clock = || {
-            if !released.load(Ordering::SeqCst) {
-                return until - Duration::from_secs(3600);
+            reads.set(reads.get() + 1);
+            match reads.get() {
+                1 => until - Duration::from_secs(3600),
+                2 => until - Duration::from_nanos(1),
+                _ => until + Duration::from_secs(1),
             }
-            reads_after += 1;
-            if reads_after == 1 { until - Duration::from_nanos(1) } else { until + Duration::from_secs(1) }
         };
         let notify = || {
+            reads.set(0);
             let _ = wait_started.send(());
         };
         let got = LIVE.reserve(2, Some((timeout, until)), notify, clock);

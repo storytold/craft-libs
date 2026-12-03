@@ -1297,7 +1297,9 @@ mod tests {
         assert_eq!(candidate_names("ffmpeg.exe", true, Some(pathext)), ["ffmpeg.exe"]);
         assert_eq!(candidate_names("ffmpeg", false, Some(pathext)), ["ffmpeg", "ffmpeg.exe"]);
         let d = Scratch::new("pathext");
-        let cmd = d.file("tool.cmd");
+        // The fixture spells the suffix as `PATHEXT` does, so the path found matches it on a file
+        // system that ignores case too.
+        let cmd = d.file("tool.CMD");
         let mut s = search("tool", None, Some(d.path().as_os_str()), &[]);
         s.windows = true;
         s.pathext = Some(pathext);
@@ -1319,9 +1321,12 @@ mod tests {
         s.windows = true;
         s.pathext = Some(pathext);
         assert_eq!(locate(&s).unwrap(), cmd, "tool.CMD was missed");
-        let lowercase = lower.file("tool.cmd");
-        s.path_list = Some(lower.path().as_os_str());
-        assert_eq!(locate(&s).unwrap(), lowercase);
+        // In a folder that ignores case, `tool.CMD` already names a lowercase file.
+        if !upper.path().join("tool.cmd").exists() {
+            let lowercase = lower.file("tool.cmd");
+            s.path_list = Some(lower.path().as_os_str());
+            assert_eq!(locate(&s).unwrap(), lowercase);
+        }
     }
 
     /// A file without an execute bit is skipped on the search path and refused as an explicit path.
