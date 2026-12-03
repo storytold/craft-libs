@@ -99,7 +99,7 @@ fn the_selected_stroke_plus_inserts_an_independent_copy_above_its_source() {
     let mut draft = LayerStyleDraft::new(style);
     draft.page = LayerStylePage::Effect(blue.id);
     let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::Stroke)]));
-    let add = one(&fixture, Role::BUTTON, "Add another Stroke");
+    let add = one(&fixture, Role::BUTTON, "Add another Stroke 1");
     fixture.click(&add);
     fixture.idle(2);
     let mut host = host.borrow_mut();
