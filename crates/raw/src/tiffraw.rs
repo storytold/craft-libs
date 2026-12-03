@@ -432,21 +432,26 @@ fn decode_chunk(
     }
 }
 
-/// A chunk's nominal size and the part of it inside the image (smaller for edge tiles).
+/// Padding samples a lossless JPEG strip may hold when its RowsPerStrip is taller than the image.
+const MAX_STRIP_PADDING: usize = 1 << 22;
+
 /// The most samples a lossless JPEG frame coded for chunk `c` (of `n` samples) may hold: twice the chunk's. A final
 /// strip, clipped to the image, may also be coded at the full RowsPerStrip (as some writers pad it), so it may hold
-/// that strip's nominal samples, within the sample limit; only its leading, visible rows are kept.
+/// that strip's nominal samples, within the sample limit; only its leading, visible rows are kept. A RowsPerStrip past
+/// the image height (2³² − 1 is common for "one strip") gets at most [`MAX_STRIP_PADDING`] samples of padding.
 fn ljpeg_frame_limit(info: &ImageInfo, c: &Chunk, n: usize, cpp: usize, limits: &Limits) -> usize {
     let twice = n.saturating_mul(2);
     match info.layout {
         Layout::Strips { rows_per_strip } if c.height < rows_per_strip => {
             let nominal = (c.width as usize).saturating_mul(rows_per_strip as usize).saturating_mul(cpp);
-            twice.max(nominal.min(limits.samples()))
+            let room = if rows_per_strip > info.height { n.saturating_add(MAX_STRIP_PADDING) } else { nominal };
+            twice.max(nominal.min(room).min(limits.samples()))
         }
         _ => twice,
     }
 }
 
+/// A chunk's nominal size and the part of it inside the image (smaller for edge tiles).
 fn chunk_dims(info: &ImageInfo, c: &Chunk) -> (usize, usize, usize, usize) {
     let (cw, ch) = (c.width as usize, c.height as usize);
     let vw = cw.min(info.width.saturating_sub(c.x) as usize);
@@ -1238,6 +1243,38 @@ mod budget_tests {
             let err = read_image_in(mode, &file, &info, ByteOrder::Little, Packing::Msb, &Limits::default()).unwrap_err();
             assert_eq!(err, RawError::Limit("lossless JPEG frame larger than expected"), "{mode:?}");
         }
+    }
+
+    /// A single strip coded at a RowsPerStrip taller than the image decodes when the layout comes from a parsed IFD.
+    /// The undeclared-height value 2³² − 1 does not lift the frame limit: the padding stays bounded.
+    #[test]
+    fn a_single_strip_padded_past_the_image_decodes_from_an_ifd() {
+        use craft_tiff::{Entry, Ifd, Value, tags as t};
+        let parse = |rows_per_strip: u32, strip: &[u8]| {
+            // in tag order, as the reader sorts them
+            let entries = [
+                (t::IMAGE_WIDTH, 16),
+                (t::IMAGE_LENGTH, 2),
+                (t::BITS_PER_SAMPLE, 12),
+                (t::COMPRESSION, 7),
+                (t::STRIP_OFFSETS, 0),
+                (t::ROWS_PER_STRIP, rows_per_strip),
+                (t::STRIP_BYTE_COUNTS, strip.len() as u32),
+            ];
+            let entries = entries.into_iter().map(|(tag, v)| Entry { tag, value: Value::Long(vec![v]), offset: 0 }).collect();
+            ImageInfo::from_ifd(&Ifd { entries, ..Ifd::default() }).unwrap()
+        };
+        let strip = ljpeg::encode(&[300u16; 16 * 8], 16, 8, 1, 12, 1, 0);
+        let info = parse(8, &strip);
+        assert_eq!((info.chunk_size(), info.chunks(strip.len() as u64)[0].height), ((16, 2), 2));
+        assert!(read_image_in(crate::Mode::Header, &strip, &info, ByteOrder::Little, Packing::Msb, &Limits::default()).is_ok());
+        assert_eq!(read_image(&strip, &info, ByteOrder::Little, Packing::Msb, &Limits::default()), Ok(RawData::U16(vec![300; 32])));
+        // a frame past the declared strip is refused
+        let tall = ljpeg::encode(&[300u16; 16 * 9], 16, 9, 1, 12, 1, 0);
+        assert!(read_image(&tall, &parse(8, &tall), ByteOrder::Little, Packing::Msb, &Limits::default()).is_err());
+        let info = parse(u32::MAX, &strip);
+        let c = info.chunks(strip.len() as u64)[0];
+        assert_eq!(ljpeg_frame_limit(&info, &c, 32, 1, &Limits::default()), 32 + MAX_STRIP_PADDING);
     }
 
     /// storytold/lightcraft#2554: tiled decoders decode the grid in groups of at most a quarter of the image (1 Mi samples at
