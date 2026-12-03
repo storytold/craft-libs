@@ -157,6 +157,15 @@ pub(crate) fn above_modal_layer(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.is_above_modal_layer(layer))
 }
 
+/// Whether `layer` is `owner` or one of its transformed sublayers at any depth: the pointer over a transformed body
+/// (a zoomed graph's nodes) is over the component that owns the body.
+pub(crate) fn within_layer(ctx: &Context, layer: LayerId, owner: LayerId) -> bool {
+    std::iter::successors(Some(layer), |at| ctx.memory(|memory| memory.areas().parent_layer(*at))).take(MAX_SUBLAYER_DEPTH).any(|at| at == owner)
+}
+
+/// The deepest chain of transformed bodies `within_layer` walks, so a stale parent record that loops ends the walk.
+const MAX_SUBLAYER_DEPTH: usize = 16;
+
 /// The modal layer that holds the input, if one is open.
 pub(crate) fn top_modal_layer(ctx: &Context) -> Option<LayerId> {
     ctx.memory(|memory| memory.top_modal_layer())
@@ -165,6 +174,20 @@ pub(crate) fn top_modal_layer(ctx: &Context) -> Option<LayerId> {
 /// The layer of a transformed body: a sublayer of `parent` in the parent's order, named by `root`.
 pub(crate) fn body_layer(parent: LayerId, root: Id) -> LayerId {
     LayerId::new(parent.order, crate::runtime::memory::sub(root, "body_layer"))
+}
+
+/// `rect`, given in `layer`'s space, in the space of the layer `layer` is a transformed sublayer of (a transformed
+/// body's parent), where it shows; `rect` itself on any other layer. Access nodes report where a component shows.
+pub(crate) fn out_of_sublayer(ctx: &Context, layer: LayerId, rect: Rect) -> Rect {
+    to_parent(ctx, layer).map_or(rect, |to_parent| to_parent * rect)
+}
+
+/// The mapping of `layer`, a transformed sublayer, into the space of its parent (`out_of_sublayer`); `None` on any other
+/// layer.
+pub(crate) fn to_parent(ctx: &Context, layer: LayerId) -> Option<TSTransform> {
+    let parent = ctx.memory(|memory| memory.areas().parent_layer(layer))?;
+    let to_screen = ctx.layer_transform_to_global(layer)?;
+    Some(ctx.layer_transform_to_global(parent).map_or(to_screen, |parent| parent.inverse() * to_screen))
 }
 
 /// What a transformed body's forwarding widget carries: the root it stands for, the root's sense and interact rect, in
@@ -194,25 +217,38 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     ctx.set_transform_layer(layer, transform);
     ctx.set_sublayer(parent, layer);
     crate::runtime::overlay::note_sublayer(ctx, layer, parent);
-    egui::Area::new(layer.id)
+    let shown = transform.inverse() * clip;
+    // The area sits where the body shows (its clip, anywhere in the layer's space for a view far from the document's
+    // origin): egui senses an area's background over its rect, and that widget, topmost under the pointer, hides every
+    // widget of the layers below. The body itself starts at its own top left.
+    let inner = egui::Area::new(layer.id)
         .fade_in(false)
         .order(layer.order)
         .pivot(egui::Align2::LEFT_TOP)
-        .fixed_pos(at)
+        .fixed_pos(shown.min)
         .constrain(false)
         .sense(egui::Sense::hover())
         .show(ctx, |ui| {
-            if let Some(forward) = forward {
-                let id = crate::runtime::memory::sub(forward.root, "transform");
-                ui.interact(transform.inverse() * forward.rect, id, forward.sense);
-                super::access::hide(ctx, id);
-                crate::runtime::pointer::record_body_layer(ctx, layer, parent, forward.root);
-            }
-            ui.set_clip_rect(transform.inverse() * clip);
-            ui.expand_to_include_rect(transform.inverse() * clip);
-            body(ui)
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, shown.size())), |ui| {
+                if let Some(forward) = forward {
+                    let id = crate::runtime::memory::sub(forward.root, "transform");
+                    ui.interact(transform.inverse() * forward.rect, id, forward.sense);
+                    super::access::hide(ctx, id);
+                    crate::runtime::pointer::record_body_layer(ctx, layer, parent, forward.root);
+                }
+                ui.set_clip_rect(shown);
+                body(ui)
+            })
+            .inner
         })
-        .inner
+        .inner;
+    // egui finds a layer under the pointer by its area's rect, which it sizes from the content: the area takes the
+    // clip as its rect, so the layer is found exactly where it shows.
+    if let Some(state) = egui::AreaState::load(ctx, layer.id) {
+        let state = egui::AreaState { pivot_pos: Some(shown.min), pivot: egui::Align2::LEFT_TOP, size: Some(shown.size()), ..state };
+        ctx.memory_mut(|memory| memory.areas_mut().set_state(layer, state));
+    }
+    inner
 }
 
 /// The transform of a body zoomed by `scale` about its top left `at` and moved by `offset`.
@@ -490,6 +526,27 @@ pub(crate) fn layer_of(tier: Tier, id: Id) -> LayerId {
 /// The mapping from `layer`'s space to the screen's; the identity for a layer with no transform.
 pub(crate) fn layer_to_screen(ctx: &Context, layer: LayerId) -> TSTransform {
     ctx.layer_transform_to_global(layer).unwrap_or(TSTransform::IDENTITY)
+}
+
+/// `rect`, in the space of `from`, in the space of `into`: through both layers' transforms.
+pub(crate) fn between_layers(ctx: &Context, from: LayerId, into: LayerId, rect: Rect) -> Rect {
+    layer_to_screen(ctx, into).inverse() * (layer_to_screen(ctx, from) * rect)
+}
+
+/// The layers under `parent` that have a transform (a transformed body, such as a node graph's), and those under
+/// them in turn, each once. An untransformed child, such as a popup, is left out with everything under it.
+pub(crate) fn transformed_descendants(ctx: &Context, parent: LayerId) -> Vec<LayerId> {
+    let children = |layer| ctx.memory(|memory| memory.areas().child_layers(layer).collect::<Vec<_>>());
+    let mut found = Vec::new();
+    let mut pending = children(parent);
+    while let Some(layer) = pending.pop() {
+        if found.contains(&layer) || ctx.layer_transform_to_global(layer).is_none() {
+            continue;
+        }
+        found.push(layer);
+        pending.extend(children(layer));
+    }
+    found
 }
 
 /// Limits `ui` to `max` and at least `min_width` across: the room the placement leaves the layer's body.
