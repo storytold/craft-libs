@@ -913,10 +913,17 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         w.sections = secs;
     }
     w.blocks(&flow.blocks, false, "\\par", &mut body, 0);
-    export_with(&flow.meta, &w, &body, &doc.last_section, generator)
+    export_with(&flow.meta, &w, &body, &doc.last_section, &doc.settings, generator)
 }
 
-fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionProps, generator: &str) -> String {
+fn export_with(
+    m: &Meta,
+    w: &Writer,
+    body: &str,
+    sec: &craft_wordmodel::SectionProps,
+    settings: &craft_wordmodel::Settings,
+    generator: &str,
+) -> String {
     let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\\uc1\n{\\fonttbl");
     for (i, f) in w.t.fonts.items.iter().enumerate() {
         let fam = if model::is_mono(f) { "\\fmodern" } else { "\\fswiss" };
@@ -974,8 +981,13 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
     out.push_str("}\n");
     let tw = |v: f32| (v * 20.0).round() as i64;
     let landscape = if sec.landscape { "\\landscape" } else { "" };
+    // The document's settings: facing pages, mirrored margins and a default tab stop other than Word's 720.
+    let flags = [(settings.even_odd_headers, "facingp"), (settings.mirror_margins, "margmirror")];
+    let flags: String = flags.iter().filter(|(on, _)| *on).map(|(_, name)| format!("\\{name}")).collect();
+    let default_tab = tw(settings.default_tab);
+    let deftab = if default_tab > 0 && default_tab != 720 { format!("\\deftab{default_tab}") } else { String::new() };
     out.push_str(&format!(
-        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}\\viewkind4\n",
+        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}{flags}{deftab}\\viewkind4\n",
         tw(sec.page_w),
         tw(sec.page_h),
         tw(sec.margin_left),
