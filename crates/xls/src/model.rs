@@ -114,6 +114,11 @@ pub struct Sheet {
     pub pictures: Vec<Picture>,
     /// Page setup, margins, centring, headers and footers, print options and page breaks.
     pub page: PageSetup,
+    /// Outline summary rows sit above their detail rows: WsBool's `fRowSumsBelow` is clear. Below is Excel's default, and
+    /// what a sheet without the record has.
+    pub summary_rows_above: bool,
+    /// Outline summary columns sit left of their detail columns: WsBool's `fColSumsRight` is clear.
+    pub summary_cols_left: bool,
     /// The AutoFilter's range: the sheet's `_FilterDatabase` name, when the sheet has an
     /// AutoFilterInfo record (the name can outlive the filter). The criteria are not read.
     pub autofilter: Option<Range>,

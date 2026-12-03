@@ -927,8 +927,13 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
         }
         0x01B8 => report.warn(Warning::Hyperlinks),
-        // WsBool: fFitToPage.
-        0x0081 => st.sheet.page.fit_to_page = c.u16()? & 0x0100 != 0,
+        // WsBool: fRowSumsBelow, fColSumsRight and fFitToPage.
+        0x0081 => {
+            let flags = c.u16()?;
+            st.sheet.page.fit_to_page = flags & 0x0100 != 0;
+            st.sheet.summary_rows_above = flags & 0x0040 == 0;
+            st.sheet.summary_cols_left = flags & 0x0080 == 0;
+        }
         // Setup: paper, scale, first page, fit, flags, then the header and footer margins.
         0x00A1 => {
             let p = &mut st.sheet.page;
