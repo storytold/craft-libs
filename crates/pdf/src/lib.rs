@@ -12,6 +12,8 @@ pub mod crypt;
 pub mod filters;
 #[cfg(feature = "cos")]
 pub mod spool_raster;
+#[cfg(feature = "content")]
+mod spool_raster_selection;
 #[cfg(feature = "interpret")]
 pub use hayro_interpret as interpret;
 mod link;
