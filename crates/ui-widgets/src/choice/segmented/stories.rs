@@ -1,6 +1,6 @@
 //! Stories of `Segmented`.
 
-use super::Segmented;
+use super::{Segmented, SegmentedLayout};
 use crate::buttons::ActiveLook;
 use crate::contract::{Entry, Props as _, Show as _, Validity};
 use crate::runtime::env::{Message, with_env};
@@ -59,9 +59,33 @@ fn segmented_five(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     text_row(ui, data, 5, 2, ControlSize::Md)
 }
 
+/// Five segments that wrap in a room narrower than one row, as a narrow properties panel shows its subject chips: the
+/// later segments flow onto further lines, a gap apart.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Wrap")]
+fn segmented_wrap(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes(5);
+    let (picked, picked_at) = data.value_at("mode", 0u8);
+    // design: allow[contract/allocate, literal-size/vec2](the story gives the row a stage narrower than one row to show it wrap)
+    let shown: StoryOutput = ui
+        .allocate_ui(egui::vec2(180.0, 200.0), |ui| {
+            Segmented::new("Combine (wrap)", picked_at.bind(&mut *picked), &entries).layout(SegmentedLayout::Wrap).show(ui)
+        })
+        .inner
+        .into();
+    shown.readout(format!("Selected: {}", MODES[usize::from(*picked)]))
+}
+
 #[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Small")]
 fn segmented_small(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     text_row(ui, data, 3, 0, ControlSize::Sm)
+}
+
+/// Five segments in a room narrower than their line, as a narrow pane gives them: the segments wrap to a second line
+/// and every one stays whole.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Narrow room")]
+fn segmented_narrow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ui.set_max_width(180.0);
+    text_row(ui, data, 5, 2, ControlSize::Md)
 }
 
 #[story(Segmented<'static, u8>, covers = [Mixed], drive = Drive::Never)]

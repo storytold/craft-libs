@@ -31,7 +31,7 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 | `symphonia` | the fallback for formats with no native decoder; turning it on is the same as `decode` | `decode-native`, symphonia |
 | `encode` | every encoder, and every format of `encode` and `FileEncoder` | `lossless-encode`, `aac-encode`, `alac-encode`, `ac3-encode`, `eac3-encode`, `mp3-encode`, `opus-encode`, `vorbis-encode` |
 | `lossless-encode` | WAV, AIFF and FLAC writing | `pcm-encode`, `flac-encode` |
-| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`; `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
+| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`, `wav_float_header_with_bwf`; `repair_wav` (size fields of a WAV left unfinished by a crash); `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
 | `flac-decode` | `flac::decode` (whole `.flac` files) and `flac::Decoder` (single frames, for callers that demux FLAC themselves); native, CRC-checked, 4 to 32 bits. `decode` still uses symphonia for FLAC files | none |
 | `flac-encode` | `encode`, `FileEncoder` for FLAC; `flac::Encoder`, the packet encoder for callers that mux FLAC themselves | craft-media `bitstream` |
 | `aac-decode`, `aac-encode` | `aac::Decoder`, `aac::Encoder`; with `aac-decode`, `aac::latm_config` / `latm_split` for LOAS / LATM frames (AAC in MPEG transport streams); with `aac-encode`, `encode`, `FileEncoder` for AAC in M4A and `PacketEncoder` for AAC | craft-media `bitstream`; `aac-encode` also `isobmff` |
@@ -218,8 +218,10 @@ target, call `reset()`, decode from there, and drop the output before the target
 The codec modules are also usable on their own. `aac::Decoder`, `opus::Decoder` and
 `vorbis::decoder::Decoder` return the codec's channel order; `aac::wav_order(channel_config)`,
 `opus::wav_order(channels)` and `vorbis::wav_order(channels)` map it to WAV order, and
-`vorbis::layout(channels)` gives the speakers of the result. `ac3::Decoder` and `mpa::Decoder`
-output WAV order.
+`vorbis::layout(channels)` gives the speakers of the result. `opus::wav_order` applies only to
+mapping family 1. Family 0 is mono or stereo, which is already in WAV order. For other families,
+`TrackDecoder` assigns no conventional speaker mapping and leaves channels in stream order.
+`ac3::Decoder` and `mpa::Decoder` output WAV order.
 
 ### Encode a file
 
@@ -551,10 +553,18 @@ match craft_audio::decode(&bytes, None) {
   the end a file declares is not presented.
 - A Matroska track's end comes from its timestamps, so it is known to one timestamp tick (usually
   1 ms) unless the last block has `DiscardPadding`.
-- E-AC-3: `ac3::Decoder` and `TrackDecoder` retain independent-substream decoding, so a
-  7.1 programme is presented as its 5.1 compatibility downmix. Use `ac3::ProgrammeDecoder`
-  with an explicit expected layout for complete six-block 7.1 access units; see below.
-  Adaptive hybrid transform and enhanced coupling return `Unsupported`.
+- E-AC-3 7.1: when a track's first packet is one complete six-block access unit (the 3/2+LFE
+  core followed by its dependent rear pair, as the encoder writes), `TrackDecoder` and the
+  readers decode it with `ac3::ProgrammeDecoder` and present all eight channels in WAVE order.
+  A packet of several access units decodes unit by unit. A unit the programme decoder cannot
+  assemble (for example one without its dependent substream) decodes its core as before, placed
+  in the same eight channels with the missing speakers silent; the other units keep their rear
+  pair. A decoder that did not take the previous unit starts its overlap clean. A raw stream's dependent
+  syncframes join the packet of the syncframe before them, up to one access unit. Other
+  dependent channel maps keep independent-substream decoding, so they are presented as the
+  core's downmix; `ac3::Decoder` alone always is. MP4 `dec3_layout` counts the channels a
+  dependent substream's `chan_loc` adds. Adaptive hybrid transform and enhanced coupling
+  return `Unsupported`.
 - E-AC-3 with syncframes of fewer than six blocks: a seek decodes from the start of the stream,
   because such syncframes may reuse exponents from any syncframe before them. A seek in Matroska
   E-AC-3 reads the syncframe headers of the packets before its target to find the packets' places.

@@ -26,6 +26,8 @@ pub(super) struct Body<'a> {
     /// Compact only: the host gave a compare colour, so the compare block stands beside the area (Word's Colors
     /// dialog's New over Current). The Full layout always shows it.
     pub compare: bool,
+    /// The compare block's current half shows no colour.
+    pub no_current: bool,
     pub alpha: bool,
     pub dynamic_tracks: bool,
     pub eyedropper: bool,
@@ -60,7 +62,7 @@ impl<'a> Body<'a> {
                     let mut row = ChannelRow::new(
                         channel_name(model, i, &visible),
                         Bind::given(pass.shows(f64::from(values.values[i]))),
-                        ChannelRule::of(channel),
+                        ChannelRule::in_model(model, channel),
                     )
                     .short(channel.label)
                     .unit(ChannelUnit::of(channel.unit));
@@ -94,7 +96,7 @@ impl<'a> Body<'a> {
         let mode: AreaMode = pass.mode;
         let model = mode.model();
         let [across, down] = mode.area();
-        let values = pass.shown.values_in(model);
+        let values = pass.shown.area_values(model, &pass.rules);
         let levels = pass.rules.web.then_some(WEB_LEVELS);
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let mut area = ColorArea::new(Label::from(mode.name()), mode, Bind::given(values))
@@ -106,9 +108,9 @@ impl<'a> Body<'a> {
                 strip = strip.quantize(levels);
             }
             let edit = area.show(ui);
-            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_values(v, model, &pass.rules));
+            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_area_values(v, model, &[across, down], &pass.rules));
             let edit = strip.show(ui);
-            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_values(v, model, &pass.rules));
+            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_area_values(v, model, &[mode.strip()], &pass.rules));
         });
     }
 

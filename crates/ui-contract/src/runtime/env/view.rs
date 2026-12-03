@@ -2,7 +2,7 @@
 
 use super::app_values::EnvValue;
 use super::label::Label;
-use super::units::{PointSize, UnitWords, Units, ZoomPrecision};
+use super::units::{InchSpelling, PointSize, UnitWords, Units, ZoomPrecision};
 use super::values::{MotionPolicy, Scale};
 use super::{Held, ItemFacts, Scoped};
 use crate::runtime::commands::CommandChain;
@@ -14,14 +14,20 @@ use craft_theme::Mode;
 use egui::Id;
 use std::sync::Arc;
 
-/// What component code sees: everything in `Env` except tokens, size, enabled, read-only, arena, transform
-/// and `ids_stable`.
+/// What component code sees: everything in `Env` except tokens, size, enabled, read-only, arena and `ids_stable`. Of
+/// the transforms around it, it sees only their scale (`view_scale`), so it measures for the zoom it shows at.
 #[derive(Clone, Copy)]
 pub struct EnvView<'a> {
     pub(super) scoped: &'a Scoped,
 }
 
 impl<'a> EnvView<'a> {
+    /// The product of the `ContainerProps::transform` scales around the scope, 1.0 outside them and in a layer opened
+    /// inside them.
+    pub fn view_scale(&self) -> f32 {
+        self.scoped.view_scale
+    }
+
     /// The footer a `FooterSlot` under this scope places, if a container offers one.
     pub(crate) fn footer_slot(&self) -> Option<super::FooterSlotOf> {
         self.scoped.footer_slot
@@ -30,6 +36,12 @@ impl<'a> EnvView<'a> {
     /// The height, icon side, padding, gap and field widths of a control of `size`.
     pub(crate) fn control(&self, size: craft_theme::ControlSize) -> craft_behavior::ControlMetrics {
         self.scoped.control(size)
+    }
+
+    /// Whether an enclosing body is measuring the smallest width its children can use.
+    #[doc(hidden)]
+    pub fn measuring_least_width(&self) -> bool {
+        self.scoped.least
     }
 
     /// The facts the collection recorded for the item `id`.
@@ -163,6 +175,7 @@ impl<'a> EnvView<'a> {
     /// The scope's number format and unit words, to read and write numbers with their unit.
     pub fn units(&self) -> Units {
         Units::new(self.scoped.format.clone(), self.words::<UnitWords>(), self.scoped.words.clone(), self.scoped.values.get::<PointSize>())
+            .inches(self.scoped.values.get::<InchSpelling>())
             .with_zoom_precision(self.scoped.values.get::<ZoomPrecision>())
     }
 

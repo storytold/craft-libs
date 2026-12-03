@@ -96,6 +96,10 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     }
     let (read, reading) = take_read(ctx, viewport);
     at_hand.extend(read);
+    // The app reads the drop after this pass's components ran: the focused field's typed text commits first.
+    if !at_hand.is_empty() {
+        crate::runtime::focus::commit_focused(ctx);
+    }
     Seen { hovered, dropped: at_hand, reading }
 }
 
@@ -133,9 +137,15 @@ fn read_later(ctx: &Context, viewport: ViewportId, files: Vec<DroppedFileHandle>
     for file in files {
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let bytes = file.bytes_async().await.ok();
             let name = name_of(file.path());
-            post(&ctx, viewport, bytes.map(|bytes| OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) }));
+            let file = match file.bytes_async().await {
+                Ok(bytes) => Some(OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) }),
+                Err(error) => {
+                    log::warn!("couldn't read dropped file {name}: {error}");
+                    None
+                }
+            };
+            post(&ctx, viewport, file);
         });
     }
 }
