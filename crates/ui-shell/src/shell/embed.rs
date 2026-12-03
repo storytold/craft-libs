@@ -145,6 +145,10 @@ pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn c
         fn monitors(&self) -> Vec<Monitor> {
             self.monitors.clone()
         }
+
+        fn monitor_work_area(&self, window_px: [i32; 4]) -> Option<[i32; 4]> {
+            self.system.monitor_work_area(window_px)
+        }
     }
 
     let monitors = cc.winit_window().map_or_else(Vec::new, |window| {
