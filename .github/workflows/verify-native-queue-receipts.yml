@@ -1,7 +1,7 @@
-name: Match shared helper receipts to actual Windows spooler job IDs
+name: Keep the actual Windows job ID after the print helper is lost
 on:
   push:
-    branches: [verify/print-native-windows-receipts-4859]
+    branches: [verify/print-native-windows-worker-loss-4859]
 permissions:
   contents: read
   actions: read
@@ -25,12 +25,23 @@ jobs:
           artifact-ids: '15687665412'
           merge-multiple: true
           path: fixture
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47045336713
+          artifact-ids: '15689583908'
+          merge-multiple: true
+          path: control
       - name: Resolve the complete winprint draft and archive its exact dependency graph
         shell: pwsh
         run: |
           $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
           "CARGO_TARGET_DIR=$(Join-Path $disk.Root "receipt-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+          Copy-Item control/Cargo.lock Cargo.lock -Force
           python .github/qa/resolve-native-receipt.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash Cargo.lock).Hash -ne (Get-FileHash control/Cargo.lock).Hash) { throw 'The control and instrumented probe need the same dependency lock' }
+          python .github/qa/hold-terminal-reply.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item .github/qa/probe_receipt.rs crates/print/examples/probe_receipt.rs
       - name: Build the native helper and run shared receipt checks
@@ -51,8 +62,8 @@ jobs:
           name: native-receipt-probe
           path: probe-artifact/
           if-no-files-found: error
-      - name: Compare real queue IDs for a resumed job and a job removed while paused
-        run: ./.github/qa/native-receipt-queues.ps1
+      - name: Terminate only the test-owned helper after Windows accepts the complete job
+        run: ./.github/qa/worker-loss.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -71,12 +82,13 @@ jobs:
       - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
         with:
           packages: poppler-utils tesseract-ocr
-      - name: Read four numbered sheets and check the removed job left no output
+      - name: Verify the original four pages from both the acknowledged and uncertain jobs
         run: |
           set -euo pipefail
-          test ! -f evidence/remove.pdf
-          pdfinfo evidence/complete.pdf | grep -Eq '^Pages: +4$'
-          for i in 1 2 3 4; do
-            pdftoppm -f "$i" -l "$i" -singlefile -scale-to 1600 -png evidence/complete.pdf page
-            tesseract page.png stdout 2>/dev/null | grep -E "RC PAGE $i"
+          for outcome in control lost; do
+            pdfinfo "evidence/$outcome.pdf" | grep -Eq '^Pages: +4$'
+            for i in 1 2 3 4; do
+              pdftoppm -f "$i" -l "$i" -singlefile -scale-to 1600 -png "evidence/$outcome.pdf" page
+              tesseract page.png stdout 2>/dev/null | grep -E "RC PAGE $i"
+            done
           done
