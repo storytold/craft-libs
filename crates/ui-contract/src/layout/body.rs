@@ -489,8 +489,9 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     }
     // A direct child of a memoized view's content in a body that shares the axis is one of that body's children that
     // fill it, though the view's own room is unbounded: it is counted, then takes its share, as shown without the view.
+    // A least-width probe counts it no more than one shown directly.
     let in_view = env.fill_view.is_some_and(|(_, along)| along == axis) && env.fill_body.is_some_and(|(_, along)| along == axis);
-    if !offered.is_finite() && !in_view {
+    if !offered.is_finite() && (!in_view || env.least) {
         return measured;
     }
     match main_fill(ui, env, id, axis, weight) {

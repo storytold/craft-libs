@@ -456,6 +456,52 @@ fn wrapping_leaves_inside_a_memoized_view_keep_the_rows_height() {
     }
 }
 
+/// A view whose content is one `Stretch` leaf that fills the width.
+#[derive(MemoProps)]
+struct SharedStretch {
+    version: u32,
+}
+
+/// Shows the leaf of `SharedStretch`, and returns its rect.
+fn shared_stretch(_: &mut SharedStretch, ui: &mut egui::Ui) -> Rect {
+    let (seen, asked) = (RefCell::new(Seen::default()), Asked::default());
+    Stretch::new(&seen, &asked).sizing(Sizing::FillWidth).id_salt("stretch").show(ui).rect
+}
+
+/// The row and the `SharedStretch` leaf in a 400-wide row behind a side label, beside a body unit, the leaf shown
+/// directly or through a memoized view (`memo`).
+fn shared_stretch_row(memo: bool) -> [Rect; 2] {
+    use craft_ui::contract::SideLabel;
+
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 2]));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().label(SideLabel::new()).sizing(Sizing::FillWidth)).label("Width").id_salt("labeled").show(ui, |ui, _| {
+            let body = Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                Panel::new().id_salt("body unit").show(ui, |ui, _| {
+                    Block::new(Vec2::new(40.0, LINE)).show(ui);
+                });
+                let mut props = SharedStretch { version: 0 };
+                if memo { MemoView::new("view", props, shared_stretch).show(ui).unwrap_or(Rect::NOTHING) } else { shared_stretch(&mut props, ui) }
+            });
+            shown.set([body.output.rect, body.inner.unwrap_or(Rect::NOTHING)]);
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    seen.get()
+}
+
+/// The least-width probe of a labeled row does not count a filling leaf in a memoized view a second time, so the leaf
+/// takes the share it takes shown directly.
+#[trial]
+fn a_least_width_probe_does_not_count_a_memoized_filling_leaf_again() {
+    let [direct_row, direct] = shared_stretch_row(false);
+    let [memo_row, memo] = shared_stretch_row(true);
+    assert!(direct.width() > LEAST * 2.0, "the row leaves more than the leaf's minimum: {direct:?} in {direct_row:?}");
+    assert!((memo_row.width() - direct_row.width()).abs() < 0.5, "both rows have the same room: {memo_row:?}, {direct_row:?}");
+    assert!((memo.width() - direct.width()).abs() < 0.5, "the probe keeps the same fill share: {memo:?}, {direct:?}");
+}
+
 /// What fills the start of the `content_row` rig.
 #[derive(Clone, Copy, Debug)]
 enum First {
