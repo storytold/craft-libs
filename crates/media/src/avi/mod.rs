@@ -421,11 +421,13 @@ fn unwrap_size<S: ByteSource + ?Sized>(src: &S, id: &[u8; 4], data: u64, size: u
     }
     let first_riff = id == b"RIFF" && data == 8;
     let movi = !first_riff && id == b"LIST" && read(src, data, 4).is_ok_and(|t| t == b"movi");
-    // the list ends at the parent's end or at a chunk that is no stream's data or index (`idx1`,
-    // `JUNK`, a `RIFF AVIX`): frames of equal size can put another frame where a wrapped size ends
+    // the list ends at the parent's end or at a chunk that is no stream's data, index or `rec `
+    // list (`idx1`, `JUNK`, a `RIFF AVIX`): frames of equal size can put another frame where a
+    // wrapped size ends
+    let frame = |id: &[u8]| id.starts_with(b"ix") || id == b"LISTrec " || Stream::number(&fourcc(id, 0)).is_some();
     let ends_at = |size: u64| {
         let at = data + size + (size & 1);
-        chunk_starts(src, at, to) && !(at < to && read(src, at, 4).is_ok_and(|id| id.starts_with(b"ix") || Stream::number(&fourcc(&id, 0)).is_some()))
+        chunk_starts(src, at, to) && !(at < to && read(src, at, 12).is_ok_and(|h| frame(&[&h[..4], &h[8..]].concat())))
     };
     if !first_riff && !movi || ends_at(size) {
         return size;
@@ -751,7 +753,8 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 /// When the `movi` list (`movi`, its type id, to `movi_end`) reaches more than 4 GB past the
 /// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
 /// wrapped. Each entry is then placed where a chunk with its id starts: first where file order
-/// puts it (past the next 4 GB when its offset drops from the one before), else at the nearest
+/// puts it (past the next 4 GB when its offset does not rise from the one before, as no two
+/// chunks share an offset), else at the nearest
 /// other 4 GB step, so a stretch of more than 4 GB without an entry and an index in playback
 /// order (`AVIF_MUSTUSEINDEX` in `flags`, the main header's), which may step back, are placed
 /// right too. The search stops after [`MAX_WRAPS`] entries that match nowhere (a hostile index).
@@ -770,14 +773,15 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
     let base = if relative { movi } else { 0 };
     let wraps = (movi_end - base) / WRAP;
     let file_order = flags & AVIF_MUSTUSEINDEX == 0;
-    let (mut k, mut last, mut misses) = (0u64, 0u32, 0u64);
+    let (mut k, mut last, mut misses) = (0u64, None, 0u64);
     for e in entries {
         let (id, flags, low, len) = (fourcc(e, 0), le32(e, 4), le32(e, 8), le32(e, 12));
         // AVIIF_LIST entries (`rec ` lists) and palette changes carry no samples
         let sample = flags & 1 == 0 && &id[2..] != b"pc";
         if wraps > 0 {
             let at = |k: u64| base + k * WRAP + u64::from(low);
-            let guess = (k + u64::from(file_order && low < last)).min(wraps);
+            // in file order no two chunks share an offset: one that does not rise has wrapped
+            let guess = (k + u64::from(file_order && last.is_some_and(|last| low <= last))).min(wraps);
             k = if !sample || misses >= MAX_WRAPS || id_at(at(guess)) == Some(id) {
                 guess
             } else if let Some(found) = (guess + 1..=wraps).chain((0..guess).rev()).find(|&k| id_at(at(k)) == Some(id)) {
@@ -787,7 +791,7 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
                 guess
             };
         }
-        last = low;
+        last = Some(low);
         let off = k * WRAP + u64::from(low);
         if !sample {
             continue;
