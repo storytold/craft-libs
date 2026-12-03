@@ -16,20 +16,37 @@ const ROOM: Vec2 = Vec2::new(900.0, 80.0);
 const DOCUMENT: PixelSize = PixelSize::new(1000, 500);
 
 fn rig(start: Constraint, units: Option<UnitKind>, enabled: bool) -> (Fixture, Rc<Cell<Constraint>>) {
+    let (fixture, state, _) = rig_with_picks(start, units, enabled);
+    (fixture, state)
+}
+
+/// The last unit the cells reported as picked.
+type Picked = Rc<Cell<Option<UnitKind>>>;
+
+/// Like [`rig`], also keeping the last unit the cells reported as picked.
+fn rig_with_picks(start: Constraint, units: Option<UnitKind>, enabled: bool) -> (Fixture, Rc<Cell<Constraint>>, Picked) {
     let state = Rc::new(Cell::new(start));
-    let seen = state.clone();
+    let picked = Rc::new(Cell::new(None));
+    let (seen, picks) = (state.clone(), picked.clone());
     let mut fixture = Fixture::new(move |ui| {
-        let list = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches"), Entry::new(UnitKind::Centimetres, "Centimetres")];
+        let list = [
+            Entry::new(UnitKind::Pixels, "Pixels"),
+            Entry::new(UnitKind::Inches, "Inches"),
+            Entry::new(UnitKind::Centimetres, "Centimetres"),
+            Entry::new(UnitKind::Percent, "Percent"),
+        ];
         let mut value = seen.get();
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let fields = ConstraintFields::new(Bind::bound(&mut value)).enabled(enabled);
             let fields = if let Some(unit) = units { fields.size_units(unit, &list, 100.0, DOCUMENT) } else { fields };
-            fields.show(ui);
+            if let Some(unit) = fields.show(ui).unit_picked {
+                picks.set(Some(unit));
+            }
         });
         seen.set(value);
     });
     fixture.room(ROOM).settle();
-    (fixture, state)
+    (fixture, state, picked)
 }
 
 /// The Width field, then the Height field.
@@ -87,6 +104,24 @@ fn typed_ratios_clamp_to_999_999_and_keep_three_decimals() {
     assert_eq!(typed("999.5"), 999.5, "a value inside the range is kept");
     assert_eq!(typed("1.23456"), 1.235, "more than 3 decimals round to 3");
     assert_eq!(typed("0"), 0.001, "the bottom of the range");
+}
+
+/// A unit named in the typed text becomes the size unit when the menu lists it; a bare number, the field's own unit
+/// and a unit the menu lacks leave it.
+#[trial]
+fn a_typed_unit_the_menu_lists_is_reported_as_picked() {
+    let picked = |unit: UnitKind, text: &str| {
+        let (mut fixture, _, picked) = rig_with_picks(Constraint::Size(640.0, 480.0), Some(unit), true);
+        let (w, _) = fields(&fixture);
+        type_into(&mut fixture, &w, text);
+        picked.get()
+    };
+    assert_eq!(picked(UnitKind::Pixels, "3in"), Some(UnitKind::Inches));
+    assert_eq!(picked(UnitKind::Pixels, "50%"), Some(UnitKind::Percent));
+    assert_eq!(picked(UnitKind::Inches, "250px"), Some(UnitKind::Pixels));
+    assert_eq!(picked(UnitKind::Inches, "3"), None, "a bare number keeps the unit");
+    assert_eq!(picked(UnitKind::Inches, "4in"), None, "the field's own unit is no pick");
+    assert_eq!(picked(UnitKind::Pixels, "30mm"), None, "a unit the menu lacks is no pick");
 }
 
 /// With its own Height unit, a unit picked on Width changes Width alone: Height keeps showing and reading its unit,
