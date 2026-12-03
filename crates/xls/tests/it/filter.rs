@@ -125,3 +125,28 @@ fn a_column_without_a_usable_condition_or_with_a_cut_record_is_left_out() {
     let cols = columns(&[af(0, 0, [UNUSED; 2], &[]), cut, good]);
     assert_eq!(cols.iter().map(|c| c.column).collect::<Vec<_>>(), [3]);
 }
+
+#[test]
+fn a_second_comparison_that_cannot_be_read_leaves_the_column_out() {
+    // Sign 7 names no comparison.
+    let cols = columns(&[af(0, 0, [number(4, 5.0), number(7, 1.0)], &[]), af(1, 0, [number(4, 5.0), UNUSED], &[])]);
+    assert_eq!(cols.iter().map(|c| c.column).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn the_criteria_of_a_custom_view_are_not_the_sheets() {
+    let cols = columns(&[
+        af(0, 0, [number(4, 5.0), UNUSED], &[]),
+        rec(0x01AA, &[0; 8]),
+        af(1, 0, [number(1, 0.0), UNUSED], &[]),
+        rec(0x01AB, &[]),
+        af(2, 0, [number(2, 1.0), UNUSED], &[]),
+    ]);
+    assert_eq!(cols.iter().map(|c| c.column).collect::<Vec<_>>(), [0, 2]);
+}
+
+#[test]
+fn the_number_of_filtered_columns_is_capped() {
+    let many: Vec<Vec<u8>> = (0..300).map(|n| af(n, 0, [number(4, 5.0), UNUSED], &[])).collect();
+    assert_eq!(columns(&many).len(), 256);
+}

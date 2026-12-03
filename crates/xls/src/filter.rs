@@ -68,6 +68,10 @@ pub(crate) fn column(c: &mut Cursor<'_, '_>) -> Result<Option<FilterColumn>, Err
     } else {
         let first = condition(&d[0], c)?;
         let second = condition(&d[1], c)?;
+        // A second comparison that is present but unreadable leaves the column unfiltered, as an unreadable first one does.
+        if d[1][0] != 0 && second.is_none() {
+            return Ok(None);
+        }
         let Some(first) = first else { return Ok(None) };
         FilterCriteria::Compare { first, second, or: flags & 0x0001 != 0 }
     };
