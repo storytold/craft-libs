@@ -995,3 +995,18 @@ fn rewriting_shared_style_names_scales_linearly_in_name_lookups() {
     assert!(small > 0);
     assert!(large <= 8 * small, "name lookups grew faster than the input: {small} -> {large}");
 }
+
+#[test]
+fn a_table_before_a_paragraph_that_starts_a_page_gains_no_paragraph_in_a_save_that_edits_nothing() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Standard" style:family="paragraph"/><style:style style:name="Annex" style:family="paragraph" style:parent-style-name="Standard" style:master-page-name="Second"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Second" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let table = r#"<table:table><table:table-column/><table:table-row><table:table-cell><text:p>cell</text:p></table:table-cell></table:table-row></table:table>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text>{table}<text:p text:style-name="Annex">Next</text:p></office:text></office:body></office:document-content>"#
+    );
+    let saved = content_of(&export(&import(&package(&content, Some(&styles))).unwrap()).unwrap());
+    let table_end = saved.find("</table:table>").expect("the table is gone") + "</table:table>".len();
+    let next = saved.find(r#"<text:p text:style-name="Annex">Next</text:p>"#).expect("the paragraph is gone");
+    assert!(saved[table_end..next].trim().is_empty(), "a paragraph was added after the table: {saved}");
+}
