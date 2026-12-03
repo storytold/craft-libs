@@ -473,6 +473,23 @@ impl OutlineDraft {
         Some(if points.len() >= 3 { DraftEvent::Closed { points, straight } } else { DraftEvent::Cancelled })
     }
 
+    /// A press at `at` that ends the outline with it (the Polygonal Lasso's ⌘-click): the press's vertex
+    /// ([`shift_step`](Self::shift_step), as a plain click would place it) is added as the last one and the outline
+    /// closes, as [`close`](Self::close) does. A press that would close anyway (on the first or the last point) adds
+    /// nothing. `None` with no outline, with the button down or for a point that isn't finite.
+    pub fn close_at(&mut self, at: DraftPoint) -> Option<DraftEvent> {
+        if !self.is_open() || self.down || !at.at.x.is_finite() || !at.at.y.is_finite() {
+            return None;
+        }
+        if !self.hits_start(at) {
+            let vertex = self.shift_step(at);
+            if self.append(vertex) {
+                self.straight.push(self.points.len() - 1);
+            }
+        }
+        self.close()
+    }
+
     /// Drops an open outline: [`DraftEvent::Cancelled`]; `None` with no outline.
     pub fn cancel(&mut self) -> Option<DraftEvent> {
         if !self.is_open() {

@@ -717,6 +717,23 @@ fn a_polygonal_lasso_closes_by_double_click_or_its_start_and_retracts_by_backspa
     assert_eq!(events, [polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)], SelectionOperation::New)], "a click on the start closes");
 }
 
+// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes; on a lone
+// first vertex it is an ordinary vertex.
+#[trial]
+fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    hold(&mut rig, Modifiers::COMMAND);
+    click(&mut rig, (300.0, 100.0), Mods::CMD);
+    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 2 }, "a Cmd-click on one vertex adds a vertex");
+    click(&mut rig, (300.0, 300.0), Mods::CMD);
+    hold(&mut rig, Modifiers::NONE);
+    let events = rig.tool_mut().events();
+    assert_eq!(events, [polygon(&[(100.0, 100.0), (300.0, 100.0), (300.0, 300.0)], SelectionOperation::New)]);
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+}
+
 // A new outline replaces the selection while it is open: true only for the operation New.
 
 // ---- the Magnetic Lasso ----

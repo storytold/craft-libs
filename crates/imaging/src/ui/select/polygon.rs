@@ -17,8 +17,8 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// lands where the button goes up: a drag without Alt carries it from the press to the release, the first vertex too,
 /// and after an Alt part whose Alt was let go the release sets the next vertex. The first
 /// click latches the operation (Alt with nothing selected is New). The outline closes on a click near the first
-/// vertex (3 or more), on a click at the last, on Enter or a double-click. Backspace, Delete or a secondary click
-/// retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
+/// vertex (3 or more), on a click at the last, on Enter or a double-click, and on a Cmd-click once it has two vertices
+/// (the click's point becomes the last vertex). Backspace, Delete or a secondary click retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
 /// the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
 /// document change or [`reset`](Self::reset) drops it. While an outline is open, hovering near the canvas edge
 /// scrolls the view toward it (`CanvasTool::autoscrolls_on_hover`).
@@ -136,7 +136,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
 
     /// A secondary press retracts the last vertex (`ToolAction::Done`: no drag follows). Cmd inside the selection with
     /// no outline open: a pixel drag. Otherwise the click goes to the draft (the first latches the operation); a
-    /// double-click closes.
+    /// double-click closes, and so does a Cmd-click on an outline of two or more vertices (adding its point first).
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return ToolAction::Ignored };
@@ -152,7 +152,13 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         if pointer.mods.cmd && !open {
             return ToolAction::Ignored;
         }
-        let event = if open && pointer.clicks >= 2 { tool.draft.close() } else { tool.draft.press(sample(pointer, &place), probe.has_selection()) };
+        let event = if open && pointer.clicks >= 2 {
+            tool.draft.close()
+        } else if open && pointer.mods.cmd && tool.draft.points().len() >= 2 {
+            tool.draft.close_at(sample(pointer, &place))
+        } else {
+            tool.draft.press(sample(pointer, &place), probe.has_selection())
+        };
         apply(event, tool.bar, probe.has_selection(), &mut tool.operation, &mut tool.report);
         ToolAction::Claimed
     }
