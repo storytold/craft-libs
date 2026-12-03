@@ -494,7 +494,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     }
 
     /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
-    /// the pointer with the lasso icon beside it and the operation's badge.
+    /// the pointer with the lasso icon beside it and the operation's badge: the Lasso's icon during a freehand segment,
+    /// the Polygonal Lasso's in straight-segment mode.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         if cx.precise()
@@ -509,7 +510,13 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             None if cx.mods.cmd => None,
             None => SelectionOperation::resolve(tool.bar, cx.mods, self.probe.has_selection()).badge(),
         };
-        PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, ToolIcon::MagneticLasso.icon(), badge).into()
+        // A freehand segment shows the Lasso's glyph, straight-segment mode the Polygonal Lasso's.
+        let icon = match &tool.outline {
+            Some(o) if o.freehand => ToolIcon::Lasso,
+            Some(o) if o.straight => ToolIcon::PolygonalLasso,
+            _ => ToolIcon::MagneticLasso,
+        };
+        PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, icon.icon(), badge).into()
     }
 
     /// The first click starts an outline; later ones close near the first point, add a straight segment with Alt (and
