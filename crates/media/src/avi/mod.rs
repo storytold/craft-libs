@@ -416,16 +416,23 @@ fn chunk_starts<S: ByteSource + ?Sized>(src: &S, at: u64, to: u64) -> bool {
 /// files whose `RIFF AVIX` extensions follow, read as before.
 fn unwrap_size<S: ByteSource + ?Sized>(src: &S, id: &[u8; 4], data: u64, size: u64, to: u64) -> u64 {
     let room = to.saturating_sub(data);
-    let end = |size: u64| data + size + (size & 1);
-    let first_riff = id == b"RIFF" && data == 8;
-    if room < size.saturating_add(WRAP) || chunk_starts(src, end(size), to) {
+    if room < size.saturating_add(WRAP) {
         return size;
     }
-    if !first_riff && !(id == b"LIST" && read(src, data, 4).is_ok_and(|t| t == b"movi")) {
+    let first_riff = id == b"RIFF" && data == 8;
+    let movi = !first_riff && id == b"LIST" && read(src, data, 4).is_ok_and(|t| t == b"movi");
+    // a `movi` list ends at the parent's end or at a chunk that is no stream's data or index
+    // (`idx1`, `JUNK`): frames of equal size can put another frame where a wrapped size ends
+    let ends_at = |size: u64| {
+        let at = data + size + (size & 1);
+        chunk_starts(src, at, to)
+            && !(movi && at < to && read(src, at, 4).is_ok_and(|id| id.starts_with(b"ix") || Stream::number(&fourcc(&id, 0)).is_some()))
+    };
+    if !first_riff && !movi || ends_at(size) {
         return size;
     }
     for real in (1..=MAX_WRAPS).map(|k| size + k * WRAP).take_while(|&real| real <= room) {
-        if chunk_starts(src, end(real), to) {
+        if ends_at(real) {
             return real;
         }
     }
@@ -744,9 +751,11 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 /// relative to the `movi` list's type id, or (some writers) absolute: the first entry decides.
 /// When the `movi` list (`movi`, its type id, to `movi_end`) reaches more than 4 GB past the
 /// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
-/// wrapped: entries are in file order, so one that drops from the one before is counted on past
-/// the next 4 GB. An index in playback order (`AVIF_MUSTUSEINDEX` in `flags`, the main header's)
-/// may step back, so its offsets are taken as written.
+/// wrapped. Each entry is then placed where a chunk with its id starts: first where file order
+/// puts it (past the next 4 GB when its offset drops from the one before), else at the nearest
+/// other 4 GB step, so a stretch of more than 4 GB without an entry and an index in playback
+/// order (`AVIF_MUSTUSEINDEX` in `flags`, the main header's), which may step back, are placed
+/// right too. The search stops after [`MAX_WRAPS`] entries that match nowhere (a hostile index).
 fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, (movi, movi_end): (u64, u64), flags: u32) {
     let Ok(b) = read(src, at, size.min(src.len() / 2)) else { return };
     let entries: Vec<&[u8]> = b.as_chunks::<16>().0.iter().map(|e| e.as_slice()).collect();
@@ -760,17 +769,28 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
         None => true,
     };
     let base = if relative { movi } else { 0 };
-    let wraps = movi_end - base > WRAP && flags & AVIF_MUSTUSEINDEX == 0;
-    let (mut high, mut last) = (0u64, 0u32);
+    let wraps = (movi_end - base) / WRAP;
+    let file_order = flags & AVIF_MUSTUSEINDEX == 0;
+    let (mut k, mut last, mut misses) = (0u64, 0u32, 0u64);
     for e in entries {
         let (id, flags, low, len) = (fourcc(e, 0), le32(e, 4), le32(e, 8), le32(e, 12));
-        if wraps && low < last {
-            high += WRAP;
+        // AVIIF_LIST entries (`rec ` lists) and palette changes carry no samples
+        let sample = flags & 1 == 0 && &id[2..] != b"pc";
+        if wraps > 0 {
+            let at = |k: u64| base + k * WRAP + u64::from(low);
+            let guess = (k + u64::from(file_order && low < last)).min(wraps);
+            k = if !sample || misses >= MAX_WRAPS || id_at(at(guess)) == Some(id) {
+                guess
+            } else if let Some(found) = (guess + 1..=wraps).chain((0..guess).rev()).find(|&k| id_at(at(k)) == Some(id)) {
+                found
+            } else {
+                misses += 1;
+                guess
+            };
         }
         last = low;
-        let off = high + u64::from(low);
-        // AVIIF_LIST entries (`rec ` lists) and palette changes carry no samples
-        if flags & 1 != 0 || &id[2..] == b"pc" {
+        let off = k * WRAP + u64::from(low);
+        if !sample {
             continue;
         }
         let Some(s) = Stream::number(&id).and_then(|n| streams.get_mut(n)) else { continue };

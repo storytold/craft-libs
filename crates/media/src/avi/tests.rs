@@ -689,20 +689,23 @@ impl ByteSource for Runs {
 /// One `RIFF AVI ` holding more than 4 GB without OpenDML, as Godot's movie maker writes it: the
 /// `movi` size and the `idx1` offsets wrapped at 2^32, and the `RIFF` size wrapped and a few
 /// bytes short. Every frame is found, also the one past 4 GB, even when frame data at the stated
-/// `movi` end looks like a chunk header, and when JUNK between frames keeps an offset's drop
-/// under 2 GB. The header list before `movi` keeps its size although chunks follow 4 GB past its
-/// end. An index in playback order (`AVIF_MUSTUSEINDEX`) is taken as written.
+/// `movi` end looks like a chunk header, when JUNK between frames keeps an offset's drop under
+/// 2 GB, and when no frame lies between the first and the one past 4 GB (no drop at all). The
+/// header list before `movi` keeps its size although chunks follow 4 GB past its end. An index in
+/// playback order (`AVIF_MUSTUSEINDEX`) that steps back is placed right too.
 #[test]
 fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
     for stray in [&[0u8; 0][..], b"ABCD\x20\0\0\0", b"ABCD\xf0\xff\xff\xff"] {
-        for mid_off in [3u64 << 30, 1 << 30] {
+        for mid_off in [Some(3u64 << 30), Some(1 << 30), None] {
             wrapped_riff(stray, mid_off, 0);
         }
     }
-    wrapped_riff(&[], 3 << 30, AVIF_MUSTUSEINDEX);
+    for mid_off in [Some(3u64 << 30), Some(1 << 30)] {
+        wrapped_riff(&[], mid_off, AVIF_MUSTUSEINDEX);
+    }
 }
 
-fn wrapped_riff(stray: &[u8], mid_off: u64, flags: u32) {
+fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, flags: u32) {
     let wrap = 1u64 << 32;
     let mut avih = vec![0u8; 56];
     avih[12..16].copy_from_slice(&flags.to_le_bytes());
@@ -715,16 +718,20 @@ fn wrapped_riff(stray: &[u8], mid_off: u64, flags: u32) {
     let movi = head.len() as u64 + 8;
     head.extend(b"LIST\0\0\0\0movi");
     head.extend(chunk(b"00dc", &[1; 10]));
-    // a frame `mid_off` in, then one past 4 GB
-    let mid = chunk(b"00dc", &[3; 8]);
+    // maybe a frame `mid_off` in, then one past 4 GB
     let late_off = wrap + 64;
     let late = chunk(b"00dc", &[2; 6]);
     let idx1_at = movi + late_off + late.len() as u64;
+    let mut frames = vec![(4u64, 10u32), (late_off, 6)];
+    if let Some(mid_off) = mid_off {
+        // in playback order the frame past 4 GB comes before the one in the middle
+        frames.insert(if flags & AVIF_MUSTUSEINDEX == 0 { 1 } else { 2 }, (mid_off, 8));
+    }
     let mut ix = Vec::new();
-    for (off, len) in [(4u64, 10u32), (mid_off, 8), (late_off, 6)] {
+    for (off, len) in &frames {
         ix.extend_from_slice(b"00dc");
         ix.extend_from_slice(&0x10u32.to_le_bytes());
-        ix.extend_from_slice(&(off as u32).to_le_bytes());
+        ix.extend_from_slice(&(*off as u32).to_le_bytes());
         ix.extend_from_slice(&len.to_le_bytes());
     }
     let idx1 = chunk(b"idx1", &ix);
@@ -736,19 +743,65 @@ fn wrapped_riff(stray: &[u8], mid_off: u64, flags: u32) {
     let stray_at = movi + (movi_size as u32) as u64;
     // chunks 4 GB past the header list's end (where the `movi` header is)
     let junk = [chunk(b"JUNK", &[]), chunk(b"JUNK", &[])].concat();
-    let src = Runs(
-        vec![(0, head), (stray_at, stray.to_vec()), (movi + mid_off, mid), (movi - 8 + wrap, junk), (movi + late_off, late), (idx1_at, idx1)],
-        len,
-    );
+    let mut runs = vec![(0, head), (stray_at, stray.to_vec()), (movi - 8 + wrap, junk), (movi + late_off, late), (idx1_at, idx1)];
+    if let Some(mid_off) = mid_off {
+        runs.push((movi + mid_off, chunk(b"00dc", &[3; 8])));
+    }
+    let src = Runs(runs, len);
     let f = open(&src).unwrap();
     assert_eq!(f.index, IndexSource::Idx1);
     let chunks = &f.streams[0].chunks;
-    assert_eq!(chunks.len(), 3);
-    assert_eq!(f.read_chunk(&src, 0, 1).unwrap(), [3; 8]);
-    if flags & AVIF_MUSTUSEINDEX == 0 {
-        assert!(chunks[2].offset > wrap);
-        assert_eq!(f.read_chunk(&src, 0, 2).unwrap(), [2; 6]);
-    } else {
-        assert!(chunks[2].offset < wrap);
+    assert_eq!(chunks.len(), frames.len());
+    for (i, (_, len)) in frames.iter().enumerate() {
+        let fill = match len {
+            10 => 1,
+            8 => 3,
+            _ => 2,
+        };
+        assert_eq!(f.read_chunk(&src, 0, i).unwrap(), vec![fill; *len as usize]);
     }
+    assert!(chunks.iter().any(|c| c.offset > wrap));
+}
+
+/// Frames of one size can put a frame header exactly where the wrapped `movi` size ends: 4 097
+/// frames 1 MiB apart. The `movi` list still runs on to its `idx1`, and the last frame (stored at
+/// the first frame's offset) reads its own data.
+#[test]
+fn a_frame_where_the_wrapped_movi_size_ends_is_not_its_end() {
+    let stride = 1u64 << 20;
+    let count = 4097u64;
+    let mut avih = vec![0u8; 56];
+    avih[24..28].copy_from_slice(&1u32.to_le_bytes());
+    let mut hdrl = chunk(b"avih", &avih);
+    hdrl.extend(strl(true));
+    let mut head = b"RIFF\0\0\0\0AVI ".to_vec();
+    head.extend(list(b"hdrl", &hdrl));
+    let movi = head.len() as u64 + 8;
+    head.extend(b"LIST\0\0\0\0movi");
+    let idx1_at = movi + 4 + count * stride;
+    let mut runs = Vec::new();
+    let mut ix = Vec::new();
+    for i in 0..count {
+        let off = 4 + i * stride;
+        let mut h = b"00dc".to_vec();
+        h.extend_from_slice(&((stride - 8) as u32).to_le_bytes());
+        h.extend_from_slice(&(i as u32).to_le_bytes());
+        runs.push((movi + off, h));
+        ix.extend_from_slice(b"00dc");
+        ix.extend_from_slice(&0x10u32.to_le_bytes());
+        ix.extend_from_slice(&(off as u32).to_le_bytes());
+        ix.extend_from_slice(&((stride - 8) as u32).to_le_bytes());
+    }
+    let idx1 = chunk(b"idx1", &ix);
+    let len = idx1_at + idx1.len() as u64;
+    head[4..8].copy_from_slice(&((len - 8) as u32).to_le_bytes());
+    head[movi as usize - 4..movi as usize].copy_from_slice(&((idx1_at - movi) as u32).to_le_bytes());
+    runs.push((0, head));
+    runs.push((idx1_at, idx1));
+    let src = Runs(runs, len);
+    let f = open(&src).unwrap();
+    assert_eq!(f.index, IndexSource::Idx1);
+    assert_eq!(f.streams[0].chunks.len(), count as usize);
+    let last = f.read_chunk(&src, 0, count as usize - 1).unwrap();
+    assert_eq!(last[..4], ((count - 1) as u32).to_le_bytes());
 }
