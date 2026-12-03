@@ -705,6 +705,18 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             break;
         }
         ctx.budget.set(ctx.budget.get() - 1);
+        // A note whose reference mark the author typed (`*`, a dagger) has that character at its CP
+        // instead of 0x02 ([MS-DOC] `FRD.nAuto` 0): the character is the reference, and its own mark.
+        let at = ctx.notes.partition_point(|(n, _, _)| *n < cp);
+        if c != '\u{2}'
+            && !c.is_control()
+            && let Some((_, kind, id)) = ctx.notes.get(at).filter(|(n, _, _)| *n == cp)
+        {
+            pb.push('\u{FFFC}', anchor_props(ctx, cp));
+            pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: c.to_string() });
+            cp = cp.saturating_add(units);
+            continue;
+        }
         // A section mark (0x0C) at a section's end is that section's last paragraph mark.
         let section_mark = c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
         match c {
