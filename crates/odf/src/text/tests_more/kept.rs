@@ -995,3 +995,37 @@ fn rewriting_shared_style_names_scales_linearly_in_name_lookups() {
     assert!(small > 0);
     assert!(large <= 8 * small, "name lookups grew faster than the input: {small} -> {large}");
 }
+
+#[test]
+fn empty_paragraphs_equal_in_the_model_each_keep_their_own_markup() {
+    // An empty line is as tall as the character style of its empty span, so two empty paragraphs
+    // that are the same to the model are not the same in the file.
+    let line = |style: &str| format!(r#"<text:p text:style-name="Standard"><text:span text:style-name="{style}"/></text:p>"#);
+    let (big, small) = (line("Big"), line("Small"));
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="Big" style:family="text"><style:text-properties fo:font-size="24pt"/></style:style><style:style style:name="Small" style:family="text"><style:text-properties fo:font-size="6pt"/></style:style></office:automatic-styles><office:body><office:text>{big}{small}{big}</office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, None)).unwrap();
+    let saved = content_of(&export(&d).unwrap());
+    assert_eq!(saved.matches(&big).count(), 2, "{saved}");
+    assert_eq!(saved.matches(&small).count(), 1, "{saved}");
+    // And in the order they were read.
+    let (first_big, small_at, last_big) = (saved.find(&big).unwrap(), saved.find(&small).unwrap(), saved.rfind(&big).unwrap());
+    assert!(first_big < small_at && small_at < last_big, "{saved}");
+}
+
+#[test]
+fn equal_empty_paragraphs_keep_the_page_each_one_starts() {
+    // An automatic style that only names a master page makes a paragraph start a page, and leaves
+    // it equal, to the model, to the empty paragraphs around it.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Wide" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="Next" style:family="paragraph" style:master-page-name="Wide"/></office:automatic-styles><office:body><office:text><text:p/><text:p text:style-name="Next"/><text:p/></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    assert!(d.sections().len() > 1, "the second paragraph starts a page in the model");
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert_eq!(back.sections().len(), d.sections().len());
+}
