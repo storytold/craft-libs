@@ -377,8 +377,7 @@ fn ticked_and_accepted<D: StackDialog>(dialog: D, tick: bool, accept: &[&str]) -
 
 #[trial]
 fn apply_to_all_shows_only_with_several_documents_and_rides_the_answer() {
-    // Save on macOS, Yes elsewhere.
-    let save = ["Save", "Yes"];
+    let save = ["Save"];
     let unsaved = |remaining: usize, tick: bool| {
         let (offered, result) = ticked_and_accepted(
             HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf").remaining(remaining)),

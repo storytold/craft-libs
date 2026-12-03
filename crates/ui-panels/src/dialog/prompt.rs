@@ -230,6 +230,8 @@ pub struct Prompt<'a> {
     /// What the dialog's layer is for: `LayerRole::Progress` for a job's progress window.
     #[prop(vis = "pub(super)")]
     layer_role: LayerRole,
+    /// Enter answers nothing and the focus starts on Cancel.
+    no_default: bool,
 }
 
 impl<'a> Prompt<'a> {
@@ -245,7 +247,17 @@ impl<'a> Prompt<'a> {
             escape: None,
             alert: false,
             layer_role: LayerRole::Plain,
+            no_default: false,
         }
+    }
+
+    /// The prompt has no default answer: Enter answers nothing, whatever has the focus, and the focus starts on the
+    /// Cancel answer, so Space answers Cancel. For a question whose proceeding answer destroys (Revert), which a user
+    /// answers only by a click, its letter or Space on its button.
+    #[must_use]
+    pub(super) fn no_default(mut self) -> Self {
+        self.no_default = true;
+        self
     }
 
     /// The prompt is an alert: its node has the alert-dialog role and the message (including any tone) as its
@@ -307,11 +319,16 @@ impl<'a> Prompt<'a> {
 
     /// Shows the prompt.
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
-        let Prompt { title, message, answers, extras, icon, open, escape, alert, layer_role } = self;
-        let (escape_at, enter_at) = (escape_answer(&answers, escape), default_answer(&answers));
+        let Prompt { title, message, answers, extras, icon, open, escape, alert, layer_role, no_default } = self;
+        let escape_at = escape_answer(&answers, escape);
+        let enter_at = if no_default { None } else { default_answer(&answers) };
+        // A prompt with no default by design focuses Cancel, and its footer keeps Enter from every button.
+        let cancel_at = answers.iter().position(|answer| answer.role() == DialogRole::Cancel).filter(|_| no_default);
+        let answers: Vec<FooterButton> =
+            answers.into_iter().enumerate().map(|(at, answer)| if cancel_at == Some(at) { answer.focus_without_enter() } else { answer }).collect();
         // With no available default answer (none, or a blocked one) focus stays off the buttons: landing on the first
         // other one would let Enter answer with it (Discard under a blocked Recover, Cancel in a job window).
-        let initial = if enter_at.is_some() { Initial::Default } else { Initial::Keep };
+        let initial = if enter_at.is_some() || cancel_at.is_some() { Initial::Default } else { Initial::Keep };
         let mut dialog = Dialog::prompt(title)
             .buttons(answers)
             .initial_focus(initial)
