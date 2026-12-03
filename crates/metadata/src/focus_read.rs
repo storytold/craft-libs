@@ -39,7 +39,7 @@ const MAX_SEGMENTS: usize = 1024;
 const MAX_ENTRIES: u64 = 8192;
 
 /// The tags whose values [`crate::focus`] and [`crate::sequence`] read from a Sony maker note.
-const NOTE_TAGS: [u16; 8] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402, sequence::RELEASE_MODE, sequence::SEQUENCE_NUMBER];
+const NOTE_TAGS: [u16; 9] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402, sequence::RELEASE_MODE, sequence::SEQUENCE_NUMBER, sequence::TAG_9400];
 
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]

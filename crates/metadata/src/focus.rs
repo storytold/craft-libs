@@ -285,7 +285,7 @@ pub fn synthetic_arw(mode: u8, samples: usize) -> Vec<u8> {
 }
 
 /// Undo the `0x94xx` byte substitution: the stored byte is `p³ mod 249` for `p < 249`.
-fn decipher(b: u8) -> u8 {
+pub(crate) fn decipher(b: u8) -> u8 {
     if b >= 249 {
         return b;
     }

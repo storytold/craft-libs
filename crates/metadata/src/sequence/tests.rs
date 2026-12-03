@@ -40,7 +40,7 @@ fn frame_numbers_are_read_with_and_without_the_maker_note_header() {
     for header in [true, false] {
         for order in [ByteOrder::Little, ByteOrder::Big] {
             let third = crate::read_exif(&file("SONY", header, order, Some(2), Some(3))).capture_sequence;
-            assert_eq!(third, Some(CaptureSequence { drive: Drive::Continuous, frame: 3 }), "header {header}, {order:?}");
+            assert_eq!(third, Some(CaptureSequence { drive: Drive::Continuous, frame: 3, pre_capture: None }), "header {header}, {order:?}");
             let next = crate::read_exif(&file("SONY", header, order, Some(2), Some(4))).capture_sequence;
             assert!(next.and_then(|n| n.press_frame()) > third.and_then(|t| t.press_frame()));
             let single = crate::read_exif(&file("SONY", header, order, Some(0), Some(0))).capture_sequence;
@@ -129,13 +129,68 @@ fn real_files_match_an_independent_survey() {
                 2 => Drive::Continuous,
                 v => Drive::Other(v),
             };
-            CaptureSequence { drive, frame: u32::from(n) }
+            CaptureSequence { drive, frame: u32::from(n), pre_capture: None }
         });
-        if got != want {
+        // (the survey lists drive mode and frame only; pre-capture has its own test)
+        if got.map(|g| (g.drive, g.frame)) != want.map(|w| (w.drive, w.frame)) {
             mismatched.push(format!("{}: {got:?} vs {want:?}", cols[0]));
         }
         checked += 1;
     }
     eprintln!("checked {checked} files, {} mismatched", mismatched.len());
     assert!(checked > 0 && mismatched.is_empty(), "{mismatched:#?}");
+}
+
+/// An a7 V's ARW-style note with drive mode, frame number and a `0x9400` block of `len` bytes whose
+/// pre-capture byte holds `marker` (as stored: 0 and 255 encipher to themselves), for `model`.
+fn pre_capture_file(model: &str, len: usize, marker: u8) -> Vec<u8> {
+    let order = ByteOrder::Little;
+    let mut block = vec![0u8; len];
+    if let Some(b) = block.get_mut(0x0182) {
+        *b = marker;
+    }
+    // the IFD: three entries, then the block after it (offsets are into the whole file, filled below)
+    let mut note = Vec::new();
+    order.put_u16(&mut note, 3);
+    for (tag, v) in [(RELEASE_MODE, 2u16), (SEQUENCE_NUMBER, 4)] {
+        order.put_u16(&mut note, tag);
+        order.put_u16(&mut note, 3);
+        order.put_u32(&mut note, 1);
+        order.put_u16(&mut note, v);
+        order.put_u16(&mut note, 0);
+    }
+    order.put_u16(&mut note, TAG_9400);
+    order.put_u16(&mut note, 7);
+    order.put_u32(&mut note, len as u32);
+    let value_at = note.len();
+    order.put_u32(&mut note, 0);
+    order.put_u32(&mut note, 0);
+    let block_at = note.len();
+    note.extend_from_slice(&block);
+    // a header-less note's offsets count from the TIFF start: write once to learn where the note lands
+    let build = |note: &[u8]| {
+        let mut exif = IfdBuilder::new();
+        exif.set(t::MAKER_NOTE, Value::Undefined(note.to_vec()));
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii("SONY".into()));
+        ifd0.set(t::MODEL, Value::Ascii(model.into()));
+        ifd0.set_child(t::EXIF_IFD, exif);
+        TiffWriter { order, bigtiff: false }.write(&[ifd0]).unwrap()
+    };
+    let first = build(&note);
+    let note_at = first.windows(note.len()).position(|w| w == note.as_slice()).unwrap();
+    note[value_at..value_at + 4].copy_from_slice(&((note_at + block_at) as u32).to_le_bytes());
+    build(&note)
+}
+
+#[test]
+fn an_a7v_frame_says_whether_it_was_pre_captured() {
+    let read = |model: &str, len: usize, marker: u8| crate::read_exif(&pre_capture_file(model, len, marker)).capture_sequence;
+    let pre = read("ILCE-7M5", 436, 255).unwrap();
+    assert_eq!((pre.drive, pre.frame, pre.pre_capture), (Drive::Continuous, 4, Some(true)));
+    assert_eq!(read("ILCE-7M5", 436, 0).unwrap().pre_capture, Some(false), "a frame from the full press on");
+    // another body, another block layout or an unexpected value: not known, so not said
+    assert_eq!(read("ILCE-1", 436, 255).unwrap().pre_capture, None);
+    assert_eq!(read("ILCE-7M5", 400, 255).unwrap().pre_capture, None);
+    assert_eq!(read("ILCE-7M5", 436, 7).unwrap().pre_capture, None);
 }
