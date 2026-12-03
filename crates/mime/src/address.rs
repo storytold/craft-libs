@@ -73,7 +73,8 @@ impl Parts {
 /// `user@host` from the obsolete routed form `@a,@b:user@host`. The route ends at the first colon
 /// outside a domain literal, a comment and a quoted string, so an IPv6 literal
 /// (`[IPv6:2001:db8::1]`) on either side stays whole and a comment such as `(via: backup)` on a
-/// route domain does not supply the separator.
+/// route domain does not supply the separator. A backslash inside a route literal is plain text, as
+/// in a bare one, so the first `]` closes it.
 fn without_route(angle: &str) -> &str {
     if !angle.starts_with('@') {
         return angle;
@@ -87,7 +88,7 @@ fn without_route(angle: &str) -> &str {
             escaped = false;
             continue;
         }
-        if c == '\\' && (comment > 0 || quoted || literal) {
+        if c == '\\' && (comment > 0 || quoted) {
             escaped = true;
             continue;
         }
@@ -219,11 +220,8 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                 let mut probe = chars.clone();
                 let mut closed = false;
                 let mut nested = false;
-                while let Some(q) = probe.next() {
+                for q in probe.by_ref() {
                     match q {
-                        '\\' => {
-                            probe.next();
-                        }
                         ']' => {
                             closed = true;
                             break;
@@ -247,12 +245,16 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                     unclosed_literal = true;
                     continue;
                 }
-                while let Some(q) = chars.next() {
-                    if q == '\\' {
-                        if let Some(escaped) = chars.next() {
-                            parts.text.push(escaped);
-                            parts.raw.push('\\');
-                            parts.raw.push(escaped);
+                // RFC 5322 dtext excludes `\`; only the obsolete obs-dtext allows quoted pairs. Every
+                // literal here, bare or in a route, reads a backslash as plain text so the first `]`
+                // closes: an escape reading would let `[foo\]` swallow the recipients after it. The
+                // writer never sends a backslash inside a literal (see `is_addr_spec`).
+                // Folding white space is not part of the address: the address drops it, and the
+                // name, like everywhere else, gets one space.
+                for q in chars.by_ref() {
+                    if q.is_whitespace() {
+                        if !parts.text.ends_with([' ', '[']) {
+                            parts.text.push(' ');
                         }
                         continue;
                     }
@@ -310,7 +312,8 @@ fn is_addr_spec(s: &str) -> bool {
         if literal {
             match c {
                 ']' => literal = false,
-                c if c.is_whitespace() || "[<>(),;\\\"".contains(c) => return false,
+                // No backslash: dtext excludes it, and an obs-dtext reader would take `\]` as an escape.
+                c if c.is_whitespace() || "[<>(),;\"\\".contains(c) => return false,
                 _ => {}
             }
         } else if !quoted && c == '[' && prev == '@' {
@@ -432,8 +435,9 @@ mod tests {
         assert_eq!(parse_address_list("<@relay.example.org (via (fast: lane) backup):ada@example.org>"), [a("", "ada@example.org")]);
         // An unterminated literal does not swallow the recipients after it.
         assert_eq!(parse_address_list("ada@[192.0.2.1, bob@example.org"), [a("", "ada@[192.0.2.1"), a("", "bob@example.org")]);
-        // A quoted pair inside a route literal does not close it early.
-        assert_eq!(parse_address_list("<@[a\\]:b]:ada@example.org>"), [a("", "ada@example.org")]);
+        // A backslash inside a route literal is plain text, as in a bare literal: the first `]` closes it.
+        assert_eq!(parse_address_list("<@[a\\]:ada@example.org>"), [a("", "ada@example.org")]);
+        assert_eq!(parse_address_list("<@[a\\b]:ada@example.org>"), [a("", "ada@example.org")]);
         // A parenthesis inside a route literal is literal content, not a comment.
         assert_eq!(parse_address_list("<@[relay(foo]:ada@example.org>"), [a("", "ada@example.org")]);
         // A nested opening bracket rejects the first candidate, so the later
@@ -448,6 +452,37 @@ mod tests {
             parse_address_list("ada@[192.0.2.1, bob@[10.0.0.1, cy@example.org"),
             [a("", "ada@[192.0.2.1"), a("", "bob@[10.0.0.1"), a("", "cy@example.org")]
         );
+    }
+
+    #[test]
+    fn domain_literal_whitespace_and_backslashes() {
+        // Folding white space inside a bare literal is not part of the address, and never reaches a
+        // name or an address as a raw line break.
+        assert_eq!(parse_address_list("ada@[IPv6:\r\n 2001:db8::1]"), [a("", "ada@[IPv6:2001:db8::1]")]);
+        assert_eq!(parse_address_list("Meet @[Room\r\n\t1] <alice@example.org>"), [a("Meet @[Room 1]", "alice@example.org")]);
+        // A backslash in a bare literal is read as plain text, so a `]` after it still closes the
+        // literal. It is never written back: no backslash goes out inside `[...]`, and what goes out
+        // reads back as the same recipients.
+        let odd = parse_address_list("ada@[foo\\:bar]");
+        assert_eq!(odd, [a("", "ada@[foo\\:bar]")]);
+        let written = format_address_list(&odd);
+        assert!(!written.contains('\\'), "{written}");
+        assert_eq!(parse_address_list(&written).len(), 1);
+        let two = parse_address_list("ada@[foo\\], bob@example.org");
+        assert_eq!(two, [a("", "ada@[foo\\]"), a("", "bob@example.org")]);
+        let written = format_address_list(&two);
+        assert!(!written.contains('\\'), "{written}");
+        let back = parse_address_list(&written);
+        assert_eq!(back.len(), 2, "{written}");
+        assert_eq!(back[1], a("", "bob@example.org"));
+        // Valid literals still write back unchanged.
+        for addr in ["ada@[IPv6:2001:db8::1]", "ada@[192.0.2.1]"] {
+            let list = parse_address_list(addr);
+            assert_eq!(format_address_list(&list), format!("<{addr}>"));
+            assert_eq!(parse_address_list(&format_address_list(&list)), list);
+        }
+        assert_eq!(parse_address_list("Notify @[a\\b] <a@example.org>"), [a("Notify @[a\\b]", "a@example.org")]);
+        assert_eq!(parse_address_list("ada@[foo\\"), [a("", "ada@[foo\\")]);
     }
 
     #[test]
@@ -505,7 +540,7 @@ mod tests {
         }
 
         #[test]
-        fn address_soup_parses(s in "[a-c@<>\"(),;:\\\\ =?.\\[\\]]{0,40}") {
+        fn address_soup_parses(s in "[a-c@<>\"(),;:\\\\ =?.\\[\\]\t\r\n]{0,40}") {
             let _ = parse_address_list(&s);
         }
 
