@@ -2,6 +2,7 @@
 
 use craft_behavior::PixelSize;
 use craft_behavior::geometry::Constraint;
+use craft_host::{AppInfo, Host};
 use craft_ui::bars::{Bar, BarKind, ConstraintFields};
 use craft_ui::contract::{Bind, Entry, Role, ShowContainer as _};
 use craft_ui::runtime::env::UnitKind;
@@ -9,6 +10,7 @@ use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ROOM: Vec2 = Vec2::new(900.0, 80.0);
 const DOCUMENT: PixelSize = PixelSize::new(1000, 500);
@@ -61,4 +63,28 @@ fn typed_lengths_convert_through_the_document_in_every_unit() {
     assert_eq!(typed(UnitKind::Inches, "250px", true), Constraint::Size(250.0, 480.0), "pixels in an Inches field");
     assert_eq!(typed(UnitKind::Inches, "50%", true), Constraint::Size(500.0, 480.0), "percent of the width");
     assert_eq!(typed(UnitKind::Pixels, "50%", false), Constraint::Size(640.0, 250.0), "percent of the height");
+}
+
+/// Fixed Ratio sides take up to 999.999 and keep 3 decimals: the value the field shows is the value the binding holds.
+/// Typed under an English locale, so "." is the decimal symbol whatever the machine's settings.
+#[trial]
+fn typed_ratios_clamp_to_999_999_and_keep_three_decimals() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &["en"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build());
+    let typed = |text: &str| {
+        let (mut fixture, state) = rig(Constraint::Ratio(1.0, 1.0), None, true);
+        fixture.host(host.clone()).settle();
+        let (w, _) = fields(&fixture);
+        type_into(&mut fixture, &w, text);
+        match state.get() {
+            Constraint::Ratio(w, _) => w,
+            other => panic!("still Fixed Ratio, got {other:?}"),
+        }
+    };
+    assert_eq!(typed("2000"), 999.999, "above the range clamps to its top");
+    assert_eq!(typed("999.5"), 999.5, "a value inside the range is kept");
+    assert_eq!(typed("1.23456"), 1.235, "more than 3 decimals round to 3");
+    assert_eq!(typed("0"), 0.001, "the bottom of the range");
 }

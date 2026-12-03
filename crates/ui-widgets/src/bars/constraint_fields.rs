@@ -83,7 +83,8 @@ impl Outcome for ConstraintFieldsOutput {
 /// - Cells, in the bar's reading order: "Style:" with a `Select` of Normal, Fixed Ratio and Fixed Size; "Width:"
 ///   with a number field; a swap icon button; "Height:" with a number field. Each caption scrubs its field.
 /// - Normal ([`Constraint::Free`]): Width, swap and Height are greyed and show 1 and 1. Fixed Ratio
-///   ([`Constraint::Ratio`]): plain numbers in [`RATIO_RANGE`](Self::RATIO_RANGE). Fixed Size ([`Constraint::Size`],
+///   ([`Constraint::Ratio`]): plain numbers in [`RATIO_RANGE`](Self::RATIO_RANGE), kept to 3 decimals
+///   ([`ratio`](Self::ratio)). Fixed Size ([`Constraint::Size`],
 ///   pixels): lengths in the [size unit](Self::size_units) (pixels by default), typed text may carry another
 ///   unit's spelling (`2in`), a secondary click opens the units menu, values stay in 1..=[`SIZE_MAX`](Self::SIZE_MAX)
 ///   pixels, and leaving a field that shows a rounded value is no change.
@@ -103,13 +104,20 @@ pub struct ConstraintFields<'a> {
 
 impl<'a> ConstraintFields<'a> {
     /// The range of the Fixed Ratio fields.
-    pub const RATIO_RANGE: RangeInclusive<f64> = 0.001..=999.0;
+    pub const RATIO_RANGE: RangeInclusive<f64> = 0.001..=999.999;
     /// The largest Fixed Size side in pixels.
     pub const SIZE_MAX: f64 = 300_000.0;
     /// The ratio a switch to Fixed Ratio starts with.
     pub const RATIO_START: (f64, f64) = (1.0, 1.0);
     /// The size in pixels a switch to Fixed Size starts with.
     pub const SIZE_START: (f64, f64) = (64.0, 64.0);
+
+    /// A Fixed Ratio side as the fields keep it: rounded to 3 decimals and clamped to
+    /// [`RATIO_RANGE`](Self::RATIO_RANGE) (the reference application stores thousandths). A host that sets a ratio
+    /// from elsewhere (automation, saved settings) passes it through here so the drag uses what the field shows.
+    pub fn ratio(value: f64) -> f64 {
+        ((value * 1000.0).round() / 1000.0).clamp(*Self::RATIO_RANGE.start(), *Self::RATIO_RANGE.end())
+    }
 
     /// The cells over the host's `constraint`.
     pub fn new(constraint: Bind<'a, Constraint>) -> Self {
@@ -280,7 +288,7 @@ impl Cells<'_> {
             }
         });
         let edited = edited?;
-        let Some(c) = conversion else { return Some(edited) };
+        let Some(c) = conversion else { return Some(ConstraintFields::ratio(edited)) };
         // A field that shows a rounded value commits the rounded value when it is left: that is no change.
         let places = i32::try_from(*c.unit.decimals().end()).unwrap_or(0);
         if (edited - shown).abs() < 0.5 * 10f64.powi(-places) {
