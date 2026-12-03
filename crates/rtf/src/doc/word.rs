@@ -581,6 +581,11 @@ impl Reader {
     /// Metadata groups use the same stack as the body, but never dispatch document-level
     /// destinations (font tables, pictures, bookmarks and revisions) from inside a property.
     fn info_word(&mut self, word: &str, value: Option<i32>, starred: bool, first_in_group: bool) -> bool {
+        // A Unicode pair: `\upr` holds the ANSI form of the group, `\ud` its Unicode form. The ANSI one is left out.
+        if matches!(self.st.dest, Dest::InfoRoot | Dest::Info(_)) && matches!(word, "upr" | "ud") {
+            (self.st.upr, self.st.ud) = (word == "upr", word == "ud");
+            return true;
+        }
         match self.st.dest {
             Dest::InfoRoot => {
                 if first_in_group {
