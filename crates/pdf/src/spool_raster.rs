@@ -365,11 +365,7 @@ mod tests {
         let catalog = flat.get(flat.root().ok_or("missing saved catalog")?);
         let saved_tree = catalog.as_dict().and_then(|dict| dict.get(b"Pages")).ok_or("missing saved page tree")?;
         let saved_tree = flat.resolve(saved_tree);
-        let kids = saved_tree
-            .as_dict()
-            .and_then(|dict| dict.get(b"Kids"))
-            .and_then(Object::as_array)
-            .ok_or("missing saved pages")?;
+        let kids = saved_tree.as_dict().and_then(|dict| dict.get(b"Kids")).and_then(Object::as_array).ok_or("missing saved pages")?;
         let [first, second] = kids.as_slice() else {
             return Err("expected two saved pages".to_owned());
         };
