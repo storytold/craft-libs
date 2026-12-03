@@ -11,14 +11,14 @@
 //! and WinRT calls, so there is no `unsafe` here.
 
 use std::io::Write as _;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use winprint::printer::{DxgiPrintContextError, PrinterDevice, WinPdfPrinter, WinPdfPrinterError};
+use winprint::printer::{DxgiPrintContextError, JobStatus, PrinterDevice, WinPdfPrinter, WinPdfPrinterError};
 use winprint::ticket::document::{NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, reader::ParsableXmlDocument as _};
 use winprint::ticket::{FeatureOptionPack as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder};
 
 use crate::sheets::{self, Fit, SAME};
-use crate::submission::{Failure, NativeStatus, Outcome, Receipt};
+use crate::submission::{Failure, JobId, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
 use crate::{Cancel, Error, Job, Printer, Scaling, rgb};
 
@@ -325,6 +325,10 @@ fn imageable_margin(device: &PrinterDevice, ticket: &PrintTicket) -> f64 {
 /// it, and the folder is removed however the job ended. Windows answers once the job is in the
 /// queue: a paused queue or an offline printer keeps the job there, as with any program.
 pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Outcome {
+    submit_observing(pdf, job, progress, cancel, |_| {})
+}
+
+pub(crate) fn submit_observing(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel, observe: fn(Receipt)) -> Outcome {
     let read = sheets::read(pdf)?;
     read.check_print_annotations()?;
     let count = read.sheets.len();
@@ -403,44 +407,80 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         drop(file);
         let printer = WinPdfPrinter::new(device);
         let jobs = jobs as usize;
+        let mut accepted: Option<Receipt> = None;
         for copy in 0..jobs {
             // winprint converts the ticket to a DEVMODE through the provider before each job's
             // first progress report, which releases the guard.
             let mut provider = first.take().or_else(|| Some(print_ticket_provider()));
-            printer
-                .print_with_progress(&path, ticket.clone(), |processed, total| {
+            let latest = Arc::new(Mutex::new(None::<(bool, Receipt)>));
+            let events = latest.clone();
+            let result = printer.print_with_status(
+                &path,
+                ticket.clone(),
+                |processed, total| {
                     drop(provider.take());
                     // Page acceptance is distinct from terminal job success. The callback
                     // drains on the submitter's thread, so it can retain non-Send UI state.
                     let (processed, total) = (processed as usize, total as usize);
                     let _ = sender.send((copy * total + processed, jobs * total));
-                })
-                .map_err(|e| {
-                    let status = native_status(&e);
-                    let mut message = e.to_string();
-                    let mut cause = std::error::Error::source(&e);
-                    while let Some(source) = cause {
-                        message.push_str(&format!(": {source}"));
-                        cause = source.source();
+                },
+                move |status| {
+                    let mut latest = events.lock().unwrap_or_else(PoisonError::into_inner);
+                    if latest.as_ref().is_some_and(|(terminal, _)| *terminal) {
+                        return;
                     }
-                    if copy > 0 {
-                        let receipt = Receipt::message(format!("{copy} of {jobs} copies reached the queue, each as a job of its own"));
-                        Failure::OutcomeUnknown { message, status, receipt: Some(receipt) }
-                    } else if before_queue(&e) {
-                        Failure::not_submitted(message).with_status(status)
-                    } else {
-                        Failure::unknown(message).with_status(status)
+                    // Windows PrintDocumentPackageCompletion values 1, 2 and 3 are terminal.
+                    let terminal = matches!(status.completion, 1..=3);
+                    let receipt = queue_receipt(status);
+                    *latest = Some((terminal, receipt.clone()));
+                    if receipt.job_id.is_some() {
+                        observe(receipt);
                     }
-                })?;
+                },
+            );
+            let latest = latest.lock().unwrap_or_else(PoisonError::into_inner).take().map(|(_, receipt)| receipt);
+            if let Err(e) = result {
+                let status = native_status(&e).or_else(|| latest.as_ref().and_then(|receipt| receipt.status));
+                let mut message = e.to_string();
+                let mut cause = std::error::Error::source(&e);
+                while let Some(source) = cause {
+                    message.push_str(&format!(": {source}"));
+                    cause = source.source();
+                }
+                let receipt = latest.filter(|receipt| receipt.job_id.is_some()).or(accepted);
+                return Err(if receipt.is_some() || copy > 0 {
+                    let receipt =
+                        receipt.or_else(|| Some(Receipt::message(format!("{copy} of {jobs} copies reached the queue, each as a job of its own"))));
+                    Failure::OutcomeUnknown { message, status, receipt }
+                } else if before_queue(&e) {
+                    Failure::not_submitted(message).with_status(status)
+                } else {
+                    Failure::unknown(message).with_status(status)
+                });
+            }
+            if accepted.as_ref().is_none_or(|receipt| receipt.job_id.is_none()) {
+                accepted = latest.or(accepted);
+            }
         }
-        Ok((repeat, jobs))
+        Ok((repeat, jobs, accepted))
     });
     drop(dir);
-    Ok(Receipt::message(match result? {
+    let (repeat, jobs, accepted) = result?;
+    let message = match (repeat, jobs) {
         (Some(repeat), _) => format!("spooled {count} sheet(s) {} times, collated", repeat.copies),
         (None, jobs) if jobs > 1 => format!("spooled {count} sheet(s) as {jobs} jobs, one per collated copy"),
         _ => format!("spooled {count} sheet(s)"),
-    }))
+    };
+    Ok(Receipt { message, ..accepted.unwrap_or_else(|| Receipt::message(String::new())) })
+}
+
+fn queue_receipt(status: JobStatus) -> Receipt {
+    let id = status.job_id.map(std::num::NonZeroU32::get);
+    Receipt {
+        message: id.map_or_else(|| "Windows reported package status".into(), |id| format!("Windows queue job {id}")),
+        job_id: id.map(JobId::Windows),
+        status: Some(NativeStatus::WindowsHResult(status.hresult)),
+    }
 }
 
 fn before_queue(error: &WinPdfPrinterError) -> bool {
@@ -474,6 +514,14 @@ fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    #[trial]
+    fn windows_job_observer_maps_the_native_id_even_before_completion() {
+        let native = JobStatus { job_id: std::num::NonZeroU32::new(73), completion: 0, hresult: 0 };
+        let notice = queue_receipt(native);
+        assert_eq!(notice.job_id, Some(JobId::Windows(73)));
+        assert_eq!(notice.status, Some(NativeStatus::WindowsHResult(0)));
+    }
 
     #[trial]
     fn one_thread_at_a_time_is_in_the_print_ticket_provider() {
