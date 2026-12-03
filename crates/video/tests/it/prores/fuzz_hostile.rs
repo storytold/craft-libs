@@ -1,10 +1,9 @@
 //! Hostile-input robustness for ProRes: truncation, header corruption,
 //! and random bit mutations must never panic or crash the decoder.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use craft_video::prores::{ChromaFormat, DecodeOptions, Encoder, EncoderConfig, Frame, Profile, decode_frame, decode_frame_with, probe};
+
+use crate::fuzz_panics::Sweeps;
 
 struct Rng(u64);
 impl Rng {
@@ -19,29 +18,18 @@ impl Rng {
     }
 }
 
-static PANICS: AtomicUsize = AtomicUsize::new(0);
-
-fn count_panics() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
-            PANICS.fetch_add(1, Ordering::SeqCst);
-            eprintln!("PANIC: {info}");
-        }));
-    });
-}
+/// A panic the decoder catches is counted, so it still fails the test.
+static SWEEPS: Sweeps = Sweeps::new();
 
 fn run_one(data: &[u8], label: &str) {
     craft_media_testkit::set_progress(label);
-    count_panics();
-    let before = PANICS.load(Ordering::SeqCst);
-    let res = catch_unwind(AssertUnwindSafe(|| {
+    let clean = SWEEPS.run(|| {
         let _ = probe(data);
         let _ = decode_frame(data);
         let opts = DecodeOptions { bit_depth: Some(10), threads: false };
         let _ = decode_frame_with(data, &opts);
-    }));
-    assert!(res.is_ok() && PANICS.load(Ordering::SeqCst) == before, "panic on input: {label}");
+    });
+    assert!(clean, "panic on input: {label}");
 }
 
 fn make_seeds() -> Vec<(&'static str, Vec<u8>)> {

@@ -3,8 +3,7 @@
 //! Skips when ffmpeg is missing.
 
 use super::common;
-
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use crate::fuzz_panics::Sweeps;
 
 use craft_video::mpeg2::{Decoder, access_units, probe, scan_access_unit};
 
@@ -45,24 +44,12 @@ const SPECS: [common::Spec; 3] = [
     },
 ];
 
-static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Decoder worker threads catch panics and turn them into errors; count them so they still fail the test.
-fn count_panics() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
-            PANICS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            eprintln!("PANIC: {info}");
-        }));
-    });
-}
+/// A panic the decoder catches is counted, so it still fails the test.
+static SWEEPS: Sweeps = Sweeps::new();
 
 fn run_all(d: &[u8], label: &str) {
     craft_media_testkit::set_progress(label);
-    count_panics();
-    let before = PANICS.load(std::sync::atomic::Ordering::SeqCst);
-    let res = catch_unwind(AssertUnwindSafe(|| {
+    let clean = SWEEPS.run(|| {
         let _ = probe(d);
         let _ = scan_access_unit(d);
         for threads in [false, true] {
@@ -75,8 +62,8 @@ fn run_all(d: &[u8], label: &str) {
             let _ = dec.decode(d, 99);
             let _ = dec.flush();
         }
-    }));
-    assert!(res.is_ok() && PANICS.load(std::sync::atomic::Ordering::SeqCst) == before, "panic: {label}");
+    });
+    assert!(clean, "panic: {label}");
 }
 
 /// Seconds the whole sweep may take before it counts as a hang (override: CRAFT_TEST_TIMEOUT_SECS).
