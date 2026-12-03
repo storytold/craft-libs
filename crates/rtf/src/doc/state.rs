@@ -234,9 +234,10 @@ pub(super) struct St {
     pub(super) in_shpgrp: bool,
     /// The code page of the current font's charset (`\fcharset`), when it names one.
     pub(super) cp: Option<u16>,
-    /// Inside `\upr`: the ANSI side of a Unicode pair, which is left out; `\ud` is its Unicode side, which is read.
-    pub(super) upr: bool,
-    pub(super) ud: bool,
+    /// Inside the ANSI side of a Unicode pair (`\upr`), which is left out; `\ud` is its Unicode side, which is read.
+    pub(super) ansi: bool,
+    /// Whether that was so where the innermost `\upr` began: a pair inside an ANSI side stays left out.
+    pub(super) outer_ansi: bool,
     /// Space before/after (`\sb`, `\sa`), line spacing (`\sl`, `\slmult`) and indents
     /// (`\li`, `\ri`, `\fi`), twips.
     /// The paragraph's borders (`\brdrt`, `\brdrb`, `\brdrl`, `\brdrr`) and the side being
@@ -275,8 +276,8 @@ impl Default for St {
             field: None,
             in_shpgrp: false,
             cp: None,
-            upr: false,
-            ud: false,
+            ansi: false,
+            outer_ansi: false,
             borders: Default::default(),
             border_side: None,
             sb: None,

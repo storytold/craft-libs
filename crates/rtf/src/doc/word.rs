@@ -583,7 +583,11 @@ impl Reader {
     fn info_word(&mut self, word: &str, value: Option<i32>, starred: bool, first_in_group: bool) -> bool {
         // A Unicode pair: `\upr` holds the ANSI form of the group, `\ud` its Unicode form. The ANSI one is left out.
         if matches!(self.st.dest, Dest::InfoRoot | Dest::Info(_)) && matches!(word, "upr" | "ud") {
-            (self.st.upr, self.st.ud) = (word == "upr", word == "ud");
+            if word == "upr" {
+                (self.st.outer_ansi, self.st.ansi) = (self.st.ansi, true);
+            } else {
+                self.st.ansi = self.st.outer_ansi;
+            }
             return true;
         }
         match self.st.dest {
@@ -607,7 +611,10 @@ impl Reader {
                 if first_in_group && (starred || !(text || date || is_format_word(word))) {
                     self.st.dest = Dest::Skip;
                 } else if date && let Some(value) = value {
-                    self.record_created_part(word, value);
+                    // The ANSI side of a pair sets no date: the Unicode side does.
+                    if !self.st.ansi {
+                        self.record_created_part(word, value);
+                    }
                 } else if self.st.dest != Dest::Created {
                     if word == "plain" {
                         self.st.cp = self.font_cps.get(&self.deff).copied();

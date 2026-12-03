@@ -214,7 +214,7 @@ impl Reader {
     }
 
     pub(super) fn text(&mut self, s: &str) {
-        if self.st.upr && !self.st.ud {
+        if self.st.ansi {
             return;
         }
         match self.st.dest {
@@ -344,7 +344,7 @@ impl Reader {
             self.skip_chars -= 1;
             return;
         }
-        if self.st.upr && !self.st.ud {
+        if self.st.ansi {
             return;
         }
         self.finish_multibyte();
