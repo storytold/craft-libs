@@ -504,3 +504,31 @@ fn legacy_modules_still_meet_the_feature_allow_list() {
         assert!(bad.violations.iter().any(|v| matches!(v, Violation::InvalidModule(_))), "{prefix}: {bad:#?}");
     }
 }
+
+#[test]
+fn an_internal_externref_is_accepted_but_gc_types_are_still_refused() {
+    // Reference types are allowed, and wasmparser needs its GC type flag for `externref`.
+    assert_only(&gate(&package("accept_externref", &manifest_json())), &[]);
+    // The same flag must not let a module declare a GC type.
+    let report = gate(&package("reject_gc_struct", &manifest_json()));
+    assert!(report.violations.contains(&Violation::Feature(F::Gc)), "{report:#?}");
+}
+
+#[test]
+fn every_forbidden_feature_a_module_uses_is_reported() {
+    let report = gate(&package("reject_simd_and_tail_call", &manifest_json()));
+    assert!(report.violations.contains(&Violation::Feature(F::Simd128)), "{report:#?}");
+    assert!(report.violations.contains(&Violation::Feature(F::TailCall)), "{report:#?}");
+    assert!(!report.violations.iter().any(|v| matches!(v, Violation::InvalidModule(_))), "{report:#?}");
+}
+
+#[test]
+fn the_import_rule_still_applies_when_the_prefixes_are_mixed_or_the_legacy_abi_is_refused() {
+    let import = |report: &PolicyReport| report.violations.iter().any(|v| matches!(v, Violation::ExtraImport { .. }));
+    let mixed = gate(&fixture("legacy_mixed_with_import"));
+    assert!(mixed.violations.contains(&Violation::MixedLegacyPrefixes), "{mixed:#?}");
+    assert!(import(&mixed), "{mixed:#?}");
+    let refused = gate(&fixture("legacy_ec_with_import"));
+    assert!(refused.violations.contains(&Violation::LegacyNotAllowed(LegacyAbi::Effectcraft)), "{refused:#?}");
+    assert!(import(&refused), "{refused:#?}");
+}
