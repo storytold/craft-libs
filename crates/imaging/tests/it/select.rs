@@ -528,6 +528,42 @@ fn a_selection_drag_that_snaps_back_is_no_click_and_a_jittered_press_is() {
     }
 }
 
+// #18173: a Single Row or Single Column click with a selection operation (Shift adds, Alt subtracts, Shift+Alt
+// intersects) on the last selected line acts on that line: its far edge, a selection snap target next to the pointer,
+// does not pull the click onto the line beside it. A guide still pulls the line onto it.
+#[trial]
+fn a_single_line_operation_click_on_the_last_selected_line_keeps_that_line() {
+    let rig_on = |kind: MarqueeKind, line: Rect, edge: SnapTarget| {
+        let mut targets = SnapTargets::new();
+        targets.add(edge);
+        targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+        let snap = Snap::new(Arc::new(targets), SnapOptions::default());
+        let mut rig = ToolFixture::with_snap("Marquee", Owned::new(MarqueeTool::new(kind), Fake::selected(line)), same_points, snap, |_, _| {});
+        rig.fixture().os(Platform::Mac);
+        rig.fixture().frame(Vec::new());
+        rig
+    };
+    let cases = [
+        (MarqueeKind::SingleColumn, Rect::new(349.0, 0.0, 350.0, 300.0), SnapTarget::new(Axis::Y, 350.0, SnapKind::Selection), (349.6, 150.0)),
+        (MarqueeKind::SingleRow, Rect::new(0.0, 249.0, 400.0, 250.0), SnapTarget::new(Axis::X, 250.0, SnapKind::Selection), (200.0, 249.6)),
+    ];
+    for (kind, line, edge, point) in cases {
+        for (mods, operation) in [
+            (Mods::SHIFT, SelectionOperation::Add),
+            (Mods::ALT, SelectionOperation::Subtract),
+            (Mods { alt: true, ..Mods::SHIFT }, SelectionOperation::Intersect),
+        ] {
+            let mut rig = rig_on(kind, line, edge);
+            click(&mut rig, point, mods);
+            let events = rig.tool_mut().events();
+            assert_eq!(events, [commit((line.x0, line.y0, line.x1, line.y1), operation)], "{kind:?} {operation:?}");
+        }
+    }
+    let mut rig = rig_on(MarqueeKind::SingleColumn, cases[0].1, cases[0].2);
+    click(&mut rig, (96.5, 150.0), Mods::SHIFT);
+    assert_eq!(rig.tool_mut().events(), [commit((100.0, 0.0, 101.0, 300.0), SelectionOperation::Add)], "the guide still snaps");
+}
+
 // ---- the Lasso ----
 
 // An open New outline hides the selection it will replace: the lasso reports it from the Alt-click on, not before or after.
