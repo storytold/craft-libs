@@ -66,18 +66,34 @@ fn texture_id(ctx: &Context, handle: Arc<TextureHandle>) -> TextureId {
 }
 
 /// A replayed packed icon refers to a region on a shared atlas page by `(TextureId, uv)`.
-/// Refresh the key's `seen` frame during `MemoView` replay so the page cannot be restarted
-/// or dropped while the recorded paint still references its region.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct RecordedPackedKey(u64);
+/// Retain an owned page handle and lease for the lifetime of the recorded paint (so neither
+/// `TextureCache::clear` nor same-frame page restarts can free or overwrite its region), and
+/// refresh the key's `seen` frame during `MemoView` replay.
+#[derive(Clone)]
+struct RecordedPackedLease {
+    hash: u64,
+    page: Option<(TextureHandle, Arc<()>)>,
+}
 
-impl crate::runtime::Shift for RecordedPackedKey {
+impl PartialEq for RecordedPackedLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.page.as_ref().map(|(handle, _)| handle.id()) == other.page.as_ref().map(|(handle, _)| handle.id())
+    }
+}
+
+impl std::fmt::Debug for RecordedPackedLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedPackedLease").field("hash", &self.hash).field("page", &self.page.as_ref().map(|(handle, _)| handle.id())).finish()
+    }
+}
+
+impl crate::runtime::Shift for RecordedPackedLease {
     fn shifted(&self, _: &egui::RecordShift) -> Self {
-        *self
+        self.clone()
     }
 
     fn snapped(&self, _: &Self, _: f32) -> Self {
-        *self
+        self.clone()
     }
 }
 
@@ -207,9 +223,9 @@ impl TextureCache {
         if tex.is_some() {
             crate::runtime::replay::journal_distinct(
                 ctx,
-                || RecordedPackedKey(hash),
-                |ctx, key| {
-                    let _ = Self::packed_store(ctx).state(ctx, &key.0, Revision::new(1));
+                || RecordedPackedLease { hash, page: store.packed_lease(ctx, &hash) },
+                |ctx, lease| {
+                    let _ = Self::packed_store(ctx).state(ctx, &lease.hash, Revision::new(1));
                 },
             );
         }

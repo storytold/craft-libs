@@ -305,6 +305,9 @@ fn packed_page_side(max_side: u32, device_side: u32) -> u32 {
 /// A shared texture of a packed store, filled row by row.
 struct Page {
     handle: TextureHandle,
+    /// Active replay leases referencing pixels on this page; while strong_count > 1, the page cannot be restarted or
+    /// dropped in place.
+    lease: Arc<()>,
     side: u32,
     /// Where the next picture goes: the current row's left edge and top, and the row's height.
     x: u32,
@@ -317,6 +320,9 @@ struct Page {
 }
 
 impl Page {
+    fn leased(&self) -> bool {
+        Arc::strong_count(&self.lease) > 1
+    }
     /// A free spot for a picture of `size`, taken; `None` when the page has no room for it.
     fn place(&mut self, size: PixelSize) -> Option<[u32; 2]> {
         let (w, h) = (size.width, size.height);
@@ -731,15 +737,22 @@ impl<K: TextureKey> TextureStore<K> {
         });
     }
 
-    /// Drops every entry (another library opened); a packed store's pages start over and keep their textures.
+    /// Drops every entry (another library opened); unleased packed pages start over and keep their textures, while
+    /// leased pages detach so active replay records keep theirs intact.
     pub fn clear(&self, ctx: &Context) {
         self.with(ctx, |inner| {
             let all: Vec<K> = inner.entries.keys().cloned().collect();
             for key in &all {
                 inner.remove(key);
             }
-            for page in 0..inner.pages.len() {
-                inner.restart(page);
+            let mut idx = 0;
+            while idx < inner.pages.len() {
+                if inner.pages[idx].leased() {
+                    inner.drop_page(idx);
+                } else {
+                    inner.restart(idx);
+                    idx += 1;
+                }
             }
         });
     }
@@ -752,6 +765,16 @@ impl<K: TextureKey> TextureStore<K> {
                 inner.drop_page(inner.pages.len() - 1);
             }
         });
+    }
+
+    /// Returns a cloned texture handle and lease token for the packed page holding `key`, if any.
+    pub(super) fn packed_lease(&self, ctx: &Context, key: &K) -> Option<(TextureHandle, Arc<()>)> {
+        self.with(ctx, |inner| {
+            let Picture::Packed { page, .. } = &inner.entries.get(key)?.picture else {
+                return None;
+            };
+            inner.pages.get(*page).map(|shared| (shared.handle.clone(), Arc::clone(&shared.lease)))
+        })
     }
 
     /// Whether this frame's upload allowance has room for one more upload of `bytes`: fewer than `uploads_per_pass`
@@ -881,14 +904,20 @@ impl<K: TextureKey> Inner<K> {
         if self.pages.len() < self.page_limit(side) {
             return Some(Spot::New { name: self.next_texture_name() });
         }
-        let index = self.pages.iter().enumerate().filter(|(_, page)| page.seen < frame).min_by_key(|(_, page)| page.seen).map(|(index, _)| index)?;
+        let index = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.seen < frame && !page.leased())
+            .min_by_key(|(_, page)| page.seen)
+            .map(|(index, _)| index)?;
         self.restart(index);
         on(index, self.pages.get_mut(index)?)
     }
 
     /// Adds a page with `handle`, `side` texels square, and takes a spot for a picture of `size` on it.
     fn add_page(&mut self, handle: TextureHandle, side: u32, size: PixelSize) -> Option<(usize, [u32; 2])> {
-        let mut page = Page { handle, side, x: 0, y: 0, row_height: 0, seen: 0, stale: false };
+        let mut page = Page { handle, lease: Arc::new(()), side, x: 0, y: 0, row_height: 0, seen: 0, stale: false };
         let origin = page.place(size)?;
         self.bytes += byte_size(PixelSize::new(side, side));
         self.pages.push(page);
@@ -990,7 +1019,7 @@ impl<K: TextureKey> Inner<K> {
         let protected = frame.saturating_sub(1);
         let mut units: Vec<(u64, Unit<K>)> =
             self.entries.iter().filter(|(_, entry)| entry.seen < protected).map(|(key, entry)| (entry.seen, Unit::Entry(key.clone()))).collect();
-        units.extend(self.pages.iter().filter(|page| page.seen < protected).map(|page| (page.seen, Unit::Page(page.handle.id()))));
+        units.extend(self.pages.iter().filter(|page| page.seen < protected && !page.leased()).map(|page| (page.seen, Unit::Page(page.handle.id()))));
         units.sort_by_key(|(seen, _)| *seen);
         for (_, unit) in units {
             if self.within_budget() {

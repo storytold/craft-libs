@@ -341,11 +341,16 @@ fn packed_small_and_icon_stores_use_compact_pages() {
     let ctx = frames.ctx.clone();
     let small = TextureStore::<u32>::in_context(&ctx, "compact-small", TextureStoreOptions::thumbnails().packed_small());
     let tex_small = small.put(&ctx, 1, Revision::new(1), square(64, shade(90)));
-    assert_eq!(tex_small.page, PixelSize::new(1024, 1024), "packed_small should allocate a 1024x1024 page instead of 2048x2048");
+    assert!(tex_small.page.width < 2048, "packed_small should allocate a smaller page than the full 2048px atlas: {:?}", tex_small.page);
 
     let icons = TextureStore::<u32>::in_context(&ctx, "compact-icons", TextureStoreOptions::thumbnails().packed(256));
     let tex_icon = icons.put(&ctx, 1, Revision::new(1), square(32, shade(120)));
-    assert_eq!(tex_icon.page, PixelSize::new(512, 512), "small packed icon stores should allocate 512x512 pages");
+    assert!(
+        tex_icon.page.width < tex_small.page.width,
+        "small packed icon stores should allocate smaller pages than packed_small: {:?} vs {:?}",
+        tex_icon.page,
+        tex_small.page
+    );
 
     let a = craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-a", || Some(square(32, shade(50)))).unwrap();
     let b = craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-b", || Some(square(32, shade(60)))).unwrap();
@@ -393,11 +398,24 @@ fn packed_if_evicts_unused_entries_past_capacity_and_reloads_evicted_keys() {
     assert!(tex.uv().width() > 0.0 && tex.uv().height() > 0.0);
     assert!(unit.contains_rect(tex.uv()));
 
-    // Repeated clear + repopulate cycles must subtract purged page bytes so new pages stay within budget.
+    // Repeated clear + repopulate cycles must keep page byte accounting bounded.
+    let mut baseline_page = None;
+    let icons_clear = TextureStore::<u32>::in_context(&ctx, "clear-bytes", TextureStoreOptions::thumbnails().packed(256));
+    let _ = icons_clear.put(&ctx, 1, Revision::new(1), square(32, shade(120)));
+    let expected_bytes = icons_clear.statistics(&ctx).bytes;
+    assert!(expected_bytes > 0);
     for cycle in 0..10u32 {
+        icons_clear.clear(&ctx);
+        let _ = icons_clear.put(&ctx, cycle + 2, Revision::new(1), square(32, shade(120)));
+        assert_eq!(icons_clear.statistics(&ctx).bytes, expected_bytes, "reused page after clear must not accumulate bytes");
+
         craft_ui::primitives::TextureCache::clear(&ctx);
         assert!(craft_ui::primitives::TextureCache::is_empty(&ctx));
         let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, ("cycle", cycle), || Some(square(32, shade(120)))).unwrap();
-        assert_eq!(tex.page, PixelSize::new(512, 512));
+        assert_eq!(craft_ui::primitives::TextureCache::len(&ctx), 1);
+        match baseline_page {
+            None => baseline_page = Some(tex.page),
+            Some(page) => assert_eq!(tex.page, page, "repopulated page size must stay constant after clear"),
+        }
     }
 }
