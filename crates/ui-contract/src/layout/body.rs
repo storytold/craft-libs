@@ -479,9 +479,11 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
         && env.content.1
         && let Some(line) = env.row_line.and_then(|line| line.height)
     {
+        drop_view_least(ui.ctx(), env, id, axis);
         return measured.max(line);
     }
     if !given {
+        drop_view_least(ui.ctx(), env, id, axis);
         return measured;
     }
     let took = main_fill_size(ui, env, id, axis, measured, offered, weight);
@@ -501,6 +503,7 @@ fn main_fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, offered
         };
     }
     if !offered.is_finite() {
+        drop_view_least(ui.ctx(), env, id, axis);
         return measured;
     }
     match main_fill(ui, env, id, axis, weight) {
@@ -530,6 +533,7 @@ fn main_fill(ui: &Ui, env: &Env, id: Id, axis: Axis, weight: f32) -> MainFill {
         };
         return MainFill::Share(share, least);
     }
+    drop_view_least(ui.ctx(), env, id, axis);
     if measure::active(ui.ctx()) {
         count_fill(ui.ctx(), body, weight);
         return MainFill::Measuring;
@@ -586,6 +590,14 @@ pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id, size: egui::Vec2) ->
 /// its `fill_size` in this run (`ViewLeasts`).
 pub(crate) fn note_view_least(ctx: &egui::Context, id: Id, least: f32) {
     pass_state::with::<ViewLeasts, _>(ctx, |leasts| leasts.0.insert(id, least));
+}
+
+/// Drops the least `note_view_least` noted for the leaf `id` when its `fill_size` takes no share along `axis` (not
+/// given the axis, an unbounded offer, a content-height line, no share known yet), so no entry outlives the run.
+fn drop_view_least(ctx: &egui::Context, env: &Env, id: Id, axis: Axis) {
+    if in_view_fill(env, axis) {
+        pass_state::with::<ViewLeasts, _>(ctx, |leasts| leasts.0.remove(&id));
+    }
 }
 
 /// Whether a leaf placed under `env` fills `axis` as a child of the content of a memoized view that shares it with the
