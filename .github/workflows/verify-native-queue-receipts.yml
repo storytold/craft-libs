@@ -1,0 +1,78 @@
+name: Match shared helper receipts to actual Windows spooler job IDs
+on:
+  push:
+    branches: [verify/print-native-windows-receipts-4859]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  driver:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          repository: storytold/pdfcraft
+          github-token: ${{ github.token }}
+          run-id: 47029086246
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          path: fixture
+      - name: Resolve the complete winprint draft and archive its exact dependency graph
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $disk.Root "receipt-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+          python .github/qa/resolve-native-receipt.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item .github/qa/probe_receipt.rs crates/print/examples/probe_receipt.rs
+      - name: Build the native helper and run shared receipt checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p craft-print --example probe_receipt
+          cargo test --locked -p craft-print --lib windows_job_observer | tee native-mapping.log
+          grep -E 'windows_job_observer_maps_the_native_id_even_before_completion.*ok' native-mapping.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-receipt-probe
+          path: |
+            ${{ env.CARGO_TARGET_DIR }}/debug/examples/probe_receipt.exe
+            Cargo.lock
+            native-mapping.log
+      - name: Compare real queue IDs for a resumed job and a job removed while paused
+        run: ./.github/qa/native-receipt-queues.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-queue-receipts
+          path: evidence/
+  inspect:
+    if: always() && needs.driver.result != 'cancelled'
+    needs: driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: native-queue-receipts
+          path: evidence
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils tesseract-ocr
+      - name: Read four numbered sheets and check the removed job left no output
+        run: |
+          set -euo pipefail
+          test ! -f evidence/remove.pdf
+          pdfinfo evidence/complete.pdf | grep -Eq '^Pages: +4$'
+          for i in 1 2 3 4; do
+            pdftoppm -f "$i" -l "$i" -singlefile -scale-to 1600 -png evidence/complete.pdf page
+            tesseract page.png stdout 2>/dev/null | grep -E "RC PAGE $i"
+          done
