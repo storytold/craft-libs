@@ -2853,9 +2853,9 @@ dependencies = [
 name = "craft-fonts-build"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "craft-font-subset",
  "craft-fonts-build-consumer",
- "sha2 0.11.1",
 ]
 
 [[package]]

@@ -97,7 +97,7 @@ fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
 }
 
 /// The lowercase hex SHA-256 of `data`, as craft-fonts' manifest writes it.
-#[cfg(test)]
+#[cfg(any(feature = "subset", test))]
 pub(crate) fn hex(data: &[u8]) -> String {
     let mut sha = Sha256::new();
     sha.update(data);

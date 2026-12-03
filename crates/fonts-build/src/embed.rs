@@ -8,9 +8,6 @@ use std::fmt::{self, Write as _};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(feature = "subset")]
-use sha2::{Digest, Sha256};
-
 use crate::cmap::Cmap;
 use crate::manifest::{ManifestEntry, ParseError, TAB_FACE, TAB_ROLE, parse_manifest, script_matches};
 
@@ -586,20 +583,15 @@ impl Embed {
 /// A key over the actual font bytes, the face, and the final character set.
 #[cfg(feature = "subset")]
 fn subset_key(font: &[u8], index: u32, chars: &BTreeSet<u32>) -> String {
-    let mut sha = Sha256::new();
+    let mut hash = blake3::Hasher::new();
     // Bump this version when the subsetter or its options change the generated fonts.
-    sha.update(b"craft-fonts-ui-cut-v1\0");
-    sha.update(Sha256::digest(font));
-    sha.update(index.to_be_bytes());
+    hash.update(b"craft-fonts-ui-cut-v1\0");
+    hash.update(blake3::hash(font).as_bytes());
+    hash.update(&index.to_be_bytes());
     for cp in chars {
-        sha.update(cp.to_be_bytes());
+        hash.update(&cp.to_be_bytes());
     }
-    digest_hex(&sha.finalize())
-}
-
-#[cfg(feature = "subset")]
-fn digest_hex(digest: &[u8]) -> String {
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    hash.finalize().to_hex().to_string()
 }
 
 /// Return the generated font's content hash, reusing a matching cut in optional builds.
@@ -613,14 +605,14 @@ pub(super) fn write_cut(out: &Path, key: Option<&str>, cut: impl FnOnce() -> Res
         && let Some((cached_key, cached_digest)) = record.trim_end().split_once('\t')
         && cached_key == key
     {
-        let digest = digest_hex(&Sha256::digest(previous));
+        let digest = crate::sha256::hex(previous);
         if digest == cached_digest {
             return Ok(digest);
         }
     }
 
     let bytes = cut()?;
-    let digest = digest_hex(&Sha256::digest(&bytes));
+    let digest = crate::sha256::hex(&bytes);
     // Rewriting identical bytes would make Cargo rebuild the crate that embeds them.
     if previous.as_deref() != Some(bytes.as_slice()) {
         std::fs::write(out, &bytes).map_err(|source| Error::Write { path: out.to_path_buf(), source })?;

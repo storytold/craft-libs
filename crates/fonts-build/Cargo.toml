@@ -11,11 +11,11 @@ repository.workspace = true
 [features]
 # Cut the `role ui` faces to the catalogs' characters (`Embed::subset_to`). Enable it only in an
 # app's `[build-dependencies]`, so the subsetter stays out of the app itself.
-subset = ["dep:craft-font-subset", "dep:sha2"]
+subset = ["dep:craft-font-subset", "dep:blake3"]
 
 [dependencies]
+blake3 = { version = "1.8", optional = true }
 craft-font-subset = { workspace = true, optional = true }
-sha2 = { version = "0.11", default-features = false, optional = true }
 
 [dev-dependencies]
 craft-fonts-build-consumer = { path = "tests/consumer" }
