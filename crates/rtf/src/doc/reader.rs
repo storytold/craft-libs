@@ -547,20 +547,38 @@ impl Reader {
         if !self.table.is_empty() {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);
-            // Text in a cell merged into the one above it stays, in the cell it joins.
+            let widths = column_grid(&mut rows, &rights);
+            // Text in a cell merged into the one above it stays in that cell, which is picked by the grid
+            // column the two share (the cells of two rows need not line up by position).
+            let starts: Vec<Vec<usize>> = rows
+                .iter()
+                .map(|r| {
+                    let mut at = 0;
+                    r.iter()
+                        .map(|c| {
+                            let start = at;
+                            at += usize::from(c.colspan.max(1));
+                            start
+                        })
+                        .collect()
+                })
+                .collect();
             for r in 1..rows.len() {
                 for ci in 0..rows[r].len() {
                     if !rows[r][ci].covered || rows[r][ci].text().is_empty() {
                         continue;
                     }
-                    let top = (0..r).rev().find(|&up| rows[up].get(ci).is_some_and(|c| !c.covered));
-                    if let Some(top) = top {
+                    let col = starts[r][ci];
+                    let top = (0..r).rev().find_map(|up| {
+                        let k = starts[up].iter().position(|&s| s == col)?;
+                        rows[up].get(k).filter(|c| !c.covered).map(|_| (up, k))
+                    });
+                    if let Some((up, k)) = top {
                         let mut moved = std::mem::take(&mut rows[r][ci].blocks);
-                        rows[top][ci].blocks.append(&mut moved);
+                        rows[up][k].blocks.append(&mut moved);
                     }
                 }
             }
-            let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
         }

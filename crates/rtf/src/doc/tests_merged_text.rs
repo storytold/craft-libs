@@ -28,3 +28,14 @@ fn text_in_a_cell_merged_into_the_one_above_it_stays() {
     // The cell beside it is not touched.
     assert!(t[1].iter().any(|c| c.contains("Other")), "{t:?}");
 }
+
+#[test]
+fn text_merged_up_goes_to_the_cell_in_its_own_grid_column() {
+    // The upper row starts with a cell spanning two columns, so the lower row's third cell is below the second.
+    let t = cells(
+        r"{\rtf1\ansi\trowd\clmgf\cellx1000\clmrg\cellx2000\clvmgf\cellx3000\cellx4000 \pard\intbl A\cell \cell Top\cell Side\cell\row\trowd\cellx1000\cellx2000\clvmrg\cellx3000\cellx4000 \pard\intbl Left\cell Middle\cell Below\cell Other\cell\row\pard\par}",
+    );
+    let owner = t[0].iter().position(|c| c.contains("Below")).expect("the text is kept");
+    assert!(t[0][owner].contains("Top"), "{t:?}");
+    assert!(!t[0].iter().any(|c| c.contains("Side") && c.contains("Below")), "{t:?}");
+}
