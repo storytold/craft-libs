@@ -254,7 +254,7 @@ impl Component for CanvasGrid {
         // Request the tile even when the geometry is cached. Its identity changes after eviction.
         let dash_texture = (matches!(self.line, GridLine::SolidWithPixelDashes | GridLine::PixelDashes)
             && device_aligned(&space.view, pixels_per_point))
-        .then(|| dash_texture(cx.ctx));
+        .then(|| dash_texture(&cx.ctx));
         let key = GridKey {
             view: space.view,
             spacing: self.spacing,
