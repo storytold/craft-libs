@@ -20,6 +20,8 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+/// Shared n-up imposition geometry.
+pub mod impose;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
 /// Print as image: the pixel grid a printed region is drawn on.
