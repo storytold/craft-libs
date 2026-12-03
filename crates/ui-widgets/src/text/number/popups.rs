@@ -68,8 +68,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
         let (rule, scale) = (self.rule(), self.scale);
+        let tooltip = self.popup_slider_tooltip.clone();
         let edit = ui.show(popup, Overlay::popover(), |ui, _| {
-            let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
+            let mut slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
+            if let Some(tooltip) = &tooltip {
+                slider = slider.thumb_tooltip(tooltip.clone());
+            }
             match step {
                 Some(step) => slider.step(step).show(ui),
                 None => slider.show(ui),

@@ -2,6 +2,7 @@
 //! text and tooltips.
 
 use craft_behavior::{EditEvent, GesturePhase};
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
@@ -12,9 +13,9 @@ use craft_ui::patterns::form_dialogs::{
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, Scale, UnitKind};
 use craft_ui::testing::relations::{above, left_of};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::NumberLook;
-use craft_ui::value_drag::SliderScale;
+use craft_ui::value_drag::{Slider, SliderScale};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
@@ -348,6 +349,33 @@ fn a_popup_slider_opens_from_a_typed_range_row() {
 
     let standard = rows(params, &Rc::new(RefCell::new(DialogFields::new())));
     assert_eq!(standard.by_role(Role::SLIDER).len(), 1, "standard range uses its visible slider");
+}
+
+// A popup-slider row's tooltip shows while the pointer rests on its field or on the popup's thumb, not only over
+// the gaps the row's controls leave (photocraft#19643).
+#[trial]
+fn a_popup_slider_rows_tooltip_shows_over_its_field_and_the_popups_thumb() {
+    const TIP: &str = "Minimum: 0%, Maximum: 100%";
+    let row = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).popup_slider().tooltip(TIP);
+    let mut fixture = rows(vec![row], &Rc::new(RefCell::new(DialogFields::new())));
+    let shows_tip = |fixture: &Fixture| {
+        let texts = fixture.texts();
+        fixture.by_role(Role::TOOLTIP).iter().any(|tip| texts.iter().any(|run| tip.rect.contains(run.rect.center()) && run.text == TIP))
+    };
+
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the Opacity field");
+    fixture.frame(vec![pointer::moved(field.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(shows_tip(&fixture), "the resting pointer on the field shows the row's tooltip");
+    fixture.frame(vec![pointer::gone()]).settle();
+
+    let chevron = fixture.by_label("Slider").expect("the slider arrow");
+    fixture.click(&chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the popup slider");
+    let thumb = pointer::part_rect_of_node(fixture.ctx(), slider.node.into(), Slider::THUMB).expect("the popup's thumb");
+    fixture.frame(vec![pointer::moved(thumb.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(shows_tip(&fixture), "the resting pointer on the popup's thumb shows the row's tooltip");
 }
 
 #[trial]
