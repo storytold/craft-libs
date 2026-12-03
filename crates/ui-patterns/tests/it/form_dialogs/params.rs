@@ -1817,3 +1817,109 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }
+
+/// The display-only limit must not rewrite legacy values, even if focus visits the field without an edit.
+#[trial]
+fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
+    for opt_in in [false, true] {
+        let mut fields = DialogFields::new();
+        fields.set("pixels", 1000.0);
+        let values = Rc::new(RefCell::new(fields));
+        let mut row = Param::new("pixels", "Pixels", ParamKind::number(Some(1.0), Some(500.0), 1.0, 1.0, 0));
+        if opt_in {
+            row = row.clamp_display().numeric_only();
+        }
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Pixels").expect("number field");
+        assert_eq!(fixture.tree().value_of(field.node), Some(if opt_in { "500" } else { "1000" }));
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        fixture.click(&field).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0), "focus alone does not commit the clamped display");
+        let field = fixture.by_label("Pixels").expect("number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("1e3").key(Key::Tab, Modifiers::NONE).settle();
+        if opt_in {
+            assert_eq!(values.borrow().number("pixels"), Some(13.0));
+        } else {
+            assert_ne!(values.borrow().number("pixels"), Some(13.0), "ordinary number fields retain expression typing");
+        }
+    }
+}
+
+#[trial]
+fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
+    for opt_in in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let alert = Rc::new(RefCell::new(None));
+        let shown = Rc::clone(&values);
+        let noted = Rc::clone(&alert);
+        let mut row = Param::new("length", "Length", ParamKind::number(Some(0.0001), Some(10000.0), 1.0, 1.0, 4));
+        if opt_in {
+            row = row.alert_decimals(4);
+        }
+        let mut fixture = Fixture::new(move |ui| {
+            let params = [row.clone(), Param::new("next", "Next", ParamKind::bool(false))];
+            let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+            if let Some(out) = out.out_of_range {
+                *noted.borrow_mut() = Some(out);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Length").expect("number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("10001").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("length"), Some(10000.0));
+        let noted = alert.borrow();
+        let alert = noted.as_ref().expect("range alert");
+        assert_eq!(alert.decimals, if opt_in { 4..=4 } else { 0..=4 });
+    }
+}
+
+/// Display-only clamping must keep the real model value in every lifted gesture and the dialog's undo history.
+#[trial]
+fn a_clamped_number_captures_restores_and_undoes_the_stored_value() {
+    use craft_behavior::Mixed;
+    use craft_behavior::edit_history::{EditHistory, Step};
+    for twice in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("pixels", 1000.0);
+        let row = Param::new("pixels", "Pixels", ParamKind::number(Some(1.0), Some(500.0), 1.0, 1.0, 0)).clamp_display();
+        let (mut fixture, log) = logged_rows(vec![row, Param::new("next", "Next", ParamKind::bool(false))], &values, twice);
+        let field = fixture.by_label("Pixels").unwrap();
+        assert_eq!(fixture.tree().value_of(field.node), Some("500"));
+        fixture.click(&field).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        assert!(log.borrow().is_empty(), "display/focus is not an edit");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("13").settle();
+        assert_eq!(values.borrow().number("pixels"), Some(13.0));
+        let began = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Begin { before: Mixed::Same(before), .. } => before.number("pixels"),
+            _ => None,
+        });
+        assert_eq!(began, Some(1000.0), "the captured start is the stored value, not the shown bound");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        let cancelled = log.borrow().iter().find(|event| event.phase() == Some(GesturePhase::Cancel)).cloned().unwrap();
+        assert_eq!(cancelled.landed().and_then(|fields| fields.number("pixels")), Some(1000.0));
+        let mut history = EditHistory::new(&*values.borrow());
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        assert!(!history.can_undo(), "a cancelled edit adds no undo step");
+        log.borrow_mut().clear();
+        let field = fixture.by_label("Pixels").unwrap();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("17").settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let committed = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } => Some((before.number("pixels"), after.number("pixels"))),
+            _ => None,
+        });
+        assert_eq!(committed, Some((Some(1000.0), Some(17.0))));
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        let mut current = values.borrow().clone();
+        assert!(history.step(&mut current, Step::Undo));
+        assert_eq!(current.number("pixels"), Some(1000.0));
+        assert!(history.step(&mut current, Step::Redo));
+        assert_eq!(current.number("pixels"), Some(17.0));
+    }
+}

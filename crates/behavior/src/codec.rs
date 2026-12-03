@@ -175,6 +175,8 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// Only decimal digits, the locale decimal mark and a minus may be inserted.
+    numeric_only: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -187,6 +189,7 @@ impl fmt::Debug for NumberCodec {
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
             .field("round_trip_f32", &self.round_trip_f32)
+            .field("numeric_only", &self.numeric_only)
             .field("plus", &self.plus)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
@@ -213,6 +216,7 @@ impl PartialEq for NumberCodec {
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
             && self.round_trip_f32 == other.round_trip_f32
+            && self.numeric_only == other.numeric_only
             && self.plus == other.plus
             && same_custom
             && same_primary
@@ -260,6 +264,7 @@ impl NumberCodec {
             signed_zoom: false,
             round_trip_f32: false,
             plus: false,
+            numeric_only: false,
         }
     }
 
@@ -284,6 +289,14 @@ impl NumberCodec {
     /// at a set precision does.
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
+        self
+    }
+
+    /// Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
+    /// Parsing itself still accepts expressions and units for callers that set values directly.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.numeric_only = true;
         self
     }
 
@@ -471,8 +484,11 @@ impl Codec for NumberCodec {
         Ok((value, note))
     }
 
-    /// Zoom typing takes ASCII digits, `/` and the decimal separator, with an optional minus; other fields take every character.
+    /// The insertion alphabet is separate from parsing: programmatic values keep the normal parser.
     fn filter(&self, c: char) -> bool {
+        if self.numeric_only {
+            return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
+        }
         !self.zoom || c.is_ascii_digit() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
     }
 

@@ -62,3 +62,25 @@ fn codec_override_preserves_formatting_filter_equality_and_all_default_grammars(
     assert_eq!(default.clone().or_parse(|text| (text == "Auto").then_some(99.0)).parse("Auto", &None), Ok(Some(99.0)));
     assert_eq!(default.zoom_typing().parse("8/4", &None), Ok(Some(200.0)));
 }
+
+#[test]
+fn strict_numeric_insertions_keep_locale_digits_but_leave_direct_parsing_unchanged() {
+    for decimal in ['.', ',', '٫'] {
+        let original = NumberCodec::new(Reader::new().decimal(decimal).unit("widgets", 2.0), 4);
+        let strict = original.clone().numeric_only();
+        for c in "0123456789٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹०१२३४५६७८९０１２３４５６７８９-".chars().chain([decimal])
+        {
+            assert!(strict.filter(c), "supported numeric character {c}");
+        }
+        for c in "eEabc+/ *()%".chars().chain(['.', ',', '٫'].into_iter().filter(|c| *c != decimal)) {
+            assert!(!strict.filter(c), "not a strict numeric character {c}");
+        }
+        assert_eq!("1e3".chars().filter(|c| strict.filter(*c)).collect::<String>(), "13");
+        assert!(original.filter('e'), "the default grammar is untouched");
+        for text in ["1e3", "1+2", "2 widgets"] {
+            assert_eq!(strict.parse(text, &None), original.parse(text, &None), "filtering must not alter direct parsing");
+        }
+        assert_ne!(strict, original);
+        assert_eq!(strict, strict.clone());
+    }
+}
