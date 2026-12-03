@@ -78,6 +78,9 @@ submits jobs with copies, collation, duplex and color.
   at 16 MiB each and 32 MiB per job, and parsed nodes/tokens at 250,000/16 MiB per job and
   32,000/1 MiB per object. Files exceeding these limits return a clear error.
   Long-edge duplex is `TwoSidedLongEdge` and short-edge `TwoSidedShortEdge`.
+  For Printer default, the selected Windows queue supplies its current DEVMODE. A two-sided
+  default is sent explicitly only when that device supports automatic duplex. An accepted
+  Properties ticket for the same queue or an explicit job binding takes precedence.
   Explicit bindings use `JobDuplexAllDocumentsContiguously` when it offers the requested standard option,
   otherwise `DocumentDuplex` when that feature offers that exact binding. Discovery and selection
   resolve option names against their in-scope namespaces, including the default namespace. Validation accepts either
