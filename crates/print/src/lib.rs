@@ -93,7 +93,7 @@ pub struct PrinterPaper {
 
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
 #[derive(Clone, Debug, PartialEq)]
-pub struct WindowsPaper {
+pub struct WindowsPaperChoice {
     pub paper: PrinterPaper,
     /// An unnamed or ambiguous driver option can only be used by physical size.
     pub form: Option<WindowsPaperForm>,
@@ -870,7 +870,7 @@ pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
 
 /// List paper choices for a Windows queue, preserving separately named forms of equal size.
 /// Returns an empty list when the queue has no readable catalog or on other platforms.
-pub fn windows_paper_choices(printer: &str) -> Vec<WindowsPaper> {
+pub fn windows_paper_choices(printer: &str) -> Vec<WindowsPaperChoice> {
     #[cfg(windows)]
     return windows::paper_choices_named(printer);
     #[cfg(not(windows))]
@@ -999,11 +999,24 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, Error> {
 /// The driver must validate the same named option before the job is sent.
 /// With [`Scaling::Exact`], the PDF must also match the selected form's dimensions.
 pub fn submit_to_windows_form(pdf: &[u8], job: &Job, form: &WindowsPaperForm) -> Result<String, Error> {
+    submit_to_windows_form_cancellable(pdf, job, form, &mut |_, _| {}, &Cancel::new())
+}
+
+/// Submit to a specific Windows form with the progress and cancellation behavior of
+/// [`submit_cancellable`]. The complete job, including the accepted Properties settings,
+/// is passed to the same ticket validation and queue submission as [`submit_to_windows_form`].
+pub fn submit_to_windows_form_cancellable(
+    pdf: &[u8],
+    job: &Job,
+    form: &WindowsPaperForm,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: &Cancel,
+) -> Result<String, Error> {
     #[cfg(windows)]
-    return windows::submit_with_progress(pdf, job, Some(form), &mut |_, _| {}, &Cancel::new());
+    return windows::submit_with_progress(pdf, job, Some(form), progress, cancel);
     #[cfg(not(windows))]
     {
-        let _ = (pdf, job, form);
+        let _ = (pdf, job, form, progress, cancel);
         Err(Error::Spool("Windows paper forms are only available on Windows".into()))
     }
 }
