@@ -481,6 +481,58 @@ fn a_docked_scroll_bar_keeps_its_width_at_rest_and_under_the_pointer() {
     }
 }
 
+/// Under an app's `ScrollBarRest::Solid` a bar's track stays at rest under the pointer and only its thumb lights: the
+/// docked zoom bar's and a scroll area's. The zoom bar's grips sit inside its thumb with the thumb showing between
+/// them, even at the thumb's shortest, so the lit thumb is seen.
+#[trial]
+fn a_hovered_solid_bar_lights_its_thumb_between_the_grips_and_leaves_its_track_at_rest() {
+    use craft_behavior::{Axis, ScrollSpan};
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::primitives::ScrollBar;
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarRest, State, StateMix, StateSet, ZoomEnds};
+    use egui::{Rect, Shape};
+
+    let tokens = craft_ui::testing::style::tokens(Mode::Dark, Contrast::Standard);
+    let mut values = AppValues::default();
+    values.set(ScrollBarRest::Solid).set(ZoomEnds::Grips);
+    let (zoom, area) =
+        craft_ui::testing::style::with_cx_values(&egui::Context::default(), &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+            (cx.scroll_bar_of(ScrollBarKind::Docked).zoom_ends(cx.tokens, cx.env::<ZoomEnds>()), cx.scroll_bar())
+        });
+    // A sliver of the content in view: the thumb is at its shortest.
+    let span = ScrollSpan::new(0.0..10_000.0, 0.0..1.0).resize_ends(1.0..=10_000.0);
+    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
+    let hover = StateSet::new(State::Hover, Flags::empty(), StateMix::new(1.0, 0.0, 0.0));
+    for (name, look) in [("zoom bar", &zoom), ("scroll area bar", &area)] {
+        let track = Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 100.0 + look.thickness));
+        let fills = |state: &StateSet| match ScrollBar::shapes(look, track, Axis::X, false, &span, state).as_slice() {
+            [Shape::Rect(track), Shape::Rect(thumb), ..] => (track.fill, thumb.fill),
+            other => panic!("{name}: a track and a thumb first: {other:?}"),
+        };
+        let ((track_rest, thumb_rest), (track_hover, thumb_hover)) = (fills(&rest), fills(&hover));
+        assert_eq!(track_rest, track_hover, "{name}: the track stays at rest under the pointer");
+        assert_ne!(thumb_rest, thumb_hover, "{name}: the thumb lights under the pointer");
+    }
+    let shapes = ScrollBar::shapes(&zoom, Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 100.0 + zoom.thickness)), Axis::X, false, &span, &hover);
+    let thumb = match shapes.get(1) {
+        Some(Shape::Rect(thumb)) => thumb.rect,
+        other => panic!("the thumb is a rect: {other:?}"),
+    };
+    let grips: Vec<(egui::Pos2, f32)> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Circle(circle) if circle.stroke.width > 0.0 => Some((circle.center, circle.radius + circle.stroke.width / 2.0)),
+            _ => None,
+        })
+        .collect();
+    let [(first, first_r), (last, last_r)] = grips.as_slice() else { panic!("a grip at each end: {shapes:?}") };
+    assert!(last.x - first.x > first_r + last_r + EPS, "the thumb shows between the grips: {grips:?} on {thumb:?}");
+    for (centre, outer) in &grips {
+        assert!(*outer < thumb.height() / 2.0 - EPS, "the thumb shows around a grip: {centre:?} r {outer} on {thumb:?}");
+    }
+}
+
 /// Every scroll bar rests as a thin line along its track's outer edge and shows its thumb across the whole track under
 /// the pointer, at the same place along the bar.
 #[trial]

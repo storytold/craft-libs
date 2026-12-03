@@ -102,17 +102,19 @@ impl ScrollBar {
             Shape::rect_filled(track, round(full), state.resolve(&look.track).egui()),
             Shape::rect_filled(thumb, round(thumb), state.resolve(&look.thumb).egui()),
         ];
-        // A thumb whose ends zoom shows a round grip at each end, a circle as thick as the bar, inside the thumb.
+        // A thumb whose ends zoom shows a round grip at each end, inside the thumb and inset from its edge by the grip's
+        // ring, so the thumb's fill (lit under the pointer) shows around the grips and between them.
         if let Some((fill, ring, width)) = look.grips.filter(|_| span.resize_ends.is_some()) {
-            let radius = thumb.width().min(thumb.height()) / 2.0;
+            let half = thumb.width().min(thumb.height()) / 2.0;
             let ends = if axis == Axis::X {
-                [pos2(thumb.min.x + radius, thumb.center().y), pos2(thumb.max.x - radius, thumb.center().y)]
+                [pos2(thumb.min.x + half, thumb.center().y), pos2(thumb.max.x - half, thumb.center().y)]
             } else {
-                [pos2(thumb.center().x, thumb.min.y + radius), pos2(thumb.center().x, thumb.max.y - radius)]
+                [pos2(thumb.center().x, thumb.min.y + half), pos2(thumb.center().x, thumb.max.y - half)]
             };
+            let radius = (half - 1.5 * width).max(width / 2.0);
             for centre in ends {
-                shapes.push(Shape::circle_filled(centre, radius - width / 2.0, fill.egui()));
-                shapes.push(Shape::circle_stroke(centre, radius - width / 2.0, egui::Stroke::new(width, ring.egui())));
+                shapes.push(Shape::circle_filled(centre, radius, fill.egui()));
+                shapes.push(Shape::circle_stroke(centre, radius, egui::Stroke::new(width, ring.egui())));
             }
         }
         shapes

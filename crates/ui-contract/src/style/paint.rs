@@ -212,9 +212,10 @@ impl ScrollBarLook {
     pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
         self.grips = (ends == super::ZoomEnds::Grips)
             .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
-        // Each grip is as wide as the bar is thick, so a thumb with grips is at least two grips long: both ends show.
+        // Each grip stands in a bar-thick end of the thumb, so a thumb with grips is at least two grips long and half a
+        // grip more: both ends show, with a part of the thumb between them that lights under the pointer.
         if self.grips.is_some() {
-            self.min_thumb = self.min_thumb.max(2.0 * self.thickness);
+            self.min_thumb = self.min_thumb.max(2.5 * self.thickness);
         }
         self
     }
@@ -257,11 +258,10 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
     }
 }
 
-/// The tinted track of a bar that always shows (`ScrollBarRest::Solid`): the hover fill, the pressed fill under the
-/// pointer.
+/// The tinted track of a bar that always shows (`ScrollBarRest::Solid`): the hover fill in every state. Under the
+/// pointer only the thumb lights; the track stays at rest.
 fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
-    let (tint, hover) = (style_color(tokens.color.state.hover), style_color(tokens.color.state.pressed));
-    Stateful::new(tint).off(craft_theme::States::new(tint, hover, hover, tint))
+    Stateful::new(style_color(tokens.color.state.hover))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
