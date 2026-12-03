@@ -91,6 +91,39 @@ pub struct PrinterPaper {
     pub height: f64,
 }
 
+/// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowsPaper {
+    pub paper: PrinterPaper,
+    /// An unnamed or ambiguous driver option can only be used by physical size.
+    pub form: Option<WindowsPaperForm>,
+}
+
+/// A named `PageMediaSize` option from one Windows queue's PrintCapabilities.
+/// Use it only with that queue. Refresh the catalog after a driver or form change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsPaperForm {
+    printer: String,
+    namespace: String,
+    name: String,
+    #[cfg(windows)]
+    display_name: Option<String>,
+    #[cfg(windows)]
+    size: (u32, u32),
+}
+
+impl WindowsPaperForm {
+    /// An opaque key for distinguishing options within the selected queue.
+    pub fn id(&self) -> String {
+        format!("{}:{}{}", self.namespace.len(), self.namespace, self.name)
+    }
+
+    /// The queue that offered this form.
+    pub fn printer(&self) -> &str {
+        &self.printer
+    }
+}
+
 /// Two-sided printing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Duplex {
@@ -826,6 +859,18 @@ pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
     }
 }
 
+/// List paper choices for a Windows queue, preserving separately named forms of equal size.
+/// Returns an empty list when the queue has no readable catalog or on other platforms.
+pub fn windows_paper_choices(printer: &str) -> Vec<WindowsPaper> {
+    #[cfg(windows)]
+    return windows::paper_choices_named(printer);
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        Vec::new()
+    }
+}
+
 /// The Print dialog's printers from lpstat's two answers: the spooler's queues (`-p -d`), then
 /// the driverless destinations of `available` (`-e`) that have no queue — CUPS builds a temporary
 /// queue when `lp` sends them a job. Each destination once, queues first; the default still comes
@@ -941,6 +986,19 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, Error> {
     submit_with_progress(pdf, job, &mut |_, _| {})
 }
 
+/// Submit using the exact Windows form from the selected queue's current catalog.
+/// The driver must validate the same named option before the job is sent.
+/// With [`Scaling::Exact`], the PDF must also match the selected form's dimensions.
+pub fn submit_to_windows_form(pdf: &[u8], job: &Job, form: &WindowsPaperForm) -> Result<String, Error> {
+    #[cfg(windows)]
+    return windows::submit_with_progress(pdf, job, Some(form), &mut |_, _| {}, &Cancel::new());
+    #[cfg(not(windows))]
+    {
+        let _ = (pdf, job, form);
+        Err(Error::Spool("Windows paper forms are only available on Windows".into()))
+    }
+}
+
 /// [`submit`] with Windows sheet-processing progress: `(processed, sheets)` before the first
 /// sheet and after each sheet is successfully added to the native print job. Counts refer to
 /// source PDF sheets, regardless of copies or duplex, except for collated copies on a driver
@@ -968,7 +1026,7 @@ pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize,
     }
     #[cfg(windows)]
     {
-        windows::submit_with_progress(pdf, job, progress, cancel)
+        windows::submit_with_progress(pdf, job, None, progress, cancel)
     }
     #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
     {
