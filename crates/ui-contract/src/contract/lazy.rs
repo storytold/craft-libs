@@ -398,9 +398,10 @@ fn place_view(ui: &mut Ui, env: &Env, rect: Rect) -> Rect {
 /// (`place_in_cell`), a view of one line sits with its centre on the row's line instead: its room moves down by the
 /// whole pixels that put the centre of the extent it took (in this pass's measuring run, else its last real run) there.
 /// A view taller than that reaches, and a view no run measured yet, stays at the row's top. The room keeps its size, so a
-/// kept run replays moved with it.
+/// kept run replays moved with it. Only a direct child of the row moves (`RowLine::places`): a view nested in another
+/// view's content stands in the room the outer view already moved.
 fn on_row_line(ui: &Ui, env: &Env, id: egui::Id, room: Rect) -> Rect {
-    let Some(centre) = env.row_line.and_then(|line| line.centre) else {
+    let Some(centre) = env.row_line.filter(|line| line.places).and_then(|line| line.centre) else {
         return room;
     };
     let Some(size) = lazy::last_extent(ui.ctx(), id) else {
