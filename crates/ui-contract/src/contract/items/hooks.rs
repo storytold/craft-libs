@@ -1044,7 +1044,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let under = self.visible.clone().filter(|&at| scrolling(at)).find(|&at| self.screen(layout, rect, at, offset, rtl).contains(point));
             if let Some(at) = under {
                 let child = super::members::item_id(ctx, id, &source.key(at));
-                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, layout.rect(at, offset).min.y) });
+                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, layout.rect(at, offset).min.y), edge: false });
             }
         }
     }

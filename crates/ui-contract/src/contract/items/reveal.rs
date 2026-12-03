@@ -75,7 +75,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // read, as the anchor rule takes the reveal's own move off it.
                 let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
                 let child = super::members::item_id(&ctx, id, &self.source.key(at));
-                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
+                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
                 return measured;
             }
             let mut memory = MemoryStage::open_peek(&ctx, id);
