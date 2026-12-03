@@ -360,4 +360,4 @@ pub fn perspective_to_form(words: &CropWords, quad: &PerspectiveQuad) -> ParamDi
 
 #[cfg(test)]
 #[path = "perspective_two_click_grid_tests.rs"]
-mod perspective_two_click_grid_tests;
+pub(crate) mod perspective_two_click_grid_tests;
