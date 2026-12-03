@@ -25,8 +25,9 @@ proptest = { workspace = true }
 
 [features]
 default = ["decode"]
-# The decoder (probe, decode, decode_thumbnail, read_metadata): heic-rs for the container and HEVC.
-decode = ["dep:heic-rs", "dep:rayon"]
+# The decoder (probe, decode, decode_thumbnail, read_thumbnail, read_metadata): heic-rs for the
+# container and HEVC. `read_thumbnail` finds the `meta` box with `items`, so it brings `metadata`.
+decode = ["dep:heic-rs", "dep:rayon", "metadata"]
 # `items`: the Exif and XMP items from the box structure alone, without heic-rs. Without `decode`,
 # `read_metadata` is this reader.
 metadata = []

@@ -26,6 +26,8 @@ mod census;
 pub mod items;
 #[cfg(feature = "decode")]
 mod orient;
+#[cfg(feature = "decode")]
+mod ranged;
 /// Lossless synthetic HEIF files for tests, here and in the crates above (feature `test-support`,
 /// or its former name `testdata`).
 #[cfg(any(test, feature = "test-support"))]
@@ -36,6 +38,8 @@ mod vui;
 #[cfg(feature = "decode")]
 mod ycc;
 
+#[cfg(feature = "decode")]
+pub use ranged::{HEAD, MAX_READ_BYTES, MAX_READS, MAX_SPARSE_FILE, Ranged, ThumbnailRead, read_thumbnail};
 #[cfg(feature = "decode")]
 use std::borrow::Cow;
 
@@ -316,44 +320,7 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
         census::cap(bytes)?;
         let ctx = Context::open(bytes).map_err(err)?;
         let primary = ctx.meta.primary;
-        let mut best: Option<(u32, u32)> = None;
-        // A thumbnail whose own reconstruction would cost too much is not a candidate; the visits
-        // of all the candidates share one budget.
-        let mut candidate_visits = 0_usize;
-        for r in ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)) {
-            if item_visits(&ctx, r.from, 0, &mut candidate_visits).is_err() {
-                continue;
-            }
-            let Ok(p) = ctx.props(r.from) else { continue };
-            if check_item_parameter_sets(&p).is_err() {
-                continue;
-            }
-            // A grid whose tile would fail the same check must not win and then fail in
-            // `decode_item`, with no fallback to a larger valid thumbnail.
-            let grid = match ctx.grid(r.from) {
-                Ok(grid) => grid,
-                // an unreadable grid fails in `decode_item` too: not a candidate
-                Err(_) => continue,
-            };
-            if let Some((_, tiles)) = grid {
-                // every reference is rebuilt and decoded, repeats included, so each is charged;
-                // the properties are checked once per distinct tile
-                let mut checked = std::collections::HashSet::new();
-                let tiles_ok = tiles.iter().all(|&t| {
-                    item_visits(&ctx, t, 0, &mut candidate_visits).is_ok()
-                        && (!checked.insert(t) || ctx.props(t).is_ok_and(|tp| check_item_parameter_sets(&tp).is_ok()))
-                });
-                if !tiles_ok {
-                    continue;
-                }
-            }
-            let Ok((w, h)) = ctx.coded_size(r.from, &p) else { continue };
-            let edge = w.max(h);
-            if edge >= min_edge && best.is_none_or(|(_, e)| edge < e) {
-                best = Some((r.from, edge));
-            }
-        }
-        let Some((id, _)) = best else { return Ok(None) };
+        let Some(id) = choose_thumbnail(&ctx, min_edge) else { return Ok(None) };
         // The same pre-scan as `probe`: the thumbnail's own descriptor and every tile reference
         // are counted before heic-rs rebuilds any of them.
         let mut visits = 0_usize;
@@ -372,6 +339,53 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
         (decoded.exif, decoded.xmp) = metadata(&ctx);
         Ok(Some(decoded))
     })
+}
+
+#[cfg(feature = "decode")]
+/// The thumbnail [`decode_thumbnail`] decodes: the smallest `thmb` image of the primary image whose
+/// long edge is at least `min_edge`, among those whose reconstruction stays within one shared visit
+/// budget and whose parameter sets pass [`check_parameter_sets`]. It reads the container, the
+/// descriptors of grid candidates and nothing else ([`read_thumbnail`] relies on that).
+fn choose_thumbnail(ctx: &Context<'_>, min_edge: u32) -> Option<u32> {
+    let primary = ctx.meta.primary;
+    let mut best: Option<(u32, u32)> = None;
+    // A thumbnail whose own reconstruction would cost too much is not a candidate; the visits
+    // of all the candidates share one budget.
+    let mut candidate_visits = 0_usize;
+    for r in ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)) {
+        if item_visits(ctx, r.from, 0, &mut candidate_visits).is_err() {
+            continue;
+        }
+        let Ok(p) = ctx.props(r.from) else { continue };
+        if check_item_parameter_sets(&p).is_err() {
+            continue;
+        }
+        // A grid whose tile would fail the same check must not win and then fail in
+        // `decode_item`, with no fallback to a larger valid thumbnail.
+        let grid = match ctx.grid(r.from) {
+            Ok(grid) => grid,
+            // an unreadable grid fails in `decode_item` too: not a candidate
+            Err(_) => continue,
+        };
+        if let Some((_, tiles)) = grid {
+            // every reference is rebuilt and decoded, repeats included, so each is charged;
+            // the properties are checked once per distinct tile
+            let mut checked = std::collections::HashSet::new();
+            let tiles_ok = tiles.iter().all(|&t| {
+                item_visits(ctx, t, 0, &mut candidate_visits).is_ok()
+                    && (!checked.insert(t) || ctx.props(t).is_ok_and(|tp| check_item_parameter_sets(&tp).is_ok()))
+            });
+            if !tiles_ok {
+                continue;
+            }
+        }
+        let Ok((w, h)) = ctx.coded_size(r.from, &p) else { continue };
+        let edge = w.max(h);
+        if edge >= min_edge && best.is_none_or(|(_, e)| edge < e) {
+            best = Some((r.from, edge));
+        }
+    }
+    best.map(|(id, _)| id)
 }
 
 #[cfg(feature = "decode")]
@@ -654,6 +668,9 @@ fn metadata(ctx: &Context<'_>) -> (Option<Vec<u8>>, Option<String>) {
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_icc;
+#[cfg(test)]
+#[cfg(feature = "decode")]
+mod tests_ranged;
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_synthetic;
