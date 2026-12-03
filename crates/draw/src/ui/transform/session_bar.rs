@@ -78,7 +78,7 @@ impl<W> Outcome for TransformBarOutput<W> {
 /// phase.
 ///
 /// - Box phase, in Tab order: the [`TransformFields`] strip (reference point, X, Y, W, link, H, angle, H and V skew,
-///   interpolation), the Show Reference Point check and the app's [`extra`](Self::extra) group; then, pinned at the
+///   interpolation), the optional [`after_fields`](Self::after_fields) slot, the Show Reference Point check and the app's [`extra`](Self::extra) group; then, pinned at the
 ///   reading end, cancel, commit, a rule and the Free Transform / Warp switch (an icon button, pressed in the Warp
 ///   phase).
 /// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields; then cancel, commit, Reset
@@ -97,6 +97,7 @@ pub struct TransformBar<'a, W> {
     settings: Bind<'a, TransformSettings>,
     groups: TransformGroups,
     warp_fields: Option<BarSlot<'a>>,
+    after_fields: Option<BarSlot<'a>>,
     extra: Option<BarSlot<'a>>,
     units: (RulerText, RulerText),
     size_units: Option<&'a [Entry<UnitKind>]>,
@@ -112,6 +113,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             settings,
             groups: TransformGroups::ALL,
             warp_fields: None,
+            after_fields: None,
             extra: None,
             units: (pixels, pixels),
             size_units: None,
@@ -127,6 +129,13 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     /// The Warp phase's group, shown in place of the fields.
     pub fn warp_fields(mut self, slot: BarSlot<'a>) -> Self {
         self.warp_fields = Some(slot);
+        self
+    }
+
+    /// A host control immediately after the Box phase's fields, before Show Reference Point.
+    /// Nothing is inserted by default, and the Warp phase does not show this slot.
+    pub fn after_fields(mut self, slot: BarSlot<'a>) -> Self {
+        self.after_fields = Some(slot);
         self
     }
 
@@ -150,7 +159,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
 
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) -> TransformBarOutput<W> {
-        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut extra, units, size_units } = self;
+        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut after_fields, mut extra, units, size_units } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
         let points = env.units().points_per_inch();
@@ -200,6 +209,9 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     fields = fields.size_units(entries);
                 }
                 Self::fields(ui, fields, &mut edits, &mut next, &mut unit_picked);
+                if let Some(slot) = after_fields.as_mut() {
+                    slot.show(ui);
+                }
                 if groups.reference {
                     let check = Checkbox::new(Bind::given(session.reference_point())).label(words.show_reference_point.clone()).show(ui);
                     if let Some(on) = check.value().copied() {

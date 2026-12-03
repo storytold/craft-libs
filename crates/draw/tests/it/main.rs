@@ -52,6 +52,7 @@ pub(crate) mod transform_session;
 
 // draw-transform-b
 pub(crate) mod symmetry;
+pub(crate) mod transform_bar;
 pub(crate) mod transform_fields;
 
 // draw-presets
