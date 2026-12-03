@@ -515,7 +515,7 @@ mod tests {
             w.write_bits(0b01, 2); // no chroma location, timing
             w.write_bits(1, 32); // with the zeros emulation prevention is for
             w.write_bits(50, 32);
-            w.write_bits(0b10_0000, 6);
+            w.write_bits(0b1_0000, 5);
         }
         w.rbsp_trailing();
         let mut nal = vec![0x67];
