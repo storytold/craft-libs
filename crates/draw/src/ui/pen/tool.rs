@@ -568,9 +568,10 @@ impl PenTool {
     }
 }
 
-/// How far from an anchor, a handle or an end point a press still takes it, in screen points.
+/// How far from an anchor, a handle or an end point a press still takes it, in screen points: the theme's hit target,
+/// as the anchor overlays use, so a press anywhere on an anchor's drawn square takes that anchor.
 pub(super) fn reach(cx: &ToolContext<'_>) -> f32 {
-    cx.slop
+    cx.reach()
 }
 
 /// A pulled knot: its handles follow `to`. A pull and a close drag put the out handle there and the in handle
