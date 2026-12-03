@@ -452,7 +452,7 @@ mod tests {
         first.drop_without_applying_deltas();
 
         let second = ctx.run_ui(egui::RawInput::default(), |_| assert_eq!(dash_texture(&ctx), id));
-        assert!(second.textures_delta.set.get(&id).is_none(), "requesting the same tile does not upload it again");
+        assert!(!second.textures_delta.set.contains_key(&id), "requesting the same tile does not upload it again");
         second.drop_without_applying_deltas();
     }
 
@@ -503,7 +503,7 @@ mod tests {
                 assert!(mesh.vertices.iter().filter(|vertex| vertex.color == Color32::BLACK).all(|vertex| vertex.uv.x == 0.25));
 
                 let dashed = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, true, scale, texture, None).expect("visible grid");
-                let major = dashed.vertices.chunks_exact(4).find(|quad| quad[0].color == Color32::BLACK).expect("a major line");
+                let major = dashed.vertices.as_chunks::<4>().0.iter().find(|quad| quad[0].color == Color32::BLACK).expect("a major line");
                 assert!((edge(major, scale, false, false) - 1.0).abs() < 1e-5, "document column zero survived the fractional pan");
                 assert!(!opaque(major, scale, true, 5.0));
                 assert!(opaque(major, scale, true, 6.0));
@@ -519,7 +519,7 @@ mod tests {
         let grid = lines(&view(scale), Rect::new(0.0, 0.0, 32.0, 32.0));
         let mesh = pixel_crossings(&grid, Color32::BLACK, scale).expect("visible grid");
         let mut points = Vec::new();
-        for quad in mesh.vertices.chunks_exact(4) {
+        for quad in mesh.vertices.as_chunks::<4>().0 {
             let (x, y) = (edge(quad, scale, false, false), edge(quad, scale, true, false));
             assert!((edge(quad, scale, false, true) - x - 1.0).abs() < 1e-5);
             assert!((edge(quad, scale, true, true) - y - 1.0).abs() < 1e-5);
@@ -541,7 +541,7 @@ mod tests {
             let grid = GridLines::document(&view, extent, Vec2::new(16.0, 16.0), Point::new(1.0, 1.0), 2, GridCrowding::Hide);
             let mesh = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, true, 1.0, texture, None).expect("visible grid");
             assert_eq!(mesh.texture_id, texture);
-            let majors: Vec<_> = mesh.vertices.chunks_exact(4).filter(|quad| quad[0].color == Color32::BLACK).collect();
+            let majors: Vec<_> = mesh.vertices.as_chunks::<4>().0.iter().filter(|quad| quad[0].color == Color32::BLACK).collect();
             assert_eq!(majors.len(), 2, "the trailing-edge majors are outside the extent");
             for major in majors {
                 assert_eq!((edge(major, 1.0, false, false), edge(major, 1.0, true, false)), (0.0, 0.0));
@@ -551,7 +551,8 @@ mod tests {
             }
 
             let dots = pixel_crossings(&grid, Color32::BLACK, 1.0).expect("visible grid");
-            let positions: Vec<_> = dots.vertices.chunks_exact(4).map(|quad| (edge(quad, 1.0, false, false), edge(quad, 1.0, true, false))).collect();
+            let positions: Vec<_> =
+                dots.vertices.as_chunks::<4>().0.iter().map(|quad| (edge(quad, 1.0, false, false), edge(quad, 1.0, true, false))).collect();
             assert_eq!(positions, [(0.0, 0.0), (0.0, 6.0), (6.0, 0.0)]);
         }
     }
@@ -574,7 +575,7 @@ mod tests {
             let base = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, false, scale, texture, None).expect("visible grid");
             let tinted = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, false, scale, texture, Some((page.origin(), ink))).expect("visible grid");
             assert_eq!(tinted.indices.len(), base.indices.len(), "the ink must not add grid lines");
-            let quads: Vec<_> = tinted.vertices.chunks_exact(4).collect();
+            let (quads, _) = tinted.vertices.as_chunks::<4>();
             let first_edge = quads.len() - expected;
             assert!(quads[..first_edge].iter().all(|quad| quad[0].color != ink));
             for quad in &quads[first_edge..] {
@@ -586,7 +587,7 @@ mod tests {
                 assert!((start - 1.0).abs() < 1e-5, "ink is anchored to the page, not the visible extent");
             }
             if expected == 2 {
-                let [top, left] = &quads[first_edge..] else { unreachable!() };
+                let [top, left]: &[_; 2] = (&quads[first_edge..]).try_into().expect("the two leading page edges");
                 assert!((edge(top, scale, false, false) - edge(left, scale, false, true)).abs() < 1e-5, "the corner is painted once");
             }
         }
