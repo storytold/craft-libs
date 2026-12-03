@@ -61,9 +61,11 @@ fn shown(fixture: &Fixture, text: &str) -> bool {
 #[trial]
 fn the_rendered_summary_is_below_the_icons_and_clear_all_removes_it() {
     let mut fixture = bar(FontFilters { class: Some(FontClass::Script), variable: true, ..FontFilters::default() }, false, false);
-    let summary = fixture.texts().iter().find(|painted| painted.text == "Filtering Script, Variable fonts").expect("visible summary");
-    let clear = fixture.by_label("Clear All").expect("Clear All button");
-    assert!(summary.rect.top() >= clear.rect.bottom(), "the summary follows the icon row");
+    let summary = fixture.texts().iter().find(|painted| painted.text == "Filtering Script, Variable fonts").map(|painted| painted.rect);
+    let clear = fixture.by_label("Clear All");
+    assert!(summary.is_some() && clear.is_some(), "the summary and Clear All button are visible");
+    let (Some(summary), Some(clear)) = (summary, clear) else { return };
+    assert!(summary.top() >= clear.rect.bottom(), "the summary follows the icon row");
     fixture.click(&clear).settle();
     assert!(!fixture.texts().iter().any(|painted| painted.text.starts_with("Filtering ")));
 }
@@ -71,7 +73,9 @@ fn the_rendered_summary_is_below_the_icons_and_clear_all_removes_it() {
 #[trial]
 fn hiding_classes_keeps_the_active_class_in_the_summary() {
     let mut fixture = bar(FontFilters { class: Some(FontClass::Serif), ..FontFilters::default() }, false, false);
-    let collapse = fixture.by_label("Hide Font Classes").expect("class column toggle");
+    let collapse = fixture.by_label("Hide Font Classes");
+    assert!(collapse.is_some(), "the class column toggle is visible");
+    let Some(collapse) = collapse else { return };
     fixture.click(&collapse).settle();
     assert!(shown(&fixture, "Filtering Serif"));
     assert!(fixture.by_label("Show Font Classes").is_some());
