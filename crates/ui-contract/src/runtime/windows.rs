@@ -91,6 +91,8 @@ pub(crate) struct Shared {
     source_pointer: Option<Pos2>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
+    /// Where a root close that found a text field in focus stands.
+    close_commit: CloseCommit,
     last_flush: f64,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
@@ -633,11 +635,61 @@ pub(crate) fn end(ctx: &Context) {
     flush_store(ctx);
 }
 
+/// A root close the focused field's typed text has to reach the app before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CloseCommit {
+    #[default]
+    None,
+    /// The close was put off while the draft commits in this frame's pass; the next root frame asks again.
+    Deferred,
+    /// The close was asked again with the draft committed: the OS close an app's `Close` sends asks without a delay.
+    Asked,
+}
+
 /// Whether the root window was asked to close and nothing has cancelled it yet. Valid in the app's `logic`, which
-/// eframe runs while the window is minimized or hidden too.
+/// eframe runs while the window is minimized or hidden too. A close that finds a text field in focus is put off by one
+/// frame: its typed text commits in this frame's pass and the request comes back in the next, so the app's decision
+/// sees the draft in its document.
 #[doc(hidden)]
 pub fn root_close_requested(ctx: &Context) -> bool {
-    root_close_asked(ctx) && blocking_modal(ctx).is_none()
+    if pass::current_viewport(ctx) != ViewportId::ROOT || blocking_modal(ctx).is_some() {
+        return false;
+    }
+    let asked = root_close_asked(ctx);
+    match shared(ctx, |shared| shared.close_commit) {
+        // No pass has applied the commit yet (a hidden window runs only `logic`): the document lacks the draft.
+        CloseCommit::Deferred if crate::runtime::focus::commit_pending(ctx) => false,
+        CloseCommit::Deferred => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Asked);
+            true
+        }
+        CloseCommit::Asked if asked => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::None);
+            true
+        }
+        _ if asked && crate::runtime::focus::draft_held(ctx) => {
+            crate::runtime::focus::commit_focused(ctx);
+            viewports::cancel_close(ctx);
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred);
+            // A hidden or minimized window runs no pass to commit the draft in: it is shown for one.
+            if viewports::current(ctx).visible {
+                repaint::request_of(ctx, ViewportId::ROOT);
+            } else {
+                viewports::raise(ctx, ViewportId::ROOT);
+            }
+            false
+        }
+        _ => asked,
+    }
+}
+
+/// Closes the root window for a close [`root_close_requested`] asked again after its delay, which no OS request
+/// carries: the app let it close, so the window is asked to close once more.
+#[doc(hidden)]
+pub fn let_close(ctx: &Context) {
+    if !root_close_asked(ctx) && shared(ctx, |shared| shared.close_commit == CloseCommit::Asked) {
+        viewports::close(ctx, ViewportId::ROOT);
+    }
 }
 
 /// Whether the OS asked the root window to close and nothing has cancelled it yet, whatever an app-modal layer in
@@ -646,9 +698,14 @@ fn root_close_asked(ctx: &Context) -> bool {
     pass::current_viewport(ctx) == ViewportId::ROOT && viewports::current(ctx).close_requested && !viewports::close_cancelled(ctx)
 }
 
-/// Keeps the root window open and brings it forward, so the app can ask before it closes.
+/// Keeps the root window open and brings it forward, so the app can ask before it closes. The focused field's typed
+/// text commits in the next pass, so the next close request finds the document modified.
 #[doc(hidden)]
 pub fn hold_close(ctx: &Context) {
+    // A close asked again after its delay already committed the draft
+    if shared(ctx, |shared| std::mem::take(&mut shared.close_commit)) != CloseCommit::Asked {
+        crate::runtime::focus::commit_focused(ctx);
+    }
     viewports::cancel_close(ctx);
     viewports::raise(ctx, ViewportId::ROOT);
 }

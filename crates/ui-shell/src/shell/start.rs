@@ -20,16 +20,13 @@ use crate::list::{List, ListRow, RowEvent, ThumbAspect, TrailingFace, TrailingPa
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::pickers::Select;
-use crate::primitives::{
-    CheckerArea, ContentPainterCx, HAlign, IconSpec, Priority, RectSide, Rule, RuleKind, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails,
-    paint_surround,
-};
+use crate::primitives::{CheckerArea, ContentPainterCx, HAlign, IconSpec, RectSide, Rule, RuleKind, ThumbSource, Thumbnails, paint_surround};
 use crate::runtime::commands::{self, CommandRef, FireSource};
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
-use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid};
+use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid, TileMark};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
 use craft_theme::{PageSizes, Rgba, Tokens, Variant};
@@ -297,9 +294,10 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`app_section`](StartScreen::app_section) when it gives one, Templates when it gives any, then the host's
 ///   [`StartPlace::AfterSections`] sections, in call order. The page scrolls as a whole, and each grid and list takes
 ///   the height of its rows.
-/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page shows the `title`, the templates without a
-///   section heading, the `more_templates` link, then the recent files as rows in the order the app gave them, then the
-///   app's own section: no view switch, no sort, no Pinned Folders and no drop card.
+/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page shows the `title`, the templates (under
+///   `templates_title` when set), the `more_templates` link, then the recent files as rows in the order the app gave
+///   them (under `recent_title` when set), then the app's own section: no view switch, no sort, no Pinned Folders and
+///   no drop card.
 /// - **Recent files.** A grid of cards or a list, by the `view` binding, in the order of the `sort` binding. A click or
 ///   Enter opens a file; arrows move; the context menu (secondary click, the menu key or Shift+F10) and the
 ///   [`StartRecentCommands`] remove it from the list, clear the list or show it in its folder. A file's
@@ -363,9 +361,14 @@ pub struct StartScreen<'a> {
     /// The line under the title on a [`StartLayout::Column`] page.
     #[prop(into)]
     subtitle: Option<Label>,
-    /// The heading of the templates section, in place of the built-in word.
+    /// The heading of the templates section, in place of the built-in word. A [`StartLayout::Greeting`] page heads its
+    /// templates only when this is set.
     #[prop(into)]
     templates_title: Option<Label>,
+    /// The heading of the recent files, in place of the built-in word; it also names their grid or list. On a
+    /// [`StartLayout::Greeting`] page it heads the recent files beside the templates' heading.
+    #[prop(into)]
+    recent_title: Option<Label>,
     /// The heading over the links on a [`StartLayout::Column`] page.
     #[prop(into)]
     links_title: Option<Label>,
@@ -400,9 +403,6 @@ pub struct StartScreen<'a> {
     /// The heading of the pinned folders section, in place of the built-in word.
     #[prop(into)]
     pinned_title: Option<Label>,
-    /// The heading of the recent files, in place of the built-in word; it also names their grid or list.
-    #[prop(into)]
-    recent_title: Option<Label>,
     /// How a recent file's row draws it in the list view and on a [`StartLayout::Column`] page (default
     /// [`RecentRows::TwoLines`]). The grid's cards keep their look.
     #[prop]
@@ -503,6 +503,7 @@ impl<'a> StartScreen<'a> {
             title: None,
             subtitle: None,
             templates_title: None,
+            recent_title: None,
             links_title: None,
             more_templates: None,
             picture: (PICTURE_WIDE, PICTURE_HIGH),
@@ -513,7 +514,6 @@ impl<'a> StartScreen<'a> {
             open_label: None,
             offers_open: true,
             pinned_title: None,
-            recent_title: None,
             recent_rows: RecentRows::default(),
             recent_icon: None,
             heading_sections: false,
@@ -690,13 +690,7 @@ pub(super) fn paint_thumb(
     paper: Option<DataColor>,
     icon: &IconId,
 ) {
-    let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.pixels_per_point());
-    let state = thumbnails.state(cx.painter.ctx(), source, key, &request, Priority::VISIBLE);
-    let paint = match paper {
-        Some(paper) => ThumbPaint::default().checker(false).paper(paper),
-        None => ThumbPaint::default(),
-    };
-    if thumbnails.paint(cx, rect, &state, &paint) {
+    if thumbnails.paint_cell(cx, rect, source, key, paper) {
         return;
     }
     if paper.is_none() {
@@ -752,6 +746,7 @@ impl StartScreen<'_> {
             title,
             subtitle,
             templates_title,
+            recent_title,
             links_title,
             more_templates,
             picture,
@@ -763,7 +758,6 @@ impl StartScreen<'_> {
             open_label,
             offers_open,
             pinned_title,
-            recent_title,
             recent_rows,
             recent_icon,
             heading_sections,
@@ -846,7 +840,8 @@ impl StartScreen<'_> {
             }
             host_sections(ui, StartPlace::BeforeRecent);
             if layout == StartLayout::Greeting {
-                greeting_body(&page, ui, title.as_ref(), more_templates.as_ref(), templates, recent, max_recent);
+                let headings = GreetingHeadings { title: title.as_ref(), recent: recent_title.as_ref(), more_templates: more_templates.as_ref() };
+                greeting_body(&page, ui, headings, templates, recent, max_recent);
                 app_section(ui, page_section);
             } else {
                 // With `pinned_first` the pinned folders stand above the recent files, as production's Folders section
@@ -961,28 +956,42 @@ impl HomeLayout<'_> {
                 }
                 let room = ui.available_rect_before_wrap();
                 let wide = room.width() >= HOME_BREAKPOINT;
+                let rtl = page.env.direction.is_rtl();
+                let gap = if wide { Gap::CardRow } else { Gap::Section };
+                let stack = || Stack::new().id_salt("home-page").fill().pad(Pad::Regular).gap(gap).scroll(Scroll::vertical());
+                let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>, middle: f32| {
+                    if !wide {
+                        let _ = Row::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| home_new_and_open(page, ui));
+                    }
+                    let _ = Text::new(self.title.clone()).role(TypeRole::Heading).show(ui);
+                    home_divider(ui);
+                    sections(ui, cx, middle, wide);
+                    if !wide {
+                        home_links(ui, page, "home-nav", links, Gap::Tight);
+                        home_links(ui, page, "home-footer", self.footer_links, Gap::Tight);
+                    }
+                };
+                // A room with no height limit (a body measured for its content) holds the page as tall as its content,
+                // as a fill takes its measure there; the rail scrolls in that height.
+                let room = if room.height().is_finite() {
+                    room
+                } else {
+                    let width = if wide { home_columns(room.with_max_y(room.top()), rtl).1.width() } else { room.width().min(HOME_COMPACT_WIDTH) };
+                    let height = stack().measure_in(ui, Proposal::Width(width), |ui, cx| body(ui, cx, room.top())).y;
+                    let inset = if wide { 2.0 * HOME_DESKTOP_INSET.y } else { 0.0 };
+                    Rect::from_min_size(room.min, vec2(room.width(), height + inset))
+                };
                 let content = if wide {
-                    let (rail, content) = home_columns(room, page.env.direction.is_rtl());
+                    let (rail, content) = home_columns(room, rtl);
                     self.rail(ui, page, links, rail);
                     content
                 } else {
                     Rect::from_center_size(room.center(), vec2(room.width().min(HOME_COMPACT_WIDTH), room.height()))
                 };
-                let gap = if wide { Gap::CardRow } else { Gap::Section };
-                let _ =
-                    Stack::new().id_salt("home-page").fill().pad(Pad::Regular).gap(gap).scroll(Scroll::vertical()).show_at(ui, content, |ui, cx| {
-                        let top = ui.available_rect_before_wrap().top();
-                        if !wide {
-                            let _ = Row::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| home_new_and_open(page, ui));
-                        }
-                        let _ = Text::new(self.title.clone()).role(TypeRole::Heading).show(ui);
-                        home_divider(ui);
-                        sections(ui, cx, top + content.height() / 2.0, wide);
-                        if !wide {
-                            home_links(ui, page, "home-nav", links, Gap::Tight);
-                            home_links(ui, page, "home-footer", self.footer_links, Gap::Tight);
-                        }
-                    });
+                let _ = stack().show_at_taking_room(ui, content, |ui, cx| {
+                    let top = ui.available_rect_before_wrap().top();
+                    body(ui, cx, top + content.height() / 2.0);
+                });
             })
             .output
     }
@@ -1169,37 +1178,44 @@ fn home_drop(page: &Page<'_>, ui: &mut Ui, hint: &Label, center: f32, wide: bool
     });
 }
 
-/// The greeting page's sections: the title, the templates without a section heading, the more-templates link and the
-/// recent files as rows in the order the app gave them. Like production's File > Home page it shows neither Pinned nor
-/// the drop card, so the `pinned` and `drop_hint` props do not apply to it.
-fn greeting_body(
-    page: &Page<'_>,
-    ui: &mut Ui,
-    title: Option<&Label>,
-    more_templates: Option<&Label>,
-    templates: &[Template],
-    recent: &[RecentFile],
-    max_recent: usize,
-) {
-    if let Some(title) = title {
+/// The texts of a greeting page that the app sets: its title, the heading over the recent rows and the
+/// more-templates link. The templates' heading is the page's `templates_title`.
+struct GreetingHeadings<'p> {
+    title: Option<&'p Label>,
+    recent: Option<&'p Label>,
+    more_templates: Option<&'p Label>,
+}
+
+/// The greeting page's sections: the title, the templates (under `templates_title` when the app sets one), the
+/// more-templates link and the recent files as rows in the order the app gave them (under `recent_title` when set).
+/// Like production's File > Home page it shows neither Pinned nor the drop card, so the `pinned` and `drop_hint` props
+/// do not apply to it.
+fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, templates: &[Template], recent: &[RecentFile], max_recent: usize) {
+    if let Some(title) = headings.title {
         Text::new(title.clone()).role(TypeRole::Heading).show(ui);
     }
     if !templates.is_empty() {
-        templates_grid(page, ui, templates);
+        match page.templates_title {
+            Some(heading) => {
+                let _ = page_section(heading.clone()).show(ui, |ui, _| templates_grid(page, ui, templates));
+            }
+            None => templates_grid(page, ui, templates),
+        }
     }
-    if let Some(label) = more_templates {
+    if let Some(label) = headings.more_templates {
         // The theme holds link text to the text minimum on the panel surface, not on the surround.
         let panel = Stack::new().id_salt("more-templates-panel").surface(SurfaceKind::Panel).pad(Pad::Control);
         if panel.show(ui, |ui, _| clicked(&Link::new(label.clone()).id_salt("more-templates").show(ui))).inner == Some(true) {
             page.push(StartAction::MoreTemplates);
         }
     }
+    // The list draws its own section; the app's title heads it and names the list, in place of the built-in word.
     let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now).rows(page.recent_rows);
     if let Some((thumbnails, source)) = page.thumbnails {
         list = list.thumbnails(thumbnails, source);
     }
-    if let Some(title) = page.recent_title {
-        list = list.heading(title.clone());
+    if let Some(heading) = headings.recent {
+        list = list.heading(heading.clone());
     }
     if let Some(icon) = page.recent_icon {
         list = list.icon(icon.clone());
@@ -1291,7 +1307,7 @@ fn column_link(ui: &mut Ui, cx: &mut BodyCx<'_>, at: usize, link: &StartLink) {
     };
     let mut activated = false;
     let row = Row::new().align(RowAlign::Center).fill_width();
-    let row = if link.primary { row } else { row.least_height(Env::of(ui).tokens.size.page.link) };
+    let row = if link.primary { row } else { row.least_height(crate::contract::LeastHeight::Points(Env::of(ui).tokens.size.page.link)) };
     let _ = row.show(ui, |ui, _| {
         activated = if link.primary {
             let mut button = Button::new(link.label.clone()).id_salt(("start-link", at)).variant(Variant::Custom(CALL_TO_ACTION_LOOK));
@@ -1660,7 +1676,7 @@ fn templates_grid(page: &Page<'_>, ui: &mut Ui, templates: &[Template]) {
     let out = grid.show_items(ui, &source, &mut |id, _| {
         let Some(template) = templates.iter().find(|template| &template.id == id) else { return Tile::new(Label::Empty) };
         let detail = (!template.detail.is_empty()).then(|| template.detail.clone());
-        match template.page {
+        let tile = match template.page {
             Some((width, height)) => {
                 let tile = Tile::new(Label::from(template.name.clone())).page(width, height);
                 match detail {
@@ -1669,7 +1685,9 @@ fn templates_grid(page: &Page<'_>, ui: &mut Ui, templates: &[Template]) {
                 }
             }
             None => page.tile(&template.name, detail, ThumbKey::Template(template.id.clone())),
-        }
+        };
+        // The description is the info mark's tooltip, so it also joins the card's accessible name.
+        if template.description.is_empty() { tile } else { tile.mark(TileMark::new(IconId::new("info"), template.description.clone())) }
     });
     let mut lead = None;
     for id in read_events(out.response.events, &mut lead).0 {
