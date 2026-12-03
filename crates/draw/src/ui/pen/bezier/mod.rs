@@ -776,12 +776,19 @@ impl<'a> BezierOverlay<'a> {
         self.laid = Some(Laid { scene: Arc::clone(&kept.scene), paths: Vec::new(), revision, view: *view, rect, reach, tool: self.tool });
     }
 
-    /// The handles of anchors selected in paths the overlay does not edit, under `view`.
-    fn others(&self, paths: &[EditPath], selected: &SelectedAnchors, view: &CanvasView) -> Vec<Shown> {
+    /// The handles of anchors selected in paths the overlay does not edit, under `view`, that reach the screen area
+    /// `near`.
+    fn others(&self, paths: &[EditPath], selected: &SelectedAnchors, view: &CanvasView, near: Rect) -> Vec<Shown> {
         if self.anchors == AnchorsShown::Curvature {
             return Vec::new();
         }
-        (0..paths.len()).flat_map(|at| other_handles(paths, at, self.selection, selected, self.handles, view)).collect()
+        // A handle draws when its end is near the overlay, as the edited path's handles do, or its line from the
+        // anchor may cross it.
+        let reaches = |shown: &Shown| {
+            near.contains(shown.at)
+                || paths[shown.path].knot(shown.knot).is_some_and(|knot| Rect::from_two_pos(view.to_screen(knot.anchor), shown.at).intersects(near))
+        };
+        (0..paths.len()).flat_map(|at| other_handles(paths, at, self.selection, selected, self.handles, view)).filter(reaches).collect()
     }
 
     /// Whether the press on `item` is the tool's.
@@ -1645,7 +1652,7 @@ impl Component for BezierOverlay<'_> {
                 Some(kept) => kept,
                 None => {
                     let scene = self.scene_of(paths, Some(revision), &view, rect, reach);
-                    let others = if scene.limited { Vec::new() } else { self.others(paths, &scene.selected, &view) };
+                    let others = if scene.limited { Vec::new() } else { self.others(paths, &scene.selected, &view, rect.expand(reach)) };
                     let key = KeptKey {
                         revision,
                         view,
@@ -1775,7 +1782,7 @@ impl Component for BezierOverlay<'_> {
         let others = match &kept {
             Some(kept) => &kept.others,
             None => {
-                built = self.others(paths, &scene.selected, &view);
+                built = self.others(paths, &scene.selected, &view, cx.rect.expand(style.reach));
                 &built
             }
         };

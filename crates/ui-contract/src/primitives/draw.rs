@@ -876,7 +876,9 @@ impl<'a> Draw<'a> {
     /// everything `build` reads. The context keeps one mesh for each `id`.
     ///
     /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
-    /// than a disc from the font atlas, and they are not culled one by one against the clip.
+    /// than a disc from the font atlas, and they are not culled one by one against the clip. A fill of a circle or a
+    /// rectangle followed straight away by an opaque stroke of the same shape is tessellated as one shape with both,
+    /// which shares one ring of vertices between the fill's edge and the stroke.
     pub fn kept_mesh<K>(&self, id: egui::Id, key: &K, build: impl FnOnce(&mut MeshShapes<'_, 'a>))
     where
         K: Clone + PartialEq + Send + Sync + 'static,
@@ -893,7 +895,7 @@ impl<'a> Draw<'a> {
         }) {
             Some(mesh) => mesh,
             None => {
-                let mut shapes = MeshShapes { draw: self, shapes: Vec::new() };
+                let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None };
                 build(&mut shapes);
                 // Without the font atlas's prepared discs a small filled circle is tessellated as a polygon, so the
                 // mesh holds no texture coordinates that a later change to the atlas would leave wrong.
@@ -920,6 +922,9 @@ impl<'a> Draw<'a> {
 pub struct MeshShapes<'d, 'a> {
     draw: &'d Draw<'a>,
     shapes: Vec<Shape>,
+    /// The circle or rectangle the last call filled, its fill color and the index of its first shape, which an opaque
+    /// stroke of the same shape straight after joins.
+    last_fill: Option<(PaintShape, Color32, usize)>,
 }
 
 impl MeshShapes<'_, '_> {
@@ -941,8 +946,19 @@ impl MeshShapes<'_, '_> {
     }
 
     fn add(&mut self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>) {
+        // An opaque stroke of the shape the last call filled replaces that fill's shapes with one shape holding both. A
+        // translucent stroke stays apart, so the fill still shows through it.
+        let opaque = stroke.is_some_and(|stroke| stroke.color.is_opaque());
+        let (fill, start) = match self.last_fill.take() {
+            Some((filled, color, start)) if fill.is_none() && opaque && filled == *shape => (Some(color), start),
+            _ => (fill, self.shapes.len()),
+        };
+        self.shapes.truncate(start);
         let shapes = &mut self.shapes;
         self.draw.shapes_placed(shape, fill, stroke, shape.stroke_place(), |shape| shapes.push(shape));
+        if stroke.is_none() && matches!(shape, PaintShape::Circle(..) | PaintShape::Rect(..)) {
+            self.last_fill = fill.map(|color| (shape.clone(), color, start));
+        }
     }
 }
 
