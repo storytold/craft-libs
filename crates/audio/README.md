@@ -553,10 +553,18 @@ match craft_audio::decode(&bytes, None) {
   the end a file declares is not presented.
 - A Matroska track's end comes from its timestamps, so it is known to one timestamp tick (usually
   1 ms) unless the last block has `DiscardPadding`.
-- E-AC-3: `ac3::Decoder` and `TrackDecoder` retain independent-substream decoding, so a
-  7.1 programme is presented as its 5.1 compatibility downmix. Use `ac3::ProgrammeDecoder`
-  with an explicit expected layout for complete six-block 7.1 access units; see below.
-  Adaptive hybrid transform and enhanced coupling return `Unsupported`.
+- E-AC-3 7.1: when a track's first packet is one complete six-block access unit (the 3/2+LFE
+  core followed by its dependent rear pair, as the encoder writes), `TrackDecoder` and the
+  readers decode it with `ac3::ProgrammeDecoder` and present all eight channels in WAVE order.
+  A packet of several access units decodes unit by unit. A unit the programme decoder cannot
+  assemble (for example one without its dependent substream) decodes its core as before, placed
+  in the same eight channels with the missing speakers silent; the other units keep their rear
+  pair. A decoder that did not take the previous unit starts its overlap clean. A raw stream's dependent
+  syncframes join the packet of the syncframe before them, up to one access unit. Other
+  dependent channel maps keep independent-substream decoding, so they are presented as the
+  core's downmix; `ac3::Decoder` alone always is. MP4 `dec3_layout` counts the channels a
+  dependent substream's `chan_loc` adds. Adaptive hybrid transform and enhanced coupling
+  return `Unsupported`.
 - E-AC-3 with syncframes of fewer than six blocks: a seek decodes from the start of the stream,
   because such syncframes may reuse exponents from any syncframe before them. A seek in Matroska
   E-AC-3 reads the syncframe headers of the packets before its target to find the packets' places.
