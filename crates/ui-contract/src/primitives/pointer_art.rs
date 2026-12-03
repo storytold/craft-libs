@@ -27,7 +27,8 @@ pub enum DrawingCursorLook {
     /// Draw the pointer in the theme's cursor and halo colours.
     #[default]
     Themed,
-    /// Black selection arrow, white direct-selection arrow and hand, and a cross with an open centre.
+    /// Black selection arrow, white direct-selection arrow and hand, a cross with an open centre, and the precise
+    /// painting crosshair in black on a white halo.
     Monochrome,
 }
 
@@ -48,13 +49,18 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             PaintedCursor::Arrow { .. }
                 | PaintedCursor::Hand
                 | PaintedCursor::Crosshair
+                | PaintedCursor::PreciseCrosshair
                 | PaintedCursor::Tool { .. }
                 | PaintedCursor::PointerTool { .. }
         );
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
     let (fill, halo) = if monochrome {
         // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
-        if cross || matches!(cursor, PaintedCursor::Tool { .. }) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
+        if cross || matches!(cursor, PaintedCursor::Tool { .. } | PaintedCursor::PreciseCrosshair) {
+            (Color32::BLACK, Color32::WHITE)
+        } else {
+            (Color32::WHITE, Color32::BLACK)
+        }
     } else {
         (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo))
     };
@@ -82,7 +88,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             tip_marks(&pen, *centre || marks_only, *badge, edge, ink);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
-        PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, ink),
+        PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, if monochrome { pen.fill } else { ink }),
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
