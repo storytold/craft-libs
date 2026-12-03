@@ -129,6 +129,26 @@ fn shapes(pdf: &[u8]) -> Vec<((i64, i64), u32)> {
     read.sheets.iter().map(|s| ((s.size().0.round() as i64, s.size().1.round() as i64), s.rotate)).collect()
 }
 
+#[trial]
+fn uncollated_copies_repeat_each_sheet_with_its_back() {
+    use crate::sheets::{Repeat, read};
+    let postcard = TestPage { media: Some([0.0, 0.0, 360.0, 504.0]), ..LETTER };
+    for compressed in [false, true] {
+        let pdf = test_pdf(&[LETTER, TABLOID, postcard], compressed);
+        let source = shapes(&pdf);
+        let sheets = read(&pdf).unwrap();
+        let [front, back, last] = [source[0], source[1], source[2]];
+
+        let simplex = sheets.repeated(&[], Repeat { copies: 2, two_sided: false, collate: false }).unwrap().unwrap();
+        assert_eq!(shapes(&simplex), [front, front, back, back, last, last]);
+
+        let duplex = sheets.repeated(&[], Repeat { copies: 2, two_sided: true, collate: false }).unwrap().unwrap();
+        // A blank back takes the last page's shape. Include it between the last sheet's
+        // two fronts, and omit it after the job's final page.
+        assert_eq!(shapes(&duplex), [front, back, front, back, last, last, last]);
+    }
+}
+
 /// The `q … cm … re W n` line a reframed page's content starts with.
 fn frame_of(updated: &[u8], original: usize) -> String {
     let tail = String::from_utf8_lossy(&updated[original..]).into_owned();

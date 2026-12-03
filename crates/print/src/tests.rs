@@ -4,6 +4,16 @@ use craft_ui::testing::trial;
 
 pub(crate) mod windows_native;
 
+#[trial]
+fn failed_submission_logs_the_error_returned_to_the_caller_once() {
+    // Invalid PDF on Windows, pre-cancelled submission on CUPS: neither can send a job.
+    let cancel = Cancel::new();
+    assert!(cancel.cancel());
+    let (result, warnings) = craft_testkit::log::warnings(|| submit_cancellable(&[], &Job::default(), &mut |_, _| {}, &cancel)).unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(warnings, [format!("Print job failed: {error}")]);
+}
+
 /// Set on the child process when a test runs this test binary as a stand-in for `lp`.
 const STAND_IN_LP: &str = "CRAFT_STAND_IN_LP";
 
@@ -18,6 +28,14 @@ fn stand_in_for_lp() {
         eprintln!("lp: The printer or class does not exist.");
         std::process::exit(1);
     }
+    if record == "accepted-then-failed" {
+        let mut pdf = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut pdf).unwrap();
+        assert_eq!(pdf, b"print file");
+        println!("\nrequest id is Office-37 (0 file(s))");
+        eprintln!("lp: the connection failed after the request was queued");
+        std::process::exit(17);
+    }
     let record = std::path::PathBuf::from(record);
     let args: Vec<String> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
     let mut stdin = Vec::new();
@@ -31,6 +49,40 @@ fn stand_in_lp(record: &std::ffi::OsStr) -> std::process::Command {
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
     c.args(["--exact", "tests::stand_in_for_lp", "--nocapture", "--"]).env(STAND_IN_LP, record);
     c
+}
+
+#[trial]
+fn lp_failure_after_acceptance_preserves_the_request_id_and_exit() {
+    use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+
+    let command = stand_in_lp(std::ffi::OsStr::new("accepted-then-failed"));
+    let outcome = spool::submit_via_with_receipt(command, b"print file", &Job::default(), &Cancel::new());
+    assert!(matches!(outcome, Err(Failure::OutcomeUnknown {
+        status: Some(NativeStatus::ProcessExit(17)),
+        receipt: Some(Receipt { job_id: Some(JobId::Cups(id)), .. }),
+        ..
+    }) if id == "Office-37"));
+}
+
+#[trial]
+fn unknown_outcome_reports_the_queue_acknowledgement_and_worker_failure() {
+    use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+
+    let acknowledgement = NativeStatus::WindowsHResult(0);
+    let diagnostic = |status| {
+        Failure::OutcomeUnknown {
+            message: "the print helper stopped".into(),
+            receipt: Some(Receipt { job_id: Some(JobId::Windows(3)), message: "accepted".into(), status: Some(acknowledgement) }),
+            status,
+        }
+        .to_string()
+    };
+
+    let failed = diagnostic(Some(NativeStatus::ProcessExit(-1)));
+    assert!(failed.contains("queue job 3") && failed.contains("queue acknowledgement: Windows HRESULT 0x00000000"));
+    assert!(failed.contains("process exit 0xffffffff") && failed.contains("Check the printer's queue"));
+    assert!(diagnostic(None).contains("queue acknowledgement: Windows HRESULT 0x00000000"));
+    assert_eq!(diagnostic(Some(acknowledgement)).matches("Windows HRESULT").count(), 1);
 }
 
 #[trial]
@@ -55,7 +107,7 @@ fn print_jobs_reach_lp_on_stdin_never_through_a_shared_temp_folder() {
     let auto = if cfg!(target_os = "macos") { " -o AP_D_InputSlot=" } else { "" };
     assert_eq!(
         args.unwrap(),
-        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false{auto}"),
+        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"),
         "no file argument: lp reads the job from stdin"
     );
     assert!(stdin.unwrap() == pdf, "lp receives the whole job on stdin");
@@ -142,6 +194,20 @@ fn printer_options_come_from_the_ppd() {
 }
 
 #[trial]
+fn explicit_grayscale_wins_over_saved_cups_colour_options() {
+    let mut job = Job { options: vec![("Print-Color-Mode".into(), "color".into()), ("InputSlot".into(), "Tray2".into())], ..Job::default() };
+    for apple in [false, true] {
+        for grayscale in [false, true] {
+            job.grayscale = grayscale;
+            let args = spool::lp_args_for(&job, apple);
+            let modes: Vec<_> = args.iter().filter(|arg| arg.to_ascii_lowercase().starts_with("print-color-mode=")).map(String::as_str).collect();
+            assert_eq!(modes, [if grayscale { "print-color-mode=monochrome" } else { "Print-Color-Mode=color" }]);
+            assert!(args.iter().any(|arg| arg == "InputSlot=Tray2"));
+        }
+    }
+}
+
+#[trial]
 fn a_job_naming_no_tray_asks_macos_for_auto_select() {
     // storytold/pdfcraft#3752: CUPS gives a job that names no tray the PPD's default tray. A Xerox
     // queue defaulting to an empty Tray 1 kept every job waiting at the printer ("Tray 1 is
@@ -152,10 +218,10 @@ fn a_job_naming_no_tray_asks_macos_for_auto_select() {
         let job = Job { options: options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Job::default() };
         spool::lp_args_for(&job, apple).join(" ")
     };
-    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false {auto}"));
+    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none {auto}"));
     assert!(args(&[("EFMediaType", "Heavy1")], true).ends_with(&format!("-o EFMediaType=Heavy1 {auto}")), "other options are not a tray");
     // A tray the job names is the tray: CUPS would prefer it to Auto Select anyway.
-    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o InputSlot=Tray3"));
+    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o print-scaling=none -o InputSlot=Tray3"));
     assert!(!args(&[("inputslot", "Tray3")], true).contains("AP_D_InputSlot"), "CUPS option names ignore case");
     assert_eq!(args(&[("AP_D_InputSlot", "Tray3")], true).matches("AP_D_InputSlot").count(), 1, "the caller's own is not doubled");
     // Auto Select is no tray at all, and neither is a value lp can't be given.
@@ -261,6 +327,18 @@ fn seed(fill: u8) -> spool::Seed {
 }
 
 #[trial]
+fn job_diagnostics_do_not_include_driver_private_bytes() {
+    let job = |fill| Job { driver_settings: Some(DriverSettings::new("Office", dev_mode(fill))), ..Job::default() };
+    let first = job(37);
+    let second = job(201);
+    assert_ne!(first, second);
+    let diagnostic = format!("{first:?}");
+    assert!(diagnostic.contains("Office"));
+    assert_eq!(diagnostic, format!("{second:?}"));
+    assert_eq!(format!("{first:#?}"), format!("{second:#?}"));
+}
+
+#[trial]
 fn canceling_the_drivers_dialog_leaves_the_job_unchanged() {
     let earlier = DriverSettings::new("Plotter", dev_mode(1));
     let mut job = Job { printer: Some("Plotter".into()), driver_settings: Some(earlier.clone()), ..Job::default() };
@@ -278,7 +356,7 @@ fn canceling_the_drivers_dialog_leaves_the_job_unchanged() {
             Ok(None)
         },
     );
-    assert_eq!(changed, Ok(false));
+    assert_eq!(changed, Ok(None));
     assert_eq!(job, before, "Cancel changes nothing");
     assert_eq!(opened_on, Some(("Plotter".to_string(), dev_mode(1))), "the dialog opened on the settings the seed gave");
 }
@@ -289,11 +367,11 @@ fn settings_the_dialog_returns_unchanged_leave_the_job_unchanged() {
     let mut job = Job { printer: Some("Plotter".into()), driver_settings: Some(DriverSettings::new("Plotter", dev_mode(1))), ..Job::default() };
     let before = job.clone();
     let changed = spool::dialog_via(&mut job, None, |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone())));
-    assert_eq!(changed, Ok(false));
+    assert_eq!(changed, Ok(None));
     assert_eq!(job, before, "the earlier settings stay");
 
     let mut fresh = Job::default();
-    assert_eq!(spool::dialog_via(&mut fresh, Some("Office".into()), |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone()))), Ok(false));
+    assert_eq!(spool::dialog_via(&mut fresh, Some("Office".into()), |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone()))), Ok(None));
     assert_eq!(fresh, Job::default());
 
     // Earlier settings the driver can no longer read are replaced, even by unchanged ones, so the
@@ -301,7 +379,7 @@ fn settings_the_dialog_returns_unchanged_leave_the_job_unchanged() {
     let mut unreadable = before.clone();
     let opened = spool::Seed { dev_mode: dev_mode(3), replaces_unreadable: true };
     let changed = spool::dialog_via(&mut unreadable, None, |_, _| Ok(opened.clone()), |_, seed| Ok(Some(seed.clone())));
-    assert_eq!(changed, Ok(true));
+    assert!(matches!(changed, Ok(Some(_))));
     assert_eq!(unreadable.driver_settings, Some(DriverSettings::new("Plotter", dev_mode(3))));
 }
 
@@ -318,14 +396,14 @@ fn the_drivers_dialog_sets_the_jobs_settings_for_its_printer() {
             Ok(Some(dev_mode(2)))
         },
     );
-    assert_eq!(changed, Ok(true));
+    assert!(matches!(changed, Ok(Some(_))));
     assert_eq!(opened_on.as_deref(), Some("Office"));
     assert_eq!(job.driver_settings, Some(DriverSettings::new("Office", dev_mode(2))), "a job for the default printer names it");
     assert_eq!(job.printer, None, "the job still prints on the default printer");
     assert_eq!(job.copies, 2);
 
     let mut named = Job { printer: Some("Plotter".into()), ..Job::default() };
-    assert_eq!(spool::dialog_via(&mut named, Some("Office".into()), |_, _| Ok(seed(1)), |_, _| Ok(Some(dev_mode(2)))), Ok(true));
+    assert!(matches!(spool::dialog_via(&mut named, Some("Office".into()), |_, _| Ok(seed(1)), |_, _| Ok(Some(dev_mode(2)))), Ok(Some(_))));
     assert_eq!(named.driver_settings, Some(DriverSettings::new("Plotter", dev_mode(2))), "the job's own printer, not the default");
 }
 
@@ -441,4 +519,153 @@ fn driver_settings_reach_only_the_windows_job() {
     assert_eq!(moved[7], "driver-settings=Office (east) (another printer: not used)");
     let none = spool::windows_preview(&job, None);
     assert_eq!(none[7], "driver-settings=Office (east) (no default printer: not used)");
+}
+
+/// Driver settings whose public fields set `color` (`dmColor`) and `duplex` (`dmDuplex`) when
+/// given, with a private part of `0xAB`.
+fn dialog_settings(color: Option<i16>, duplex: Option<i16>) -> rgb::DevMode {
+    let mut bytes = dev_mode_bytes(220, 8, 228, 0);
+    let mut fields = 0u32;
+    if let Some(color) = color {
+        fields |= 0x800;
+        bytes[92..94].copy_from_slice(&color.to_le_bytes());
+    }
+    if let Some(duplex) = duplex {
+        fields |= 0x1000;
+        bytes[94..96].copy_from_slice(&duplex.to_le_bytes());
+    }
+    bytes[72..76].copy_from_slice(&fields.to_le_bytes());
+    bytes[220..].fill(0xAB);
+    rgb::DevMode::from_bytes(bytes).unwrap()
+}
+
+/// storytold/pdfcraft#8986: the app learns the colour and two-sided choice made in the driver's
+/// dialog, so its own Grayscale box and two-sided choice show what the job will print.
+#[trial]
+fn the_driver_dialog_returns_its_colour_and_two_sided_choice() {
+    let mut job = Job { printer: Some("Office".into()), ..Job::default() };
+    let chosen = spool::dialog_via(&mut job, None, |_, _| Ok(seed(3)), |_, _| Ok(Some(dialog_settings(Some(1), Some(2)))));
+    assert_eq!(chosen, Ok(Some(DriverChoices { grayscale: Some(true), duplex: Some(Duplex::LongEdge) })));
+    assert_eq!(
+        job.driver_settings.as_ref().map(DriverSettings::choices),
+        Some(DriverChoices { grayscale: Some(true), duplex: Some(Duplex::LongEdge) })
+    );
+    let choices = |color, duplex| DriverSettings::new("Office", dialog_settings(color, duplex)).choices();
+    assert_eq!(choices(Some(2), Some(3)), DriverChoices { grayscale: Some(false), duplex: Some(Duplex::ShortEdge) });
+    assert_eq!(choices(Some(2), Some(1)).duplex, Some(Duplex::Off));
+    assert_eq!(choices(None, None), DriverChoices::default(), "fields the settings don't set are left to the driver");
+    assert_eq!(choices(Some(7), Some(9)), DriverChoices::default(), "values Windows doesn't define say nothing");
+}
+
+/// storytold/pdfcraft#8986: a grayscale job's dialog settings reach the driver with their public
+/// colour set to monochrome, the driver's private part and other fields as they were.
+#[trial]
+fn a_grayscale_jobs_dialog_settings_are_made_monochrome_and_nothing_else() {
+    for color in [Some(2), None] {
+        let chosen = dialog_settings(color, Some(2));
+        let grey = crate::dev_mode::with_color(&chosen, crate::OutputColor::Monochrome);
+        assert_eq!(crate::dev_mode::grey(&grey), Some(true));
+        assert_eq!(crate::dev_mode::duplex(&grey), Some(Duplex::LongEdge));
+        assert_eq!(grey.as_bytes().len(), chosen.as_bytes().len());
+        let changed: Vec<usize> = (0..chosen.as_bytes().len()).filter(|&i| grey.as_bytes()[i] != chosen.as_bytes()[i]).collect();
+        assert!(changed.iter().all(|i| (72..76).contains(i) || (92..94).contains(i)), "only dmFields and dmColor change: {changed:?}");
+    }
+}
+
+#[trial]
+fn explicit_color_replaces_grayscale_without_touching_private_settings() {
+    let chosen = dialog_settings(Some(1), Some(2));
+    let color = crate::dev_mode::with_color(&chosen, crate::OutputColor::Color);
+    assert_eq!(crate::dev_mode::grey(&color), Some(false));
+    assert_eq!(crate::dev_mode::duplex(&color), Some(Duplex::LongEdge));
+    let changed: Vec<usize> = (0..chosen.as_bytes().len()).filter(|&i| color.as_bytes()[i] != chosen.as_bytes()[i]).collect();
+    assert!(changed.iter().all(|i| (92..94).contains(i)), "only dmColor changes: {changed:?}");
+
+    let mut job = Job { options: vec![("media".to_string(), "Letter".to_string())], ..Job::default() };
+    job.set_output_color(Some(crate::OutputColor::Monochrome));
+    assert!(lp_args(&job).contains(&"print-color-mode=monochrome".into()));
+    job.set_output_color(Some(crate::OutputColor::Color));
+    assert!(!job.grayscale);
+    assert!(lp_args(&job).contains(&"print-color-mode=color".into()));
+    assert!(!lp_args(&job).contains(&"print-color-mode=monochrome".into()));
+    job.set_output_color(None);
+    assert_eq!(job.options, [("media".to_string(), "Letter".to_string())]);
+    assert_eq!(job.output_color(), None);
+}
+
+#[trial]
+fn queue_duplex_defaults_reach_the_ticket_without_changing_the_original_job() {
+    let original = Job { printer: None, copies: 3, grayscale: true, title: "report".into(), ..Job::default() };
+    for (binding, expected) in [(1, Duplex::Off), (2, Duplex::LongEdge), (3, Duplex::ShortEdge)] {
+        for support in [None, Some(false), Some(true)] {
+            let job = dev_mode::with_queue_duplex(
+                &original,
+                "Office",
+                || Ok(dialog_settings(None, Some(binding))),
+                || {
+                    assert_ne!(expected, Duplex::Off, "simplex needs no capabilities");
+                    support
+                },
+            );
+            let expected = (expected == Duplex::Off || support == Some(true)).then_some(expected);
+            assert_eq!(job.as_ref(), &Job { duplex: expected, ..original.clone() });
+        }
+    }
+    assert_eq!(original.duplex, None);
+}
+
+#[trial]
+fn queue_duplex_respects_explicit_and_matching_driver_settings() {
+    for explicit in [Duplex::Off, Duplex::LongEdge, Duplex::ShortEdge] {
+        let job = Job { duplex: Some(explicit), ..Job::default() };
+        assert!(matches!(
+            dev_mode::with_queue_duplex(&job, "Office", || panic!("explicit setting"), || panic!("explicit setting")),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+    let job = Job { driver_settings: Some(DriverSettings::new("Office", dialog_settings(None, Some(3)))), ..Job::default() };
+    assert!(matches!(
+        dev_mode::with_queue_duplex(&job, "Office", || panic!("accepted Properties"), || panic!("accepted Properties")),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    let resolved = dev_mode::with_queue_duplex(&job, "Another queue", || Ok(dialog_settings(None, Some(1))), || panic!("simplex"));
+    assert_eq!(resolved.duplex, Some(Duplex::Off));
+    assert_eq!(resolved.driver_settings, job.driver_settings);
+}
+
+#[trial]
+fn queue_duplex_leaves_missing_or_invalid_defaults_to_the_driver() {
+    let job = Job::default();
+    for mode in [Ok(dialog_settings(None, None)), Ok(dialog_settings(None, Some(9))), Err(Error::Spool("unavailable".into()))] {
+        assert!(matches!(dev_mode::with_queue_duplex(&job, "Office", || mode, || panic!("no valid duplex field")), std::borrow::Cow::Borrowed(_)));
+    }
+}
+
+/// (IPP Everywhere's default) shrank an A4 sheet into its 3 mm margins, to 97 %.
+#[trial]
+fn each_scaling_reaches_cups_as_exactly_these_options() {
+    let args = |scaling: Scaling, apple: bool| spool::lp_args_for(&Job { scaling, ..Job::default() }, apple).join(" ");
+    for (apple, auto) in [(false, ""), (true, " -o AP_D_InputSlot=")] {
+        assert_eq!(args(Scaling::Exact, apple), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"));
+        assert_eq!(args(Scaling::ShrinkToFit, apple), format!("-n 1 -t Craft -o collate=true -o print-scaling=auto-fit{auto}"));
+    }
+    // A job asks for one scaling only: CUPS keeps the last of a repeated option.
+    for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+        assert_eq!(lp_args(&Job { scaling, ..Job::default() }).iter().filter(|a| a.starts_with("print-scaling=")).count(), 1);
+    }
+}
+
+/// A saved printer preset can contain old scaling options. They must not override the job
+/// after its explicit IPP option has been added; CUPS compares these names case-insensitively.
+#[trial]
+fn saved_driver_options_cannot_override_job_scaling() {
+    for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+        let options = vec![("Print-Scaling".into(), "auto".into()), ("FIT-TO-PAGE".into(), "true".into()), ("MediaType".into(), "Glossy".into())];
+        let args = lp_args(&Job { scaling, options, ..Job::default() });
+        let scaling_options: Vec<_> = args.iter().filter(|a| a.to_ascii_lowercase().starts_with("print-scaling=")).collect();
+        let wanted = if matches!(scaling, Scaling::Exact) { "print-scaling=none" } else { "print-scaling=auto-fit" };
+        assert_eq!(scaling_options, [wanted]);
+        assert!(!args.iter().any(|a| a.eq_ignore_ascii_case("fit-to-page=true")));
+        assert!(args.iter().any(|a| a == "MediaType=Glossy"));
+    }
 }
