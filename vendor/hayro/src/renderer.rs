@@ -1464,6 +1464,12 @@ impl Renderer {
         } else {
             None
         };
+        // PdfCraft patch: a photo-sized image shrunk by area averaging but not snapped (turned or
+        // sheared on the page) is sampled bilinearly. Nearest-neighbour at a fractional angle
+        // turned its smooth edges into staircases; the area shrink has blended it already.
+        if area && snapped.is_none() && source_width.min(source_height) >= SMOOTHED_IMAGE_SIDE {
+            quality = ImageQuality::Medium;
+        }
         let (new_width, new_height) = snapped.map_or((new_width, new_height), |s| (s.0, s.1));
         // PdfCraft patch: an area shrink never enlarges. A side drawn at or above its resolution
         // (an image shrunk across and stretched down, as a 204 × 98 dpi fax is, or a snapped side
