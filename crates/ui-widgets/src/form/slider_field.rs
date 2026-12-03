@@ -82,6 +82,9 @@ pub struct SliderField<'a> {
     common: Common,
     value: Bind<'a, f64>,
     range: RangeInclusive<f64>,
+    /// An independent range for the numeric child; by default it shares the slider's range.
+    #[prop]
+    numeric_range: Option<RangeInclusive<f64>>,
     /// Whether the caption and the number field share a line over the slider, or the slider and then the number field
     /// share one line for a row labelled by an enclosing `Field`.
     #[prop]
@@ -99,6 +102,9 @@ pub struct SliderField<'a> {
     /// The decimal places retained and shown for typed values (at most 12), independently of the step; typing no longer snaps to it.
     #[prop]
     typed_decimals: Option<usize>,
+    /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
+    #[prop]
+    round_trip_f32: bool,
     /// The decimals the number field shows: its own look (the default), exactly the step's, or exactly a fixed count,
     /// a percent included ("66.70" with a step of 0.01, not the percent look's "66.7"). Typed values snap to the step as
     /// they do without it.
@@ -168,6 +174,10 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
+    /// in a whole-number field is 2. A slider drag or a step is unchanged.
+    #[prop(flag)]
+    truncate_typed: bool,
     /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
     field_width: f32,
     /// The field's range alert of this pass, which `finish` reports.
@@ -212,11 +222,13 @@ impl<'a> SliderField<'a> {
             common: Common::new(),
             value,
             range,
+            numeric_range: None,
             layout: SliderFieldLayout::Stacked,
             scale: SliderScale::Linear,
             number_codec: None,
             step: None,
             typed_decimals: None,
+            round_trip_f32: false,
             field_decimals: FieldDecimals::Look,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
@@ -235,6 +247,7 @@ impl<'a> SliderField<'a> {
             short: false,
             select_on_focus: false,
             explicit_plus: false,
+            truncate_typed: false,
             field_width: 0.0,
             out_of_range: None,
         }
@@ -260,10 +273,12 @@ impl<'a> SliderField<'a> {
         Look {
             track_press: self.track_press,
             range: self.range.clone(),
+            numeric_range: self.numeric_range.clone(),
             scale: self.scale,
             number_codec: self.number_codec.clone(),
             step: self.step,
             typed_decimals: self.typed_decimals,
+            round_trip_f32: self.round_trip_f32,
             field_decimals: self.field_decimals,
             wheel_step: self.wheel_step,
             scrub_step: self.scrub_step,
@@ -281,6 +296,7 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            truncate_typed: self.truncate_typed,
         }
     }
 }
@@ -298,10 +314,12 @@ enum FieldMarks {
 struct Look {
     track_press: TrackPress,
     range: RangeInclusive<f64>,
+    numeric_range: Option<RangeInclusive<f64>>,
     scale: SliderScale,
     number_codec: Option<NumberCodec>,
     step: Option<f64>,
     typed_decimals: Option<usize>,
+    round_trip_f32: bool,
     field_decimals: FieldDecimals,
     wheel_step: Option<f64>,
     scrub_step: Option<f64>,
@@ -320,6 +338,7 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    truncate_typed: bool,
 }
 
 /// The composite's check, which its children check their values with.
@@ -366,7 +385,8 @@ impl Look {
             Some(face) => slider.track_face(face),
             None => slider,
         };
-        let slider = match self.set_step() {
+        // Exact-float fields retain their numeric step without imposing that grid on the SDR track.
+        let slider = match self.set_step().filter(|_| !self.round_trip_f32) {
             Some(step) => slider.step(step),
             None => slider,
         };
@@ -419,7 +439,8 @@ impl Look {
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
-            .range(self.range.clone())
+            .range(self.numeric_range.clone().unwrap_or_else(|| self.range.clone()))
+            .round_trip_f32(self.round_trip_f32)
             .step(step)
             .snap_typed(typed_decimals.is_none() && self.set_step().is_some())
             .commit_decimals(typed_decimals.unwrap_or_else(|| decimals_for_step(step)))
@@ -460,6 +481,7 @@ impl Look {
         };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
@@ -531,7 +553,7 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        craft_behavior::same_in_f32(*proposed, *host)
+        if self.round_trip_f32 { (*proposed as f32) == (*host as f32) } else { craft_behavior::same_in_f32(*proposed, *host) }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

@@ -22,7 +22,7 @@ use craft_ui::runtime::frame::request_repaint_after;
 use crate::pins::{Choice, Pins};
 use crate::release::Release;
 use crate::self_update::{Outcome, Restart};
-use crate::stack_dialogs::{UpdateChoice, UpdatePromptDialog};
+use crate::stack_dialogs::{UpdateCheckDialog, UpdateChoice, UpdatePromptDialog};
 use crate::translate::{Note, Translate, english};
 use crate::{App, CheckError, Http, Paths, Platform, Stop, check_for_update, self_update};
 
@@ -517,7 +517,7 @@ impl Updater {
 
     /// The check at start, once. Later calls do nothing. It first reads what the last update came
     /// to, once: [`Self::status`] is then [`Status::Updated`] or [`Status::InstallFailed`], and
-    /// the app shows its [`UpdateCheckDialog`](crate::stack_dialogs::UpdateCheckDialog) while the
+    /// the app shows its [`UpdateCheckDialog`] while the
     /// status is not [`Status::Idle`]. The check itself stays quiet unless it finds a release.
     pub fn check_at_start(&mut self) {
         if !std::mem::replace(&mut self.started, true) {
@@ -925,7 +925,9 @@ impl Updater {
     /// Puts the startup prompt on `dialogs` at [`StartupStage::Update`] when one is due, feeds the open one the
     /// install's progress, and starts what the user chose. An installation only starts, and a ready update only
     /// asks the app to close, when `can_start` is true: an app passes `false` while it holds unsaved work. The app
-    /// calls this before `DialogHost::run`.
+    /// calls this before `DialogHost::run` each pass. A due prompt cancels an open [`UpdateCheckDialog`] before its
+    /// body unless the app feeds it an explicit release with [`UpdateCheckDialog::set_available`]. Completed
+    /// answers are taken once, so another pass in the same frame cannot apply them again.
     pub fn run(&mut self, dialogs: &mut DialogHost, can_start: bool) -> Action {
         self.run_with_save(dialogs, can_start, false)
     }
@@ -1000,6 +1002,11 @@ impl Updater {
                 offer.feed(dialog, installing, message);
             }
         } else if !self.stale {
+            // The startup queue waits for an empty stack. The release prompt owns this answer
+            // unless the check dialog explicitly presents its own available release.
+            if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
+                check.withdraw_for_offer();
+            }
             let mut dialog = UpdatePromptDialog::new(offer.release.clone(), self.version.clone(), offer.installs_itself);
             offer.feed(&mut dialog, installing, message);
             dialogs.enqueue(StartupStage::Update, dialog);

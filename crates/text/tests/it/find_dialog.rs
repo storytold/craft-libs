@@ -68,6 +68,25 @@ fn find_fields_set_by_automation_reach_the_next_request() {
     assert_eq!(fields["backwards"], json!(true));
 }
 
+/// PowerPoint's simpler dialog (`word(false)`) names its word check box "Find whole words only", where Word's Search
+/// Options say "Whole words".
+#[trial]
+fn the_simple_dialogs_whole_word_check_reads_find_whole_words_only() {
+    use craft_text::ui::find::FindLabels;
+    use craft_ui::runtime::env::Env;
+    let dialog = Rc::new(RefCell::new(FindReplaceDialog::new("", FindTab::Find).word(false)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.settle();
+    let words = Env::of_root(fixture.ctx()).words::<FindLabels>();
+    let checks: Vec<String> =
+        fixture.by_role(Role::CHECK_BOX).into_iter().filter_map(|check| fixture.tree().name_of(check.node).map(str::to_owned)).collect();
+    assert!(checks.iter().any(|name| name == words.find_whole_words_only.as_str()), "the check boxes are {checks:?}");
+    assert!(!checks.iter().any(|name| name == words.whole_words.as_str()), "Word's wording is not used: {checks:?}");
+}
+
 // Escape in Find what closes the dialog and puts the focus back on the control that opened it, also where Escape
 // otherwise takes a field's focus (`escape_leaves_fields`). Typing in the field is reverted by the first Escape, which
 // keeps the focus in the field, and the next Escape closes the dialog.

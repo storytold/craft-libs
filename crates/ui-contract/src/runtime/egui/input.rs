@@ -21,12 +21,32 @@ pub use egui::RawInput;
 pub(crate) struct Arrived {
     pub(crate) event: Event,
     pub(crate) at: Option<f64>,
+    pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(input: &mut RawInput) -> Vec<Arrived> {
-        input.events.drain(..).map(|event| Arrived { event, at: None }).collect()
+    pub(crate) fn take(ctx: &Context, input: &mut RawInput) -> Vec<Arrived> {
+        input
+            .events
+            .drain(..)
+            .map(|event| {
+                let reported = match &event {
+                    Event::AccessKitActionRequest(request)
+                        if matches!(
+                            request.action,
+                            egui::accesskit::Action::SetTextSelection
+                                | egui::accesskit::Action::ReplaceSelectedText
+                                | egui::accesskit::Action::SetValue
+                        ) =>
+                    {
+                        crate::runtime::access::text::reported(ctx, request.target_node.0)
+                    }
+                    _ => None,
+                };
+                Arrived { event, at: None, reported }
+            })
+            .collect()
     }
 
     /// Makes `events` egui's input events.
@@ -69,6 +89,31 @@ impl HeldInput {
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
+    }
+
+    /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
+    /// accepts: they were issued for an edit target the owner no longer has.
+    pub(crate) fn discard_reportless_text_edits(&mut self, mut is_owner: impl FnMut(u64) -> bool) {
+        self.events.retain(|arrived| match &arrived.event {
+            Event::AccessKitActionRequest(request) if arrived.reported.is_none() => {
+                let edits = matches!(
+                    (request.action, &request.data),
+                    (egui::accesskit::Action::SetValue | egui::accesskit::Action::ReplaceSelectedText, Some(egui::accesskit::ActionData::Value(_)))
+                );
+                !(edits && is_owner(request.target_node.0))
+            }
+            _ => true,
+        });
+    }
+
+    pub(crate) fn reset_answers(&self) -> Vec<egui::ImeResetId> {
+        self.events
+            .iter()
+            .filter_map(|arrived| match arrived.event {
+                Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => Some(request_id),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -228,13 +273,13 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
             mods: held,
         },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
-        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone())),
+        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone(), None)),
         _ => KeyEvent::Other,
     }
 }
 
 /// An AccessKit action request, read without naming AccessKit.
-pub(crate) struct Action(accesskit::ActionRequest);
+pub(crate) struct Action(accesskit::ActionRequest, pub(crate) Option<Arc<crate::runtime::access::text::Report>>);
 
 /// What an action request asks for.
 pub(crate) enum ActionKind {
@@ -267,6 +312,18 @@ impl Action {
             (accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(value))) => ActionKind::SetValue(*value),
             _ => ActionKind::Other,
         }
+    }
+
+    /// Whether the request changes a text node's text: `SetValue` or `ReplaceSelectedText` with text.
+    pub(crate) fn edits_text(&self) -> bool {
+        matches!(
+            (self.0.action, &self.0.data),
+            (accesskit::Action::SetValue | accesskit::Action::ReplaceSelectedText, Some(accesskit::ActionData::Value(_)))
+        )
+    }
+
+    pub(crate) fn selects_text(&self) -> bool {
+        matches!((self.0.action, &self.0.data), (accesskit::Action::SetTextSelection, Some(accesskit::ActionData::SetTextSelection(_))))
     }
 
     /// Whether the request asks a node to scroll or to be scrolled into view: it moves no focus.
@@ -702,18 +759,20 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
 /// under egui's zoom modifier, which `pointer_read` turns into the pass's zoom factor and `wheel_read` leaves out of the
 /// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
 /// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
-/// when there were none; a delta that is not finite is left out.
-pub(crate) fn zoom_wheel_lines(ctx: &Context) -> Vec2 {
+/// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
+/// whole line before summing, or was folded into a pinch.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
-    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.folded_lines);
+    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| (state.folded_lines, state.folded_zoom_fine));
     ctx.input(|input| {
-        input.raw.events.iter().fold(folded, |sum, event| match event {
+        input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
             Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
-                sum + wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page)
+                let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
+                (sum + lines, fine || lines.x.fract() != 0.0 || lines.y.fract() != 0.0)
             }
-            _ => sum,
+            _ => (sum, fine),
         })
     })
 }
@@ -893,6 +952,7 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
             let points = if unit == MouseWheelUnit::Line { delta * line } else { delta };
             *event = Event::Zoom((speed * (points.x + points.y)).exp());
             state.folded_lines += wheel_lines(unit, delta, line, 0.0);
+            state.folded_zoom_fine = true;
             state.folded_mods |= modifiers;
             state.last_pinch = now.or(state.last_pinch);
         }
@@ -906,6 +966,8 @@ pub(crate) struct RawState {
     last_pinch: Option<f64>,
     /// The wheel lines of the Ctrl+wheel events folded into pinch steps in the running pass's input (`zoom_wheel_lines`).
     folded_lines: Vec2,
+    /// A Ctrl+wheel event was folded into a pinch in the running pass's input (`zoom_wheel_lines`).
+    folded_zoom_fine: bool,
     /// The modifiers of the Ctrl+wheel events folded into pinch steps in the running pass's input (`pass_held_mods`).
     folded_mods: egui::Modifiers,
     control_click: ControlClick,
@@ -914,6 +976,8 @@ pub(crate) struct RawState {
     /// An Alt release in this hook's input ended an Alt code: the key stage takes it (`take_alt_code_ended`) in the
     /// same hook call, so it never carries to another pass.
     alt_code_ended: bool,
+    /// The host took digits typed in the Alt hold under way out of the input (`alt_code_digits_taken`).
+    host_alt_code: bool,
 }
 
 /// The input hook's raw-input step for every viewport, after the injected step joined the input and before the key
@@ -927,24 +991,38 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| (state.folded_lines, state.folded_mods) = (Vec2::ZERO, egui::Modifiers::NONE));
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        (state.folded_lines, state.folded_mods, state.folded_zoom_fine) = (Vec2::ZERO, egui::Modifiers::NONE, false);
+    });
     if root.ctrl_wheel_pinch {
         fold_legacy_pinch(ctx, input);
     }
-    let pages = root.alt_codes;
+    let (pages, keys) = (root.alt_codes, root.alt_code_keys);
     scale_wheel(&mut input.events, root.wheel);
     let os = crate::runtime::windows::os_of(ctx);
     let macos = os == Os::Mac;
-    // A chord the key target claims or a capture holds goes to its owner before Alt-code entry.
+    // A chord the key target claims or a capture holds goes to its owner before Alt-code entry, except a keypad digit
+    // under `AltCodeKeys::Keypad`.
     let claimed = crate::runtime::keys::claims_press(ctx, input);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
         // On macOS Option+digit types its own characters (¡ ™ £…): there is no Alt code there.
-        state.alt_code_ended = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, os, &claimed);
+        // A hold whose digits the host took out ends a code the host composed, on every platform.
+        let folded = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, keys, os, &claimed);
+        state.alt_code_ended = super::alt_code::host_hold_ended(&mut state.host_alt_code, events) || folded;
     });
     cap_text(&mut input.events);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.control_click.normalize(events, macos));
+}
+
+/// For a host that composes Alt codes itself and takes the digits typed with Alt held out of `viewport`'s input
+/// before egui reads it: tells the raw-input step that the Alt hold under way had digits typed in it. The key stage
+/// then does not read that hold's Alt release as a lone Alt, which would alert in a text field that holds drafts or
+/// focus the menu bar. Call it while Alt is held, before egui reads the input the digits were taken out of; a focus
+/// loss before the release clears it.
+pub fn alt_code_digits_taken(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| state.host_alt_code = true);
 }
 
 /// Takes whether an Alt release in this hook's input of `viewport` ended an Alt code (`prepare`), so the key stage
