@@ -555,9 +555,12 @@ fn the_data_limit_stops_the_writer_before_the_binary_chunk_passes_it() {
 /// Two nodes kept in parts, the child turning a quarter about z over a second and moving.
 fn animated() -> Scene {
     use crate::{Animation, Channel, ChannelPath, Interpolation, Trs};
-    let trs = |t: [f64; 3]| Some(Trs { translation: t, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] });
-    let root = Node { name: "Shoulder".into(), trs: trs([0.0; 3]), children: vec![1], ..Node::default() };
-    let elbow = Node { name: "Elbow".into(), trs: trs([1.0, 0.0, 0.0]), ..Node::default() };
+    let placed = |name: &str, t: [f64; 3]| {
+        let trs = Trs { translation: t, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] };
+        Node { name: name.into(), transform: trs.matrix(), trs: Some(trs), ..Node::default() }
+    };
+    let root = Node { children: vec![1], ..placed("Shoulder", [0.0; 3]) };
+    let elbow = placed("Elbow", [1.0, 0.0, 0.0]);
     let h = std::f32::consts::FRAC_1_SQRT_2;
     let turn = Channel {
         node: 1,
@@ -615,8 +618,120 @@ fn a_bad_animation_is_refused_not_written() {
     assert!(broken(&|s| s.animations[0].channels[0].times = vec![0.0, f32::NAN]), "times must be finite");
     assert!(broken(&|s| s.animations[0].channels[0].values.pop().map(drop).unwrap_or(())), "one value short");
     assert!(broken(&|s| s.animations[0].channels[1].values[0] = f32::INFINITY), "values must be finite");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![0.0, 0.0]), "times must rise strictly");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![-1.0, 0.0]), "times start at 0 or later");
+    assert!(broken(&|s| s.animations[0].channels[0].values[..4].copy_from_slice(&[0.0; 4])), "a zero rotation key");
+    assert!(broken(&|s| s.animations[0].channels[0].values[..4].copy_from_slice(&[0.0, 0.0, 0.0, 2.0])), "a rotation key of length 2");
+    assert!(
+        broken(&|s| {
+            let again = s.animations[0].channels[0].clone();
+            s.animations[0].channels.push(again);
+        }),
+        "two channels on one node's rotation"
+    );
+    // a single key is fine for step and linear channels
+    let mut s = animated();
+    s.animations[0].channels[0].times.pop();
+    s.animations[0].channels[0].values.truncate(4);
+    s.animations[0].channels[1].times.pop();
+    s.animations[0].channels[1].values.truncate(3);
+    assert!(write_glb(&s, &Limits::default()).is_ok());
+    // the same channels in two animations are fine
+    let mut s = animated();
+    let again = crate::Animation { name: "Again".into(), ..s.animations[0].clone() };
+    s.animations.push(again);
+    assert!(write_glb(&s, &Limits::default()).is_ok());
     // an animation without channels is left out rather than written empty
     let mut s = animated();
     s.animations.push(crate::Animation { name: "Empty".into(), channels: Vec::new() });
     assert_eq!(json_of(&write_glb(&s, &Limits::default()).unwrap())["animations"].as_array().map(Vec::len), Some(1));
+}
+
+/// A cubic-spline translation and rotation over two keys: in-tangent, value and out-tangent.
+fn cubic(scene: &mut Scene) {
+    use crate::{Channel, ChannelPath, Interpolation};
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let turn = Channel {
+        node: 1,
+        path: ChannelPath::Rotation,
+        interpolation: Interpolation::CubicSpline,
+        times: vec![0.0, 1.0],
+        values: [[0.0; 4], [0.0, 0.0, 0.0, 1.0], [0.0; 4], [0.0; 4], [0.0, 0.0, -h, h], [0.0; 4]].concat(),
+    };
+    let shift = Channel {
+        node: 1,
+        path: ChannelPath::Translation,
+        interpolation: Interpolation::CubicSpline,
+        times: vec![0.0, 1.0],
+        values: [[0.0; 3], [1.0, 0.0, 0.0], [0.0; 3], [0.0; 3], [1.0, 0.5, 0.0], [0.0; 3]].concat(),
+    };
+    scene.animations[0].channels = vec![turn, shift];
+}
+
+#[test]
+fn a_cubic_spline_needs_two_keys_and_unit_rotation_values_but_not_unit_tangents() {
+    let mut s = animated();
+    cubic(&mut s);
+    // the tangents are zero, which is fine: only the values are rotations
+    let glb = write_glb(&s, &Limits::default()).unwrap();
+    assert_eq!(parse(&glb).unwrap().animations[0].channels, s.animations[0].channels);
+    let broken = |f: &dyn Fn(&mut Scene)| {
+        let mut s = animated();
+        cubic(&mut s);
+        f(&mut s);
+        matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_)))
+    };
+    let one_key = |s: &mut Scene| {
+        let c = &mut s.animations[0].channels[1];
+        c.times.truncate(1);
+        c.values.truncate(9);
+    };
+    assert!(broken(&one_key), "a one-key cubic spline");
+    assert!(broken(&|s| s.animations[0].channels[0].values[16..20].copy_from_slice(&[0.0; 4])), "a zero rotation value");
+}
+
+#[test]
+fn a_node_whose_transform_was_edited_apart_from_its_parts_is_written_as_its_transform() {
+    let mut s = animated();
+    s.animations.clear();
+    let moved = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5.0, 6.0, 7.0, 1.0];
+    s.nodes[1].transform = moved;
+    let glb = write_glb(&s, &Limits::default()).unwrap();
+    let j = json_of(&glb);
+    assert_eq!(j["nodes"][1]["matrix"], json!(moved));
+    assert!(j["nodes"][1].get("translation").is_none(), "the stale parts are not written");
+    assert_eq!(parse(&glb).unwrap().nodes[1].transform, moved);
+    // a node an animation moves keeps its parts, so the edit is refused rather than dropped
+    let mut s = animated();
+    s.nodes[1].transform = moved;
+    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
+    // parts that still give the transform are written as parts
+    let j = json_of(&write_glb(&animated(), &Limits::default()).unwrap());
+    assert!(j["nodes"][1].get("matrix").is_none());
+}
+
+#[test]
+fn node_parts_that_are_not_finite_or_not_a_unit_rotation_are_refused() {
+    let broken = |f: &dyn Fn(&mut crate::Trs)| {
+        let mut s = animated();
+        s.animations.clear();
+        f(s.nodes[1].trs.as_mut().unwrap());
+        matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_)))
+    };
+    assert!(broken(&|t| t.translation[0] = f64::NAN), "a translation that is not finite");
+    assert!(broken(&|t| t.scale[2] = f64::INFINITY), "a scale that is not finite");
+    assert!(broken(&|t| t.rotation[3] = f64::NAN), "a rotation that is not finite");
+    // the zero quaternion gives the identity placement, but is not a rotation
+    let mut s = animated();
+    s.animations.clear();
+    s.nodes[0].trs.as_mut().unwrap().rotation = [0.0; 4];
+    assert_eq!(s.nodes[0].trs.unwrap().matrix(), s.nodes[0].transform);
+    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
+    // a unit rotation other than the identity is fine
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mut s = animated();
+    s.animations.clear();
+    let trs = crate::Trs { rotation: [0.0, 0.0, h, h], ..s.nodes[1].trs.unwrap() };
+    (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    assert_eq!(json_of(&write_glb(&s, &Limits::default()).unwrap())["nodes"][1]["rotation"], json!([0.0, 0.0, h, h]));
 }

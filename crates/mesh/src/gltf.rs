@@ -1318,30 +1318,19 @@ impl Writer {
         Ok(self.accessors.len() - 1)
     }
 
-    /// A skin: its joints, and its inverse bind matrices when it has them (none means identity).
     /// An animation's samplers and channels. Refused when a channel names a node that is not
-    /// there or one without its placement in parts, when its times are not finite and rising,
-    /// or when it has the wrong number of values.
+    /// there or one without its placement in parts, when two channels move the same part of a
+    /// node, when its times are not finite, nonnegative and strictly rising, when a cubic
+    /// spline has fewer than two keys, when it has the wrong number of values, or when a
+    /// rotation key is not a unit quaternion.
     fn animation(&mut self, a: &Animation, nodes: &[Node]) -> Result<Value> {
         let mut samplers = Vec::with_capacity(a.channels.len());
         let mut channels = Vec::with_capacity(a.channels.len());
-        for c in &a.channels {
-            let bad = |m: &str| malformed(KIND, format!("animation `{}`: {m}", a.name));
-            let node = nodes.get(c.node).ok_or_else(|| bad("a channel names a node that is not there"))?;
-            if node.trs.is_none() {
-                return Err(bad("an animated node needs its placement in parts (translation, rotation, scale)"));
+        for (k, c) in a.channels.iter().enumerate() {
+            if let Some(problem) = channel_problem(c, a.channels.get(..k).unwrap_or_default(), nodes) {
+                return Err(malformed(KIND, format!("animation `{}`: {problem}", a.name)));
             }
-            if c.times.is_empty() || c.times.iter().any(|t| !t.is_finite()) || c.times.windows(2).any(|w| w[1] < w[0]) {
-                return Err(bad("key times must be finite and rising"));
-            }
-            let width = match c.path {
-                ChannelPath::Rotation => 4,
-                ChannelPath::Translation | ChannelPath::Scale => 3,
-            };
-            let per_key = width * if c.interpolation == Interpolation::CubicSpline { 3 } else { 1 };
-            if c.values.len() != c.times.len() * per_key || c.values.iter().any(|v| !v.is_finite()) {
-                return Err(bad("a channel's values do not match its keys"));
-            }
+            let width = if c.path == ChannelPath::Rotation { 4 } else { 3 };
             // key times carry the min and max glTF asks of an animation input
             let input = self.floats_in(c.times.iter().map(|t| [*t]), "SCALAR", true, None)?;
             let output = if width == 4 {
@@ -1371,6 +1360,7 @@ impl Writer {
         Ok(Value::Object(out))
     }
 
+    /// A skin: its joints, and its inverse bind matrices when it has them (none means identity).
     fn skin(&mut self, s: &Skin) -> Result<Value> {
         let mut out = Map::from_iter([("joints".to_string(), json!(s.joints))]);
         if !s.name.is_empty() {
@@ -1384,14 +1374,78 @@ impl Writer {
     }
 }
 
+/// What is wrong with an animation channel, if anything. `earlier` are the channels before it in
+/// its animation.
+fn channel_problem(c: &Channel, earlier: &[Channel], nodes: &[Node]) -> Option<&'static str> {
+    let Some(node) = nodes.get(c.node) else { return Some("a channel names a node that is not there") };
+    if node.trs.is_none() {
+        return Some("an animated node needs its placement in parts (translation, rotation, scale)");
+    }
+    if earlier.iter().any(|p| p.node == c.node && p.path == c.path) {
+        return Some("two channels move the same part of one node");
+    }
+    let rising = c.times.windows(2).all(|w| w[0] < w[1]);
+    if c.times.first().is_none_or(|t| *t < 0.0) || c.times.iter().any(|t| !t.is_finite()) || !rising {
+        return Some("key times must be finite, nonnegative and strictly rising");
+    }
+    let cubic = c.interpolation == Interpolation::CubicSpline;
+    if cubic && c.times.len() < 2 {
+        return Some("a cubic spline needs at least two keys");
+    }
+    let width = if c.path == ChannelPath::Rotation { 4 } else { 3 };
+    let per_key = width * if cubic { 3 } else { 1 };
+    if c.values.len() != c.times.len() * per_key || c.values.iter().any(|v| !v.is_finite()) {
+        return Some("a channel's values do not match its keys");
+    }
+    // a cubic spline's key is its in-tangent, value and out-tangent: only the value is a rotation
+    let (first, step) = if cubic { (1, 3) } else { (0, 1) };
+    let mut rotations = c.values.as_chunks::<4>().0.iter().skip(first).step_by(step);
+    if c.path == ChannelPath::Rotation && rotations.any(|q| !unit(q.map(f64::from))) {
+        return Some("a rotation key is not a unit quaternion");
+    }
+    None
+}
+
+/// Whether `q` is a unit quaternion, give or take the rounding of values read from a file (an
+/// 8-bit normalized rotation read back is up to about 0.8% off).
+fn unit(q: [f64; 4]) -> bool {
+    (q.iter().map(|x| x * x).sum::<f64>().sqrt() - 1.0).abs() <= 0.01
+}
+
+/// Whether two placements are the same, give or take rounding.
+fn same_placement(a: &[f64; 16], b: &[f64; 16]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-9 * (1.0 + x.abs().max(y.abs())))
+}
+
 /// A node as written. `mesh` is its mesh's written index and the mesh, when the mesh is
-/// written; glTF gives a node a skin and weights only with a mesh.
-fn node_json(n: &Node, mesh: Option<(usize, &Mesh)>) -> Value {
+/// written; glTF gives a node a skin and weights only with a mesh. `animated` says an
+/// animation moves the node. A node kept in parts is written in parts while they still give
+/// its `transform`; once the transform was edited apart from them, it is written as a matrix,
+/// and refused when an animation moves it (such a node must keep its parts). Parts that are not
+/// finite, or a rotation that is not a unit quaternion, are refused.
+fn node_json(n: &Node, mesh: Option<(usize, &Mesh)>, animated: bool) -> Result<Value> {
+    let bad = |m: &str| malformed(KIND, format!("node `{}`: {m}", n.name));
     let mut out = Map::new();
     if !n.name.is_empty() {
         out.insert("name".into(), json!(n.name));
     }
-    match &n.trs {
+    let parts = match &n.trs {
+        Some(t) => {
+            if !t.translation.iter().chain(&t.rotation).chain(&t.scale).all(|x| x.is_finite()) {
+                return Err(bad("a translation, rotation or scale value is not finite"));
+            }
+            if !unit(t.rotation) {
+                return Err(bad("the rotation is not a unit quaternion"));
+            }
+            let same = same_placement(&t.matrix(), &n.transform);
+            if !same && animated {
+                return Err(bad("an animated node's transform no longer matches its translation, rotation and scale"));
+            }
+            same.then_some(t)
+        }
+        None => None,
+    };
+    match parts {
         // a node an animation moves must not have a matrix: its placement goes in parts
         Some(t) => {
             if t.translation != [0.0; 3] {
@@ -1429,7 +1483,7 @@ fn node_json(n: &Node, mesh: Option<(usize, &Mesh)>) -> Value {
     if let Some(extras) = &n.extras {
         out.insert("extras".into(), extras.clone());
     }
-    Value::Object(out)
+    Ok(Value::Object(out))
 }
 
 /// The mesh's `extras` as written: as kept, with `targetNames` set to the names of its morph
@@ -1809,7 +1863,10 @@ pub struct GlbWriteOptions {
 /// weights (or weights but no joints), a negative skinning weight, a vertex that names a joint
 /// with a weight other than 0 twice, a joint of a written vertex outside the skin of a node that
 /// places the mesh, a node with a skin that places a written mesh without joints and weights,
-/// and a node with more morph weights than its mesh has targets are [`Error::Malformed`].
+/// a node with more morph weights than its mesh has targets, a node rotation that is not a unit
+/// quaternion, an animated node whose `transform` no longer matches its parts, and a bad
+/// animation channel (see [`Node::trs`]) are [`Error::Malformed`].
+/// A node kept in parts whose `transform` was edited apart from them is written as a matrix.
 pub fn write_glb(scene: &Scene, limits: &Limits) -> Result<Vec<u8>> {
     write_glb_with_options(scene, limits, &GlbWriteOptions::default())
 }
@@ -1875,14 +1932,16 @@ pub fn write_glb_with_options(scene: &Scene, limits: &Limits, options: &GlbWrite
     }
     textures.variants(&scene.texture_variants);
     let materials: Vec<Value> = scene.materials.iter().map(|m| material_json(m, &mut textures)).collect();
+    let animated: BTreeSet<usize> = scene.animations.iter().flat_map(|a| &a.channels).map(|c| c.node).collect();
     let nodes: Vec<Value> = scene
         .nodes
         .iter()
-        .map(|n| {
+        .enumerate()
+        .map(|(k, n)| {
             let mesh = n.mesh.and_then(|m| Some((mesh_map.get(m).copied().flatten()?, scene.meshes.get(m)?)));
-            node_json(n, mesh)
+            node_json(n, mesh, animated.contains(&k))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let skins: Vec<Value> = scene.skins.iter().map(|s| w.skin(s)).collect::<Result<_>>()?;
     let animations: Vec<Value> =
         scene.animations.iter().filter(|a| !a.channels.is_empty()).map(|a| w.animation(a, &scene.nodes)).collect::<Result<_>>()?;
