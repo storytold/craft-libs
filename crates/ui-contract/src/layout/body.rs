@@ -147,9 +147,16 @@ pub(crate) struct Cursors(IdMap<Cursor>);
 pub(crate) struct FillCounts(IdMap<f32>);
 
 /// The memoized views running this pass whose content holds a direct child that fills the axis the body around the
-/// view shares (`Scoped::fill_view`), by view id, with that axis and the filling child's weight.
+/// view shares (`Scoped::fill_view`), by view id, with that axis, the sum of the filling children's weights and the
+/// sum of what they took along it.
 #[derive(Default)]
-pub(crate) struct ViewFills(IdMap<(Axis, f32)>);
+pub(crate) struct ViewFills(IdMap<(Axis, f32, f32)>);
+
+/// What the content of a memoized view whose content fills the axis the body around it shares took along that axis
+/// besides its filling children, in its last run: the item spacing between its children and the children that do not
+/// fill. The body around the view counts it as fixed room, as it counts those children shown there directly.
+#[derive(Clone, Copy)]
+struct ViewFixed(f32);
 
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
 /// settles its width from the others, and the column's second sweep gives it the settled width.
@@ -477,7 +484,13 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     if !given {
         return measured;
     }
-    pass_view_fill(ui.ctx(), env, Some((axis, weight)));
+    let took = main_fill_size(ui, env, id, axis, measured, offered, weight);
+    pass_view_fill(ui.ctx(), env, Some((axis, weight)), took);
+    took
+}
+
+/// The size a child given `axis` to fill takes along it (`fill_size`).
+fn main_fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, offered: f32, weight: f32) -> f32 {
     // In a body that shares the axis and scrolls along it, a share never cuts the child's content: what is past the
     // view scrolls.
     if env.fill_body.is_some_and(|(_, along)| along == axis) && view_room(ui, env, axis).is_some() {
@@ -535,11 +548,16 @@ pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
 
 /// Tells the memoized view whose content places children under `env` (`Scoped::fill_view`) that a direct child of that
 /// content fills an axis with a weight, when that axis is the one the body around the view shares: a child that fills
-/// (`fill_size`), or a memoized view nested there whose own content filled it (`contract::lazy`). `None` tells it nothing.
-pub(crate) fn pass_view_fill(ctx: &egui::Context, env: &Env, fill: Option<(Axis, f32)>) {
+/// (`fill_size`), or a memoized view nested there whose own content filled it (`contract::lazy`). `took` is what the
+/// child took along the axis, a nested view's fixed room (`view_fixed`) left out. `None` tells it nothing.
+pub(crate) fn pass_view_fill(ctx: &egui::Context, env: &Env, fill: Option<(Axis, f32)>, took: f32) {
     let Some((axis, weight)) = fill else { return };
     if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
-        pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.entry(view).or_insert((along, 0.0)).1 += weight);
+        pass_state::with::<ViewFills, _>(ctx, |fills| {
+            let entry = fills.0.entry(view).or_insert((along, 0.0, 0.0));
+            entry.1 += weight;
+            entry.2 += took;
+        });
     }
 }
 
@@ -549,9 +567,19 @@ pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
 }
 
 /// The axis the content of the memoized view `view` filled in the run that just ended, with the sum of the weights of
-/// its filling children, as `fill_size` noted them; closes the record.
-pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id) -> Option<(Axis, f32)> {
-    pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))
+/// its filling children, as `fill_size` noted them; closes the record. It keeps what the content, `size` large, took
+/// along that axis besides its filling children (`view_fixed`).
+pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id, size: egui::Vec2) -> Option<(Axis, f32)> {
+    let (axis, weight, took) = pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))?;
+    let along = if axis == Axis::X { size.x } else { size.y };
+    crate::runtime::egui::memory::put(ctx, view, ViewFixed((along - took).max(0.0)));
+    Some((axis, weight))
+}
+
+/// What the content of the memoized view `view` took along the axis it fills besides its filling children in its last
+/// run (`ViewFixed`); 0 before one.
+pub(crate) fn view_fixed(ctx: &egui::Context, view: Id) -> f32 {
+    crate::runtime::egui::memory::peek_copy::<ViewFixed>(ctx, view).map_or(0.0, |fixed| fixed.0)
 }
 
 /// The share of one weight a child placed under `env` that fills its body along `axis` takes there, once its body knows

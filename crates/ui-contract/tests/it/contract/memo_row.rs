@@ -251,15 +251,27 @@ fn two_filled(props: &mut TwoFilled, ui: &mut Ui) {
     two_fill_panels(ui, props.axis);
 }
 
+thread_local! {
+    /// The rects the two panels of `two_fill_panels` took in their last run.
+    static TWO_FILLS: [RefCell<Seen>; 2] = Default::default();
+}
+
 /// Two panels that fill `axis`, each holding one probe.
 fn two_fill_panels(ui: &mut Ui, axis: u8) {
     let sizing = if axis == 0 { Sizing::FillWidth } else { Sizing::FillHeight };
-    for salt in ["first fill", "second fill"] {
-        Panel::new().sizing(sizing).id_salt(salt).show(ui, |ui, _| {
-            let inner = RefCell::new(Seen::default());
-            Probe::new(&inner).id_salt("inner").show(ui);
-        });
-    }
+    TWO_FILLS.with(|seen| {
+        for (salt, seen) in ["first fill", "second fill"].into_iter().zip(seen) {
+            Panel::new().seen(seen).sizing(sizing).id_salt(salt).show(ui, |ui, _| {
+                let inner = RefCell::new(Seen::default());
+                Probe::new(&inner).id_salt("inner").show(ui);
+            });
+        }
+    });
+}
+
+/// The rects of the two filling panels the last `body_with_two_fills` run placed.
+fn two_fill_rects() -> [Rect; 2] {
+    TWO_FILLS.with(|seen| [seen[0].borrow().rect, seen[1].borrow().rect])
 }
 
 /// The rect of the panel after two filling panels in a body along `axis` (0 a row, 1 a stack) given its room, with the
@@ -291,15 +303,34 @@ fn body_with_two_fills(axis: u8, memo: bool) -> Rect {
 }
 
 /// A memoized view whose content holds two children that fill the main axis of the body around it counts as both of
-/// them: the filling panel after the view takes one third of the free room, as it does without the view. The body does
-/// not count the item spacing inside the view as fixed room, so the tolerance allows a third of that spacing.
+/// them: the filling panel after the view takes one third of the free room, as it does without the view. The body
+/// counts the item spacing inside the view as fixed room, as it counts the spacing between children shown directly.
 #[trial]
 fn a_memoized_view_with_two_filling_children_counts_both_weights() {
     for axis in [0, 1] {
         let along = |rect: Rect| if axis == 0 { rect.width() } else { rect.height() };
         let direct = along(body_with_two_fills(axis, false));
         let memo = along(body_with_two_fills(axis, true));
-        assert!((memo - direct).abs() < 2.0, "axis {axis}: the panel after the view is {memo} long, {direct} without the view");
+        assert!((memo - direct).abs() < 0.5, "axis {axis}: the panel after the view is {memo} long, {direct} without the view");
+    }
+}
+
+/// Inside a memoized view, two children that fill the main axis of the body around it split the view's share between
+/// them, with the item spacing between them, and take the rects they take shown without the view: neither takes the
+/// whole share, and the second ends before the panel after the view starts.
+#[trial]
+fn the_filling_children_of_a_memoized_view_split_its_share() {
+    for axis in [0, 1] {
+        let _ = body_with_two_fills(axis, false);
+        let direct = two_fill_rects();
+        let third = body_with_two_fills(axis, true);
+        let memo = two_fill_rects();
+        for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
+            let close = (memo.min - direct.min).length() < 0.5 && (memo.max - direct.max).length() < 0.5;
+            assert!(close, "axis {axis}: filling child {index} is {memo:?} in the view, {direct:?} without it");
+        }
+        let (end, start) = if axis == 0 { (memo[1].max.x, third.min.x) } else { (memo[1].max.y, third.min.y) };
+        assert!(end <= start + 0.5, "axis {axis}: the view's content ends at {end}, past the panel after it at {start}");
     }
 }
 

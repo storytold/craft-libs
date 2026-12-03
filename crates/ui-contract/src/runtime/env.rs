@@ -558,6 +558,7 @@ impl Scoped {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
+        let share = self.fill_share;
         let fills = self.view_fill_axis();
         let gap = self.flow_gap();
         let (content_column, given_column, egui_cell) = (self.content_column, self.given_column, self.egui_cell);
@@ -571,6 +572,13 @@ impl Scoped {
         self.view_flow = flow;
         self.stack_gap = flow.zip(gap);
         self.fill_view = fills.map(|axis| (view, axis));
+        // The content's children that fill the shared axis split the view's share as the body's children do: each
+        // takes the body's share of one weight times its own weight, and the view takes their sum with the rest of its
+        // content (`layout::view_fixed`).
+        if let Some(axis) = shares.filter(|axis| fills == Some(*axis)) {
+            self.fill_body = Some((view, axis));
+            self.fill_share = share;
+        }
         if fits {
             self.shrink = Some(Shrink::Fit);
         }
