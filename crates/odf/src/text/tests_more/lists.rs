@@ -483,8 +483,15 @@ fn a_sublists_header_written_from_the_model_stays_in_its_parent_item() {
 /// A numbered list, a paragraph, and a second list that goes on after the first. The second has an
 /// attribute the model has no place for, so it shows whether it was written as read.
 fn continued_lists() -> (String, String, Document) {
+    continued_lists_by(r#"text:continue-list="part-a""#)
+}
+
+/// The same, the second list naming the first by `continues` (an attribute written as XML allows).
+fn continued_lists_by(continues: &str) -> (String, String, Document) {
     let first = r#"<text:list xml:id="part-a" text:style-name="Steps"><text:list-item><text:p>Alpha</text:p></text:list-item></text:list>"#;
-    let second = r#"<text:list xml:id="part-b" x:unknown="1" text:continue-list="part-a" text:style-name="Steps"><text:list-item><text:p>Beta</text:p></text:list-item></text:list>"#;
+    let second = format!(
+        r#"<text:list xml:id="part-b" x:unknown="1" {continues} text:style-name="Steps"><text:list-item><text:p>Beta</text:p></text:list-item></text:list>"#
+    );
     let content = format!(
         r#"<office:document-content {NS_T} xmlns:x="urn:example:x"><office:automatic-styles><text:list-style style:name="Steps"><text:list-level-style-number text:level="1" style:num-format="1"/></text:list-style></office:automatic-styles><office:body><office:text>{first}<text:p>Between</text:p>{second}</office:text></office:body></office:document-content>"#
     );
@@ -501,12 +508,18 @@ fn a_list_going_on_after_another_is_written_as_read_with_it() {
 
 #[test]
 fn a_list_going_on_after_one_written_anew_still_goes_on_after_it() {
-    let (_, _, mut doc) = continued_lists();
+    for continues in [r#"text:continue-list="part-a""#, "text:continue-list='part-a'", r#"text:continue-list = "part-a""#] {
+        after_the_first_is_edited(continues);
+    }
+}
+
+fn after_the_first_is_edited(continues: &str) {
+    let (_, _, mut doc) = continued_lists_by(continues);
     // The first list is edited, so it is written from the model.
     doc.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
     let back = import(&export(&doc).unwrap()).unwrap();
     let numbering =
         |text: &str| back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.ends_with(text)).and_then(|p| p.props.numbering).map(|n| n.num);
     assert!(numbering("Alpha").is_some());
-    assert_eq!(numbering("Alpha"), numbering("Beta"), "the second list is no longer the first's continuation");
+    assert_eq!(numbering("Alpha"), numbering("Beta"), "{continues}: the second list is no longer the first's continuation");
 }

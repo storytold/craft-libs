@@ -191,9 +191,7 @@ fn list_xml_id(xml: &str) -> Option<String> {
 /// (`text:continue-list`).
 fn list_continues(xml: &str) -> Option<String> {
     let head = xml.strip_prefix("<text:list")?.split('>').next()?;
-    let at = head.find("text:continue-list=\"")? + "text:continue-list=\"".len();
-    let len = head.get(at..)?.find('"')?;
-    head.get(at..at + len).map(str::to_string)
+    super::kept::raw_attr(head, "text:continue-list").map(str::to_string)
 }
 
 /// Paragraph `p` begins with a column break (Word's), which ODF states on the paragraph.
@@ -850,7 +848,7 @@ impl Writer {
         let ix = p.index.as_deref()?;
         // A list going on after another is as read only when that one is: the others are written
         // anew, under names of their own.
-        if p.list.is_some() && list_continues(&ix.0).is_some_and(|target| !self.kept_list_ids.contains(&target)) {
+        if list_continues(&ix.0).is_some_and(|target| !self.kept_list_ids.contains(&target)) {
             return None;
         }
         // Its paragraphs' groups whole (one tied to a paragraph since edited writes it anew).
