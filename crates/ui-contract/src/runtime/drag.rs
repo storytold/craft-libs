@@ -530,6 +530,19 @@ pub(crate) fn delivering(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() || session.released.is_some()))
 }
 
+/// Whether a released drag's drop is still on its way: the session's button went up in this pass or its release was
+/// seen, and no target has taken the drop yet. A drop is delivered in the pass after its release, so input that
+/// released a drag has not been processed until then; a release no target takes ends the session in its own pass.
+pub(crate) fn awaiting_delivery(ctx: &Context) -> bool {
+    let release = pointer::frame_raw(ctx).release;
+    board(ctx, |board| {
+        board
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.os && !session.taken && (session.released.is_some() || release == Some(session.button)))
+    })
+}
+
 /// Ends the session without a drop; the source's press ends with it, so nobody gets a drop.
 pub fn cancel(ctx: &Context, reason: CancelReason) {
     if board(ctx, |board| board.session.take()).is_none() {

@@ -340,6 +340,67 @@ fn a_pass_run_again_leaves_the_answer_to_its_rerun() {
     assert_eq!(passes, vec![false, true], "the rerun answers, the discarded pass does not");
 }
 
+/// The payload the delivery trial's tile drags.
+struct Tile(u32);
+
+/// Where the delivery trial's tile lies, and the zone that takes its drop.
+const TILE: Rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(50.0, 40.0));
+const SLOT: Rect = Rect::from_min_max(pos2(200.0, 10.0), pos2(300.0, 80.0));
+
+/// Per pass of the delivery trial: whether the drag's waiter had its reply by the pass's end, and the tile dropped.
+type DeliveryLog = Rc<RefCell<Vec<(bool, Option<u32>)>>>;
+
+/// A zone target that takes any tile.
+struct TakesTiles;
+
+impl craft_ui::runtime::drag::DropTarget<Tile> for TakesTiles {
+    type Drop = u32;
+
+    fn accept(&self, payload: &Tile, _: Pos2, _: craft_behavior::DropOperation) -> Option<u32> {
+        Some(payload.0)
+    }
+
+    fn mark(&self, _: &u32) -> craft_ui::runtime::drag::DropMark {
+        craft_ui::runtime::drag::DropMark::Into(SLOT)
+    }
+}
+
+/// A drop is delivered in the pass after its release, so the waiter on a `ui.drag` released over a target is answered
+/// by the pass that delivered the drop: a following request reads the application with the drop made.
+#[trial]
+fn a_drag_released_over_a_target_is_answered_once_the_drop_is_delivered() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_ui::runtime::drag::{self, DragPreview, DropZone};
+
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let params = json!({"from": {"x": TILE.center().x, "y": TILE.center().y}, "to": {"x": SLOT.center().x, "y": SLOT.center().y}, "steps": 4});
+    let (req, reply) = ControlRequest::new("ui.drag", params.clone());
+    let answered: DeliveryLog = Rc::default();
+    let (polling, seen) = (channel.clone(), answered.clone());
+    let dropped = Rc::new(Cell::new(None));
+    let mut fx = Fixture::new(move |ui| {
+        let tile = ui.interact(TILE, ui.scope_id().with("tile"), egui::Sense::drag());
+        if tile.drag_started() {
+            let env = craft_ui::runtime::env::Env::of(ui);
+            drag::start(ui.ctx(), tile.id, &env.view(), std::sync::Arc::new(Tile(7)), Vec::new(), DragPreview::None);
+        }
+        if let Some(tile) = drag::zone_target(ui, ui.scope_id().with("slot"), DropZone::new(ui.layer_id(), SLOT), &TakesTiles) {
+            dropped.set(Some(tile));
+        }
+        polling.borrow_mut().poll_input(&WindowHost::of(ui.ctx()));
+        seen.borrow_mut().push((reply.try_recv().is_ok(), dropped.get()));
+    });
+    fx.idle(2);
+    let host = WindowHost::of(fx.ctx());
+    input_method("ui.drag", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    channel.borrow_mut().settle(req, Reply::AfterInput, None, 0.0);
+    fx.idle(12);
+    let passes = answered.borrow().clone();
+    let answer = passes.iter().find(|(done, _)| *done).expect("the drag was answered");
+    assert_eq!(answer.1, Some(7), "the pass that answered had the drop: {passes:?}");
+}
+
 /// A move with `rest` counts as processed only once the pointer has rested that long.
 #[trial]
 fn a_hover_rest_holds_the_reply_until_it_has_passed() {

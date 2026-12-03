@@ -964,15 +964,18 @@ pub(crate) fn idle_at_pass_end(ctx: &Context) -> bool {
     settled(ctx, ending)
 }
 
-/// Settles the steps whose pass has run, `ending`'s running pass included, and says whether nothing is left.
+/// Settles the steps whose pass has run, `ending`'s running pass included, and says whether nothing is left. A drag
+/// the input released whose drop waits for the next pass is not done: a reply in the release's pass would let a
+/// following request read the app before the drop.
 fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
     let viewports: Vec<ViewportId> = Service::<Injected>::run(ctx, |injected| injected.lanes.keys().copied().collect());
     let passes: Vec<(ViewportId, u64)> =
         viewports.into_iter().map(|viewport| (viewport, pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport))))).collect();
-    Service::<Injected>::run(ctx, |injected| {
+    let empty = Service::<Injected>::run(ctx, |injected| {
         injected.settle(&passes);
         injected.lanes.is_empty()
-    })
+    });
+    empty && !crate::runtime::drag::awaiting_delivery(ctx)
 }
 
 /// Whether a step was withdrawn since the last call.
