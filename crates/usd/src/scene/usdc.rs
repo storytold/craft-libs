@@ -706,7 +706,14 @@ impl<'a> Crate<'a> {
             let n = c.count(28)?;
             for _ in 0..n {
                 let asset = self.string(c.u32()?)?.to_string();
-                let prim = self.path(c.u32()?)?.text.clone();
+                // The empty path (an arc to a layer's default prim) has an index the path table
+                // counts but does not store.
+                let index = c.u32()?;
+                let prim = match self.paths.get(index as usize) {
+                    Some(Some(p)) => p.text.clone(),
+                    Some(None) => String::new(),
+                    None => return Err(SceneError::Malformed(format!("path index {index} out of range"))),
+                };
                 c.f64()?;
                 c.f64()?;
                 Self::skip_custom_data(&mut c)?;

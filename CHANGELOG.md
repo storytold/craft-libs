@@ -10,9 +10,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `UsdAttr::with_samples` writes an attribute's `timeSamples`, to `.usda` and `.usdc`.
   `UsdLayer` can carry `startTimeCode`, `endTimeCode` and `timeCodesPerSecond`.
 - `UsdPrim` gains a `specifier` (`UsdPrim::over`), `references` and `payloads` (`UsdArc`) and
-  `variant_sets` (`UsdVariantSet`, `UsdVariant`), written to `.usda`. `write_usdc` returns
-  `SceneError::Unsupported` for a prim with references, payloads or variant sets instead of
-  writing them, until their Crate encoding is checked against files from another USD reader.
+  `variant_sets` (`UsdVariantSet`, `UsdVariant`), written to `.usda` and `.usdc` (references and
+  payload list ops, variant set names and selections, variant set and variant specs). Both formats
+  were checked by opening the written files with another USD reader: the composed stage, the
+  selected variant's opinions and every time sample read back as written.
+- Fix: reading a `.usdc` layer with a reference or payload to another layer's default prim no
+  longer fails with "path index out of range" (that empty path has an index the path table does
+  not store).
 - Readers keep every time sample: `Prop::samples` holds `(time code, value)` in file order.
   `Prop::value` is unchanged (the default, else the first sample).
 - Source-compatible for code that builds these types with their constructors; code that matches

@@ -13,6 +13,8 @@ const SPEC_ATTRIBUTE: i64 = 1;
 const SPEC_PRIM: i64 = 6;
 const SPEC_PSEUDO_ROOT: i64 = 7;
 const SPEC_RELATIONSHIP: i64 = 8;
+const SPEC_VARIANT: i64 = 10;
+const SPEC_VARIANT_SET: i64 = 11;
 /// List-op header bits.
 const LIST_EXPLICIT: u8 = 0b11;
 const LIST_PREPENDED: u8 = 1 << 5;
@@ -255,6 +257,9 @@ struct Writer {
     /// Path tree (index 0 is the root).
     paths: Vec<Node>,
     path_ids: HashMap<String, usize>,
+    /// The index of the empty path (an arc to a layer's default prim names no prim). It is
+    /// counted in the path table but not stored in its tree.
+    empty_path: Option<u32>,
     specs: Vec<[i64; 3]>,
 }
 
@@ -297,9 +302,14 @@ impl Writer {
     fn add_path(&mut self, parent: usize, parent_text: &str, name: &str, prop: bool) -> (usize, String) {
         let text = match (prop, parent_text) {
             (true, _) => format!("{parent_text}.{name}"),
+            // A variant selection (`{set=variant}`) follows its prim without a separator.
+            (false, _) if name.starts_with('{') => format!("{parent_text}{name}"),
             (false, "/") => format!("/{name}"),
             _ => format!("{parent_text}/{name}"),
         };
+        if let Some(&id) = self.path_ids.get(&text) {
+            return (id, text);
+        }
         let id = self.paths.len();
         let token = self.token(name);
         self.paths.push(Node { token, prop, children: Vec::new() });
@@ -319,6 +329,80 @@ impl Writer {
         for c in &p.children {
             self.add_prim_paths(id, &text, c);
         }
+        // Variant sets and their variants are paths beside the prim's children.
+        for set in &p.variant_sets {
+            self.add_path(id, &text, &format!("{{{}=}}", set.name), false);
+            for v in &set.variants {
+                let (vid, vtext) = self.add_path(id, &text, &format!("{{{}={}}}", set.name, v.name), false);
+                for a in &v.attrs {
+                    self.add_path(vid, &vtext, &a.name, true);
+                }
+                for c in &v.children {
+                    self.add_prim_paths(vid, &vtext, c);
+                }
+            }
+        }
+    }
+
+    /// An absolute prim path in another layer (an arc's target), added to the path table.
+    fn arc_path(&mut self, text: &str) -> Result<u32> {
+        if !text.starts_with('/') || text.contains(['{', '.', '[']) {
+            return Err(SceneError::Invalid(format!("USD export: an arc targets {text:?}, which is not an absolute prim path")));
+        }
+        let (mut id, mut at) = (0usize, String::from("/"));
+        for part in text.split('/').filter(|s| !s.is_empty()) {
+            (id, at) = self.add_path(id, &at, part, false);
+        }
+        Ok(id as u32)
+    }
+
+    /// Add every arc's target prim to the path table, then give the empty path (arcs to a
+    /// default prim) the index after them all.
+    fn prepare_arcs(&mut self, root: &UsdPrim) -> Result<()> {
+        let mut stack = vec![root];
+        let mut any_default = false;
+        while let Some(p) = stack.pop() {
+            for a in p.references.iter().chain(&p.payloads) {
+                match &a.prim {
+                    Some(t) => {
+                        self.arc_path(t)?;
+                    }
+                    None => any_default = true,
+                }
+            }
+            stack.extend(&p.children);
+            stack.extend(p.variant_sets.iter().flat_map(|s| s.variants.iter().flat_map(|v| v.children.iter())));
+        }
+        if any_default {
+            self.empty_path = Some(self.paths.len() as u32);
+        }
+        Ok(())
+    }
+
+    /// References (with an empty custom-data dictionary each) or payloads, prepended.
+    fn arcs(&mut self, arcs: &[UsdArc], payload: bool) -> Result<u64> {
+        let mut items = Vec::with_capacity(arcs.len());
+        for a in arcs {
+            let asset = self.string(&a.asset);
+            let prim = match &a.prim {
+                Some(p) => self.arc_path(p)?,
+                None => self.empty_path.ok_or_else(|| SceneError::Invalid("USD export: an arc's empty path was not prepared".into()))?,
+            };
+            items.push((asset, prim));
+        }
+        let at = self.offset();
+        self.out.push(LIST_PREPENDED);
+        self.u64(items.len());
+        for (asset, prim) in items {
+            self.u32s([asset, prim].into_iter());
+            // Layer offset 0, scale 1.
+            self.out.extend_from_slice(&0.0f64.to_le_bytes());
+            self.out.extend_from_slice(&1.0f64.to_le_bytes());
+            if !payload {
+                self.u64(0);
+            }
+        }
+        Ok(rep(if payload { ty::PAYLOAD_LIST_OP } else { ty::REFERENCE_LIST_OP }, 0, at))
     }
 
     fn path_id(&self, path: &str) -> Result<u32> {
@@ -474,9 +558,6 @@ impl Writer {
 
     fn prim_specs(&mut self, text: &str, p: &UsdPrim) -> Result<()> {
         let id = *self.path_ids.get(text).ok_or_else(|| SceneError::Invalid(format!("USD export: unknown path {text}")))?;
-        if !(p.references.is_empty() && p.payloads.is_empty() && p.variant_sets.is_empty()) {
-            return Err(SceneError::Unsupported(format!("{text}: references, payloads and variant sets are written to .usda only so far")));
-        }
         let specifier = match p.specifier {
             Specifier::Def => 0,
             Specifier::Over => 1,
@@ -494,6 +575,30 @@ impl Writer {
             let names: Vec<&str> = p.attrs.iter().map(|a| a.name.as_str()).collect();
             fields.push(("properties", self.token_vector(&names)));
         }
+        if !p.references.is_empty() {
+            fields.push(("references", self.arcs(&p.references, false)?));
+        }
+        if !p.payloads.is_empty() {
+            fields.push(("payload", self.arcs(&p.payloads, true)?));
+        }
+        if !p.variant_sets.is_empty() {
+            let names: Vec<u32> = p.variant_sets.iter().map(|v| self.string(&v.name)).collect();
+            fields.push(("variantSetNames", self.list_op(ty::STRING_LIST_OP, LIST_PREPENDED, &names)));
+            let selected: Vec<(u32, u32)> = p
+                .variant_sets
+                .iter()
+                .filter_map(|v| v.selection.as_ref().map(|s| (v.name.as_str(), s.as_str())))
+                .map(|(n, s)| (self.string(n), self.string(s)))
+                .collect();
+            if !selected.is_empty() {
+                let at = self.offset();
+                self.u64(selected.len());
+                self.u32s(selected.into_iter().flat_map(|(n, s)| [n, s]));
+                fields.push(("variantSelection", rep(ty::VARIANT_SELECTION_MAP, 0, at)));
+            }
+            let sets: Vec<&str> = p.variant_sets.iter().map(|v| v.name.as_str()).collect();
+            fields.push(("variantSetChildren", self.token_vector(&sets)));
+        }
         if !p.children.is_empty() {
             let names: Vec<&str> = p.children.iter().map(|c| c.name.as_str()).collect();
             fields.push(("primChildren", self.token_vector(&names)));
@@ -504,6 +609,33 @@ impl Writer {
         }
         for c in &p.children {
             self.prim_specs(&format!("{text}/{}", c.name), c)?;
+        }
+        for set in &p.variant_sets {
+            let set_path = format!("{text}{{{}=}}", set.name);
+            let names: Vec<&str> = set.variants.iter().map(|v| v.name.as_str()).collect();
+            let children = self.token_vector(&names);
+            let set_id = self.path_id(&set_path)? as usize;
+            self.spec(set_id, SPEC_VARIANT_SET, vec![("variantChildren", children)]);
+            for v in &set.variants {
+                let vtext = format!("{text}{{{}={}}}", set.name, v.name);
+                let mut fields = Vec::new();
+                if !v.attrs.is_empty() {
+                    let names: Vec<&str> = v.attrs.iter().map(|a| a.name.as_str()).collect();
+                    fields.push(("properties", self.token_vector(&names)));
+                }
+                if !v.children.is_empty() {
+                    let names: Vec<&str> = v.children.iter().map(|c| c.name.as_str()).collect();
+                    fields.push(("primChildren", self.token_vector(&names)));
+                }
+                let vid = self.path_id(&vtext)? as usize;
+                self.spec(vid, SPEC_VARIANT, fields);
+                for a in &v.attrs {
+                    self.attr_spec(&format!("{vtext}.{}", a.name), a)?;
+                }
+                for c in &v.children {
+                    self.prim_specs(&format!("{vtext}/{}", c.name), c)?;
+                }
+            }
         }
         Ok(())
     }
@@ -624,7 +756,8 @@ impl Writer {
 
         let start = self.offset();
         let table = self.path_table();
-        self.u64(self.paths.len());
+        // The empty path, when an arc needs it, takes the index after the stored paths.
+        self.u64(self.paths.len() + usize::from(self.empty_path.is_some()));
         self.u64(self.paths.len());
         for column in &table {
             self.ints(column)?;
@@ -686,6 +819,7 @@ pub fn usdc(layer: &UsdLayer) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     let root = &layer.root;
     w.add_prim_paths(0, "/", root);
+    w.prepare_arcs(root)?;
     w.root_spec(layer)?;
     w.prim_specs(&format!("/{}", root.name), root)?;
     w.finish()
@@ -696,7 +830,7 @@ pub fn usdc(layer: &UsdLayer) -> Result<Vec<u8>> {
 mod tests {
     use super::{SPEC_ATTRIBUTE, SPEC_PRIM, Writer, rep, usda, usdc};
     use crate::codec::{self, ty};
-    use crate::scene::{SceneError, Specifier, UsdArc, UsdAttr, UsdLayer, UsdPrim, UsdValue, UsdVariant, UsdVariantSet, Val, read_layer};
+    use crate::scene::{Specifier, UsdArc, UsdAttr, UsdLayer, UsdPrim, UsdValue, UsdVariant, UsdVariantSet, Val, read_layer};
 
     impl Writer {
         fn raw(&mut self, bytes: &[u8]) -> u64 {
@@ -937,7 +1071,11 @@ mod tests {
         let back = read_layer(text.as_bytes()).unwrap();
         assert!(back.prims.iter().any(|p| p.path == "/World/Set"));
         assert!(back.warnings.iter().any(|w| w.contains("variant")), "{:?}", back.warnings);
-        // Binary arcs and variant sets are refused rather than written wrongly.
-        assert!(matches!(usdc(&layer), Err(SceneError::Unsupported(_))));
+        // The binary form holds them too (checked against another USD reader); this crate's own
+        // reader reports what it does not compose.
+        let back = read_layer(&usdc(&layer).unwrap()).unwrap();
+        assert!(back.prims.iter().any(|p| p.path == "/World/Set"));
+        assert!(back.warnings.iter().any(|w| w.contains("payloads")), "{:?}", back.warnings);
+        assert!(back.warnings.iter().any(|w| w.contains("variant")), "{:?}", back.warnings);
     }
 }
