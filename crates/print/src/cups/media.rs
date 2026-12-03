@@ -109,22 +109,35 @@ fn valid_size(width: f64, height: f64) -> bool {
     width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
 }
 
+// CUPS instances are user presets, not IPP destinations. lpoptions takes queue/instance,
+// while the PPD and the IPP printer URI belong to the base queue.
+#[cfg(any(test, unix))]
+fn catalog_queue(printer: &str) -> Option<&str> {
+    let (queue, instance) = printer.split_once('/').map_or((printer, None), |(q, i)| (q, Some(i)));
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.len() <= super::MAX_NAME
+            && !matches!(part, "." | "..")
+            && !part.starts_with('-')
+            && !part.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ' ' | '#'))
+    };
+    (valid(queue) && instance.is_none_or(valid)).then_some(queue)
+}
+
 /// Read one queue's media on Unix using the configured CUPS client tools, local PPD and IPP.
 /// Run on a worker. For a caller-selected IPP endpoint or a CUPS class, use [`media_catalog_at`].
 #[cfg(unix)]
 pub fn media_catalog(printer: &str) -> MediaCatalog {
     use std::process::Command;
 
-    let destination = Destination { name: printer.into(), is_class: false };
-    if printer.contains([' ', '\t', '#']) || destination_path(&destination).is_err() {
-        return MediaCatalog::default();
-    }
+    let Some(queue) = catalog_queue(printer) else { return MediaCatalog::default() };
+    let destination = Destination { name: queue.into(), is_class: false };
     let server = selected_scheduler();
     let mut catalog = server
         .as_ref()
         .filter(|server| system_ppd_directory(server))
-        .and_then(|_| crate::local_ppd(printer))
-        .map(|ppd| ppd_media(&ppd))
+        .and_then(|_| crate::local_ppd(queue))
+        .map(|ppd| parse_ppd_media(&ppd))
         .unwrap_or_default();
     let needs_ipp = catalog.sizes.is_empty() && catalog.custom_ranges.is_empty();
     let mut command = Command::new("lpoptions");
@@ -191,7 +204,6 @@ fn system_ppd_directory(server: &Server) -> bool {
     }
 }
 
-#[cfg(any(test, unix))]
 fn media_entry<'a>(line: &'a str, keyword: &str) -> Option<(&'a str, &'a str, &'a str)> {
     let rest = line.strip_prefix('*')?.strip_prefix(keyword)?;
     let (head, value) = rest.strip_prefix(char::is_whitespace)?.split_once(':')?;
@@ -199,8 +211,8 @@ fn media_entry<'a>(line: &'a str, keyword: &str) -> Option<(&'a str, &'a str, &'
     media_keyword(key).then_some((key, label, value.trim()))
 }
 
-#[cfg(any(test, unix))]
-fn ppd_media(ppd: &str) -> MediaCatalog {
+/// Read named forms, the default paper, and custom media ranges from a supplied CUPS PPD.
+pub fn parse_ppd_media(ppd: &str) -> MediaCatalog {
     let mut catalog = MediaCatalog::default();
     let mut labels = Vec::new();
     let mut default = None;
