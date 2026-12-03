@@ -16,6 +16,8 @@ pub mod browser;
 pub mod cups;
 #[cfg(any(test, windows))]
 mod font_names;
+#[cfg(any(test, windows))]
+mod grayscale;
 pub mod spool;
 
 pub(crate) mod dev_mode;
