@@ -40,6 +40,7 @@ pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_poin
 #[doc(hidden)]
 pub use native::route_root;
 pub use native::{WindowAction, act, double_click_action};
+pub use placement::StandardRestart;
 use placement::record_placement;
 pub(crate) use shell::base_shell;
 #[doc(hidden)]
@@ -79,6 +80,7 @@ pub(crate) struct Shared {
     app_id: String,
     system: Option<Arc<dyn WindowSystem>>,
     store: Option<Arc<Mutex<Store>>>,
+    standard_restart: placement::RootStandardRestart,
     /// The system pointer read in `set_input`.
     system_pointer: Option<Pos2>,
     /// The mouse buttons and the command modifier as the system told them in `set_input`; `None` where it does not.
@@ -650,10 +652,18 @@ pub(crate) fn end(ctx: &Context) {
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
     // The root window's placement is the app's `main` entry; a windowless root has no window to place.
-    if !root::windowless(ctx) && shared(ctx, |shared| shared.store.is_some()) {
-        record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+    if !root::windowless(ctx) {
+        placement::observe_root_standard(ctx);
+        if shared(ctx, |shared| shared.store.is_some()) {
+            record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+        }
     }
     flush_store(ctx);
+}
+
+/// Makes the saved Standard position available to the application's final persistence callback.
+pub(crate) fn on_exit(ctx: &Context) {
+    shared(ctx, |shared| shared.standard_restart.graceful = true);
 }
 
 /// A root close the focused field's typed text has to reach the app before.

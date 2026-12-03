@@ -17,7 +17,7 @@ use craft_ui::contract::{
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::focus::FocusPolicy;
 use craft_ui::runtime::overlay::CloseReason;
-use craft_ui::runtime::windows::{WindowHost, WindowLevel, WindowSpec};
+use craft_ui::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSpec};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, wheel};
@@ -165,6 +165,157 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
     windows.root_info(shown(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)));
     frames(2);
     assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
+}
+
+fn reported_root(rect: Rect, maximized: bool, fullscreen: bool) -> ViewportInfo {
+    ViewportInfo {
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(2.0),
+        maximized: Some(maximized),
+        fullscreen: Some(fullscreen),
+        ..ViewportInfo::default()
+    }
+}
+
+fn windows_for_standard_restart() -> Windows {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())))
+}
+
+#[trial]
+fn graceful_restart_keeps_the_current_normal_rect_even_while_fullscreen_facts_lag() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    windows.ctx.set_zoom_factor(1.25);
+    let first = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(reported_root(first, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    let moved = Rect::from_min_size(Pos2::new(120.0, 60.0), Vec2::new(800.0, 520.0));
+    windows.root_info(reported_root(moved, false, false));
+
+    let out = windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Fullscreen(true))));
+    assert!(host.standard_for_graceful_restart().is_none(), "ordinary autosave has no restart placement");
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the final save sees Standard geometry");
+    assert!(!standard.maximized);
+    let placement = standard.placement.expect("normal geometry");
+    assert_eq!(placement.normal.size, [1000.0, 650.0]);
+    assert_eq!(placement.position_px, Some([300, 150]));
+    assert!((placement.scale - 2.0).abs() < f32::EPSILON);
+    assert!((placement.zoom - 1.25).abs() < f32::EPSILON);
+    assert!(!placement.maximized && !placement.fullscreen);
+}
+
+#[trial]
+fn graceful_restart_keeps_the_unmaximized_rect_and_the_pre_fullscreen_maximize_intent() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let normal = Rect::from_min_size(Pos2::new(100.0, 60.0), Vec2::new(800.0, 510.0));
+    windows.root_info(reported_root(normal, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, true, false));
+    let out = windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetMaximized(false)));
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let commands: Vec<_> = out
+        .commands
+        .iter()
+        .filter(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::Maximized(_) | ViewportCommand::Fullscreen(_)))
+        .map(|(_, command)| command.clone())
+        .collect();
+    assert_eq!(commands, [ViewportCommand::Maximized(false), ViewportCommand::Fullscreen(true)]);
+
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the maximized entry keeps its normal geometry");
+    assert!(standard.maximized);
+    let placement = standard.placement.expect("previous unmaximized geometry");
+    assert_eq!(placement.normal.size, [800.0, 510.0]);
+    assert_eq!(placement.position_px, Some([200, 120]));
+    assert!(!placement.maximized && !placement.fullscreen);
+}
+
+#[trial]
+fn graceful_restart_keeps_maximize_intent_without_inventing_geometry_for_a_maximized_start() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, true, false));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetMaximized(false)));
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the preexisting maximize intent is known");
+    assert!(standard.maximized);
+    assert!(standard.placement.is_none(), "the maximized rect cannot stand in for normal geometry");
+}
+
+#[trial]
+fn a_later_root_toggle_uses_its_own_placement_after_leaving_fullscreen() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let first = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(reported_root(first, false, false));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(false)));
+    });
+    windows.frame(vec![], vec![], |_| {}); // The fullscreen exit has reached neither the OS nor its facts yet.
+
+    let next = Rect::from_min_size(Pos2::new(240.0, 140.0), Vec2::new(920.0, 570.0));
+    windows.root_info(ViewportInfo { outer_rect: None, ..reported_root(next, false, false) });
+    let out = windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::ToggleFullscreen));
+    });
+    assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Fullscreen(true))));
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the second command captures the newly reported normal size");
+    let placement = standard.placement.expect("normal geometry");
+    assert_eq!(placement.normal.size, [920.0, 570.0]);
+    assert_eq!(placement.position_px, None, "there is no invented position when the backend does not report it");
+}
+
+#[trial]
+fn a_child_entry_and_a_completed_root_exit_leave_no_graceful_restart_capture() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let normal = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(reported_root(normal, false, false));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    windows.root_info(reported_root(normal, false, true));
+    windows.frame(vec![], vec![], |_| {});
+    windows.root_info(reported_root(normal, false, false));
+    let out = windows.frame(vec![], vec![], |ui| {
+        ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {
+            assert!(host.act(child(), WindowAction::SetFullscreen(true)));
+        });
+    });
+    assert!(out.commands.contains(&(child(), ViewportCommand::Fullscreen(true))));
+    windows.ctx.on_exit();
+    assert!(host.standard_for_graceful_restart().is_none());
 }
 
 /// The user's "Use system title bar" setting changes the open main window at once: `set_root_frame` sends the window

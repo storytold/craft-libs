@@ -2,7 +2,7 @@
 
 use super::hit::{CaptionRegions, HitSink, with_exclusive};
 use super::native::{WindowAction, act};
-use super::placement::placement_of;
+use super::placement::{StandardRestart, placement_of};
 use super::shell::{base_shell, shell_of, window_info};
 use super::spec::frame_of;
 use super::{Record, keep_root_frame, shared};
@@ -339,6 +339,13 @@ impl WindowHost {
     /// Sends `action` to `viewport`; see [`act`].
     pub fn act(&self, viewport: ViewportId, action: WindowAction) -> bool {
         act(&self.ctx, viewport, action)
+    }
+
+    /// The root's Standard placement before its current full-screen entry, available after the
+    /// integration has called `Context::on_exit`. An app can use it in its final save to restart
+    /// windowed. It is absent during ordinary saves or if the root had no observed Standard state.
+    pub fn standard_for_graceful_restart(&self) -> Option<StandardRestart> {
+        shared(&self.ctx, |shared| shared.standard_restart.for_graceful_restart())
     }
 
     /// The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag

@@ -26,6 +26,10 @@ impl Plugin for RuntimePlugin {
         frame::end_pass(ui);
     }
 
+    fn on_exit(&mut self, ctx: &Context) {
+        crate::runtime::windows::on_exit(ctx);
+    }
+
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
         // Dangling `controls` go first, so the settled tree the testing module reads is the one the platform gets.
         crate::runtime::egui::access::drop_dangling_relations(output);
