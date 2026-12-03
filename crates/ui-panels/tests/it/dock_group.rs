@@ -379,6 +379,27 @@ fn a_capped_end_placed_header_keeps_to_its_share_with_few_tabs() {
     assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
 }
 
+// A header whose end items fill their share settles: once it has, each frame runs one pass, as a frame with nothing
+// new does, whether the items are held to their share always or only where the tabs need the room.
+#[trial]
+fn an_end_placed_header_settles() {
+    use craft_ui::docking::HeaderPlace;
+    for place in [HeaderPlace::end_capped(0.5), HeaderPlace::end(0.5)] {
+        let panels = tabs_of(&[1, 2], &["Layers", "Pages"]);
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows).header_place(place);
+            // The items take all the room they are given, as a strip of tabs aligned to its end does.
+            let group = group.extra(|ui, _| {
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::hover());
+            });
+            let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 200.0)), |_, _| ());
+        });
+        fixture.settle();
+        let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        assert!(passes.iter().all(|passes| *passes == 1), "{place:?}: the settled header's frames each run one pass: {passes:?}");
+    }
+}
+
 // `DockTargets::panel_at` answers with the shown panel of the group on top at a point: over a docked group, a floating
 // window's group wins where it lies; where only the docked group is, its shown panel (not the panel of the tab under
 // the point); outside both, none.

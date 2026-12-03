@@ -925,8 +925,10 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     }
                     // The items run once, at the line's end in the room the tabs leave at their ideal widths, and in
                     // at least `share` of the line where the tabs need more: a row aligned to the end sets their row
-                    // flush against the end parts, and the row's own width is what the tab row gives up. The tabs'
-                    // width is a measure that runs nothing, so the tab row still runs once, after the items.
+                    // flush against the end parts, and the row fills that room, so the room is what the tab row gives
+                    // up. The tabs' width is a measure that runs nothing, so the tab row still runs once, after the
+                    // items. The room, not the width the row reports, is handed forward: a sizing run's row reports
+                    // none, and handing that forward made every real run's width a change, a discard pass each frame.
                     (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
                         let tabs_ideal = panel_strip(Label::default(), self.tab_look)
@@ -937,17 +939,10 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                             _ => (line_width - tabs_ideal - gap).max(line_width * share).min(line_width),
                         };
                         let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
-                        let used = ui
-                            .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                                Row::new()
-                                    .fill_width()
-                                    .align(RowAlign::End)
-                                    .show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)).output.rect.width())
-                                    .inner
-                            })
-                            .inner
-                            .unwrap_or(0.0);
-                        items_width = used.min(room.width());
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))
+                        });
+                        items_width = room.width();
                         let took = if items_width > 0.0 { items_width + gap } else { 0.0 };
                         layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took);
                     }
