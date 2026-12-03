@@ -21,6 +21,9 @@ submits it one-sided, and asks the operator to reload. Track spooler replies wit
 `manual_duplex::Phase`: a known early back-pass failure offers the backs again. If any
 output may have been accepted, ask the operator to check the stack before another job.
 
+The [print acceptance matrix](docs/acceptance.md) has repeatable queue cases and checks for
+captured output.
+
 - **macOS/Linux:** CUPS `lpstat`, `lpoptions` and `lp`. Jobs stream through stdin. Exact-size
   sheets use IPP `print-scaling=none` and the older `fit-to-page=false`; `fit-to-page` alone
   does not override a queue's `print-scaling-default`, and IPP Everywhere's `auto` shrinks a
