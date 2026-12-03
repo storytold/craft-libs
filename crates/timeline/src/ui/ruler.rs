@@ -667,8 +667,9 @@ impl Component for TimelineRuler<'_> {
             focus: cx.focus_look(),
             fill: cx.color(c.surface.chrome),
             shade: cx.color(c.state.selected),
-            bar: cx.color(c.text.muted),
-            cap: cx.color(c.accent.solid),
+            // the work-area bar is a quiet grey with brighter ends, as production drew it (its dim text over its text)
+            bar: cx.color(c.text.faint),
+            cap: cx.color(c.text.normal),
             bracket: cx.color(c.text.muted),
             head: cx.color(c.accent.solid),
             rendered: cx.color(c.data.green),
