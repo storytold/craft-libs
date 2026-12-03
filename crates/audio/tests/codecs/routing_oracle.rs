@@ -444,16 +444,12 @@ fn every_container_and_codec_decodes_home_grown() {
         assert_eq!((info.container, info.codec, info.sample_rate, buf.channels.len()), (c.container, c.codec, c.rate, c.channels), "{}", c.name);
         assert_eq!(info.layout, c.layout, "{}: layout", c.name);
         let decoded = reference.len() / c.channels;
-        let expected = c.frames.unwrap_or(decoded);
-        let frames = buf.frames();
         // ffmpeg 9 writes this one file's Info frame with a delay 529 short, so the file runs that
         // far past the input. It is as long as that frame says, which ffmpeg's decode reads too.
-        let as_declared = c.name == "mp3-lsf-mono.mp3" && !matches!(major, Some(..9)) && frames == decoded;
-        assert!(
-            frames == expected || frames == expected - early_end(c.name) || as_declared,
-            "{}: presented frames: {frames} of {expected} (ffmpeg decodes {decoded})",
-            c.name
-        );
+        let as_declared = c.name == "mp3-lsf-mono.mp3" && !matches!(major, Some(..9));
+        let expected = if as_declared { decoded } else { c.frames.unwrap_or(decoded) };
+        let frames = buf.frames();
+        assert!(frames == expected || frames == expected - early_end(c.name), "{}: presented frames: {frames} of {expected}", c.name);
         // One alignment, so audio that keeps the priming, or loses more than it, cannot pass.
         let lead = reference_lead(c.name) * c.channels;
         let s = match major {
