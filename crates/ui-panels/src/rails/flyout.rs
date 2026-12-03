@@ -108,6 +108,8 @@ struct Laid {
     resolved: Vec<Option<Arc<ResolvedCommand>>>,
     /// The click command as resolved, when the button has one.
     click: Option<Arc<ResolvedCommand>>,
+    /// A copy of the command for the face only, when the host supplies a title.
+    lead_with_title: Option<ResolvedCommand>,
     shown: usize,
 }
 
@@ -156,6 +158,9 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// its command tooltip to the tip the host shows the button with.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
+    /// The face's accessible name and tooltip title. The command still supplies its shortcut and description.
+    #[prop(into)]
+    button_title: Option<Label>,
     /// A row above the tools in the flyout, named by the label and showing the idle icon (an ellipsis unless set):
     /// running it reports `lead_ran` and closes the flyout.
     #[prop(into)]
@@ -202,6 +207,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             click: None,
             tear_off: false,
             tips: None,
+            button_title: None,
             lead_row: None,
             idle_icon: None,
             context_selects: false,
@@ -268,12 +274,28 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             Some(resolved) => resolved.to_vec(),
             None => self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
         };
-        Laid { resolved, click: self.click.clone().and_then(|command| cx.resolve_command(command)), shown: self.shown_at() }
+        let mut laid = Laid {
+            resolved,
+            click: self.click.clone().and_then(|command| cx.resolve_command(command)),
+            lead_with_title: None,
+            shown: self.shown_at(),
+        };
+        if let (Some(title), Some(command)) = (&self.button_title, self.lead(&laid)) {
+            let title = cx.env.resolve(title);
+            if !title.as_str().is_empty() {
+                let mut command = command.clone();
+                command.label = Arc::from(title.as_str());
+                laid.lead_with_title = Some(command);
+            }
+        }
+        laid
     }
 
     /// The command the face stands for: the click command when there is one, else the shown tool's.
     fn lead<'l>(&self, laid: &'l Laid) -> Option<&'l ResolvedCommand> {
-        if self.click.is_some() { laid.click.as_deref() } else { laid.resolved.get(laid.shown).and_then(Option::as_deref) }
+        laid.lead_with_title
+            .as_ref()
+            .or_else(|| if self.click.is_some() { laid.click.as_deref() } else { laid.resolved.get(laid.shown).and_then(Option::as_deref) })
     }
 }
 
