@@ -113,7 +113,8 @@ impl Marker<'_> {
             match &**b {
                 Block::Para(p) => {
                     let q = self.para(p, Some(note));
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(FBlock::Para));
+                    // With the same extras as the body's paragraphs, so that a note keeps what the body would.
+                    out.extend(model::part_flow(self.doc, &vec![Arc::new(Block::Para(q))], model::FlowOpts { paras: true, ..Default::default() }));
                 }
                 Block::Table(t) if depth < 4 => {
                     for c in t.rows.iter().flat_map(|r| r.cells.iter()) {

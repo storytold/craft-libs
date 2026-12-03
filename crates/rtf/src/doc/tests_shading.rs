@@ -15,3 +15,10 @@ fn paragraph_shading_survives_a_save() {
     assert_eq!(read, [Some(Rgb(200, 10, 20)), Some(Rgb(0, 90, 40)), None]);
     assert_eq!(shades(&import(export(&d).as_bytes()).unwrap()), read);
 }
+
+#[test]
+fn shading_in_a_note_survives_a_save() {
+    let d = import(br"{\rtf1\ansi{\colortbl;\red200\green10\blue20;}\pard Body{\footnote\pard\cbpat1 Note\par}\par}").unwrap();
+    let saved = export(&d);
+    assert!(saved.contains(r"\cbpat"), "the note's shading is gone: {saved}");
+}
