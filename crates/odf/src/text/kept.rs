@@ -938,8 +938,10 @@ pub(super) fn breaks_before(defs: &BTreeMap<String, Arc<str>>, xml: &str) -> boo
     let mut name = attr_text(name).into_owned();
     // A style's chain of parents is as long as the file's styles are deep; the bound is for a
     // hostile file that makes it loop.
-    for _ in 0..64 {
-        let Some(def) = [format!("auto:{name}"), format!("common:{name}")].into_iter().find_map(|k| defs.get(&k)) else { return false };
+    for step in 0..64 {
+        // A paragraph's own style may be an automatic one; a parent never is (ODF 1.3 §19.510).
+        let keys = [(step == 0).then(|| format!("auto:{name}")), Some(format!("common:{name}"))];
+        let Some(def) = keys.into_iter().flatten().find_map(|k| defs.get(&k)) else { return false };
         let own = def.find("<style:paragraph-properties").and_then(|at| def.get(at..)).and_then(|t| t.split('>').next());
         if let Some(v) = own.and_then(|tag| raw_attr(tag, "fo:break-before")) {
             return v == "page";
@@ -1061,5 +1063,12 @@ mod tests {
         assert!(!breaks_before(&defs, &para("After")));
         assert!(!breaks_before(&defs, &para("Unknown")));
         assert!(!breaks_before(&defs, "<text:p>x</text:p>"));
+        // A parent is a common style: an automatic style of the same name is not it.
+        style("P", "Shared", None);
+        style("Shared", "Base", Some(("fo:break-before", "auto")));
+        style("Tmp", "Base", Some(("fo:break-before", "page")));
+        let common = defs.remove("auto:Tmp").unwrap();
+        defs.insert("common:Shared".to_string(), common);
+        assert!(breaks_before(&defs, &para("P")), "the parent is the common style");
     }
 }
