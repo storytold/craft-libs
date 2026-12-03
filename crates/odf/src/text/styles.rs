@@ -1761,9 +1761,16 @@ impl Styles {
         let rule = chain.iter().any(|(_, s)| s.border_bottom);
         let mut f = Fmt::default();
         let mut spacing = Spacing::default();
-        for (_, s) in chain.iter().take(kind_at).rev().filter(|(n, s)| s.auto || *n != "Standard") {
-            s.fmt.apply(&mut f);
-            overlay_spacing(&mut spacing, &s.spacing);
+        for (n, s) in chain.iter().take(kind_at).rev() {
+            let standard = !s.auto && *n == "Standard";
+            if !standard {
+                s.fmt.apply(&mut f);
+            }
+            // Standard's spacing is the document's, so it's nothing of the paragraph's own, unless
+            // the paragraph takes its style from Standard's parent, which Standard's goes over.
+            if !standard || named_at.is_some() {
+                overlay_spacing(&mut spacing, &s.spacing);
+            }
         }
         // Like the text formatting, the kind style's own `fo:keep-with-next` (a heading's) is the kind's look, not direct formatting.
         let keep_next = chain.iter().take(kind_at).find_map(|(_, s)| s.keep_next).unwrap_or(false);

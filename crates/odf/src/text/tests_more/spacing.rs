@@ -266,3 +266,31 @@ fn standards_own_parent_style_gives_what_standard_leaves_unset() {
     let d = import(&package(&content, Some(&styles))).unwrap();
     assert_spacing(&resolved(&d), &[(6.0, 12.0, 2.0), (6.0, 12.0, 2.0)]);
 }
+
+#[test]
+fn standards_spacing_goes_over_its_parent_styles() {
+    // Standard's own spacing (10pt after, 115% lines) wins over its parent's, whether the parent
+    // sets its own or, with no parent itself, takes the default style's (2pt after, single lines).
+    for base in ["", r#"<style:paragraph-properties fo:margin-bottom="4pt" fo:line-height="150%"/>"#] {
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:styles>
+            <style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="2pt" fo:line-height="100%"/></style:default-style>
+            <style:style style:name="Base" style:family="paragraph">{base}</style:style>
+            <style:style style:name="Standard" style:family="paragraph" style:class="text" style:parent-style-name="Base"><style:paragraph-properties fo:margin-bottom="10pt" fo:line-height="115%"/></style:style>
+            <style:style style:name="Body" style:family="paragraph" style:parent-style-name="Standard"/>
+            </office:styles></office:document-styles>"#
+        );
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:automatic-styles>
+            <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:text-properties fo:font-size="12pt"/></style:style>
+            </office:automatic-styles><office:body><office:text>
+            <text:p text:style-name="Standard">Standard</text:p><text:p text:style-name="P1">Standard, automatic</text:p>
+            <text:p text:style-name="Body">Body</text:p><text:p>Default</text:p><text:p text:style-name="Base">Base</text:p>
+            </office:text></office:body></office:document-content>"#
+        );
+        let d = import(&package(&content, Some(&styles))).unwrap();
+        let standard = (0.0, 10.0, 1.15);
+        let base = if base.is_empty() { (0.0, 2.0, 1.0) } else { (0.0, 4.0, 1.5) };
+        assert_spacing(&resolved(&d), &[standard, standard, standard, standard, base]);
+    }
+}
