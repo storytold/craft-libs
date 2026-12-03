@@ -210,6 +210,10 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
         tw(s.header),
         tw(s.footer)
     ));
+    if s.gutter > 0.0 {
+        let name = "guttersxn";
+        o += &format!("\\{name}{}", tw(s.gutter));
+    }
     if s.columns.count > 1 {
         o.push_str(&format!("\\cols{}\\colsx{}", s.columns.count, tw(s.columns.space)));
         if s.columns.separator {
@@ -974,8 +978,9 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
     out.push_str("}\n");
     let tw = |v: f32| (v * 20.0).round() as i64;
     let landscape = if sec.landscape { "\\landscape" } else { "" };
+    let gutter = if sec.gutter > 0.0 { format!("\\{}{}", "gutter", tw(sec.gutter)) } else { String::new() };
     out.push_str(&format!(
-        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}\\viewkind4\n",
+        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}{gutter}\\viewkind4\n",
         tw(sec.page_w),
         tw(sec.page_h),
         tw(sec.margin_left),
