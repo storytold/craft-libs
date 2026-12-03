@@ -1,6 +1,6 @@
 //! The mixer channel strip and the row of strips.
 
-use craft_ui::contract::{BodyCx, Gap, Lazy, LeastWidth, Pattern, Props, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{BodyCx, Gap, Lazy, LeastHeight, LeastWidth, Pattern, Props, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
@@ -144,7 +144,7 @@ impl<'a> ChannelStrip<'a> {
                     if let Some(region) = self.fader_meter.as_mut() {
                         let env = Env::of(ui);
                         let least = if track { env.tokens.size.fader.least } else { env.tokens.size.control.md };
-                        Row::new().fill().gap(Gap::None).least_height(least).show(ui, |ui, cx| region(ui, cx));
+                        Row::new().fill().gap(Gap::None).least_height(LeastHeight::Points(least)).show(ui, |ui, cx| region(ui, cx));
                     }
                 });
                 Divider::vertical().show(ui);
@@ -160,7 +160,7 @@ fn section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'sta
     let Some(region) = region else { return };
     let row = Row::new().fill_width().gap(Gap::None);
     let row = match SectionGroup::height(ui, name) {
-        Some(least) => row.least_height(least),
+        Some(least) => row.least_height(LeastHeight::Points(least)),
         None => row,
     };
     row.show(ui, |ui, _| {

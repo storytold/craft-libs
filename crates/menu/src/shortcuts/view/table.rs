@@ -579,7 +579,11 @@ impl CommandRow<'_> {
             if *recording_here {
                 let label = words.label_press_keys.fill(&[("label", &line.label)]);
                 let start = self.env.start;
-                let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus).automation_key(cell_key.clone());
+                let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus);
+                let recorder = match cell_key.clone() {
+                    Some(key) => recorder.automation_key(key),
+                    None => recorder,
+                };
                 let out: RecorderOutput = recorder.child(ui, ("record", line.key.as_str()), rect);
                 if !out.chords.is_empty() {
                     act = Some(RowAct::Chords(out.chords));
