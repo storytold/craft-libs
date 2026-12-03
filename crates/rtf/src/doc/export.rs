@@ -186,7 +186,8 @@ impl Marker<'_> {
 }
 
 /// `\sectd` and a section's formatting, in the words the reader reads back.
-fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
+/// `doc_gutter`: the document (its last section) has a gutter, which a section without one must say it lacks.
+fn sect_words(s: &craft_wordmodel::SectionProps, doc_gutter: bool) -> String {
     use craft_wordmodel::section::{NumFormat, SectionStart};
     let tw = |v: f32| if v.is_finite() { ((v * 20.0).round() as i64).max(0) } else { 0 };
     let mut o = String::from("\\sectd");
@@ -210,7 +211,7 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
         tw(s.header),
         tw(s.footer)
     ));
-    if s.gutter > 0.0 {
+    if s.gutter > 0.0 || doc_gutter {
         let name = "guttersxn";
         o += &format!("\\{name}{}", tw(s.gutter));
     }
@@ -731,7 +732,13 @@ impl Writer {
                     // A paragraph that ends a section ends it with `\sect`; the next one begins.
                     if p.section.is_some() && !intbl && depth == 0 && self.sect_i + 1 < self.sections.len() {
                         self.sect_i += 1;
-                        end = format!("\\sect\n{}", self.sections.get(self.sect_i).map(sect_words).unwrap_or_default());
+                        end = format!(
+                            "\\sect\n{}",
+                            self.sections
+                                .get(self.sect_i)
+                                .map(|s| sect_words(s, self.sections.last().is_some_and(|d| d.gutter > 0.0)))
+                                .unwrap_or_default()
+                        );
                         // A body that ends on the break keeps its last section: an empty paragraph holds it.
                         if i + 1 == n {
                             end.push_str("\\pard\\plain \\par");
@@ -911,7 +918,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
     let secs: Vec<craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();
     if let Some(first) = secs.first() {
-        body.push_str(&sect_words(first));
+        body.push_str(&sect_words(first, doc.last_section.gutter > 0.0));
     }
     if secs.len() > 1 {
         w.sections = secs;
