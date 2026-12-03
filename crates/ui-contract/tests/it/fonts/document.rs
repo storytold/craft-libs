@@ -53,14 +53,67 @@ impl Tally {
 }
 
 /// The face `key` loads: "split" is a Latin subset chained to the Arabic subset "arabic", "variable" a variable
-/// font; every other key loads the Latin subset alone.
+/// font, "hebrew" a face without hinting instructions ([`unhinted_hebrew_face`]); every other key loads the Latin
+/// subset alone.
 fn face_of(key: &str) -> FaceBytes {
     match key {
         "split" => FaceBytes::new(Arc::from(FONT), 0).chain(["arabic"]),
         "arabic" => FaceBytes::new(Arc::from(ARABIC), 0),
         "variable" => FaceBytes::new(Arc::from(VARIABLE), 0),
+        "hebrew" => FaceBytes::new(Arc::from(unhinted_hebrew_face()), 0),
         _ => FaceBytes::new(Arc::from(FONT), 0),
     }
+}
+
+/// A TrueType face of 1,000 units per em with no `fpgm`, `prep` or glyph instructions, so egui draws it through the
+/// automatic hinter. Its one mapped character, U+05D1, is a bar 20 units wide and 700 tall.
+fn unhinted_hebrew_face() -> Vec<u8> {
+    use kurbo::BezPath;
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::glyf::{GlyfLocaBuilder, Glyph, SimpleGlyph};
+    use write_fonts::tables::head::Head;
+    use write_fonts::tables::hhea::Hhea;
+    use write_fonts::tables::hmtx::{Hmtx, LongMetric};
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::types::{FWord, GlyphId, UfWord};
+
+    let mut path = BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((0.0, 700.0));
+    path.line_to((20.0, 700.0));
+    path.line_to((20.0, 0.0));
+    path.close_path();
+    let bar = SimpleGlyph::from_bezpath(&path).expect("the bar");
+    let mut glyf = GlyfLocaBuilder::new();
+    glyf.add_glyph(&Glyph::Empty).expect("the .notdef glyph");
+    glyf.add_glyph(&Glyph::Simple(bar)).expect("the bar");
+    let (glyf, loca, loca_format) = glyf.build();
+    let head = Head { units_per_em: 1000, x_max: 20, y_max: 700, index_to_loc_format: loca_format as i16, ..Head::default() };
+    let hhea = Hhea {
+        ascender: FWord::new(800),
+        descender: FWord::new(-200),
+        line_gap: FWord::new(0),
+        advance_width_max: UfWord::new(500),
+        min_left_side_bearing: FWord::new(0),
+        min_right_side_bearing: FWord::new(0),
+        x_max_extent: FWord::new(20),
+        caret_slope_rise: 1,
+        caret_slope_run: 0,
+        caret_offset: 0,
+        number_of_h_metrics: 2,
+    };
+    let hmtx = Hmtx::new(vec![LongMetric::new(500, 0), LongMetric::new(300, 0)], vec![]);
+    let cmap = Cmap::from_mappings([('\u{5d1}', GlyphId::new(1))]).expect("a cmap");
+    let mut builder = FontBuilder::new();
+    builder.add_table(&head).expect("head");
+    builder.add_table(&hhea).expect("hhea");
+    builder.add_table(&Maxp::new(2)).expect("maxp");
+    builder.add_table(&hmtx).expect("hmtx");
+    builder.add_table(&cmap).expect("cmap");
+    builder.add_table(&glyf).expect("glyf");
+    builder.add_table(&loca).expect("loca");
+    builder.build()
 }
 
 /// Asks for the face `key`, whose load counts itself in `tally`; a key starting with `panic` names a load that panics.
@@ -104,7 +157,8 @@ impl Component for Owner {
         for key in &self.keys {
             let state = ask(cx, key, &self.tally);
             if let FaceState::Ready(font) = &state {
-                let runs = [DocRun::new("Ag", font.clone(), 14.0, DataColor::new(Color32::BLACK))];
+                let text = if key == "hebrew" { "\u{5d1}" } else { "Ag" };
+                let runs = [DocRun::new(text, font.clone(), 14.0, DataColor::new(Color32::BLACK))];
                 let _ = cx.layout_doc(&DocText::new(&runs));
                 if key == "variable" {
                     let at = [vec![], vec![(*b"wght", 400.0)], vec![(*b"wght", 900.0)]];
@@ -173,6 +227,15 @@ fn a_run_is_laid_out_at_its_variation_coordinates() {
     let [plain, regular, black] = widths[..] else { panic!("{widths:?}") };
     assert_ne!(black, regular, "the run is laid out at its coordinates");
     assert_eq!(plain, regular, "the face's default weight");
+}
+
+/// A document face is drawn hinted, and a face without hinting instructions goes through the automatic hinter, whose
+/// blue zones for a Hebrew letter come from the letter's outline. A letter that is a tall bar lays out and the face is
+/// ready.
+#[trial]
+fn a_face_without_hinting_instructions_lays_out_a_tall_hebrew_letter() {
+    let (mut frames, jobs, tally) = rig();
+    shown(&mut frames, &jobs, &tally, &["hebrew".to_owned()]);
 }
 
 #[trial]
