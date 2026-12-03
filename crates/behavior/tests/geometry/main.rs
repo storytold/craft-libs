@@ -3,6 +3,7 @@
 
 mod crop;
 mod draft;
+mod draft_lasso_retract;
 mod lock;
 mod marquee;
 mod move_gesture;

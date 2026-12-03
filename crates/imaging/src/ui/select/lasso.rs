@@ -179,7 +179,7 @@ pub(super) fn draft_key(
             draft.cancel();
         }
         DraftKey::Retract => {
-            draft.retract();
+            draft.retract_clicked();
         }
     }
     true
@@ -192,7 +192,7 @@ pub(super) fn draft_key(
 /// closes; Alt held at the press subtracts (the operation) until it is released and pressed again, except with nothing
 /// selected, where it starts straight segments. Between clicks the outline closes on a click near the first point (3
 /// or more points), on a click at the last, on Enter or on a double-click. Backspace, Delete or a secondary click
-/// retract the last vertex (the last one cancels); the tool claims those keys from Edit > Clear
+/// retract the last clicked corner and keep the freehand part (`OutlineDraft::retract_clicked`); the tool claims those keys from Edit > Clear
 /// (`CanvasTool::claims`) and takes the secondary button while [`OutlineDraft::takes_retract`], so the app shows no
 /// context menu then. With the button held the deletes are claimed too and ignored: the drag goes on. Escape cancels. The outline is dropped when the document changes
 /// ([`SelectionProbe::document`]) and on [`reset`](Self::reset).
@@ -328,7 +328,7 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
         if pointer.button == PointerButton::Secondary {
-            tool.draft.retract();
+            tool.draft.retract_clicked();
             return ToolAction::Done;
         }
         let Some(place) = Place::of(cx) else { return ToolAction::Ignored };
