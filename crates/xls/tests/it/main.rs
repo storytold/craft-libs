@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod autofilter_range;
 mod objects;
 mod read;
 mod styles;

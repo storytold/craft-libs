@@ -1100,9 +1100,11 @@ fn defined_names(g: &Globals, model_index: &[Option<usize>], filtered: &[bool], 
                     continue;
                 }
                 let area = text.rsplit('!').next().unwrap_or("").replace('$', "");
-                if let (Some(range), Some(sheet)) = (Range::parse(&area), wb.sheets.get_mut(si))
+                if let (Some(mut range), Some(sheet)) = (Range::parse(&area), wb.sheets.get_mut(si))
                     && sheet.autofilter.is_none()
                 {
+                    // A range of whole columns (`$A:$E`) ends at this sheet's last row, not at the newer grid's.
+                    range.last.row = range.last.row.min(u32::from(u16::MAX));
                     sheet.autofilter = Some(range);
                 }
             }
