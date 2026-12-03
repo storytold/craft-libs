@@ -1757,10 +1757,21 @@ fn measure_step(
         && [craft_behavior::Axis::X, craft_behavior::Axis::Y]
             .into_iter()
             .any(|axis| fills(axis) && crate::layout::counting_fills(ctx, &begun.place, axis));
-    let min = (in_label || tells_least).then(|| {
+    let needs_least = (!sizing && shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow))
+        .then(|| {
+            [craft_behavior::Axis::X, craft_behavior::Axis::Y]
+                .into_iter()
+                .find(|&axis| fills(axis) && crate::layout::needs_fill_least(ctx, &begun.place, axis))
+        })
+        .flatten();
+    let min = (in_label || tells_least || needs_least.is_some()).then(|| {
         let (took, inputs) = ask(&mut *t, Proposal::Min, None, Vec2::ZERO);
         Call { proposal: Proposal::Min, room: None, inputs, took }
     });
+    if let (Some(axis), Some(min)) = (needs_least, &min) {
+        let least = if axis == craft_behavior::Axis::X { min.took.x } else { min.took.y };
+        crate::layout::note_leaf_least(ctx, id, axis, least);
+    }
     let min_took = min.as_ref().filter(|_| in_label).map(|min| min.took);
     // A leaf's measure calls are what its body's layout takes from it: a measuring run keeps them in the body's
     // transcript, and a real run its kept transcript serves checks them against this run's. A leaf shown at a rect
@@ -1842,7 +1853,7 @@ fn measure_step(
     // the units narrow to leave it, and it takes what they leave.
     if let Some(crate::layout::Shrink::Count(row)) = env.shrink.filter(|_| fill_body) {
         let content = measured.x + t.overflow();
-        crate::layout::report_shrink(ctx, row, id, size.x.min(content), content, Some((content, content)), (false, t.fit_rank()));
+        crate::layout::report_shrink_floor(ctx, row, id, size.x.min(content), content, t.fit_rank());
     }
     // A component shown at a rect fills it: the rect is its size, and a leaf that measures nothing (a content
     // painter) still shows there.

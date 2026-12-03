@@ -995,6 +995,9 @@ pub struct ContainerProps {
     /// The container's value is a gate that disables its content while off.
     #[doc(hidden)]
     pub gates: bool,
+    /// When set on a fixed-size container with finite `Given` axes, skips measuring children in `pass_extent`.
+    #[doc(hidden)]
+    pub fixed_extent: bool,
     /// The body is shown through this transform on its own egui layer.
     pub transform: Option<CanvasTransform>,
     /// Another theme definition, mode, contrast or density for the container itself (its surface, header, rules,
@@ -1069,6 +1072,7 @@ impl ContainerProps {
             && self.collection_body == other.collection_body
             && self.labels == other.labels
             && self.bracket == other.bracket
+            && self.fixed_extent == other.fixed_extent
     }
 
     /// Props with every field at its default.
@@ -1104,6 +1108,7 @@ impl ContainerProps {
             scroll_owner: false,
             fallback_collection: None,
             gates: false,
+            fixed_extent: false,
             transform: None,
             theme: None,
             command_scope: None,
@@ -1124,6 +1129,13 @@ impl ContainerProps {
     /// Where the container lives.
     pub fn mount(mut self, mount: Mount) -> Self {
         self.mount = mount;
+        self
+    }
+
+    /// Marks the container as fixed to its outer extent so `pass_extent` skips measuring children.
+    #[doc(hidden)]
+    pub const fn fixed_extent(mut self) -> Self {
+        self.fixed_extent = true;
         self
     }
 

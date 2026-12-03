@@ -137,6 +137,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
         region = region.popups(popups);
     }
     if !by_content {
+        region.props = region.props.fixed_extent();
         let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
         return (shown.output.response.rect, !ui.is_sizing_pass());
     }
@@ -848,6 +849,8 @@ impl<'a, S> AppShell<'a, S> {
         if let Some(room) = content_room {
             root.props = root.props.room_height(room);
             root = root.sizing(Sizing::FillWidth);
+        } else if !embedded {
+            root.props = root.props.fixed_extent();
         }
         let shell_body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let ctx = ui.ctx().clone();
@@ -1005,6 +1008,8 @@ impl<'a, S> AppShell<'a, S> {
             let mut scope_region = ShellRegion::scope(shell).with_mode_set(mode_set).id_salt("shell").popups(popups);
             if content_room.is_some() {
                 scope_region = scope_region.sizing(Sizing::FillWidth);
+            } else {
+                scope_region.props = scope_region.props.fixed_extent();
             }
             scope_region.show(ui, |ui, _| {
                 if unseen && !ui.is_sizing_pass() {
@@ -1082,6 +1087,9 @@ impl<'a, S> AppShell<'a, S> {
                 let pane = ShellPane::new("body");
                 let pane = if content_room.is_some() { pane.at_content_extent(regions.body) } else { pane.at(regions.body) };
                 let mut center = ShellRegion::pane(pane).label(body_label.clone());
+                if content_room.is_none() {
+                    center.props = center.props.fixed_extent();
+                }
                 let surround = if only && !host_only { Some(SurfaceKind::Scrim) } else { mode.surround() };
                 if let Some(surface) = surround {
                     center = center.surface(surface);
