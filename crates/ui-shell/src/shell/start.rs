@@ -314,7 +314,7 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`ThumbKey`] at the size it paints: a placeholder until the picture is ready, a failure mark when loading failed,
 ///   the file icon when the source has no picture for the key. Without it cards show the file icon.
 /// - **Links.** `links` adds a rail beside the page (New and Open, then the links) in a room that holds the rail and
-///   the sections' least width, host sections included, else the links follow the sections. A double click on the
+///   the sections' natural width, host sections included, else the links follow the sections. A double click on the
 ///   page's own room opens a file, as Open does.
 /// - **No recent files.** With a `drop_hint` the Recent section is a card that opens a file on a click, Enter or Space.
 /// - **State.** The app owns the list, the view and the sort. The screen writes a changed view or sort through its
@@ -532,7 +532,7 @@ impl<'a> StartScreen<'a> {
     }
 
     /// Shows `body` as a host section at `place` on the start screen, after the sections given there before it. Its
-    /// least width counts in whether the rail fits beside the page.
+    /// natural width (a line of text at its full length) counts in whether the rail fits beside the page.
     pub fn section(mut self, place: StartPlace, body: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.sections.push((place, RefCell::new(Box::new(body))));
         self
@@ -894,12 +894,14 @@ impl StartScreen<'_> {
             return StartOutput { response, actions: actions.into_inner() };
         }
 
-        // The rail stands beside the sections when the room holds the rail, the gap and the sections' least width; a
-        // narrower page keeps New and Open in its row and lists the links after the sections.
+        // The rail stands beside the sections when the room holds the rail, the gap and the width the sections take in a
+        // content-sized column, a line of text at its full length; a narrower page keeps New and Open in its row and
+        // lists the links after the sections. That is the sections' natural width (`Proposal::Ideal`), not their least,
+        // where a wrapping line counts as its longest word.
         let rail = !links.is_empty() && {
             let rail_width = rail_stack().measure_in(ui, Proposal::Ideal, |ui, _| rail_body(ui)).x;
-            let sections_least = page_content().measure_in(ui, Proposal::Min, |ui, cx| page_body(ui, cx, true, None)).x;
-            ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_least
+            let sections_width = page_content().measure_in(ui, Proposal::Ideal, |ui, cx| page_body(ui, cx, true, None)).x;
+            ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_width
         };
 
         // The page senses its own surface for the empty-room double click (`BodyCx::surface_double_pressed`). A pass reads
