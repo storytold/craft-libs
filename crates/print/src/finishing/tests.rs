@@ -233,3 +233,39 @@ fn the_windows_preview_names_the_finishing() {
             .any(|p| p.starts_with("staple") || p.starts_with("punch") || p.starts_with("output-bin"))
     );
 }
+
+/// Bin names that Windows matches without case but that are not IPP keywords (RFC 8011 §5.1.4).
+const NOT_KEYWORDS: [&str; 6] = ["Stacker_1", "face-Down", "1tray", "-bin", ".bin", "_bin"];
+
+#[trial]
+fn a_cups_bin_name_must_be_an_ipp_keyword() {
+    for name in NOT_KEYWORDS {
+        assert_eq!(bin(name).check(), Ok(()), "{name:?}: Windows takes it");
+        assert!(bin(name).check_ipp().is_err(), "{name:?}");
+        let args = crate::lp_args(&job(bin(name)));
+        assert!(!args.iter().any(|a| a.starts_with("output-bin=")), "{name:?}: {args:?}");
+    }
+    for name in ["face-down", "stacker-1", "tray_2.upper", "x"] {
+        assert_eq!(bin(name).check_ipp(), Ok(()), "{name:?}");
+    }
+}
+
+#[trial]
+fn lp_is_not_started_for_a_bin_name_that_is_not_a_keyword() {
+    for name in NOT_KEYWORDS {
+        let lp = std::process::Command::new("craft-print-test-no-such-spooler");
+        let error = crate::submit_via(lp, b"%PDF-1.7", &job(bin(name)), &crate::Cancel::new()).unwrap_err();
+        assert!(error.to_string().contains("IPP keyword"), "{name:?}: {error}");
+    }
+}
+
+#[trial]
+fn an_ipp_job_with_a_bin_name_that_is_not_a_keyword_is_refused_before_connecting() {
+    let destination = crate::cups::Destination { name: "Office".into(), is_class: false };
+    for name in NOT_KEYWORDS {
+        let error = crate::cups::print_job_at(&[], b"%PDF", &job(bin(name))).unwrap_err();
+        assert!(error.to_string().contains("IPP keyword"), "{name:?}: {error}");
+        let error = crate::cups::submit_at(&[], &destination, b"%PDF", &job(bin(name))).unwrap_err();
+        assert!(error.to_string().contains("IPP keyword"), "{name:?}: {error}");
+    }
+}

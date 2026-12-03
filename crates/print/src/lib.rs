@@ -978,7 +978,7 @@ pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize,
 pub(crate) fn submit_via(mut lp: std::process::Command, pdf: &[u8], job: &Job, cancel: &Cancel) -> Result<String, Error> {
     use std::io::Write;
     use std::process::Stdio;
-    job.finishing.check()?;
+    job.finishing.check_ipp()?;
     cancel.start_sending()?;
     let mut child = lp
         .args(lp_args(job))

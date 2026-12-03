@@ -67,7 +67,8 @@ pub struct Finishing {
     pub punch: Option<Punch>,
     /// The output bin, by name: an IPP `output-bin` keyword on CUPS (`face-down`, `stacker-1`),
     /// and on Windows the name of one of the driver's output bins, matched without case.
-    /// Letters, digits, `-`, `_` and `.` only, at most [`MAX_BIN`] bytes.
+    /// Letters, digits, `-`, `_` and `.` only, at most [`MAX_BIN`] bytes. On CUPS it must also
+    /// be a keyword (RFC 8011 §5.1.4): a lowercase letter first, and no uppercase letter.
     pub output_bin: Option<String>,
 }
 
@@ -96,6 +97,27 @@ impl Finishing {
         }
         Ok(())
     }
+
+    /// [`Finishing::check`], and for the CUPS paths (`lp` and IPP) an output bin name that is an
+    /// IPP keyword ([`is_ipp_keyword`]); Windows matches bin names without case, so it doesn't ask.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(crate) fn check_ipp(&self) -> Result<(), Error> {
+        self.check()?;
+        if let Some(bin) = &self.output_bin
+            && !is_ipp_keyword(bin)
+        {
+            return Err(Error::Spool(format!(
+                "the output bin {bin:?} is not an IPP keyword: it must start with a lowercase letter and hold no uppercase letter"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// An IPP `keyword` (RFC 8011 §5.1.4): a lowercase letter, then lowercase letters, digits, `-`,
+/// `_` and `.`, at most [`MAX_BIN`] bytes.
+fn is_ipp_keyword(name: &str) -> bool {
+    is_bin_name(name) && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && !name.bytes().any(|b| b.is_ascii_uppercase())
 }
 
 /// A name `lp -o` and an IPP keyword can carry unquoted, and a Print Schema option name can match.
@@ -145,15 +167,15 @@ pub(crate) fn ipp_finishings(f: &Finishing) -> Vec<i32> {
 }
 
 /// The `lp -o` options for the finishing: `finishings` as registry values, comma-separated as
-/// CUPS takes a set, and `output-bin`. A bin name that isn't a keyword is left out; [`Finishing::check`]
-/// refuses such a job before `lp` runs.
+/// CUPS takes a set, and `output-bin`. A bin name that isn't a keyword is left out;
+/// [`Finishing::check_ipp`] refuses such a job before `lp` runs.
 pub(crate) fn lp_options(f: &Finishing) -> Vec<String> {
     let values = ipp_finishings(f);
     let mut out = Vec::new();
     if !values.is_empty() {
         out.push(format!("finishings={}", values.iter().map(i32::to_string).collect::<Vec<_>>().join(",")));
     }
-    if let Some(bin) = f.output_bin.as_deref().filter(|b| is_bin_name(b)) {
+    if let Some(bin) = f.output_bin.as_deref().filter(|b| is_ipp_keyword(b)) {
         out.push(format!("output-bin={bin}"));
     }
     out

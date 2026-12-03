@@ -326,7 +326,7 @@ pub fn print_job(pdf: &[u8], job: &Job) -> Result<String, Error> {
 }
 
 pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Result<String, Error> {
-    job.finishing.check()?;
+    job.finishing.check_ipp()?;
     let queue = match &job.printer {
         Some(name) => name.clone(),
         None => discover(endpoints, OPERATION_CUPS_GET_DEFAULT)?
@@ -459,7 +459,7 @@ pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8],
     if job.copies == 0 || job.copies > 999 {
         return Err(Error::Spool("copies must be between 1 and 999".into()));
     }
-    job.finishing.check()?;
+    job.finishing.check_ipp()?;
     let mut last = Error::Spool("no CUPS endpoint selected".into());
     for endpoint in endpoints {
         let mut stream = match connect(endpoint) {
