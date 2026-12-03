@@ -327,3 +327,79 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
         assert!((link.center().y - middle).abs() <= 1.0, "the link is centred across the two rows: {dump}");
     }
 }
+
+/// Fields whose edit target changes drop the value typed into one of them, even when the new target's box is the
+/// same, and keep the focus: a later Enter commits nothing, and the next value typed goes to the new target.
+#[trial]
+fn changing_the_edit_target_drops_a_typed_value_with_equal_boxes() {
+    use std::cell::Cell;
+    let start = TransformRow::new(BoxState::from_rect(START), 0.0);
+    for label in ["X position", "Width", "Angle"] {
+        let target = Rc::new(Cell::new(0_usize));
+        let rows = Rc::new([RefCell::new(start), RefCell::new(start)]);
+        let (shown_target, shown_rows) = (Rc::clone(&target), Rc::clone(&rows));
+        let mut linked = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let row = &mut *shown_rows[current].borrow_mut();
+            TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).edit_target(current).show(ui);
+        });
+        fixture.record_paint().settle();
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the fields show {label}"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("10+").settle();
+        assert!(fixture.texts().iter().any(|painted| painted.text == "10+"), "{label} shows the typed value");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|painted| painted.text == "10+"), "{label} drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((*rows[0].borrow(), *rows[1].borrow()), (start, start), "Enter after the change commits nothing ({label})");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rows[0].borrow(), start, "the first box keeps its value ({label})");
+        assert_ne!(*rows[1].borrow(), start, "the next value goes to the new target ({label})");
+    }
+}
+
+/// A typed value that previews on one box, ended by the edit target's change, and a caption scrub ended the same way put
+/// nothing into the new target's box: the old box they began from is not written over the new one.
+#[trial]
+fn an_edit_ended_by_a_new_edit_target_leaves_the_new_box_alone() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let second = TransformRow::new(BoxState::from_rect(Rect::new(300.0, 50.0, 420.0, 130.0)), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let rows = Rc::new([RefCell::new(first), RefCell::new(second)]);
+    let (shown_target, shown_rows) = (Rc::clone(&target), Rc::clone(&rows));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let start = Rect::from_points(row.state.quad[0], row.state.quad[2]);
+        TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).edit_target(current).show(ui);
+    });
+    fixture.record_paint().settle();
+    let field = fixture.by_label("X position").expect("the fields show X position");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("150").settle();
+    assert_ne!(*rows[0].borrow(), first, "the typed value previews on the first box");
+    target.set(1);
+    fixture.settle();
+    assert_eq!(*rows[1].borrow(), second, "the typed value's end leaves the new target's box alone");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*rows[1].borrow(), second, "Enter after the change commits nothing to the new box");
+
+    target.set(0);
+    fixture.settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0));
+    target.set(1);
+    fixture.frame(Vec::new());
+    let shown: Vec<String> = fixture.texts().iter().map(|painted| painted.text.clone()).collect();
+    assert!(shown.iter().any(|text| text.starts_with("360")), "the first pass after the change shows the new box's X: {shown:?}");
+    fixture.settle();
+    assert_eq!(*rows[1].borrow(), second, "the scrub's end leaves the new target's box alone");
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*rows[1].borrow(), second, "the release after the change commits nothing to the new box");
+}
