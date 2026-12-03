@@ -203,7 +203,6 @@ pub trait SpoolBackend: Send + Sync {
     }
 }
 
-/// A prepared print: run it on a job, cancel it from anywhere.
 /// A terminal job result whose failure is logged where the application receives it.
 pub(crate) trait LogFailure {
     fn log_failure(&self);
@@ -217,6 +216,7 @@ impl<T, E: std::fmt::Display> LogFailure for Result<T, E> {
     }
 }
 
+/// A prepared print: run it on a job, cancel it from anywhere.
 pub struct Pending<T = Result<String, crate::Error>> {
     /// Cancels the print. `true`: it will never be sent. `false`: it was already being sent,
     /// which completes as usual (or it has been sent).

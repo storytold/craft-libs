@@ -1060,7 +1060,7 @@ pub(crate) fn log_job_error(error: &impl std::fmt::Display) {
 /// Submit a job once, preserving the queue acknowledgement and any native failure status.
 /// Progress counts pages processed by the backend. The receipt confirms queue acceptance.
 pub fn submit_cancellable_with_receipt(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> submission::Outcome {
-    send_to_spooler(pdf, job, progress, cancel).inspect_err(|error| log_job_error(error))
+    send_to_spooler(pdf, job, progress, cancel).inspect_err(log_job_error)
 }
 
 // The shared submission without logging, for nested shared calls and the isolated helper.

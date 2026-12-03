@@ -575,11 +575,11 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     Ok(Receipt::message(receipt))
 }
 
-fn copy_order_refusal(keep_one_job: bool) -> Error {
+fn copy_order_refusal(keep_one_job: bool) -> Failure {
     if keep_one_job {
-        return spool_error("the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent");
+        return Failure::not_submitted("the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent");
     }
-    spool_error("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
+    Failure::not_submitted("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
 }
 
 fn before_queue(error: &WinPdfPrinterError) -> bool {
@@ -630,7 +630,7 @@ pub(crate) mod tests {
         if let Ok(requested) = std::env::var("CRAFT_PRINT_TEST_DUPLEX") {
             assert_eq!(requested, format!("{expected:?}"), "the test queue must expose the requested preference");
         }
-        let (ticket, _) = driver_ticket(&device, &resolved, (612.0, 792.0), false).unwrap();
+        let (ticket, _, _) = driver_ticket(&device, &resolved, (612.0, 792.0), false).unwrap();
         let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
         ticket::verify_job_options(xml, &resolved, 1, driver_offers(&device)).unwrap();
         eprintln!("queue={name}, DEVMODE={declared:?}, automatic duplex={supported:?}, validated binding={expected:?}");
@@ -649,7 +649,7 @@ pub(crate) mod tests {
             let sheet = if landscape { (792.0, 612.0) } else { (612.0, 792.0) };
             for duplex in [None, Some(crate::Duplex::Off), Some(crate::Duplex::LongEdge), Some(crate::Duplex::ShortEdge)] {
                 let job = Job { duplex, printer: Some(name.clone()), ..Job::default() };
-                let (ticket, _) = driver_ticket(&device, &job, sheet, landscape).unwrap();
+                let (ticket, _, _) = driver_ticket(&device, &job, sheet, landscape).unwrap();
                 let bytes = ticket.to_dev_mode(&device).unwrap();
                 let back = PrintTicket::from_dev_mode(&device, &bytes).unwrap();
                 for ticket in [&ticket, &back] {
@@ -657,7 +657,7 @@ pub(crate) mod tests {
                     ticket::verify_job_options(xml, &job, 3, offered).unwrap();
                     assert!(xml.contains("DocumentKMDuplex"));
                     // A fresh A3 queue defaults to two-sided, with no explicit binding.
-                    assert_eq!(ticket::one_job_sides(xml), Some(duplex != Some(crate::Duplex::Off)));
+                    assert_eq!(ticket::one_job_sides(xml, false), Some(duplex != Some(crate::Duplex::Off)));
                 }
                 eprintln!("signed A3 landscape={landscape} binding={duplex:?} survived driver validation and DEVMODE conversion");
             }
