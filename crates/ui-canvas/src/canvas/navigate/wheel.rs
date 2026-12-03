@@ -24,6 +24,17 @@ pub enum WheelAction {
     Pan(Vec2),
 }
 
+impl WheelAction {
+    /// The zoom the other way; a pan unchanged.
+    fn inverted(self) -> Self {
+        match self {
+            WheelAction::Zoom(factor) => WheelAction::Zoom(1.0 / factor),
+            WheelAction::SnapZoom(steps) => WheelAction::SnapZoom(-steps),
+            pan @ WheelAction::Pan(_) => pan,
+        }
+    }
+}
+
 /// One pass of wheel input over the canvas: the wheel share without the service's bookkeeping.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -185,8 +196,16 @@ impl WheelNavigation {
         Some(Vec2::new(lines * line, 0.0))
     }
 
-    /// The view change for one pass of `input` under `options`, if any.
-    pub fn classify(&mut self, mut input: WheelInput, options: &NavigationOptions) -> Option<WheelAction> {
+    /// The view change for one pass of `input` under `options`, if any. Under
+    /// [`invert_wheel_zoom`](NavigationOptions::invert_wheel_zoom) every zoom (the pinch, a line's factor and the
+    /// ladder steps) runs the other way; a pan never does.
+    pub fn classify(&mut self, input: WheelInput, options: &NavigationOptions) -> Option<WheelAction> {
+        let action = self.classify_upright(input, options);
+        if options.invert_wheel_zoom { action.map(WheelAction::inverted) } else { action }
+    }
+
+    /// [`classify`](Self::classify) before `invert_wheel_zoom`.
+    fn classify_upright(&mut self, mut input: WheelInput, options: &NavigationOptions) -> Option<WheelAction> {
         let notch = if input.notch.is_finite() && input.notch > 0.0 { input.notch } else { 1.0 };
         let modifier_wheel = input.mods.cmd || input.mods.ctrl;
         let ctrl_zooms = options.wheel == WheelScheme::Zoom
