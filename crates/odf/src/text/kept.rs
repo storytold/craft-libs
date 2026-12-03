@@ -744,12 +744,40 @@ fn with_unmodelled(ours: &str, theirs: &str) -> String {
     }
 }
 
+/// The id (`xml:id` or `form:id`) of the form control `xml`.
+fn control_id(xml: &str) -> Option<String> {
+    let head = xml.split('>').next()?;
+    raw_attr(head, "xml:id").or_else(|| raw_attr(head, "form:id")).map(|id| attr_text(id).into_owned())
+}
+
+/// The ids of the controls in the file's forms `orig` (an `office:forms`).
+pub(super) fn form_control_ids(orig: &str) -> BTreeSet<String> {
+    children_at(orig, 3).into_iter().filter(|(q, ..)| is_control(q)).filter_map(|(_, _, xml)| control_id(xml)).collect()
+}
+
+/// The form controls (`draw:control`) markup `xml` shows, by the id it names.
+pub(super) fn control_ids(xml: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if xml.contains("<draw:control ") {
+        super::xml::events(xml.as_bytes(), |ev| {
+            if let Ev::Start(q, a) = ev
+                && q == "draw:control"
+                && let Some(id) = get(&a, "draw:control").filter(|id| !id.is_empty() && out.len() < 100_000)
+            {
+                out.insert(id.to_string());
+            }
+        });
+    }
+    out
+}
+
 /// The document's forms (`office:forms`, §13.2) as the file had them (`orig`), with the
 /// controls WordCraft writes (`ours`, its own `office:forms`): the file's forms element and each
 /// form's own start tag, properties and event listeners as read; the controls the document has
 /// in the first form (the file's controls are the document's, read into it and written back);
-/// `ours` alone when the file had none, its own form when the file had none.
-pub(super) fn merge_forms(orig: Option<&str>, ours: String) -> String {
+/// `ours` alone when the file had none, its own form when the file had none. The file's controls
+/// that paragraphs written as read show (`drawn`, by id) are its own, as read.
+pub(super) fn merge_forms(orig: Option<&str>, ours: String, drawn: &BTreeSet<String>) -> String {
     let Some(orig) = orig else { return ours };
     // `ours`: the controls (children of its one form).
     let ours_controls = children_at(&ours, 3);
@@ -758,6 +786,12 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String) -> String {
     // WordCraft doesn't model.
     let mut used = vec![false; orig_controls.len()];
     let mut controls = String::new();
+    for (k, (_, _, xml)) in orig_controls.iter().enumerate() {
+        if control_id(xml).is_some_and(|id| drawn.contains(&id)) {
+            used[k] = true;
+            controls.push_str(xml);
+        }
+    }
     for (i, (q, name, xml)) in ours_controls.iter().enumerate() {
         let same = |(k, (oq, oname, _)): &(usize, &(String, Option<String>, &str))| !used[*k] && oq == q && oname == name;
         let found = orig_controls.iter().enumerate().find(|c| same(c)).map(|(k, _)| k).or_else(|| {

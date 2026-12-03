@@ -329,6 +329,10 @@ pub(super) struct Writer {
     /// text may hold them (the body's; not headers and footers).
     pub(super) forms: Vec<String>,
     pub(super) forms_allowed: bool,
+    /// The ids of the file's own form controls, which the ones written from the model don't take.
+    pub(super) control_ids: std::collections::BTreeSet<String>,
+    /// The ids of the controls shown by paragraphs written as read.
+    pub(super) kept_controls: std::collections::BTreeSet<String>,
     /// The theme's accent colours, which charts' series are drawn in.
     pub(super) accents: Vec<craft_wordmodel::Rgb>,
     /// `text:changed-region` elements written so far.
@@ -648,7 +652,11 @@ impl Writer {
                     }
                 }
                 Inline::Control { control, text, fmt } => {
-                    let id = format!("control{}", self.forms.len() + 1);
+                    let mut n = self.forms.len() + 1;
+                    while self.control_ids.contains(&format!("control{n}")) {
+                        n += 1;
+                    }
+                    let id = format!("control{n}");
                     match super::forms::form_xml(control, text, &id, self.forms.len() + 1).filter(|_| self.forms_allowed) {
                         Some((xml, w, h)) => {
                             // Text boxes with a flat border (`fo:border="solid"`, LibreOffice's for
@@ -710,9 +718,12 @@ impl Writer {
     /// Markup kept as read (a paragraph's or a table's), with the definitions it names; false
     /// when one of them can't be written as read (see `super::kept::needed`).
     pub(in crate::text) fn kept_markup(&mut self, xml: &str, out: &mut String) -> bool {
-        if !self.kept_defs_of(xml) {
+        // A control is shown once: markup that equal paragraphs share can't show it again.
+        let controls = super::kept::control_ids(xml);
+        if controls.iter().any(|c| self.kept_controls.contains(c)) || !self.kept_defs_of(xml) {
             return false;
         }
+        self.kept_controls.extend(controls);
         self.close_ins(out);
         out.push_str(xml);
         // With the pictures it shows. Its bookmarks' names are taken: the model's don't repeat them.
