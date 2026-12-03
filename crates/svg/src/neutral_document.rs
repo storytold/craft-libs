@@ -8,9 +8,11 @@
 //! crate's bounded [`simple_css`] subset: type, class and id selectors. A sheet the subset can't
 //! apply in full (a combinator, a pseudo-class, an at-rule, a parse limit) is still counted as
 //! [`Skipped::Style`]. The only property this geometry reader takes from any source is `display`,
-//! so a rule matters here when it hides an element; the cascade follows CSS: presentation
-//! attribute, then sheet rules by specificity and order, then the inline `style` attribute
-//! (SVG 1.1 Second Edition §6.4, CSS 2.1 §6.4.4).
+//! so a rule matters here when it hides an element. A `display="none"` attribute hides an element
+//! whatever the rules say (as before, and as in [`crate::paths`]); otherwise sheet rules by
+//! specificity and order, then the inline `style` attribute, decide (SVG 1.1 Second Edition §6.4,
+//! CSS 2.1 §6.4.4). Reading the sheets never fails an import: a sheet that can't be read is left
+//! out.
 use crate::path_data::{self, Point, Subpath};
 use crate::simple_css::{self, StyleSheet};
 use quick_xml::events::{BytesStart, Event as XmlEvent};
@@ -76,8 +78,9 @@ pub enum Skipped {
     Image,
     Use,
     /// A `<style>` sheet whose rules were not all applied: it holds a selector or at-rule outside
-    /// the [`simple_css`] subset, declares a type other than CSS, or the document's sheets passed
-    /// a stylesheet limit (then none of them is applied).
+    /// the [`simple_css`] subset, declares a type other than CSS or media other than the screen,
+    /// holds text that can't be decoded, is not closed, or the document's sheets passed a
+    /// stylesheet limit (then none of them is applied).
     Style,
     RoundedCorners,
 }
@@ -92,90 +95,106 @@ struct Sheets {
 }
 
 /// Read the text of every `<style>` element into one indexed sheet, counting those whose rules
-/// the walk can't apply in full.
-fn read_sheets(text: &str) -> Result<Sheets, Error> {
+/// the walk can't apply in full. Nothing here fails an import: what this pass can't read is left
+/// out, and XML the walk can't read either is reported by the walk.
+fn read_sheets(text: &str) -> Sheets {
     let mut sheets = Sheets { sheet: StyleSheet::default(), styled: false, left_out: 0 };
+    // Most documents have no sheet: don't tokenize them twice.
+    if !text.contains("<style") {
+        return sheets;
+    }
     let mut found = 0usize;
     let mut failed = false;
-    // Inside a `<style>`: its nesting depth, whether it is CSS, and its text so far.
-    let mut open: Option<(usize, bool, String)> = None;
+    let mut open: Option<OpenSheet> = None;
     let mut reader = Reader::from_str(text);
-    loop {
-        let event = reader.read_event().map_err(|e| Error(format!("SVG: {e}")))?;
-        if let Some((depth, _, body)) = open.as_mut() {
-            let piece = match &event {
-                XmlEvent::Start(_) => {
-                    *depth += 1;
-                    None
+    // XML the walk can't read either ends this pass; the walk reports it.
+    while let Ok(event) = reader.read_event() {
+        let Some(sheet) = open.as_mut() else {
+            match event {
+                XmlEvent::Start(e) if e.name().into_inner() == b"style" => {
+                    found += 1;
+                    // `type` defaults to CSS (SVG 1.1 Second Edition §6.2); like `paths`, a sheet
+                    // for other media than the screen is not applied.
+                    let css = attr(&e, b"type").is_none_or(|t| t.trim().eq_ignore_ascii_case("text/css"));
+                    let media = attr(&e, b"media").is_none_or(|m| matches!(m.trim(), "" | "all" | "screen"));
+                    open = Some(OpenSheet { depth: 1, usable: css && media, body: String::new() });
                 }
-                XmlEvent::End(_) => {
-                    *depth -= 1;
-                    None
-                }
-                XmlEvent::Text(t) => Some(t.decode().map_err(|e| Error(format!("SVG: {e}")))?.into_owned()),
-                XmlEvent::CData(t) => Some(t.decode().map_err(|e| Error(format!("SVG: {e}")))?.into_owned()),
-                XmlEvent::GeneralRef(r) => Some(match r.resolve_char_ref().map_err(|e| Error(format!("SVG: {e}")))? {
-                    Some(c) => c.to_string(),
-                    None => match r.decode().map_err(|e| Error(format!("SVG: {e}")))?.as_ref() {
-                        "lt" => "<".into(),
-                        "gt" => ">".into(),
-                        "amp" => "&".into(),
-                        "quot" => "\"".into(),
-                        "apos" => "'".into(),
-                        _ => String::new(),
-                    },
-                }),
-                // The walk reads a truncated document up to its end; an unclosed sheet is left out.
-                XmlEvent::Eof => {
-                    sheets.left_out += 1;
-                    break;
-                }
-                _ => None,
-            };
-            if let Some(piece) = piece {
-                if body.len().saturating_add(piece.len()) > simple_css::MAX_CSS_BYTES {
-                    return Err(Error("SVG: a <style> sheet exceeds the stylesheet byte limit".into()));
-                }
-                body.push_str(&piece);
-            }
-            if *depth == 0
-                && let Some((_, css, body)) = open.take()
-            {
-                if failed || !css {
-                    sheets.left_out += 1;
-                    continue;
-                }
-                let before = sheets.sheet.skipped();
-                match simple_css::parse(&body, &mut sheets.sheet) {
-                    Ok(()) if sheets.sheet.skipped() == before => sheets.styled = true,
-                    Ok(()) => {
-                        sheets.styled = true;
-                        sheets.left_out += 1;
-                    }
-                    // A sheet past a limit is discarded, and with it every sheet read so far.
-                    Err(_) => {
-                        failed = true;
-                        sheets.styled = false;
-                        sheets.sheet = StyleSheet::default();
-                        sheets.left_out = found;
-                    }
-                }
+                XmlEvent::Eof => break,
+                _ => {}
             }
             continue;
-        }
-        match event {
-            XmlEvent::Start(e) if e.name().into_inner() == b"style" => {
-                found += 1;
-                // `type` defaults to CSS (SVG 1.1 Second Edition §6.2).
-                let css = attr(&e, b"type").is_none_or(|t| t.trim().eq_ignore_ascii_case("text/css"));
-                open = Some((1, css, String::new()));
+        };
+        match &event {
+            XmlEvent::Start(_) => sheet.depth += 1,
+            XmlEvent::End(_) => sheet.depth -= 1,
+            XmlEvent::Text(t) => sheet.push(t.decode().ok().as_deref()),
+            XmlEvent::CData(t) => sheet.push(t.decode().ok().as_deref()),
+            XmlEvent::GeneralRef(r) => match r.resolve_char_ref() {
+                Ok(Some(c)) => sheet.push(Some(c.encode_utf8(&mut [0; 4]))),
+                Ok(None) => sheet.push(match r.decode().ok().as_deref() {
+                    Some("lt") => Some("<"),
+                    Some("gt") => Some(">"),
+                    Some("amp") => Some("&"),
+                    Some("quot") => Some("\""),
+                    Some("apos") => Some("'"),
+                    _ => None,
+                }),
+                Err(_) => sheet.push(None),
+            },
+            // The walk reads a truncated document up to its end; an unclosed sheet is left out.
+            XmlEvent::Eof => {
+                sheets.left_out += 1;
+                break;
             }
-            XmlEvent::Eof => break,
             _ => {}
+        }
+        if sheet.depth > 0 {
+            continue;
+        }
+        let Some(OpenSheet { usable, body, .. }) = open.take() else { break };
+        if failed || !usable {
+            sheets.left_out += 1;
+            continue;
+        }
+        let before = sheets.sheet.skipped();
+        match simple_css::parse(&body, &mut sheets.sheet) {
+            Ok(()) => {
+                sheets.styled = true;
+                if sheets.sheet.skipped() != before {
+                    sheets.left_out += 1;
+                }
+            }
+            // Past a stylesheet limit every sheet is dropped (simple_css: discard after an error).
+            Err(_) => {
+                failed = true;
+                sheets.styled = false;
+                sheets.sheet = StyleSheet::default();
+                sheets.left_out = found;
+            }
         }
     }
     sheets.sheet.index();
-    Ok(sheets)
+    sheets
+}
+
+/// A `<style>` element being read: its nesting depth, whether its rules can apply, and its text.
+struct OpenSheet {
+    depth: usize,
+    usable: bool,
+    body: String,
+}
+impl OpenSheet {
+    /// Add a piece of the sheet's text; `None` (text that can't be decoded) or a sheet past the
+    /// byte limit makes the whole sheet unusable.
+    fn push(&mut self, piece: Option<&str>) {
+        match piece {
+            Some(piece) if self.usable && self.body.len().saturating_add(piece.len()) <= simple_css::MAX_CSS_BYTES => self.body.push_str(piece),
+            _ => {
+                self.usable = false;
+                self.body.clear();
+            }
+        }
+    }
 }
 
 fn attr(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
@@ -310,10 +329,14 @@ impl Walker<'_> {
     fn current(&self) -> [f64; 6] {
         self.stack.last().copied().unwrap_or(ID)
     }
-    /// Whether `display` resolves to `none`: presentation attribute, then sheet rules, then the
-    /// inline `style` attribute, each overriding the one before.
+    /// Whether the element is not displayed. A `display="none"` attribute hides it whatever the
+    /// rules say, as before and as in [`crate::paths`]; otherwise sheet rules, then the inline
+    /// `style` attribute, decide `display`, each overriding the one before.
     fn hidden(&mut self, e: &BytesStart<'_>) -> Result<bool, Error> {
-        let mut display = attr(e, b"display");
+        if attr(e, b"display").as_deref() == Some("none") {
+            return Ok(true);
+        }
+        let mut display = None;
         if self.styled {
             self.apply_sheet(e, &mut display)?;
         }
@@ -326,7 +349,7 @@ impl Walker<'_> {
         }
         Ok(display.is_some_and(|d| d.trim().eq_ignore_ascii_case("none")))
     }
-    /// Let the matching sheet rules override the presentation attribute's `display`.
+    /// The `display` the matching sheet rules give, if any.
     fn apply_sheet(&mut self, e: &BytesStart<'_>, display: &mut Option<String>) -> Result<(), Error> {
         let mut rules = HashMap::new();
         let mut work = self.css_work;
@@ -476,7 +499,7 @@ impl Walker<'_> {
 /// Walk supported SVG geometry without retaining a second copy of the document's shapes.
 /// The sink receives each layer before its first shape and each shape in input order.
 pub fn visit(text: &str, sink: &mut dyn FnMut(Event) -> Result<(), Error>) -> Result<Document, Error> {
-    let Sheets { sheet, styled, left_out } = read_sheets(text)?;
+    let Sheets { sheet, styled, left_out } = read_sheets(text);
     let mut doc = Document::default();
     if left_out > 0 {
         doc.skipped.insert(Skipped::Style, left_out);
@@ -569,12 +592,12 @@ mod tests {
     }
 
     #[test]
-    fn inline_style_beats_a_rule_and_a_rule_beats_the_attribute() {
+    fn inline_style_beats_a_rule_and_the_attribute_hides_whatever_the_rules_say() {
         let svg = r#"<svg><style>.off{display:none} .on{display:inline}</style>
             <circle class="off" style="display: inline" r="1"/>
             <circle class="on" display="none" r="2"/>
             <circle class="on" style="display:none" r="3"/></svg>"#;
-        assert_eq!(radii(&import(svg).unwrap()), [1., 2.]);
+        assert_eq!(radii(&import(svg).unwrap()), [1.]);
     }
 
     #[test]
@@ -583,8 +606,17 @@ mod tests {
         let d = import(partly).unwrap();
         assert_eq!(radii(&d), [2.]);
         assert_eq!(d.skipped.get(&Skipped::Style), Some(&1));
-        let other_type = r#"<svg><style type="text/x-other">.a{display:none}</style><circle class="a" r="1"/></svg>"#;
-        let d = import(other_type).unwrap();
+        for unusable in [r#"type="text/x-other""#, r#"media="print""#] {
+            let svg = format!(r#"<svg><style {unusable}>.a{{display:none}}</style><circle class="a" r="1"/></svg>"#);
+            let d = import(&svg).unwrap();
+            assert_eq!(radii(&d), [1.], "{unusable}");
+            assert_eq!(d.skipped.get(&Skipped::Style), Some(&1), "{unusable}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_that_cannot_be_decoded_is_left_out_not_an_error() {
+        let d = import(r#"<svg><style>.a{display:none} &#xZZ;</style><circle class="a" r="1"/></svg>"#).unwrap();
         assert_eq!(radii(&d), [1.]);
         assert_eq!(d.skipped.get(&Skipped::Style), Some(&1));
     }
@@ -613,8 +645,9 @@ mod tests {
 
     #[test]
     fn refuses_excessive_matching_work() {
-        let rules = vec!["*"; 20_000].join(",");
-        let svg = format!("<svg><style>{rules}{{display:inline}}</style>{}</svg>", r#"<circle r="1"/>"#.repeat(5_000));
+        // Rules an element is checked against but never matches still cost work.
+        let rules = vec![".a.b"; 20_000].join(",");
+        let svg = format!("<svg><style>{rules}{{display:none}}</style>{}</svg>", r#"<circle class="a" r="1"/>"#.repeat(2_000));
         assert!(import(&svg).is_err());
     }
 
