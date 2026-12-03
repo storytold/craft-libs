@@ -21,7 +21,7 @@ use winprint::ticket::{
 
 use crate::sheets::{self, Fit, SAME};
 use crate::ticket::{self, Paper};
-use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, rgb};
+use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, dev_mode, rgb};
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -177,9 +177,12 @@ fn hold(job: &Job, title: &str) {
 /// chosen for another printer ([`crate::settings_for`]).
 fn chosen_settings(device: &PrinterDevice, job: &Job) -> Result<Option<PrintTicket>, Error> {
     let Some(settings) = crate::settings_for(job, device.name()) else { return Ok(None) };
+    // A grayscale job's settings are converted with their public colour set to monochrome, so a
+    // colour mode the dialog kept in them doesn't come back as the ticket's colour.
+    let dev_mode = if job.grayscale { dev_mode::monochrome(settings.dev_mode()) } else { settings.dev_mode().clone() };
     let converted = {
         let _provider = print_ticket_provider();
-        PrintTicket::from_dev_mode(device, settings.dev_mode().as_bytes())
+        PrintTicket::from_dev_mode(device, dev_mode.as_bytes())
     }
     .map_err(|e| spool_error(format!("the printer's driver could not read the settings chosen in its dialog; choose them again: {e}")))?;
     let xml = std::str::from_utf8(converted.get_xml()).map_err(spool_error)?;
@@ -198,7 +201,17 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
     let earlier = chosen_settings(&device, job);
     let replaces_unreadable = earlier.is_err();
     let chosen = earlier.ok().flatten();
-    let options = ticket::dialog_xml(job)?;
+    // The grey the driver lists (`Grayscale` or `Monochrome`), so a grayscale job's dialog opens on grey.
+    let grey = if job.grayscale {
+        let capabilities = {
+            let _provider = print_ticket_provider();
+            PrintCapabilities::fetch_xml_for_ticket(&device, None)
+        };
+        capabilities.ok().and_then(|xml| String::from_utf8(xml).ok()).map_or(ticket::Grey::Monochrome, |xml| ticket::grey_option(&xml))
+    } else {
+        ticket::Grey::Monochrome
+    };
+    let options = ticket::dialog_xml(job, grey)?;
     let unreadable = |e: &dyn std::fmt::Display| spool_error(format!("the printer driver's settings could not be read: {e}"));
     let seed = |chosen: Option<PrintTicket>| -> Result<rgb::DevMode, Error> {
         let _provider = print_ticket_provider();
@@ -212,7 +225,8 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
         };
         let bytes = seed.to_dev_mode(&device).map_err(|e| unreadable(&e))?;
         let whole = crate::whole_dev_mode(bytes).ok_or_else(|| unreadable(&"the driver's settings are shorter than they say"))?;
-        rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))
+        let dev_mode = rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))?;
+        Ok(if job.grayscale { dev_mode::monochrome(&dev_mode) } else { dev_mode })
     };
     // Earlier settings the driver reads but then refuses to merge or convert back are left out
     // the same way; an error with the job's own options alone is returned.
@@ -312,6 +326,7 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
     if let Some(chosen_xml) = &chosen_xml {
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
+        ticket::verify_chosen_grey(xml, capabilities_xml, job)?;
     }
     Ok((validated, paper))
 }
