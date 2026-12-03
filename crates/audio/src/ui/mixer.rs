@@ -80,7 +80,8 @@ impl<'a> ChannelStrip<'a> {
         self
     }
 
-    /// Sets the fader-and-meter region, which takes the remaining height, at least `size.fader.least`.
+    /// Sets the fader-and-meter region, which takes the remaining height: a track's at least `size.fader.least`, a
+    /// clip's at least a control high.
     pub fn fader_meter(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.fader_meter = Some(Box::new(region));
         self
@@ -136,10 +137,13 @@ impl<'a> ChannelStrip<'a> {
                         };
                         section(ui, "switches", Some(&mut switches));
                     }
-                    // The fader keeps its least length, which the strip reports, so a room too short for it scrolls
-                    // the strips (in a body that scrolls along y) rather than cutting them.
+                    // A track's fader keeps its least length, which the strip reports, so a room too short for it
+                    // scrolls the strips (in a body that scrolls along y) rather than cutting them. A clip's strip fits
+                    // its room's height, as the Clip Mixer's row scrolls only sideways: its fader takes what is left,
+                    // at least a control high.
                     if let Some(region) = self.fader_meter.as_mut() {
-                        let least = Env::of(ui).tokens.size.fader.least;
+                        let env = Env::of(ui);
+                        let least = if track { env.tokens.size.fader.least } else { env.tokens.size.control.md };
                         Row::new().fill().gap(Gap::None).least_height(least).show(ui, |ui, cx| region(ui, cx));
                     }
                 });

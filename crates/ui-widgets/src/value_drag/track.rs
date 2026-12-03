@@ -36,10 +36,20 @@ pub(crate) fn tab_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
     if axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
 }
 
-/// A slider's thumb: the theme's knob, rounded by the pill radius (round unless the theme squares pills). Disabled it
-/// lies flat, its face moved toward the panel, as a switch's knob does.
-pub(crate) fn knob(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
-    let knob = SurfaceStyle { radius: UiTokens::corner(cx.tokens.shape.radius.pill), ..cx.surface(SurfaceKind::Knob) };
+/// A slider's thumb of `shape`: a round knob is the knob's face rounded by the pill radius (round unless the theme
+/// squares pills); a tab is a rectangular cap with the small radius, a control's face ringed in the knob's colour (the
+/// centre line `paint_knob` draws across it takes that colour too), as a fader's cap. Disabled it lies flat, its face
+/// moved toward the panel, as a switch's knob does.
+pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle> {
+    let knob = match shape {
+        KnobShape::Round => SurfaceStyle { radius: UiTokens::corner(cx.tokens.shape.radius.pill), ..cx.surface(SurfaceKind::Knob) },
+        KnobShape::Tab => SurfaceStyle {
+            fill: cx.color(cx.tokens.color.surface.control).egui(),
+            radius: UiTokens::corner(cx.tokens.shape.radius.sm),
+            edge: SurfaceEdge::Border(Stroke::new(cx.tokens.stroke.thick, cx.color(cx.tokens.color.surface.knob).egui())),
+            shadow: None,
+        },
+    };
     let colors = &cx.tokens.color;
     let disabled = knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(colors.line.divider).egui());
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
@@ -71,6 +81,27 @@ pub(crate) fn handle(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
     };
     let on = face(text.normal, text.muted);
     Stateful::new(on).off(States::new(on, on, on, face(text.disabled, text.disabled)))
+}
+
+/// Paints a knob of `shape` with `face` over `rect` on a track along `axis`: a tab carries a line across its middle,
+/// across the track, in its edge colour, as a fader's cap does.
+pub(crate) fn paint_knob(draw: &Draw<'_>, rect: Rect, face: &SurfaceStyle, shape: KnobShape, axis: Axis) {
+    draw.surface_styled(rect, face);
+    if shape != KnobShape::Tab {
+        return;
+    }
+    let centre = rect.center();
+    let points = if axis == Axis::X {
+        vec![Pos2::new(centre.x, rect.top()), Pos2::new(centre.x, rect.bottom())]
+    } else {
+        vec![Pos2::new(rect.left(), centre.y), Pos2::new(rect.right(), centre.y)]
+    };
+    let edge = match face.edge {
+        SurfaceEdge::Border(stroke) => stroke.color,
+        SurfaceEdge::Bevel { bottom_right, .. } => bottom_right,
+        _ => face.fill,
+    };
+    draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, StyleColor(edge));
 }
 
 /// Paints `points`, a pointer thumb, in the face and edge colours of `face`.
@@ -274,6 +305,8 @@ pub(crate) struct Along {
     pub area: Rect,
     pub flow: Flow,
     pub thumb: f32,
+    /// The drawn thumb's extent across the track: a vertical track's marks stand clear of it, beside the track.
+    pub across: f32,
     pub axis: Axis,
 }
 
@@ -336,7 +369,10 @@ pub(crate) struct MarkInk {
 /// Paints the ticks, the marks and the labels under the groove of `along`, the labels kept inside `whole`.
 pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk) {
     if along.axis == Axis::Y {
-        let edge = if along.flow.is_rtl() { along.area.center().x + look.thickness / 2.0 } else { along.area.center().x - look.thickness / 2.0 };
+        // The ticks and labels stand beside the track, clear of the thumb that rides across it (a fader's cap), so the
+        // thumb never covers a label.
+        let half = look.thickness.max(along.across) / 2.0;
+        let edge = if along.flow.is_rtl() { along.area.center().x + half } else { along.area.center().x - half };
         let ticks = (marks.ticks > 0).then(|| (0..=marks.ticks).map(|at| at as f64 / marks.ticks as f64));
         let positions = ticks
             .into_iter()

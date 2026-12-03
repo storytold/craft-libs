@@ -193,6 +193,7 @@ impl<'a> RangeSlider<'a> {
             area: self.marks.area(rect, &style.track, craft_behavior::Axis::X, flow.is_rtl()),
             flow,
             thumb: style.thumb_width,
+            across: style.thumb_height,
             axis: craft_behavior::Axis::X,
         }
     }

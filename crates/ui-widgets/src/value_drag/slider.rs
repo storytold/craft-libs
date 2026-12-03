@@ -17,7 +17,7 @@ use crate::text::NumberStepper;
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
-use craft_theme::Stateful;
+use craft_theme::{KnobShape, Stateful};
 use egui::{Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
 
@@ -44,6 +44,8 @@ pub struct SliderStyle {
     space: MarkSpace,
     /// The thumb: the theme's knob.
     knob: Stateful<SurfaceStyle>,
+    /// The shape of the drawn thumb: the theme's knob, a tab for a cap, round for a dot over a picture.
+    shape: KnobShape,
     /// The ring round the thumb while a press at the pointer would move it.
     ring: ThumbRing,
     /// The size of the drawn thumb.
@@ -314,6 +316,7 @@ impl<'a> Slider<'a> {
             area: self.active_marks().area(rect, &style.track, self.axis, flow.is_rtl()),
             flow,
             thumb: if self.axis == Axis::X { style.thumb.x } else { style.thumb.y },
+            across: if self.axis == Axis::X { style.thumb.y } else { style.thumb.x },
             axis: self.axis,
         }
     }
@@ -330,12 +333,13 @@ impl Component for Slider<'_> {
         let control = cx.control();
         let length = if key.short { cx.tokens.size.length.short } else { cx.tokens.size.length.track };
         // Over a picture the thumb is a small dot in the scrim's ink, so the picture reads round it.
-        let (knob, thumb) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
-            (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md))
+        let (knob, thumb, shape) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+            (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md), KnobShape::Round)
         } else if key.thumb == SliderThumb::Cap {
-            (track::knob(cx), track::tab_size(cx, key.axis))
+            (track::knob(cx, KnobShape::Tab), track::tab_size(cx, key.axis), KnobShape::Tab)
         } else {
-            (track::knob(cx), track::knob_size(cx, key.axis))
+            let shape = cx.tokens.shape.knob;
+            (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
         };
         let mut cap = knob.clone();
         cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
@@ -349,6 +353,7 @@ impl Component for Slider<'_> {
             track: cx.track(),
             space: MarkSpace::new(cx),
             knob,
+            shape,
             ring: ThumbRing::new(cx),
             thumb,
             band: cx.tokens.size.ramp.bar,
@@ -678,7 +683,7 @@ impl Component for Slider<'_> {
             SliderThumb::Round => {
                 let rect = Rect::from_center_size(centre, style.thumb);
                 style.ring.paint_round(&draw, rect, knob.radius, ring);
-                draw.surface_styled(rect, &knob);
+                track::paint_knob(&draw, rect, &knob, style.shape, self.axis);
             }
             SliderThumb::Triangle => {
                 // The pointer starts under the band it points at: the colour face, or the plain groove.
@@ -698,19 +703,7 @@ impl Component for Slider<'_> {
             SliderThumb::Cap => {
                 let rect = Rect::from_center_size(centre, style.thumb);
                 style.ring.paint_round(&draw, rect, knob.radius, ring);
-                let face = state.resolve(&style.cap);
-                draw.surface_styled(rect, &face);
-                let points = if self.axis == Axis::X {
-                    vec![Pos2::new(centre.x, rect.top()), Pos2::new(centre.x, rect.bottom())]
-                } else {
-                    vec![Pos2::new(rect.left(), centre.y), Pos2::new(rect.right(), centre.y)]
-                };
-                let edge = match face.edge {
-                    crate::style::SurfaceEdge::Border(stroke) => stroke.color,
-                    crate::style::SurfaceEdge::Bevel { bottom_right, .. } => bottom_right,
-                    _ => face.fill,
-                };
-                draw.stroke(&crate::primitives::PaintShape::Path(points), crate::primitives::StrokeWidth::Thin, StyleColor(edge));
+                track::paint_knob(&draw, rect, &state.resolve(&style.cap), KnobShape::Tab, self.axis);
             }
         }
     }
