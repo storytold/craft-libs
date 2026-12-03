@@ -416,6 +416,44 @@ pub(crate) fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
     expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
+/// Returns `(c - a).dot(b - a)` from the original coordinates. When the plain dot product is
+/// within its rounding bound of zero, the products are summed exactly and the sum is rounded
+/// once. Products must neither overflow nor underflow `f64`.
+fn endpoint_dot(c: DVec2, a: DVec2, b: DVec2) -> f64 {
+    let fast = (c - a).dot(b - a);
+    let bound = 8.0 * f64::EPSILON * ((c.abs() + a.abs()).dot(b.abs() + a.abs()));
+    if fast.abs() > bound {
+        return fast;
+    }
+    let products = [(c.x, b.x), (-c.x, a.x), (-a.x, b.x), (a.x, a.x), (c.y, b.y), (-c.y, a.y), (-a.y, b.y), (a.y, a.y)];
+    let mut expansion = [0.0f64; 16];
+    let mut len = 0;
+    for term in products.iter().flat_map(|&(x, y)| {
+        let product = x * y;
+        [x.mul_add(y, -product), product]
+    }) {
+        let mut q = term;
+        let mut kept = 0;
+        for k in 0..len {
+            let e = expansion[k];
+            let sum = q + e;
+            let virtual_e = sum - q;
+            let h = (q - (sum - virtual_e)) + (e - virtual_e);
+            if h != 0.0 {
+                expansion[kept] = h;
+                kept += 1;
+            }
+            q = sum;
+        }
+        if q != 0.0 && kept < expansion.len() {
+            expansion[kept] = q;
+            kept += 1;
+        }
+        len = kept;
+    }
+    expansion[..len].iter().sum()
+}
+
 /// The angular wedge (start angle, counterclockwise sweep, radians) a triangle covers around a
 /// texel center on its boundary. A negative sweep encodes a collapsed corner as
 /// `-(3 * triangle + corner + 1)`; its endpoints are read from the mesh.
@@ -789,7 +827,7 @@ impl UvGBuffer {
                                             continue;
                                         }
                                         let (from_a, from_b) = (center - a, center - b);
-                                        let (da, db) = (from_a.dot(b - a), from_b.dot(a - b));
+                                        let (da, db) = (endpoint_dot(center, a, b), endpoint_dot(center, b, a));
                                         let (wa, wb, distance) = if da <= 0.0 {
                                             (1.0, 0.0, from_a.length_squared())
                                         } else if db <= 0.0 {
@@ -1970,6 +2008,19 @@ mod tests {
         assert!(b2 > 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
         let s = g.surface(&m, 0).unwrap();
         assert!(s.pos.x > 0.5, "{:?}", s.pos);
+    }
+
+    #[test]
+    fn slack_only_projection_keeps_the_exact_endpoint_dot_product() {
+        // The center projects onto the edge from vertex 0 to vertex 1 just past vertex 0. Rounding
+        // vertex 1 minus vertex 0 to (M, M - 1) would turn the dot product 2d^2 into d.
+        let (d, far) = (2.0_f32.powi(-24), 2.0_f32.powi(53));
+        let m = mesh_with_uvs([[0.5 - d, 0.5 + d], [far, far], [0.0, 1.0]]);
+        let m = Mesh { positions: vec![Vec3::ZERO, Vec3::new(f32::MAX, 0.0, 0.0), Vec3::ZERO], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let s = g.surface(&m, 0).unwrap();
+        assert_eq!(s.pos.x, 0.0, "{:?} {:?}", s.pos, g.bary[0]);
     }
 
     #[test]
