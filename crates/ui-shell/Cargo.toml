@@ -51,7 +51,8 @@ raw-window-handle = "0.6"
 craft-window = { workspace = true, features = ["appkit"] }
 
 [dev-dependencies]
-craft-ui-shell = { path = ".", features = ["suite"] }
+craft-ui-shell = { path = ".", features = ["suite", "app"] }
+eframe = { version = "0.37", default-features = false }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-theme = { workspace = true }

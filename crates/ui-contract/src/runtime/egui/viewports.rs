@@ -93,7 +93,7 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
 
 /// Shows or hides the window of viewport `id`.
 pub(crate) fn set_visible(ctx: &Context, id: ViewportId, visible: bool) {
-    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(visible));
+    ctx.send_viewport_cmd_to(super::root::target(ctx, id), egui::ViewportCommand::Visible(visible));
 }
 
 /// The viewport id of the container `id`.
@@ -170,12 +170,16 @@ pub(crate) fn command(ctx: &Context, viewport: ViewportId, command: ViewportComm
     if !crate::runtime::measure::effect(ctx, "viewports::command") {
         return;
     }
+    // A windowless root has no window to command, except to close it: that ends the app.
+    let viewport =
+        if matches!(command, ViewportCommand::Close | ViewportCommand::CancelClose) { viewport } else { super::root::target(ctx, viewport) };
     ctx.send_viewport_cmd_to(viewport, command);
 }
 
 /// Raises `viewport` and gives it OS focus. A minimized window ignores `Focus`, so it is restored first. A Wayland
 /// compositor lets no client focus an existing window: there the window asks for the user's attention instead.
 pub(crate) fn raise(ctx: &Context, viewport: ViewportId) {
+    let viewport = super::root::target(ctx, viewport);
     command(ctx, viewport, ViewportCommand::Minimized(false));
     if crate::runtime::windows::shell_of(ctx, viewport).backend == Backend::Wayland {
         command(ctx, viewport, ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
@@ -190,6 +194,7 @@ pub(crate) fn raise(ctx: &Context, viewport: ViewportId) {
 /// window holding a modal usually has it; on Windows the level change also puts the window in front of the ordinary
 /// windows that were made ordinary before it. A Wayland compositor gives clients no stacking control.
 pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
+    let viewport = super::root::target(ctx, viewport);
     command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
     command(ctx, viewport, ViewportCommand::WindowLevel(level));
     ctx.request_repaint_of(viewport);
@@ -229,7 +234,7 @@ pub(crate) fn resize_direction(edge: crate::runtime::windows::ResizeEdge) -> egu
 /// Runs and paints the next pass of `viewport` even while its window is hidden, for a screenshot or an automation
 /// client.
 pub(crate) fn paint_while_hidden(ctx: &Context, viewport: ViewportId) {
-    ctx.send_viewport_cmd_to(viewport, ViewportCommand::RequestPaintWhileHidden);
+    ctx.send_viewport_cmd_to(super::root::target(ctx, viewport), ViewportCommand::RequestPaintWhileHidden);
 }
 
 /// The pass number and movable flag the title bar of the running viewport last recorded.
