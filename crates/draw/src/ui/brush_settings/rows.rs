@@ -93,13 +93,14 @@ pub struct DynamicControlRow<'a, C: Value> {
     fade_steps: Bind<'a, f64>,
     curve_open: bool,
     curve_shaped: bool,
+    unoffered_curve: Option<C>,
 }
 
 impl<'a, C: Value> DynamicControlRow<'a, C> {
     /// The row for the `current` control among `controls`, in menu order, with the Fade step count
     /// in `fade_steps`.
     pub fn new(controls: &'a [DynamicControl<C>], current: Bind<'a, C>, fade_steps: Bind<'a, f64>) -> Self {
-        Self { controls, current, fade_steps, curve_open: false, curve_shaped: false }
+        Self { controls, current, fade_steps, curve_open: false, curve_shaped: false, unoffered_curve: None }
     }
 
     /// Whether the app shows the curve editor (`open`) and whether the curve is not linear
@@ -110,9 +111,16 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
         self
     }
 
+    /// Keeps the response curve toggle when `control` is the current value and is absent from the menu.
+    /// The value stays out of the menu. An offered entry keeps its own curve and Fade settings.
+    pub fn curve_for_unoffered(mut self, control: C) -> Self {
+        self.unoffered_curve = Some(control);
+        self
+    }
+
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> DynamicControlRowOutput {
-        let DynamicControlRow { controls, mut current, mut fade_steps, curve_open, curve_shaped } = self;
+        let DynamicControlRow { controls, mut current, mut fade_steps, curve_open, curve_shaped, unoffered_curve } = self;
         let words = Env::of(ui).words::<BrushSettingsWords>();
         let entries: Vec<Entry<C>> = controls.iter().map(|entry| Entry::new(entry.value.clone(), Label::from(entry.label.clone()))).collect();
         let mut curve_toggled = false;
@@ -123,8 +131,10 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                     Some(Mixed::Same(held)) => Some(held),
                     _ => None,
                 };
-                let entry = held.and_then(|held| controls.iter().find(|entry| entry.value == held));
-                let (fade, curve) = entry.map_or((false, false), |entry| (entry.fade, entry.curve));
+                let (fade, curve) = held.map_or((false, false), |held| match controls.iter().find(|entry| entry.value == held) {
+                    Some(entry) => (entry.fade, entry.curve),
+                    None => (false, unoffered_curve.as_ref() == Some(&held)),
+                });
                 let _ = Select::new(words.control.clone(), current.reborrowed(), &entries).show(ui);
                 if fade {
                     let steps = match fade_steps.reborrow().read(cx) {
