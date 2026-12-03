@@ -2114,6 +2114,7 @@ dependencies = [
  "accesskit",
  "bitflags 2.13.2",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-theme",
  "craft-tracked",
