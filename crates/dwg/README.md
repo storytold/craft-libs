@@ -15,6 +15,9 @@ configured worker, conversions are refused rather than run in the current proces
 `allow_in_process()` only for input that is known to be trusted (tests, or bytes this process
 produced itself). Conversions, once a worker is configured but cannot start, also fail closed.
 
-The bridge is not built for `wasm32` or FreeBSD/aarch64. Those targets retain the public API and
-return a clear unsupported-build error. The `acadrust` 0.6.6 dependency is used unmodified under
+The bridge is not built for FreeBSD/aarch64. That target keeps the public API and returns a clear
+unsupported-build error. In the browser (`wasm32`) there is no child process to start, so `decode`
+and `encode_*` run the conversion in the caller's own thread, without `use_own_worker()` or
+`allow_in_process()`, and a panic in the dependency ends the page instead of being caught (wasm32
+aborts on panic). The size limits still apply before the decoder runs. The `acadrust` 0.6.6 dependency is used unmodified under
 MPL-2.0; its license and third-party notices are in `licenses/dwg/` at the workspace root.

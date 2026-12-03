@@ -3,7 +3,8 @@
 //! DWG files are read with the `acadrust` crate (MPL-2.0, used unmodified as a dependency) and
 //! converted to DXF bytes for the caller's DXF reader; saving goes the other way. Keeping the
 //! dependency behind this byte-level API prevents its document types from leaking to consumers.
-//! Native targets only (the dependency memory-maps files).
+//! Every target but FreeBSD aarch64; in the browser the bridge runs in the caller's thread, with no
+//! worker process.
 //!
 //! # Guardrails around the third-party decoder
 //!
@@ -71,9 +72,9 @@ fn mb(n: u64) -> String {
     if m >= 100.0 { format!("{m:.0} MB") } else { format!("{m:.1} MB") }
 }
 
-#[cfg(not(no_dwg_bridge))]
+#[cfg(not(any(no_dwg_bridge, dwg_in_process_only)))]
 pub mod worker;
-#[cfg(not(no_dwg_bridge))]
+#[cfg(not(any(no_dwg_bridge, dwg_in_process_only)))]
 pub use worker::{
     WORKER_ARG, allow_in_process, crash_worker_for_test, decode, encode_as, encode_kept_noted, encode_noted, serve_if_asked, use_own_worker,
     use_worker,
@@ -2532,32 +2533,32 @@ fn unsupported(version: &str) -> String {
 
 /// Which build has no DWG bridge, for the stubs' errors.
 #[cfg(no_dwg_bridge)]
-const NO_BRIDGE_BUILD: &str = if cfg!(target_arch = "wasm32") { "web" } else { "FreeBSD aarch64" };
+const NO_BRIDGE_BUILD: &str = "FreeBSD aarch64";
 
-/// There's no worker without a bridge.
-#[cfg(no_dwg_bridge)]
+/// There's no worker without a bridge, and none in the browser: these run the bridge here.
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub const WORKER_ARG: &str = "--dwg-worker";
-#[cfg(no_dwg_bridge)]
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub fn serve_if_asked() -> Option<i32> {
     None
 }
-#[cfg(no_dwg_bridge)]
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub fn use_own_worker() {}
-#[cfg(no_dwg_bridge)]
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub fn allow_in_process() {}
-#[cfg(no_dwg_bridge)]
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub fn decode(bytes: &[u8], limits: Limits) -> Result<(Vec<u8>, Vec<String>), String> {
     dwg_to_dxf_noted(bytes, limits)
 }
-#[cfg(no_dwg_bridge)]
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub fn encode_as(dxf: &[u8], version: &str) -> Result<Vec<u8>, String> {
     dxf_to_dwg_as(dxf, version)
 }
-#[cfg(no_dwg_bridge)]
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub fn encode_noted(dxf: &[u8], version: &str) -> Result<(Vec<u8>, Unwritten), String> {
     dxf_to_dwg_noted(dxf, version)
 }
-#[cfg(no_dwg_bridge)]
+#[cfg(any(no_dwg_bridge, dwg_in_process_only))]
 pub fn encode_kept_noted(dxf: &[u8], version: &str, kept: Option<&str>) -> Result<(Vec<u8>, Unwritten), String> {
     match kept {
         Some(kept) => dxf_to_dwg_kept_noted(dxf, version, kept),
