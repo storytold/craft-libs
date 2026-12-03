@@ -1,4 +1,4 @@
-//! Select the sheets that draw live PDF transparency.
+//! Inspect PDF transparency for print preparation and preflight.
 //!
 //! Adapted from PdfCraft preflight and KenM76's selective print handling
 //! (storytold/pdfcraft#8237). PDF/A blending-space rules remain in preflight.
@@ -23,15 +23,17 @@ const MAX_SHARED: usize = 1 << 16;
 
 /// What the graphics a page's resources reach paint with.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Painting {
+pub struct Painting {
     /// Something paints transparently.
-    pub(crate) transparency: bool,
+    pub transparency: bool,
     /// Something paints with a soft mask, a constant alpha below 1 or a blend mode: what
     /// `transparency` holds except a transparency group, which on its own paints opaque content
     /// as it would be painted without it when it uses normal blending.
-    pub(crate) paints_transparently: bool,
+    pub paints_transparently: bool,
     /// The blend modes graphics states name that ISO 32000-1 doesn't define.
-    pub(crate) unknown_blend_modes: Vec<String>,
+    pub unknown_blend_modes: Vec<String>,
+    /// Dictionaries read on this page. Reusing an entry from the document cache counts as one.
+    pub dictionaries_read: usize,
 }
 
 impl Painting {
@@ -57,10 +59,11 @@ impl Painting {
 
 /// What was found under the indirect objects (resources, form XObjects, patterns, Type 3 fonts,
 /// graphics states) that pages share, so the next page that names one takes it from here instead
-/// of walking it again. Only an object read to the end goes in: none whose reading stopped below
-/// it at the budget, at the depth limit, or at an object already read on that page (a cycle).
+/// of walking it again. Create a fresh cache for each document. Only an object read to the end
+/// goes in: none whose reading stopped below it at the budget, at the depth limit, or at an
+/// object already read on that page (a cycle).
 #[derive(Default)]
-pub(crate) struct Shared(HashMap<ObjRef, Painting>);
+pub struct Shared(HashMap<ObjRef, Painting>);
 
 /// An object read in place, or the object a reference names as the document holds it: either way
 /// nothing is copied.
@@ -89,10 +92,11 @@ fn held<'o>(doc: &Document, o: &'o Object) -> Held<'o> {
     }
 }
 
-/// What the page `page` paints with: its resources, and the appearance streams of its
-/// annotations. `shared` carries what earlier pages found under the objects they share.
-pub(crate) fn page_painting(doc: &Document, page: &Dict, shared: &mut Shared) -> Painting {
-    walk_page(doc, page, shared).found
+/// What the page paints with, whether or not its content uses each resource. This includes
+/// annotation appearances. Pass the page's dictionary with inherited resources filled in.
+pub fn page_painting(doc: &Document, page: &Dict, shared: &mut Shared) -> Painting {
+    let walk = walk_page(doc, page, shared);
+    Painting { dictionaries_read: walk.visits, ..walk.found }
 }
 
 fn walk_page<'a>(doc: &'a Document, page: &Dict, shared: &'a mut Shared) -> Walk<'a> {

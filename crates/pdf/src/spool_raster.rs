@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use crate::cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, serialize, write_full};
 
 #[cfg(feature = "content")]
-pub use crate::spool_raster_selection::page_draws_transparently;
+pub use crate::transparency::page_draws_transparently;
 
 /// Default v3 transparency-flattening resolution.
 pub const FLATTEN_DPI: f64 = 300.0;
