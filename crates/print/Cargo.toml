@@ -66,8 +66,10 @@ craft-jpeg = { workspace = true }
 # `PrintTicket::from_dev_mode` (winprint.rs#24, pinned at its merge commit on winprint.rs's
 # `main`). A driver that does not render XPS (v3) gets each page's fonts in that page and
 # rasterizes at no more than 300 dpi, and `max_render_dpi` caps the dpi pages are drawn at
-# (storytold/winprint.rs#31, #4864).
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "eb3383e2914b331451b2a8a5828493aca90eb5eb", default-features = false }
+# (storytold/winprint.rs#31, #4864). Integration pin: winprint.rs `integration/print-4859`
+# (#31, #32 queue job IDs and status, #33 driver-default tickets); repin to its merge commit on
+# winprint.rs main before this reaches craft-libs main.
+winprint = { git = "https://github.com/storytold/winprint.rs", rev = "52032d1bf416e0c4cee981ce21f1eae27ce25906", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.

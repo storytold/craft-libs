@@ -437,8 +437,8 @@ pub fn helper_main() -> Option<i32> {
         return None;
     }
     let result = args.next().ok_or_else(|| Failure::not_submitted("print helper directory missing")).and_then(|dir| {
-        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel, _observed| {
-            crate::send_to_spooler(pdf, job, &mut |_, _| {}, cancel)
+        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel, observe| {
+            crate::windows::submit_observing(pdf, job, &mut |_, _| {}, cancel, observe)
         })
     });
     if let Err(message) = &result {
