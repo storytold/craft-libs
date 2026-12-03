@@ -231,11 +231,13 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
         let mut block = None;
         for one in sel.split(',') {
             let one = one.trim();
-            // Only simple selectors (no combinators / pseudo-classes / attributes).
+            // Only simple selectors (no combinators / pseudo-classes / attributes). Any CSS
+            // whitespace (space, tab, line feed, carriage return, form feed) between two parts is
+            // a descendant combinator (CSS 2.1 §4.1.1, §5.5).
             if one.is_empty() {
                 continue;
             }
-            if one.contains([' ', '>', '+', '~', ':', '[']) {
+            if one.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~' | ':' | '[')) {
                 sheet.skipped = sheet.skipped.saturating_add(1);
                 continue;
             }
@@ -260,14 +262,31 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
 
 impl StyleSheet {
     /// Apply the matching `<style>` rules to `out`, by specificity then source order.
-    pub fn apply(&self, tag: &str, id: Option<&str>, class: &str, out: &mut HashMap<String, String>, mut charge: impl FnMut(usize) -> bool) {
+    pub fn apply(&self, tag: &str, id: Option<&str>, class: &str, out: &mut HashMap<String, String>, charge: impl FnMut(usize) -> bool) {
+        for (k, v) in self.matching(tag, id, class, charge).into_iter().flatten().flatten() {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+
+    /// The value the matching rules give `property` (a lower-case name), as [`Self::apply`] would
+    /// leave it in `out`, read in place. An importer that needs one property uses this: `apply`
+    /// copies every matching declaration, and the work budget counts declarations, not their
+    /// bytes, so one long value matched by many elements would cost far more than it charges.
+    pub fn value(&self, tag: &str, id: Option<&str>, class: &str, property: &str, charge: impl FnMut(usize) -> bool) -> Option<&str> {
+        let blocks = self.matching(tag, id, class, charge)?;
+        blocks.into_iter().flatten().rfind(|(k, _)| k == property).map(|(_, v)| v.as_str())
+    }
+
+    /// The declaration blocks of the rules matching an element, lowest precedence first; `None`
+    /// when there are no rules or `charge` refuses part of the work.
+    fn matching(&self, tag: &str, id: Option<&str>, class: &str, mut charge: impl FnMut(usize) -> bool) -> Option<Vec<&Vec<(String, String)>>> {
         let css = self;
         if css.rules.is_empty() {
-            return;
+            return None;
         }
         // Splitting and sorting the class list is work too: charge its length first.
         if !charge(class.len()) {
-            return;
+            return None;
         }
         let mut classes: Vec<&str> = class.split_whitespace().collect();
         classes.sort_unstable();
@@ -278,12 +297,12 @@ impl StyleSheet {
         buckets.extend(classes.iter().filter_map(|c| css.by_class.get(*c)));
         buckets.extend(css.by_tag.get(tag));
         if !charge(buckets.iter().map(|b| b.len()).fold(0, usize::saturating_add)) {
-            return;
+            return None;
         }
         let candidates = || buckets.iter().flat_map(|b| b.iter()).filter_map(|&i| css.rules.get(i));
         // A selector like `.z.z.z…` checks each of its classes: charge them too.
         if !charge(candidates().map(|r| r.classes.len()).fold(0, usize::saturating_add)) {
-            return;
+            return None;
         }
         let mut matching: Vec<&Rule> = candidates()
             .filter(|r| {
@@ -294,12 +313,7 @@ impl StyleSheet {
             .collect();
         matching.sort_by_key(|r| (r.specificity, r.order));
         let blocks: Vec<&Vec<(String, String)>> = matching.iter().filter_map(|r| css.blocks.get(r.block)).collect();
-        if !charge(blocks.iter().map(|b| b.len()).fold(0, usize::saturating_add)) {
-            return;
-        }
-        for (k, v) in blocks.into_iter().flatten() {
-            out.insert(k.clone(), v.clone());
-        }
+        charge(blocks.iter().map(|b| b.len()).fold(0, usize::saturating_add)).then_some(blocks)
     }
 }
 
@@ -325,6 +339,18 @@ mod tests {
         assert_eq!(sheet.rules.len(), 2);
         assert_eq!(sheet.blocks.len(), 2);
         assert!(sheet.rules.iter().all(|r| sheet.blocks.get(r.block).is_some_and(|b| b.len() == 1)));
+    }
+
+    /// Every kind of CSS whitespace between two parts is a descendant combinator, so the selector
+    /// is skipped and counted, not stored as a rule that can never match.
+    #[test]
+    fn any_whitespace_inside_a_selector_is_an_unsupported_combinator() {
+        for gap in [" ", "\t", "\n", "\r", "\x0c"] {
+            let mut sheet = StyleSheet::default();
+            parse(&format!(".a{gap}.b{{display:none}} .a.b{{fill:red}}"), &mut sheet).unwrap();
+            assert_eq!(sheet.skipped(), 1, "{gap:?}");
+            assert_eq!(sheet.rules.len(), 1, "{gap:?}");
+        }
     }
 
     #[test]
@@ -356,6 +382,29 @@ mod tests {
         assert_eq!(work, 3 + 5 + 2 + 5);
     }
 
+    /// One property read in place is what applying every rule and looking it up gives, at the
+    /// same cost.
+    #[test]
+    fn a_value_read_in_place_is_what_applying_the_rules_gives() {
+        let mut sheet = StyleSheet::default();
+        parse("*{display:inline} .a{display:none;display:block} rect.a{fill:red} #x{display:none} .b{stroke:red}", &mut sheet).unwrap();
+        sheet.index();
+        for (tag, id, class) in [("rect", None, "a"), ("rect", Some("x"), "a"), ("circle", None, "b"), ("g", None, ""), ("rect", None, "a b")] {
+            let (mut applied, mut read) = (0usize, 0usize);
+            let mut out = HashMap::new();
+            sheet.apply(tag, id, class, &mut out, |n| {
+                applied += n;
+                true
+            });
+            let value = sheet.value(tag, id, class, "display", |n| {
+                read += n;
+                true
+            });
+            assert_eq!(value, out.get("display").map(String::as_str), "{tag} {id:?} {class:?}");
+            assert_eq!(read, applied, "{tag} {id:?} {class:?}");
+        }
+    }
+
     #[test]
     fn refused_matching_budget_applies_nothing() {
         let mut sheet = StyleSheet::default();
@@ -370,6 +419,13 @@ mod tests {
                 allowed
             });
             assert!(result.is_empty());
+            let mut stage = 0;
+            let value = sheet.value("rect", None, "a", "fill", |_| {
+                let allowed = stage != refuse_at;
+                stage += 1;
+                allowed
+            });
+            assert_eq!(value, None);
         }
     }
 

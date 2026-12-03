@@ -17,7 +17,7 @@ use crate::path_data::{self, Point, Subpath};
 use crate::simple_css::{self, StyleSheet};
 use quick_xml::events::{BytesStart, Event as XmlEvent};
 use quick_xml::{Reader, XmlVersion};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 const MAX_DEPTH: usize = 64;
 const MAX_SHAPES: usize = 500_000;
@@ -206,6 +206,12 @@ fn attr(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     }
     None
 }
+/// Whether a `display` value hides its element. Values are stored trimmed, so trimming again
+/// stops at the first character, and the comparison checks lengths first: a long value costs
+/// nothing here.
+fn display_is_none(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("none")
+}
 fn length(s: &str) -> Option<f64> {
     let s = s.trim();
     let cut = s.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).unwrap_or(s.len());
@@ -336,39 +342,37 @@ impl Walker<'_> {
         if attr(e, b"display").as_deref() == Some("none") {
             return Ok(true);
         }
-        let mut display = None;
-        if self.styled {
-            self.apply_sheet(e, &mut display)?;
-        }
+        let mut none = if self.styled { self.sheet_display_is_none(e)? } else { None };
         if let Some(inline) = attr(e, b"style") {
             for (name, value) in simple_css::declarations(&inline) {
                 if name == "display" {
-                    display = Some(value);
+                    none = Some(display_is_none(&value));
                 }
             }
         }
-        Ok(display.is_some_and(|d| d.trim().eq_ignore_ascii_case("none")))
+        Ok(none == Some(true))
     }
-    /// The `display` the matching sheet rules give, if any.
-    fn apply_sheet(&mut self, e: &BytesStart<'_>, display: &mut Option<String>) -> Result<(), Error> {
-        let mut rules = HashMap::new();
+    /// Whether the `display` the matching sheet rules give is `none`; `None` when they give none.
+    /// The value is read in place: copying it for every element would let one long value, matched
+    /// by many elements, cost far more than the matching work counts.
+    fn sheet_display_is_none(&mut self, e: &BytesStart<'_>) -> Result<Option<bool>, Error> {
         let mut work = self.css_work;
         let mut within = true;
         let tag = String::from_utf8_lossy(e.local_name().into_inner()).into_owned();
         let class = attr(e, b"class").unwrap_or_default();
-        self.sheet.apply(&tag, attr(e, b"id").as_deref(), &class, &mut rules, |n| {
-            work = work.saturating_add(n);
-            within = work <= simple_css::MAX_CSS_WORK;
-            within
-        });
+        let none = self
+            .sheet
+            .value(&tag, attr(e, b"id").as_deref(), &class, "display", |n| {
+                work = work.saturating_add(n);
+                within = work <= simple_css::MAX_CSS_WORK;
+                within
+            })
+            .map(display_is_none);
         self.css_work = work;
         if !within {
             return Err(Error("SVG: applying its <style> rules takes too much work".into()));
         }
-        if let Some(value) = rules.remove("display") {
-            *display = Some(value);
-        }
-        Ok(())
+        Ok(none)
     }
     fn note(&mut self, what: Skipped) {
         *self.doc.skipped.entry(what).or_default() += 1;
