@@ -26,7 +26,7 @@ use crate::runtime::drag::zone_target;
 use crate::runtime::egui::pass;
 use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, ShellRegions, SlotKey, WindowKey};
 use crate::runtime::focus::FocusPolicy;
-use crate::runtime::frame::{note_shell, shell_root, take_chrome_toggles};
+use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
 use crate::runtime::overlay::{OpenFilter, any_open};
 use crate::runtime::pointer;
@@ -591,6 +591,10 @@ pub struct AppShell<'a, S> {
     /// Whether the pointer at the top, start or end edge reveals the hidden bars in body-only mode.
     #[prop]
     edge_reveal: bool,
+    /// Whether pointer reveals at the start and end edges wait before showing or hiding.
+    /// Explicit reveal commands and the top edge keep their ordinary response.
+    #[prop]
+    delay_side_reveal: bool,
     /// The host's flag for the document tabs, read back through `ShellCx::tabs_visible`.
     #[prop]
     document_tabs: bool,
@@ -639,6 +643,7 @@ impl<'a, S> AppShell<'a, S> {
             toast_alignment: None,
             allow_reveal: true,
             edge_reveal: true,
+            delay_side_reveal: false,
             document_tabs: true,
             title_follows_lights: false,
             window_title: None,
@@ -809,6 +814,7 @@ impl<'a, S> AppShell<'a, S> {
             toast_alignment,
             allow_reveal,
             edge_reveal,
+            delay_side_reveal,
             document_tabs,
             title_follows_lights,
             window_title,
@@ -883,8 +889,16 @@ impl<'a, S> AppShell<'a, S> {
             let pointer = pointer::frame(&ctx);
             let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Keys);
             let rtl = cx.env.direction().is_rtl();
-            if !paged {
-                kept.reveal.track(Tracking::new(only || bars, allow_reveal, edge_reveal), Aim::new(pointer.pos, frozen, cx.rect, rtl));
+            if paged {
+                kept.reveal.cancel_dwell();
+            } else if let Some(delay) = kept.reveal.track(
+                Tracking::new(only || bars, allow_reveal, edge_reveal),
+                Aim::new(pointer.pos, frozen, cx.rect, rtl),
+                delay_side_reveal,
+                mode,
+                ctx.input(|input| input.time),
+            ) {
+                request_repaint_after(&ctx, delay);
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
