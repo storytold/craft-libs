@@ -13,7 +13,9 @@ const HISTORY: &[u8] = b"craft-session-history-v1";
 /// Opaque bytes and the app's version for those bytes.
 #[derive(PartialEq, Eq)]
 pub struct Payload {
+    /// Version of the application payload format.
     pub version: u32,
+    /// Encoded application data.
     pub bytes: Vec<u8>,
 }
 
@@ -26,7 +28,9 @@ impl std::fmt::Debug for Payload {
 /// Separate size limits for the app's snapshot and history.
 #[derive(Clone, Copy)]
 pub struct Limits {
+    /// Maximum number of bytes allowed in the current snapshot.
     pub snapshot_bytes: usize,
+    /// Maximum number of bytes allowed in the history payload.
     pub history_bytes: usize,
 }
 
@@ -36,7 +40,9 @@ pub struct Limits {
 /// Successful integrity checks still leave app schema validation and migration to the caller.
 #[derive(Debug)]
 pub struct Checkpoint {
+    /// Current snapshot, with the container integrity check complete.
     pub snapshot: Payload,
+    /// History bytes, absence of a history payload, or the reason it could not be read.
     pub history: io::Result<Option<Payload>>,
 }
 
