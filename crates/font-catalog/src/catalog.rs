@@ -992,8 +992,8 @@ impl Catalog {
     }
 
     /// Add the faces of a font file the app carries in its binary (a font or a collection) for this session, as
-    /// `source`, without copying its bytes. The faces are not read here. The catalog reads them the next time it
-    /// publishes added faces. These calls do that, among others: a lookup that searches the faces, a scan (including
+    /// `source`, without copying its bytes. The faces are not read here. The catalog reads pending faces on the next of
+    /// these calls: a lookup that searches the faces, [`Catalog::faces`] or [`Catalog::families`], a scan (including
     /// one already running, and the first scan on its own thread when [`Catalog::scan_in_background`] started it), a
     /// [`Catalog::rescan`], a successful [`Catalog::add_bytes`] or [`Catalog::add_file`] call, and
     /// [`Catalog::generation`] or [`Catalog::changes_since`] once the first scan has finished. Until one of
