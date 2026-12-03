@@ -1046,3 +1046,29 @@ fn width_steps_by_one_and_shift_jumps_to_the_limits() {
     settings.step_width(1, false);
     assert_eq!(settings.width, MagneticSettings::default().width, "a width that is no number goes back to the default");
 }
+
+// Cmd+Shift over the selection shows the scissors as Cmd does, while its press still cuts nothing; Cmd+Alt keeps the
+// copy badge, and outside the selection or over a floating piece Cmd+Shift keeps the tool's own cursor.
+#[trial]
+fn cmd_shift_over_the_selection_shows_the_scissors_like_cmd() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    use craft_imaging::ui::select::{PressRule, cursor_over, drag_kind};
+    let cmd = Mods { cmd: true, ..NONE };
+    let cmd_shift = Mods { shift: true, ..cmd };
+    let cmd_alt = Mods { alt: true, ..cmd };
+    let selection = Rect::new(100.0, 100.0, 200.0, 200.0);
+    let probe = Fake::selected(selection);
+    let (inside, outside) = (Point::new(150.0, 150.0), Point::new(300.0, 250.0));
+    let over = |probe: &Fake, at: Point, mods: Mods| cursor_over(probe, at, mods, SelectionOperation::New, PressRule::Drags, None);
+    let scissors = Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors)));
+    assert_eq!(over(&probe, inside, cmd), scissors, "Cmd inside");
+    assert_eq!(over(&probe, inside, cmd_shift), over(&probe, inside, cmd), "Cmd+Shift inside, the same as Cmd");
+    assert_eq!(over(&probe, inside, cmd_alt), Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Copy))), "Cmd+Alt inside");
+    assert_eq!(drag_kind(&probe, inside, cmd_shift, SelectionOperation::New, PressRule::Drags), None, "a Cmd+Shift press still cuts nothing");
+    assert_eq!(over(&probe, outside, cmd_shift), None, "Cmd+Shift outside: the tool's cursor");
+    assert_eq!(over(&Fake::empty(), inside, cmd_shift), None, "Cmd+Shift with nothing selected");
+    let floating = Fake::floating(selection, selection);
+    assert_eq!(over(&floating, inside, cmd_shift), None, "Cmd+Shift over a floating piece, as before");
+    let open = PressRule::clicks(true);
+    assert_eq!(cursor_over(&probe, inside, cmd_shift, SelectionOperation::New, open, None), None, "an open outline takes no press inside");
+}
