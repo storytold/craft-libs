@@ -103,9 +103,9 @@ fn bar_steps_keep_a_values_digits_past_twelve_places() {
 fn bar_steps_never_reverse_a_step_much_smaller_than_the_value() {
     let start = 1.0 + f64::EPSILON;
     let small = Setup { step: 2e-16, range: (0.0, 2.0), ..OPACITY };
-    let up = after_key(small, start, Key::ArrowUp, Modifiers::NONE).unwrap_or_default();
+    let up = after_key(small, start, Key::ArrowUp, Modifiers::NONE).expect("Up leaves a value");
     assert!(up > start, "{start:e}, Up: {up:e}");
-    let down = after_key(small, start, Key::ArrowDown, Modifiers::NONE).unwrap_or_default();
+    let down = after_key(small, start, Key::ArrowDown, Modifiers::NONE).expect("Down leaves a value");
     assert!(down < start, "{start:e}, Down: {down:e}");
 }
 
