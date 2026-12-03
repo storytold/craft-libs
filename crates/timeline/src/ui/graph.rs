@@ -1281,7 +1281,8 @@ pub fn nice_step(raw: f64) -> f64 {
 }
 
 /// The value range that shows `curves` (samples, keys and handles) with an 8 % margin each side: 0…100 without
-/// values, at least 0 at the bottom for `mode` Speed, a flat range one unit high.
+/// values, at least 0 at the bottom for `mode` Speed, a flat range one unit high (a value graph's centred on its value,
+/// so a flat curve stands mid-graph, not on an edge).
 // effectcraft: crates/ui-egui/src/panels/graph.rs:328 `auto_range`.
 pub fn auto_range(curves: &[GraphCurve], mode: GraphMode) -> (f64, f64) {
     let mut values = curves.iter().flat_map(|curve| {
@@ -1294,7 +1295,8 @@ pub fn auto_range(curves: &[GraphCurve], mode: GraphMode) -> (f64, f64) {
         low = low.min(0.0);
     }
     if (high - low).abs() < 1e-9 {
-        high = low + 1.0;
+        // A speed graph keeps its 0 at the bottom; a value graph's flat curve stands mid-graph.
+        (low, high) = if mode == GraphMode::Speed { (low, low + 1.0) } else { (low - 0.5, high + 0.5) };
     }
     let margin = (high - low) * AUTO_MARGIN;
     (low - margin, high + margin)

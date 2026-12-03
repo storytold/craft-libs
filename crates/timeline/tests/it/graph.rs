@@ -190,6 +190,37 @@ fn an_inline_range_widens_and_holds_while_shown() {
     assert_eq!(seen.borrow().range_events, events);
 }
 
+/// A flat curve (every key and sample at one value) shown at its own range (`auto_range`, as a host shows a graph the
+/// first time) stands mid-graph, not on the plot's top or bottom edge.
+#[trial]
+fn a_flat_curve_stands_mid_graph() {
+    let keys = [2.0, 4.0, 6.0].map(|at| GraphKey::new(KeyframeId::new(at as u64), secs(at), 100.0, KeyframeInterpolation::Linear));
+    let curves = vec![GraphCurve::new(1, "Curve", vec![(secs(2.0), 100.0), (secs(6.0), 100.0)], keys.to_vec())];
+    let (low, high) = craft_timeline::ui::auto_range(&curves, craft_timeline::ui::GraphMode::Value);
+    let range = Rc::new(RefCell::new(GraphRange { low, high, ..GraphRange::default() }));
+    let plot = Rc::new(RefCell::new(Rect::NOTHING));
+    let (shown, placed) = (range.clone(), plot.clone());
+    let mut view = TimeView::new(Tick::ZERO, 50.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let area = Rect::from_min_size(ui.max_rect().min, vec2(600.0, 180.0));
+        *placed.borrow_mut() = area;
+        let selection = Selection::single(KeyframeId::new(1));
+        let mut range = shown.borrow_mut();
+        TimelineView::new("Timeline", Bind::bound(&mut view), format(), secs(10.0))
+            .show(ui, |ui, _| GraphEditor::new("Graph", Bind::bound(&mut *range), &curves, &selection).layout(GraphLayout::Inline).show_at(ui, area));
+    });
+    fixture.room(vec2(600.0, 200.0));
+    fixture.settle();
+    let key = fixture.by_label(&format!("Curve {}", format_time(secs(4.0), &format()))).expect("the middle key");
+    let area = *plot.borrow();
+    let (from_top, from_bottom) = (key.center().y - area.top(), area.bottom() - key.center().y);
+    assert!(from_top > 0.0 && from_bottom > 0.0, "the key lies inside the plot: {from_top} {from_bottom}");
+    assert!(
+        (from_top - from_bottom).abs() < area.height() / 4.0,
+        "a flat curve stands mid-graph: {from_top} from the top, {from_bottom} from the bottom"
+    );
+}
+
 #[trial]
 fn animation_toggle_exposes_its_automation_key() {
     let mut fixture = Fixture::new(|ui| {
