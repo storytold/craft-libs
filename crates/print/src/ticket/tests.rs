@@ -675,3 +675,48 @@ fn a_paper_the_driver_lists_twice_is_listed_once() {
     assert_eq!(paper_catalog([offer(210_000), offer(210_020)]).len(), 1, "a hundredth of a millimetre apart is the same size");
     assert_eq!(paper_catalog([offer(210_000), offer(215_000)]).len(), 2, "a different size under the same name is kept");
 }
+
+/// The signed A3 model has two private features and no standard duplex declaration.
+#[trial]
+fn konica_duplex_choices_are_checked_against_validated_sides_binding_and_orientation() {
+    const KM: &str = "http://www.konicaminolta.com/printschema/2006";
+    let caps = format!(
+        r#"<p:PrintCapabilities xmlns:p="{NS_PSF}" xmlns:k="{KM}"><p:Feature name="k:DocumentKMDuplex"><p:Option name="k:_1Sided"/><p:Option name="k:_2Sided"/></p:Feature><p:Feature name="k:DocumentBinding"><p:Option name="k:None"/><p:Option name="k:LeftBinding"/><p:Option name="k:TopBinding"/></p:Feature></p:PrintCapabilities>"#
+    );
+    assert_eq!(two_sided(&caps), Some(true));
+    let available = offered(&caps);
+    assert_eq!(available.duplex, Some(true));
+    for landscape in [false, true] {
+        for d in [Duplex::Off, Duplex::LongEdge, Duplex::ShortEdge] {
+            let job = Job { duplex: Some(d), ..Job::default() };
+            let xml = driver_xml(&job, landscape, &caps).unwrap();
+            assert!(xml.contains("km:DocumentKMDuplex"));
+            let expected = match (d, landscape) {
+                (Duplex::Off, _) => "_1Sided",
+                (Duplex::LongEdge, true) | (Duplex::ShortEdge, false) => "TopBinding",
+                _ => "LeftBinding",
+            };
+            assert!(xml.contains(expected));
+            verify_job_options(&xml, &job, 3, available).unwrap();
+            #[cfg(windows)]
+            assert_eq!(one_job_sides(&xml), Some(d != Duplex::Off));
+            let bad = xml.replace(expected, "None");
+            assert!(verify_job_options(&bad, &job, 3, available).is_err());
+            if d != Duplex::Off {
+                assert!(verify_job_options(&xml.replace("psk:PageOrientation", "psk:Other"), &job, 3, available).is_err());
+                verify_job_options(&xml.replace("km:LeftBinding", "km:RightBinding"), &job, 3, available).unwrap();
+            } else {
+                assert!(verify_job_options(&xml.replace("_1Sided", "_2Sided"), &job, 3, Offered { duplex: Some(false), ..available }).is_err());
+            }
+        }
+    }
+    let job = Job { duplex: Some(Duplex::LongEdge), ..Job::default() };
+    assert!(driver_xml(&job, false, &caps.replace("k:LeftBinding", "k:None")).is_err());
+    let other = caps.replace(KM, "urn:other");
+    assert_eq!(two_sided(&other), Some(false));
+    assert!(!driver_xml(&job, false, &other).unwrap().contains("km:"));
+    let standard = format!(r#"<p:Feature xmlns:s="{NS_PSK}" name="s:DocumentDuplex"><p:Option name="s:TwoSidedLongEdge"/></p:Feature>"#);
+    let both = caps.replace("</p:PrintCapabilities>", &(standard + "</p:PrintCapabilities>"));
+    assert!(driver_xml(&job, false, &both).unwrap().contains("psk:DocumentDuplex"));
+    assert!(!driver_xml(&Job::default(), false, &caps).unwrap().contains("DocumentKMDuplex"));
+}

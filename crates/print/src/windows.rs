@@ -315,8 +315,7 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
             )));
         }
     };
-    let document_only = ticket::document_duplex_only(capabilities_xml, job.duplex);
-    let requested = PrintTicket::from_xml(ticket::ticket_xml_with(job, landscape, document_only, ticket::grey_option(capabilities_xml)));
+    let requested = PrintTicket::from_xml(ticket::driver_xml(job, landscape, capabilities_xml)?);
     let mut document = PrintTicketDocument::parse_from_bytes(requested.get_xml()).map_err(spool_error)?;
     if let Some(media) = media {
         let media_ticket: PrintTicket = media.clone().into();
@@ -550,6 +549,34 @@ pub(crate) mod tests {
         let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
         ticket::verify_job_options(xml, &resolved, 1, driver_offers(&device)).unwrap();
         eprintln!("queue={name}, DEVMODE={declared:?}, automatic duplex={supported:?}, validated binding={expected:?}");
+    }
+
+    /// Runs on the signed A3 PS-PPD queue. Validate the candidate through both Windows representations.
+    #[trial]
+    #[ignore]
+    fn installed_konica_private_duplex_survives_driver_validation_and_devmode() {
+        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
+        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
+        assert_eq!(two_sided(&device), Some(true));
+        let offered = driver_offers(&device);
+        assert_eq!(offered.duplex, Some(true));
+        for landscape in [false, true] {
+            let sheet = if landscape { (792.0, 612.0) } else { (612.0, 792.0) };
+            for duplex in [None, Some(crate::Duplex::Off), Some(crate::Duplex::LongEdge), Some(crate::Duplex::ShortEdge)] {
+                let job = Job { duplex, printer: Some(name.clone()), ..Job::default() };
+                let (ticket, _) = driver_ticket(&device, &job, sheet, landscape).unwrap();
+                let bytes = ticket.to_dev_mode(&device).unwrap();
+                let back = PrintTicket::from_dev_mode(&device, &bytes).unwrap();
+                for ticket in [&ticket, &back] {
+                    let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
+                    ticket::verify_job_options(xml, &job, 3, offered).unwrap();
+                    assert!(xml.contains("DocumentKMDuplex"));
+                    // A fresh A3 queue defaults to two-sided, with no explicit binding.
+                    assert_eq!(ticket::one_job_sides(xml), Some(duplex != Some(crate::Duplex::Off)));
+                }
+                eprintln!("signed A3 landscape={landscape} binding={duplex:?} survived driver validation and DEVMODE conversion");
+            }
+        }
     }
 
     #[trial]

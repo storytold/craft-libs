@@ -2,6 +2,8 @@
 //! numbers, so it is tested on every platform. The calls that hand them to the driver are in
 //! `windows.rs`.
 
+mod konica;
+
 use crate::Error;
 use crate::{Duplex, Job, OutputColor};
 
@@ -108,19 +110,47 @@ pub(crate) fn grey_option(capabilities_xml: &str) -> Grey {
 /// capabilities before choosing the feature and returns an error when those capabilities
 /// cannot be read.
 pub(crate) fn ticket_xml_with(job: &Job, landscape: bool, document_only: bool, grey: Grey) -> String {
-    let orientation = if landscape { "Landscape" } else { "Portrait" };
-    let duplex = match job.duplex {
+    ticket_with_options(job, landscape, standard_duplex(job.duplex, document_only), grey)
+}
+
+fn standard_duplex(choice: Option<Duplex>, document_only: bool) -> String {
+    match choice {
         None => String::new(),
         Some(duplex) => {
-            let option = match duplex {
-                Duplex::Off => "OneSided",
-                Duplex::LongEdge => "TwoSidedLongEdge",
-                Duplex::ShortEdge => "TwoSidedShortEdge",
-            };
+            let option = standard_binding(duplex);
             let feature = if document_only { "DocumentDuplex" } else { "JobDuplexAllDocumentsContiguously" };
             format!("\n <psf:Feature name=\"psk:{feature}\"><psf:Option name=\"psk:{option}\"/></psf:Feature>")
         }
+    }
+}
+
+/// Prefer the standard option when available, otherwise ask the signed driver's private feature.
+pub(crate) fn driver_xml(job: &Job, landscape: bool, capabilities: &str) -> Result<String, Error> {
+    let document = crate::xml::parse(capabilities).map_err(spool_error)?;
+    let document_only = document_duplex_only(capabilities, job.duplex);
+    let duplex = match job.duplex {
+        Some(d)
+            if konica::present(&document)
+                && !document_only
+                && !duplex_option(&document, "JobDuplexAllDocumentsContiguously", standard_binding(d)) =>
+        {
+            konica::request(&document, d, landscape)?
+        }
+        _ => standard_duplex(job.duplex, document_only),
     };
+    Ok(ticket_with_options(job, landscape, duplex, grey_option(capabilities)))
+}
+
+fn standard_binding(duplex: Duplex) -> &'static str {
+    match duplex {
+        Duplex::Off => "OneSided",
+        Duplex::LongEdge => "TwoSidedLongEdge",
+        Duplex::ShortEdge => "TwoSidedShortEdge",
+    }
+}
+
+fn ticket_with_options(job: &Job, landscape: bool, duplex: String, grey: Grey) -> String {
+    let orientation = if landscape { "Landscape" } else { "Portrait" };
     let collate = if job.collate { "Collated" } else { "Uncollated" };
     let color = match (job.output_color(), grey) {
         (None, _) => "",
@@ -362,9 +392,13 @@ pub(crate) fn matching_paper(papers: &[Paper<'_>], width: f64, height: f64) -> O
 }
 
 fn named(node: roxmltree::Node<'_, '_>, local: &str) -> bool {
+    named_in(node, NS_PSK, local)
+}
+
+fn named_in(node: roxmltree::Node<'_, '_>, namespace: &str, local: &str) -> bool {
     node.attribute("name").is_some_and(|v| {
         let (prefix, name) = v.split_once(':').map_or((None, v), |(p, n)| (Some(p), n));
-        name == local && node.lookup_namespace_uri(prefix) == Some(NS_PSK)
+        name == local && node.lookup_namespace_uri(prefix) == Some(namespace)
     })
 }
 
@@ -395,9 +429,10 @@ pub(crate) fn document_duplex_only(xml: &str, duplex: Option<Duplex>) -> bool {
 pub(crate) fn two_sided(xml: &str) -> Option<bool> {
     let document = crate::xml::parse(xml).ok()?;
     Some(
-        ["JobDuplexAllDocumentsContiguously", "DocumentDuplex"]
-            .into_iter()
-            .any(|feature| ["TwoSidedLongEdge", "TwoSidedShortEdge"].into_iter().any(|option| duplex_option(&document, feature, option))),
+        konica::supports_duplex(&document)
+            || ["JobDuplexAllDocumentsContiguously", "DocumentDuplex"]
+                .into_iter()
+                .any(|feature| ["TwoSidedLongEdge", "TwoSidedShortEdge"].into_iter().any(|option| duplex_option(&document, feature, option))),
     )
 }
 
@@ -512,7 +547,7 @@ pub(crate) fn offered(capabilities_xml: &str) -> Offered {
     };
     Offered {
         // The schema's two duplex features are alternatives; a driver offers one or the other.
-        duplex: Some(options("JobDuplexAllDocumentsContiguously").chain(options("DocumentDuplex")).next().is_some()),
+        duplex: Some(konica::present(&document) || options("JobDuplexAllDocumentsContiguously").chain(options("DocumentDuplex")).next().is_some()),
         // A vendor's own option might be colour, so only the two schema keywords count as not.
         color: Some(options("PageOutputColor").any(|n| !named(n, "Monochrome") && !named(n, "Grayscale"))),
         grey: Some(options("PageOutputColor").any(|n| named(n, "Monochrome") || named(n, "Grayscale"))),
@@ -547,13 +582,17 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
     fn option<'a, 'i>(feature: roxmltree::Node<'a, 'i>) -> Option<roxmltree::Node<'a, 'i>> {
         feature.children().find(|n| n.has_tag_name((NS_PSF, "Option")))
     }
-    let mut two_sided = false;
+    let mut sides = if konica::present(&document) { Some(konica::sides(&document)?) } else { None };
     for feature in features(&["JobDuplexAllDocumentsContiguously", "DocumentDuplex"]) {
-        match option(feature) {
-            Some(o) if named(o, "OneSided") => {}
-            Some(o) if named(o, "TwoSidedLongEdge") || named(o, "TwoSidedShortEdge") => two_sided = true,
+        let current = match option(feature) {
+            Some(o) if named(o, "OneSided") => false,
+            Some(o) if named(o, "TwoSidedLongEdge") || named(o, "TwoSidedShortEdge") => true,
             _ => return None,
+        };
+        if sides.is_some_and(|s| s != current) {
+            return None;
         }
+        sides = Some(current);
     }
     if features(&["JobNUpAllDocumentsContiguously", "DocumentNUp"])
         .any(|f| integer(&document, f, "ScoredProperty", "PagesPerSheet").is_some_and(|n| n > 1))
@@ -565,7 +604,7 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
     {
         return None;
     }
-    Some(two_sided)
+    Some(sides.unwrap_or(false))
 }
 
 /// Confirm explicit job options survived driver validation. Collation only changes output
@@ -609,15 +648,15 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
         }
     }
     if let Some(duplex) = job.duplex {
-        let wanted = match duplex {
-            Duplex::Off => "OneSided",
-            Duplex::LongEdge => "TwoSidedLongEdge",
-            Duplex::ShortEdge => "TwoSidedShortEdge",
-        };
-        let one_sided_only = duplex == Duplex::Off && offered.duplex == Some(false);
-        let duplex_options = [option("JobDuplexAllDocumentsContiguously"), option("DocumentDuplex")];
-        let retained = duplex_options.iter().any(Option::is_some) && duplex_options.into_iter().flatten().all(|n| named(n, wanted));
-        if !one_sided_only && !retained {
+        let wanted = standard_binding(duplex);
+        let vendor = konica::present(&document);
+        let standard = [option("JobDuplexAllDocumentsContiguously"), option("DocumentDuplex")];
+        let has_standard = standard.iter().any(Option::is_some);
+        let simplex_only = !vendor && !has_standard && duplex == Duplex::Off && offered.duplex == Some(false);
+        if (!simplex_only && !vendor && !has_standard)
+            || standard.into_iter().flatten().any(|n| !named(n, wanted))
+            || (vendor && !konica::retained(&document, duplex))
+        {
             return Err(refused("simplex/duplex setting"));
         }
     }
