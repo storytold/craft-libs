@@ -48,10 +48,9 @@ log = "0.4"
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
 # and the job (Windows.Data.Pdf drawn with Direct2D into the XPS print API, options as a
 # PrintTicket) are safe wrappers over Win32 and WinRT (BSD-3-Clause). Its default `pdfium`
-# feature downloads PDFium at build time and is off. The maintained BSD-3-Clause fork
-# preserves terminal failures/cancellation and bounds the completion notification wait.
-# winprint 0.3.1: pages drawn at the ticket's resolution, progress with cancellation, and the cancel guard.
-winprint = { git = "https://github.com/ArcticLampyrid/winprint.rs", tag = "v0.3.1", default-features = false }
+# feature downloads PDFium at build time and is off. The immutable upstream v0.3.1 commit
+# supplies rendering at the ticket's resolution, progress with cancellation, and the cancel guard.
+winprint = { git = "https://github.com/ArcticLampyrid/winprint.rs", rev = "0de575427923fa9b98c8924d59d59ca8950aafe1", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.
