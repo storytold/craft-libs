@@ -59,8 +59,8 @@ pub struct RootEnv {
     /// The definition of `theme` when it is a library theme: no built-in has its id, so the tokens resolve from this.
     /// Set only with `theme`, by `library_theme`; `theme(id)` clears it.
     pub(super) theme_def: Option<Arc<ThemeDef>>,
-    /// The user's accent over the theme (`ThemeDef::with_accent`); `None` keeps the theme's own.
-    pub(super) accent: Option<craft_theme::Rgba>,
+    /// The user's accent over the theme (`ThemeDef::with_accents`); `None` keeps the theme's own.
+    pub(super) accent: Option<craft_theme::AccentSeeds>,
     /// Root app values.
     pub values: AppValues,
     /// Today's date in the host's time zone; the runtime reads no wall clock.
@@ -183,8 +183,14 @@ impl RootEnv {
     /// Overrides `seeds.accent` of whichever theme resolves, built-in or library, in both modes; the accent ramp derives
     /// from the seed, and the theme's fixed accent colours give way to it ([`ThemeDef::with_accent`]). `None` keeps the
     /// theme's own.
-    pub fn accent(mut self, seed: Option<craft_theme::Rgba>) -> Self {
-        self.accent = seed;
+    pub fn accent(self, seed: Option<craft_theme::Rgba>) -> Self {
+        self.accents(seed.map(craft_theme::AccentSeeds::same))
+    }
+
+    /// Overrides the accent of whichever theme resolves with one seed per mode: an accent family with a deeper shade for
+    /// light panels and a brighter one for dark ones ([`ThemeDef::with_accents`]). `None` keeps the theme's own.
+    pub fn accents(mut self, seeds: Option<craft_theme::AccentSeeds>) -> Self {
+        self.accent = seeds;
         self
     }
 
