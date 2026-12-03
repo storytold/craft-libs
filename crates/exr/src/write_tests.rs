@@ -389,7 +389,7 @@ fn small_and_uncompressed_parts_keep_the_serial_path_in_a_parallel_file() {
     }
 
     // A large ZIP16 part of four blocks, then an uncompressed and a ZIP1 part with one row, far
-    // under 16 KiB, per block.
+    // under 16 KiB, per block, then a second large part to resume the parallel path.
     let channels = [FLOAT, HALF, UINT];
     let large_window = Window { width: 2048, height: 52, ..WINDOW };
     let small_window = Window { width: 8, height: 6, ..WINDOW };
@@ -397,13 +397,14 @@ fn small_and_uncompressed_parts_keep_the_serial_path_in_a_parallel_file() {
         Part { name: Some("Large"), data_window: large_window, channels: &channels, compression: Compression::Zip16 },
         Part { name: Some("Plain"), data_window: small_window, channels: &channels, compression: Compression::None },
         Part { name: Some("Small"), data_window: small_window, channels: &channels, compression: Compression::Zip1 },
+        Part { name: Some("Last"), data_window: large_window, channels: &channels, compression: Compression::Zip16 },
     ];
     let write = |workers, starts: &RefCell<Vec<(usize, usize)>>| {
         let len = Cell::new(0);
         let mut out = CountingOutput { cursor: Cursor::new(Vec::new()), len: &len };
         write_scanlines_with_workers(&mut out, large_window, &parts, &Metadata::default(), workers, |part, row, channel, samples| {
-            // Output size when a block is requested: every row of a small part, every 16th of the large one.
-            if channel == 0 && (part > 0 || row % 16 == 0) {
+            // Output size when a block is requested: every row of a small part, every 16th of a large one.
+            if channel == 0 && (matches!(part, 1 | 2) || row % 16 == 0) {
                 starts.borrow_mut().push((part, len.get()));
             }
             sample_row(part, row, channel, samples)
@@ -417,8 +418,8 @@ fn small_and_uncompressed_parts_keep_the_serial_path_in_a_parallel_file() {
     // A block of a small part is requested only after the chunk before it has been written.
     for (workers, starts) in [(1, serial_starts), (3, parallel_starts)] {
         let starts = starts.into_inner();
-        assert_eq!(starts.len(), 4 + 6 + 6);
-        assert!(starts.windows(2).all(|pair| pair[1].0 == 0 || pair[1].1 > pair[0].1), "{workers} workers: {starts:?}");
+        assert_eq!(starts.len(), 4 + 6 + 6 + 4);
+        assert!(starts.windows(2).all(|pair| !matches!(pair[1].0, 1 | 2) || pair[1].1 > pair[0].1), "{workers} workers: {starts:?}");
     }
 }
 
@@ -438,10 +439,14 @@ fn compressors_drop_queued_blocks_after_a_callback_or_writer_error() {
         let result = std::thread::scope(|scope| {
             // Frees the compressors a moment after the error, once the writer has had time to react.
             scope.spawn(|| {
-                while !failed.load(Ordering::Acquire) {
+                // The limit only keeps a broken writer from hanging the test.
+                for _ in 0..10_000 {
+                    if failed.load(Ordering::Acquire) {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(300));
                 released.store(true, Ordering::Release);
             });
             compress_in_parallel(
