@@ -101,6 +101,7 @@ pass_state! {
         held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
         view_fills: crate::layout::body::ViewFills,
+        view_leasts: crate::layout::body::ViewLeasts,
         held_widths: crate::layout::body::HeldWidths,
         first_lines: crate::layout::body::FirstLines,
         row_lines: crate::layout::body::RowLines,

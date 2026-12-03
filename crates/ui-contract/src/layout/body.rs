@@ -152,11 +152,11 @@ pub(crate) struct FillCounts(IdMap<f32>);
 #[derive(Default)]
 pub(crate) struct ViewFills(IdMap<(Axis, f32, f32)>);
 
-/// What the content of a memoized view whose content fills the axis the body around it shares took along that axis
-/// besides its filling children, in its last run: the item spacing between its children and the children that do not
-/// fill. The body around the view counts it as fixed room, as it counts those children shown there directly.
-#[derive(Clone, Copy)]
-struct ViewFixed(f32);
+/// The least each leaf that fills the axis the memoized view around it shares takes along that axis, by leaf id, as
+/// its measure step asked it (`note_view_least`): the view's content keeps no transcript of the body around the view
+/// that `layout_memory::fill_least` reads.
+#[derive(Default)]
+pub(crate) struct ViewLeasts(IdMap<f32>);
 
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
 /// settles its width from the others, and the column's second sweep gives it the settled width.
@@ -522,7 +522,13 @@ fn main_fill(ui: &Ui, env: &Env, id: Id, axis: Axis, weight: f32) -> MainFill {
     let Some((body, _)) = env.fill_body.filter(|(_, along)| *along == axis) else { return MainFill::Room(0.0) };
     layout_memory::leaf_fill(ui.ctx(), id, body, axis);
     if let Some(share) = env.fill_share {
-        return MainFill::Share(share, layout_memory::fill_least(ui.ctx(), id, axis));
+        // A leaf that fills the content of a memoized view takes the least its measure step noted: the view's content
+        // keeps no transcript of the body around it.
+        let least = match in_view_fill(env, axis) {
+            true => pass_state::with::<ViewLeasts, _>(ui.ctx(), |leasts| leasts.0.remove(&id)).unwrap_or(0.0),
+            false => layout_memory::fill_least(ui.ctx(), id, axis),
+        };
+        return MainFill::Share(share, least);
     }
     if measure::active(ui.ctx()) {
         count_fill(ui.ctx(), body, weight);
@@ -567,19 +573,25 @@ pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
 }
 
 /// The axis the content of the memoized view `view` filled in the run that just ended, with the sum of the weights of
-/// its filling children, as `fill_size` noted them; closes the record. It keeps what the content, `size` large, took
-/// along that axis besides its filling children (`view_fixed`).
-pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id, size: egui::Vec2) -> Option<(Axis, f32)> {
+/// its filling children, as `fill_size` noted them, and what the content, `size` large, took along that axis besides
+/// its filling children (the item spacing and the children that do not fill); closes the record. The view's entry
+/// keeps the last (`runtime::lazy::Measured::fixed`).
+pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id, size: egui::Vec2) -> Option<(Axis, f32, f32)> {
     let (axis, weight, took) = pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))?;
     let along = if axis == Axis::X { size.x } else { size.y };
-    crate::runtime::egui::memory::put(ctx, view, ViewFixed((along - took).max(0.0)));
-    Some((axis, weight))
+    Some((axis, weight, (along - took).max(0.0)))
 }
 
-/// What the content of the memoized view `view` took along the axis it fills besides its filling children in its last
-/// run (`ViewFixed`); 0 before one.
-pub(crate) fn view_fixed(ctx: &egui::Context, view: Id) -> f32 {
-    crate::runtime::egui::memory::peek_copy::<ViewFixed>(ctx, view).map_or(0.0, |fixed| fixed.0)
+/// Notes the least `least` the leaf `id`, which fills the axis the memoized view around it shares, takes along it, for
+/// its `fill_size` in this run (`ViewLeasts`).
+pub(crate) fn note_view_least(ctx: &egui::Context, id: Id, least: f32) {
+    pass_state::with::<ViewLeasts, _>(ctx, |leasts| leasts.0.insert(id, least));
+}
+
+/// Whether a leaf placed under `env` fills `axis` as a child of the content of a memoized view that shares it with the
+/// body around the view (`Scoped::fill_view`): its least comes from `note_view_least`.
+pub(crate) fn in_view_fill(env: &Env, axis: Axis) -> bool {
+    env.fill_view.zip(env.fill_body).is_some_and(|((view, along), (body, shared))| view == body && along == axis && shared == axis)
 }
 
 /// The share of one weight a child placed under `env` that fills its body along `axis` takes there, once its body knows

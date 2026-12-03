@@ -1757,10 +1757,19 @@ fn measure_step(
         && [craft_behavior::Axis::X, craft_behavior::Axis::Y]
             .into_iter()
             .any(|axis| fills(axis) && crate::layout::counting_fills(ctx, &begun.place, axis));
+    // A leaf that fills the content of a memoized view sharing its axis with the body around the view tells the view its
+    // least for its share (`layout::note_view_least`): the view's content keeps no transcript of that body.
+    let view_fill = [craft_behavior::Axis::X, craft_behavior::Axis::Y]
+        .into_iter()
+        .find(|axis| shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && fills(*axis) && crate::layout::in_view_fill(&begun.place, *axis));
     let min = (in_label || tells_least).then(|| {
         let (took, inputs) = ask(&mut *t, Proposal::Min, None, Vec2::ZERO);
         Call { proposal: Proposal::Min, room: None, inputs, took }
     });
+    if let Some(axis) = view_fill {
+        let least = min.as_ref().map_or_else(|| ask(&mut *t, Proposal::Min, None, Vec2::ZERO).0, |min| min.took);
+        crate::layout::note_view_least(ctx, id, if axis == craft_behavior::Axis::X { least.x } else { least.y });
+    }
     let min_took = min.as_ref().filter(|_| in_label).map(|min| min.took);
     // A leaf's measure calls are what its body's layout takes from it: a measuring run keeps them in the body's
     // transcript, and a real run its kept transcript serves checks them against this run's. A leaf shown at a rect
