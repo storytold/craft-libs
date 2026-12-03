@@ -114,7 +114,8 @@ pub const PAPER_SIZE_EPSILON: f64 = 5.0;
 
 /// The index of the size in `sizes` nearest `size` (both in points, either way round) with each
 /// side within [`PAPER_SIZE_EPSILON`]; on a tie the first, and `None` for a size near none of
-/// them or with a side that is not a finite number. For a Print dialog matching a page, or a
+/// them or with a side that is not a finite number; a size in `sizes` with such a side is
+/// skipped. For a Print dialog matching a page, or a
 /// driver's default paper, to a paper when none is exactly its size: the app passes the sizes of
 /// its whole paper list, standard sheets and the driver's papers together, so the nearest of all
 /// of them wins. The paper a Windows job is sent on is still the driver's own option for the
@@ -129,6 +130,9 @@ pub fn nearest_paper_size(sizes: impl IntoIterator<Item = (f64, f64)>, size: (f6
         .into_iter()
         .enumerate()
         .filter_map(|(i, p)| {
+            if !p.0.is_finite() || !p.1.is_finite() {
+                return None;
+            }
             let (dw, dh) = ((p.0.min(p.1) - size.0).abs(), (p.0.max(p.1) - size.1).abs());
             (dw <= PAPER_SIZE_EPSILON && dh <= PAPER_SIZE_EPSILON).then_some((dw + dh, i))
         })
