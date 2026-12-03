@@ -92,6 +92,30 @@ pub(crate) fn reported_margins(requested: (u32, u32), reported: (u32, u32), orig
     None
 }
 
+#[cfg(any(test, windows))]
+pub(crate) fn exact_margins(sheet: (u32, u32), reported: (u32, u32), origin: (u32, u32), extent: (u32, u32)) -> Option<[f64; 4]> {
+    if !sizes_match(sheet, reported) {
+        return None;
+    }
+    margins_from_imageable_mm(reported, origin, extent)
+}
+
+impl crate::WindowsPaperForm {
+    /// Measure this exact form using the job's printer, orientation and accepted driver Properties.
+    /// The sheet dimensions are in points in output orientation. Returns millimetres in left,
+    /// bottom, right, top order, or None if the driver cannot confirm the form and feed axes.
+    /// This performs synchronous discovery, creates no spool job and belongs on a worker thread.
+    pub fn exact_margins_mm(&self, job: &crate::Job, sheet: (f64, f64)) -> Option<[f64; 4]> {
+        #[cfg(windows)]
+        return crate::windows::exact_form_margins(self, job, sheet);
+        #[cfg(not(windows))]
+        {
+            let _ = (job, sheet);
+            None
+        }
+    }
+}
+
 /// Read the default key, sheets and available printable margins for one Windows queue.
 /// The driver is asked about at most 256 sheets, and about the margins of the first 64.
 /// This is synchronous. Call it off the UI thread, since a driver can hold the query.
