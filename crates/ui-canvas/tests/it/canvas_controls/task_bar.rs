@@ -400,6 +400,7 @@ fn a_fixed_task_bar_ignores_a_drag_shows_no_more_menu_and_opens_above_with_no_ro
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
     }));
     let mut fixture = fixture(&scene, true);
     fixture.settle();
@@ -462,6 +463,7 @@ fn a_bar_whose_anchor_fills_the_area_keeps_its_members_at_the_bottom_edge() {
             bounds: Rect::NOTHING,
             area: Rect::NOTHING,
             rect: Rect::NOTHING,
+            leading_actions: 0,
         }));
         let mut fixture = fixture(&scene, fixed);
         fixture.settle();
@@ -516,6 +518,7 @@ fn a_dragged_task_bar_stands_under_the_pointer_in_each_frame_and_writes_its_plac
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
     }));
     let mut fixture = fixture(&scene, false);
     fixture.settle();
