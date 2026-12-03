@@ -123,6 +123,10 @@ pub(crate) struct Shared {
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
+    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus is on its way
+    /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
+    /// or its wait is over.
+    focus_opening: Vec<(ViewportId, f64)>,
 }
 
 /// One viewport's window record.
@@ -781,12 +785,22 @@ fn follow_activity(ctx: &Context) {
     let minimized = viewports::current(ctx).minimized;
     let now = pass::now(ctx);
     // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
-    // its other popups stay open and its palettes keep their level.
+    // its other popups stay open and its palettes keep their level. The same holds while the focus is on its way from
+    // the opener to a popup window that just opened: on macOS the opener gives it up a frame or more before the popup
+    // window takes it.
+    // A popup window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
+    let reported: Vec<ViewportId> = windows
+        .iter()
+        .copied()
+        .filter(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)))
+        .collect();
     let handoff = shared(ctx, |shared| {
         if !focused.is_empty() {
             shared.focus_handoff = None;
         }
-        shared.focus_handoff.filter(|due| now < *due)
+        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && !reported.contains(popup) && now < *due);
+        let opening = shared.focus_opening.iter().map(|(_, due)| *due);
+        shared.focus_handoff.into_iter().chain(opening).filter(|due| now < *due).reduce(f64::max)
     });
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);
