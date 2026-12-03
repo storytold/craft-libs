@@ -13,7 +13,7 @@ use crate::style::Ink;
 use crate::style::UiTokens;
 pub(crate) use art::Art;
 use art::Mark;
-use craft_behavior::{CountMark, CursorBadge, PaintedCursor, PointerGlyph};
+use craft_behavior::{CountMark, CursorBadge, OutlineWeight, PaintedCursor, PointerGlyph};
 use craft_i18n::Direction;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use std::cell::RefCell;
@@ -69,15 +69,15 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
     let ink = crate::style::ink_color(&env.tokens, Ink::OnDark);
     let edge = env.tokens.stroke.thin;
     match cursor {
-        PaintedCursor::Outline { rings, centre, badge, .. } => {
+        PaintedCursor::Outline { rings, weight, centre, badge, .. } => {
             if !marks_only {
-                outline(&pen, rings);
+                outline(&pen, rings, *weight);
             }
             tip_marks(&pen, *centre || marks_only, *badge, pen.thin, pen.fill);
         }
-        PaintedCursor::Circle { radius, centre, badge, .. } => {
+        PaintedCursor::Circle { radius, weight, centre, badge, .. } => {
             if !marks_only {
-                circle(&pen, *radius, edge, ink);
+                tip_ring(&pen, *radius, *weight, ink);
             }
             tip_marks(&pen, *centre || marks_only, *badge, edge, ink);
         }
@@ -291,11 +291,6 @@ impl Pen {
     }
 }
 
-/// A circle of `radius` points around the pointer.
-pub(crate) fn circle(pen: &Pen, radius: f32, width: f32, color: Color32) {
-    pen.lines(width, color, &[Line::Circle(Vec2::ZERO, radius)]);
-}
-
 /// A crosshair with arms of `arm` points.
 pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
     if pen.open_cross {
@@ -319,12 +314,31 @@ pub(crate) fn tip_marks(pen: &Pen, centre: bool, badge: Option<CursorBadge>, wid
     }
 }
 
-/// Rings of a brush tip, as offsets from the pointer.
-pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>]) {
+/// A brush tip's ring at `weight`: [`OutlineWeight::hairlines`] wide in the halo, with a light line in `color` a third
+/// as wide down its middle. Its outer edge stays where the [`OutlineWeight::ExtraBold`] ring of `radius` has it.
+pub(crate) fn tip_ring(pen: &Pen, radius: f32, weight: OutlineWeight, color: Color32) {
+    let [halo, line] = ring_widths(pen, weight);
+    let radius = radius + (pen.thin * OutlineWeight::ExtraBold.hairlines() - halo) / 2.0;
+    for (width, color) in [(halo, pen.halo), (line, color)] {
+        if color.a() != 0 {
+            pen.push(Mark::Ring(Vec2::ZERO, radius, Stroke::new(width, color)));
+        }
+    }
+}
+
+/// The halo and line widths of a brush tip ring at `weight`.
+fn ring_widths(pen: &Pen, weight: OutlineWeight) -> [f32; 2] {
+    let halo = pen.thin * weight.hairlines();
+    [halo, halo / OutlineWeight::ExtraBold.hairlines()]
+}
+
+/// Rings of a brush tip at `weight`, as offsets from the pointer, centred on the rings' lines.
+pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>], weight: OutlineWeight) {
+    let [halo, line] = ring_widths(pen, weight);
     for ring in rings.iter().filter(|ring| ring.len() >= 2) {
         let points: Vec<Vec2> = ring.iter().map(|p| p.to_vec2()).collect();
-        pen.push(Mark::Path(points.clone(), true, Stroke::new(pen.thin * 3.0, pen.halo)));
-        pen.push(Mark::Path(points, true, Stroke::new(pen.thin, pen.fill)));
+        pen.push(Mark::Path(points.clone(), true, Stroke::new(halo, pen.halo)));
+        pen.push(Mark::Path(points, true, Stroke::new(line, pen.fill)));
     }
 }
 
