@@ -59,7 +59,7 @@ workspace = true
 # review before bumping. The settings chosen in a driver's own dialog become a ticket through
 # `PrintTicket::from_dev_mode` (winprint.rs#24, pinned at its merge commit on winprint.rs's
 # `main`).
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "8ae097ef941b432b0e7671b1ec3a506800e65e57", default-features = false }
+winprint = { git = "https://github.com/storytold/winprint.rs", rev = "6262857d8209d819610c2e6e7a20f6215230bf62", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.
