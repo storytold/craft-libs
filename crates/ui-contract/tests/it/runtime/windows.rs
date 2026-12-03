@@ -1874,6 +1874,81 @@ fn a_menu_of_the_root_closes_on_a_press_in_a_palette_beside_it() {
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the palette closes the menu");
 }
 
+/// An absorbing menu of the root closes on secondary and middle presses that also reach the palette beside it.
+#[trial]
+fn an_absorbing_root_menu_closes_on_other_buttons_in_a_palette() {
+    for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+        let windows = on_x11();
+        windows.root_info(focus(true));
+        let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+        let closed = RefCell::new(Vec::new());
+        let received = Cell::new(false);
+        let frame = |child: Vec<Event>| {
+            windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(true), ..ViewportInfo::default() });
+            windows.frame(vec![], child, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    received.set(received.get() || ui.ctx().input(|input| input.pointer.button_pressed(button)));
+                });
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+            })
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        assert_eq!(*closed.borrow(), [], "the menu stays open without a press");
+        let at = Pos2::new(20.0, 20.0);
+        frame(vec![
+            moved(at),
+            Event::PointerButton { pos: at, button, pressed: true, modifiers: egui::Modifiers::NONE },
+            Event::PointerButton { pos: at, button, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        frame(vec![]);
+        assert!(received.get(), "the {button:?} press reaches the palette");
+        assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the {button:?} press closes the menu");
+    }
+}
+
+/// A palette press that opens a root menu leaves it open through a discard pass and later frames.
+#[trial]
+fn a_palette_press_does_not_dismiss_the_root_menu_it_opens() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+    let open = Cell::new(false);
+    let closed = RefCell::new(Vec::new());
+    let frame = |child: Vec<Event>, discard: bool| {
+        let discard = Cell::new(discard);
+        windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(true), ..ViewportInfo::default() });
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if ui.ctx().input(|input| input.pointer.primary_pressed()) {
+                    open.set(true);
+                }
+            });
+            if open.get() {
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+            }
+            if discard.take() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+            }
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![], false);
+    }
+    let at = Pos2::new(20.0, 20.0);
+    frame(vec![moved(at), press(at), release(at)], true);
+    assert!(open.get(), "the palette press opens the root menu");
+    assert_eq!(*closed.borrow(), [], "the opening press leaves the menu open through the discard pass");
+    for _ in 0..3 {
+        frame(vec![], false);
+    }
+    assert_eq!(*closed.borrow(), [], "the opening press leaves the menu open in later frames");
+    frame(vec![press(at), release(at)], false);
+    frame(vec![], false);
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later palette press closes the menu");
+}
+
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed
 /// opens hidden and appears in the frames after.
 #[trial]

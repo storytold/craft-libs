@@ -118,8 +118,8 @@ pub(crate) struct Shared {
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
     /// overlapping windows.
     stacking: Vec<ViewportId>,
-    /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
-    presses: Vec<(ViewportId, u64)>,
+    /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
+    presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
@@ -414,14 +414,24 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     if handed_off && tracked == Some(viewport) {
         shared(ctx, |shared| shared.tracked_move = None);
     }
-    let pressed =
-        input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }));
-    if pressed {
-        let frame = pass::root_frame_nr(ctx);
+    let buttons: Vec<_> = input
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            egui::Event::PointerButton { button, pressed: true, .. } => Some(*button),
+            _ => None,
+        })
+        .collect();
+    if !buttons.is_empty() {
+        let at = (pass::root_frame_nr(ctx), pass::pass_nr(ctx, ViewportId::ROOT));
         shared(ctx, |shared| {
-            shared.presses.retain(|(_, at)| at + 1 >= frame);
-            shared.presses.push((viewport, frame));
+            shared.presses.retain(|(_, _, (frame, _))| frame + 1 >= at.0);
+            shared.presses.extend(buttons.into_iter().map(|button| (viewport, button, at)));
         });
+        if viewport != ViewportId::ROOT {
+            crate::runtime::inputs::bump_in(ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Press);
+            repaint::request_of(ctx, ViewportId::ROOT);
+        }
     }
     released || located
 }
@@ -562,12 +572,30 @@ pub(crate) fn pressed_elsewhere(ctx: &Context, popup: ViewportId, appeared: bool
     let opener = pass::current_viewport(ctx);
     let frame = pass::root_frame_nr(ctx);
     let presses = shared(ctx, |shared| shared.presses.clone());
-    presses.into_iter().filter(|(_, at)| *at == frame || (!appeared && at + 1 == frame)).any(|(viewport, _)| {
-        if viewport == opener {
-            return false;
-        }
-        // A press in a popup window opened from the popup is inside its family.
-        !in_family(ctx, viewport, popup)
+    presses
+        .into_iter()
+        .filter(|(_, button, (at, _))| *button == egui::PointerButton::Primary && (*at == frame || (!appeared && at + 1 == frame)))
+        .any(|(viewport, _, _)| {
+            if viewport == opener {
+                return false;
+            }
+            // A press in a popup window opened from the popup is inside its family.
+            !in_family(ctx, viewport, popup)
+        })
+}
+
+/// Whether a press after the root layer `id` opens lands outside the root window and its popup windows.
+/// `any_button` includes secondary and middle presses.
+pub(crate) fn pressed_outside_root(ctx: &Context, id: Id, any_button: bool) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
+    let Some(opened) = overlay::appeared_at(ctx, id) else { return false };
+    let frame = pass::root_frame_nr(ctx);
+    let presses = shared(ctx, |shared| shared.presses.clone());
+    presses.into_iter().any(|(viewport, button, at)| {
+        at > opened
+            && (at.0 == frame || at.0 + 1 == frame)
+            && (any_button || button == egui::PointerButton::Primary)
+            && !in_family(ctx, viewport, ViewportId::ROOT)
     })
 }
 

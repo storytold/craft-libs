@@ -627,6 +627,11 @@ pub(crate) fn appeared_this_frame(ctx: &Context, id: Id) -> bool {
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).is_some_and(|(frame, _)| *frame == now))
 }
 
+/// The root frame and viewport pass in which the layer `id` first shows.
+pub(crate) fn appeared_at(ctx: &Context, id: Id) -> Option<(u64, u64)> {
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).copied())
+}
+
 /// Marks the layer `id`'s body as running, so layers opened from inside it become its children, with the `side` of
 /// its anchor it was placed on. A layer shown again while it fades out opens anew: it appears in this frame and pass.
 pub(crate) fn begin_layer(ctx: &Context, id: Id, tier: Tier, exiting: bool, side: Option<Side>) {

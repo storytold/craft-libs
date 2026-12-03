@@ -44,7 +44,7 @@ pub(super) fn dismissal(
         && layer.overlay.rank == Rank::Popup
         && pass::current_viewport(ctx) == egui::ViewportId::ROOT
         && !overlay::opening(ctx, layer.id)
-        && crate::runtime::windows::pressed_elsewhere(ctx, egui::ViewportId::ROOT, overlay::appeared_this_frame(ctx, layer.id))
+        && crate::runtime::windows::pressed_outside_root(ctx, layer.id, dismiss.outside == Outside::Absorb)
     {
         return Some(CloseReason::Outside);
     }
