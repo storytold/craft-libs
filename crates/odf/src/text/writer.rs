@@ -855,9 +855,11 @@ impl Writer {
         // with it to name.
         // (Its first numbered paragraph's: a list header has no number.)
         let list = run.iter().find_map(|b| if let FBlock::Para(q) = b { q.list } else { None });
+        let lead = super::kept::leading_drawings(&markup);
         if list.is_some()
             && list_xml_id(&ix.0).is_none()
-            && let Some(at) = markup.find("<text:list").map(|i| i + "<text:list".len())
+            // The list itself, past the drawings that may stand before it (and hold lists of their own).
+            && let Some(at) = markup.get(lead..).and_then(|m| m.find("<text:list")).map(|i| lead + i + "<text:list".len())
         {
             self.kept_lists += 1;
             markup.insert_str(at, &format!(" xml:id=\"{}lstk{}\"", self.prefix, self.kept_lists));
@@ -872,7 +874,7 @@ impl Writer {
         self.master = None;
         // A list kept so: a list continuing it, written from the model, names it.
         if let Some(l) = list
-            && let Some(id) = markup.find("<text:list").and_then(|i| markup.get(i..)).and_then(list_xml_id)
+            && let Some(id) = markup.get(lead..).and_then(|m| m.find("<text:list").and_then(|i| m.get(i..))).and_then(list_xml_id)
         {
             if l.list != 0 {
                 self.list_xml.entry(l.list).or_insert_with(|| id.clone());
@@ -989,6 +991,7 @@ impl Writer {
                         _ => None,
                     };
                     let (opens, closes) = (wrap_of(start).map(|w| (w.0.clone(), 0)), wrap_of(end.saturating_sub(1)).map(|w| (Vec::new(), w.1)));
+                    let _ = self.open_wrap(opens.as_ref(), out);
                     // Drawings its first item kept with its markup stand before the list, as read: a list item
                     // holds paragraphs, not frames (they are page-anchored, so where they are written
                     // matters to the page they appear on).
@@ -1000,7 +1003,6 @@ impl Writer {
                         }),
                         _ => None,
                     };
-                    let _ = self.open_wrap(opens.as_ref(), out);
                     self.list_styles.push(kinds);
                     let lname = format!("{}L{}", self.prefix, self.list_styles.len());
                     let id_of_list = id;
