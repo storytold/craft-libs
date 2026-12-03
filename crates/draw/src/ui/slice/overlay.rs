@@ -513,7 +513,9 @@ impl Component for SliceOverlay<'_> {
                 }
                 if selected {
                     let frame = PaintShape::Polygon(quad.clone());
-                    if item.origin == SliceOrigin::User && let Some(color) = self.selected_user_color {
+                    if item.origin == SliceOrigin::User
+                        && let Some(color) = self.selected_user_color
+                    {
                         draw.stroke(&frame, StrokeWidth::Medium, DataColor::new(Color32::from(color)));
                     } else {
                         draw.stroke(&frame, StrokeWidth::Medium, style.selected);
@@ -642,11 +644,12 @@ pub(crate) mod tests {
         for dotted in [false, true] {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(2.0);
-            let output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
                 with_canvas_space(ui, CanvasSpace::new(view, 2.0), |ui| {
                     SliceOverlay::new("Slices", &items).color(color).numbers(false).dotted_user_lines(dotted).show_at(ui, rect);
                 });
             });
+            output.textures_delta.clear();
             let mut dots = colored_dots(output.shapes.iter().map(|entry| &entry.shape), color32);
             dots.retain(|dot| dot.top() == top.y && dot.left() >= top.x && dot.left() < top.x + 20.0);
             dots.sort_by(|a, b| a.left().total_cmp(&b.left()));
