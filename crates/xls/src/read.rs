@@ -505,6 +505,10 @@ struct SheetState<'g> {
     drawing: Vec<u8>,
     /// The sheet has an AutoFilterInfo record: its filter is on.
     filtered: bool,
+    /// Window2's `fFrozen`, Scl (numerator, denominator) and Pane (column split, row split), joined into `Sheet::view` at the end.
+    win_frozen: bool,
+    scl: Option<(u16, u16)>,
+    pane: Option<(u16, u16)>,
 }
 
 impl SheetState<'_> {
@@ -665,6 +669,9 @@ fn worksheet<'g>(
         palette: g.styles.color_table(),
         drawing: vec![],
         filtered: false,
+        win_frozen: false,
+        scl: None,
+        pane: None,
     };
     let mut depth = 1usize;
     while let Some(rec) = recs.next_record()? {
@@ -699,6 +706,15 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     let pending = std::mem::take(&mut st.pending);
     resolve_pending(&mut st, budget, &arrays, &shared, &pending);
     blank_array_followers(&mut st, &pending);
+    {
+        let sheet = &mut st.sheet;
+        let zoom = st.scl.filter(|&(n, d)| d > 0 && n != d).map(|(n, d)| (u32::from(n) * 100 / u32::from(d)).clamp(10, 400) as u16);
+        // A frozen Pane counts its split in columns and rows; a split one in twips.
+        let freeze = st.pane.filter(|_| st.win_frozen).map(|(cols, rows)| (u32::from(rows), u32::from(cols)));
+        if let Some(view) = sheet.view.as_mut() {
+            (view.zoom, view.freeze) = (zoom, freeze);
+        }
+    }
     let mut skipped_pictures = false;
     for shape in drawing::picture_shapes(&std::mem::take(&mut st.drawing)) {
         let blip = usize::try_from(shape.pib).ok().and_then(|i| i.checked_sub(1)).and_then(|i| st.g.blips.get(i)).cloned().flatten();
@@ -884,8 +900,15 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 show_headings: on(0x0004),
                 show_zeros: on(0x0010),
                 right_to_left: on(0x0040),
+                zoom: None,
+                freeze: None,
             });
+            st.win_frozen = on(0x0008);
         }
+        // Scl: the zoom as a numerator and a denominator.
+        0x00A0 if c.remaining() >= 4 => st.scl = Some((c.u16()?, c.u16()?)),
+        // Pane: the column split, then the row split.
+        0x0041 if c.remaining() >= 4 => st.pane = Some((c.u16()?, c.u16()?)),
         0x005D | 0x01B6 | 0x001C | 0x00EC => match object_record(rec, &mut c, st, budget, report) {
             Err(Error::Invalid(_)) => {
                 if rec.id == 0x005D {
