@@ -1,7 +1,8 @@
-//! The `avcC` and `hvcC` records of a stream built from the parameter sets an encoder wrote, and
-//! the fields of an H.264 or HEVC sequence parameter set the records repeat.
+//! The `avcC` and `hvcC` records of a stream built from the parameter sets an encoder wrote, the
+//! fields of an H.264 or HEVC sequence parameter set the records repeat, and the colour description
+//! of an H.264 one.
 
-use crate::bitstream::{BitError, BitReader, unescape_rbsp};
+use crate::bitstream::{BitError, BitReader, BitWriter, escape_rbsp, unescape_rbsp};
 use crate::isobmff::codec::{AvcConfig, HevcConfig, HevcNalArray};
 use crate::isobmff::error::{Error, Result, invalid};
 
@@ -65,6 +66,143 @@ impl AvcSps {
         }
         Ok(AvcSps { profile_idc, constraint_flags, level_idc, chroma_format_idc, bit_depth_luma, bit_depth_chroma })
     }
+}
+
+/// The SPS NAL unit `nal` (as [`AvcSps::parse`] takes it) with this colour description in its VUI:
+/// the ITU-T H.273 code points and the range flag. For the output of encoders that do not write one,
+/// so that decoders which ignore the container's `colr` box show the right colours too. A
+/// description the SPS already has is replaced; everything else in it is kept.
+///
+/// An SPS of the withdrawn High 4:4:4 profile (144) is refused.
+pub fn avc_sps_with_colour(nal: &[u8], primaries: u8, transfer: u8, matrix: u8, full_range: bool) -> Result<Vec<u8>> {
+    let sps = AvcSps::parse(nal)?;
+    if sps.profile_idc == 144 {
+        return Err(Error::Unsupported("the colour description of an H.264 profile 144 SPS".into()));
+    }
+    let rbsp = unescape_rbsp(nal.get(1..).unwrap_or_default());
+    // rbsp_trailing_bits: the payload ends before the last 1 bit
+    let Some((last, byte)) = rbsp.iter().enumerate().rfind(|(_, b)| **b != 0) else {
+        return Err(Error::Truncated("H.264 SPS"));
+    };
+    let end = last * 8 + 7 - byte.trailing_zeros() as usize;
+    let mut r = BitReader::new(&rbsp);
+    let mut w = BitWriter::new();
+    let mut rewrite = || -> crate::bitstream::Result<()> {
+        skip_to_vui(&mut r)?;
+        copy_bits(&mut w, &rbsp, 0, r.position())?;
+        w.write_bit(true); // vui_parameters_present_flag
+        let has_vui = r.read_bit()?;
+        let mut video_format = 5; // unspecified
+        if has_vui {
+            let start = r.position();
+            // aspect_ratio_info_present_flag, aspect_ratio_idc, and the size of Extended_SAR
+            if r.read_bit()? && r.read_bits(8)? == 255 {
+                r.skip(32)?;
+            }
+            // overscan_info_present_flag, overscan_appropriate_flag
+            if r.read_bit()? {
+                r.skip(1)?;
+            }
+            copy_bits(&mut w, &rbsp, start, r.position())?;
+            // video_signal_type_present_flag
+            if r.read_bit()? {
+                video_format = r.read_bits(3)?;
+                r.skip(1)?; // video_full_range_flag
+                if r.read_bit()? {
+                    r.skip(24)?;
+                }
+            }
+        } else {
+            w.write_bits(0, 2); // no aspect ratio, no overscan
+        }
+        w.write_bit(true); // video_signal_type_present_flag
+        w.write_bits(video_format, 3);
+        w.write_bit(full_range);
+        w.write_bit(true); // colour_description_present_flag
+        for code in [primaries, transfer, matrix] {
+            w.write_bits(u32::from(code), 8);
+        }
+        if has_vui {
+            copy_bits(&mut w, &rbsp, r.position(), end)?;
+        } else {
+            // no chroma location, timing, HRD (two flags), picture structure or bitstream restriction
+            w.write_bits(0, 6);
+        }
+        w.rbsp_trailing();
+        Ok(())
+    };
+    rewrite().map_err(|e| bit_error(e, "H.264 SPS"))?;
+    let mut out = nal.get(..1).unwrap_or_default().to_vec();
+    out.extend(escape_rbsp(&w.finish()));
+    Ok(out)
+}
+
+/// Append bits `from..to` of `data`. An end before the start is the end of the data met too early.
+fn copy_bits(w: &mut BitWriter, data: &[u8], from: usize, to: usize) -> crate::bitstream::Result<()> {
+    let mut r = BitReader::new(data);
+    r.skip(from)?;
+    for _ in 0..to.checked_sub(from).ok_or(BitError::Eof)? {
+        w.write_bit(r.read_bit()?);
+    }
+    Ok(())
+}
+
+/// Read an H.264 SPS up to `vui_parameters_present_flag` (H.264 7.3.2.1.1).
+fn skip_to_vui(r: &mut BitReader) -> crate::bitstream::Result<()> {
+    let sps = AvcSps::read(r)?;
+    if has_chroma_info(sps.profile_idc) {
+        r.skip(1)?; // qpprime_y_zero_transform_bypass_flag
+        if r.read_bit()? {
+            let lists = if sps.chroma_format_idc == 3 { 12 } else { 8 };
+            for i in 0..lists {
+                if r.read_bit()? {
+                    skip_scaling_list(r, if i < 6 { 16 } else { 64 })?;
+                }
+            }
+        }
+    }
+    r.read_ue()?; // log2_max_frame_num_minus4
+    match r.read_ue()? {
+        0 => {
+            r.read_ue()?; // log2_max_pic_order_cnt_lsb_minus4
+        }
+        1 => {
+            r.skip(1)?; // delta_pic_order_always_zero_flag
+            r.read_se()?; // offset_for_non_ref_pic
+            r.read_se()?; // offset_for_top_to_bottom_field
+            for _ in 0..r.read_ue()? {
+                r.read_se()?; // offset_for_ref_frame
+            }
+        }
+        _ => {}
+    }
+    r.read_ue()?; // max_num_ref_frames
+    r.skip(1)?; // gaps_in_frame_num_value_allowed_flag
+    r.read_ue()?; // pic_width_in_mbs_minus1
+    r.read_ue()?; // pic_height_in_map_units_minus1
+    // frame_mbs_only_flag, mb_adaptive_frame_field_flag
+    if !r.read_bit()? {
+        r.skip(1)?;
+    }
+    r.skip(1)?; // direct_8x8_inference_flag
+    if r.read_bit()? {
+        for _ in 0..4 {
+            r.read_ue()?; // frame_crop offsets
+        }
+    }
+    Ok(())
+}
+
+/// Read past one scaling list (H.264 7.3.2.1.1.1): it ends early when a delta makes the scale 0.
+fn skip_scaling_list(r: &mut BitReader, size: u32) -> crate::bitstream::Result<()> {
+    let mut scale = 8i32;
+    for _ in 0..size {
+        scale = scale.wrapping_add(r.read_se()?).rem_euclid(256);
+        if scale == 0 {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The fields of an HEVC sequence parameter set (ITU-T H.265 7.3.2.2.1 and 7.3.3) that an `hvcC`
@@ -325,6 +463,106 @@ mod tests {
         // chroma format and bit depths would come from it
         let escaped = [0x67, 100, 0x00, 0x00, 0x03, 0b1010_1100];
         assert_eq!(AvcSps::parse(&escaped).unwrap(), AvcSps::parse(&[0x67, 100, 0, 0, 0b1010_1100]).unwrap());
+    }
+
+    /// A 1920x1080 H.264 SPS of `profile`, with a VUI when `signal` is given: an extended aspect
+    /// ratio, then `signal`'s bits (value, count) as the video signal type, then timing.
+    fn avc_sps(profile: u32, signal: Option<&[(u32, u32)]>) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.write_bits(profile, 8);
+        w.write_bits(40, 16);
+        w.write_ue(0);
+        if has_chroma_info(profile as u8) {
+            w.write_ue(1); // 4:2:0
+            w.write_ue(0);
+            w.write_ue(0);
+            w.write_bits(0b01, 2); // a scaling matrix: list 0 ends early, list 6 is full, no others
+            w.write_bit(true);
+            w.write_se(-8);
+            w.write_bits(0, 5);
+            w.write_bit(true);
+            for _ in 0..64 {
+                w.write_se(1);
+            }
+            w.write_bit(false);
+        }
+        w.write_ue(0);
+        w.write_ue(1); // pic_order_cnt_type 1, with two offsets
+        w.write_bit(false);
+        for v in [0, -1] {
+            w.write_se(v);
+        }
+        w.write_ue(2);
+        for v in [3, -3] {
+            w.write_se(v);
+        }
+        w.write_ue(4);
+        w.write_bit(false);
+        w.write_ue(119);
+        w.write_ue(67);
+        w.write_bits(0b111, 3); // frames only, 8x8 inference, cropping
+        for v in [0, 0, 0, 4] {
+            w.write_ue(v);
+        }
+        w.write_bit(signal.is_some());
+        if let Some(signal) = signal {
+            w.write_bits(0b1_1111_1111, 9); // Extended_SAR, 1:1
+            w.write_bits(0x0001_0001, 32);
+            w.write_bit(false); // overscan
+            for &(value, bits) in signal {
+                w.write_bits(value, bits);
+            }
+            w.write_bits(0b01, 2); // no chroma location, timing
+            w.write_bits(1, 32); // with the zeros emulation prevention is for
+            w.write_bits(50, 32);
+            w.write_bits(0b10_0000, 6);
+        }
+        w.rbsp_trailing();
+        let mut nal = vec![0x67];
+        nal.extend(escape_rbsp(&w.finish()));
+        nal
+    }
+
+    #[test]
+    fn a_colour_description_is_added_or_replaced_and_the_rest_of_the_sps_kept() {
+        for profile in [66, 77, 100] {
+            // video format PAL (1), limited range, BT.2020 with PQ
+            let want = avc_sps(profile, Some(&[(1, 1), (1, 3), (0, 1), (1, 1), (9, 8), (16, 8), (9, 8)]));
+            let full_range_only = avc_sps(profile, Some(&[(1, 1), (1, 3), (1, 1), (0, 1)]));
+            let other = avc_sps(profile, Some(&[(1, 1), (1, 3), (1, 1), (1, 1), (1, 8), (1, 8), (1, 8)]));
+            for nal in [&full_range_only, &other, &want] {
+                assert_eq!(avc_sps_with_colour(nal, 9, 16, 9, false).unwrap(), want, "profile {profile}");
+            }
+            // without a signal type the video format is unspecified (5)
+            let no_signal = avc_sps(profile, Some(&[(0, 1)]));
+            let unspecified = avc_sps(profile, Some(&[(1, 1), (5, 3), (0, 1), (1, 1), (9, 8), (16, 8), (9, 8)]));
+            assert_eq!(avc_sps_with_colour(&no_signal, 9, 16, 9, false).unwrap(), unspecified);
+            // without a VUI one is added, and then holds a description like any other
+            let added = avc_sps_with_colour(&avc_sps(profile, None), 1, 1, 1, true).unwrap();
+            assert_eq!(AvcSps::parse(&added).unwrap(), AvcSps::parse(&want).unwrap());
+            assert_ne!(avc_sps_with_colour(&added, 9, 16, 9, false).unwrap(), added);
+            assert_eq!(avc_sps_with_colour(&added, 1, 1, 1, true).unwrap(), added);
+        }
+    }
+
+    #[test]
+    fn a_colour_description_is_refused_for_damaged_and_other_units() {
+        let nal = avc_sps(100, Some(&[(0, 1)]));
+        assert!(avc_sps_with_colour(&PPS, 1, 1, 1, false).is_err());
+        assert!(avc_sps_with_colour(&[0x67, 144, 0, 40, 0b1001_0001, 0b1000_0000], 1, 1, 1, false).is_err());
+        // the VUI starts in the last 20 bytes; whatever is cut or flipped, the result is an SPS or an error
+        for n in 0..nal.len() - 20 {
+            assert!(avc_sps_with_colour(&nal[..n], 1, 1, 1, false).is_err(), "cut at {n}");
+        }
+        for byte in 0..nal.len() {
+            for bit in 0..8 {
+                let mut m = nal.clone();
+                m[byte] ^= 1 << bit;
+                if let Ok(out) = avc_sps_with_colour(&m, 1, 1, 1, false) {
+                    assert!(AvcSps::parse(&out).is_ok());
+                }
+            }
+        }
     }
 
     #[test]
