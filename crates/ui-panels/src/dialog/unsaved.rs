@@ -49,9 +49,9 @@ impl Outcome for UnsavedChangesOutput {
 }
 
 /// The question for one modified document: a prompt titled "Unsaved changes" with the document's name in the
-/// message, Save (the accepting answer), Don't Save and Cancel in the platform's order and words, and, while the
-/// guard has more documents, an "Apply to All" check box. Windows and Linux ask Yes, No and Cancel. Reverting asks
-/// Revert and Cancel; Revert answers `CloseAnswer::DontSave`.
+/// message, Save (the accepting answer), Don't Save and Cancel, and, while the guard has more documents, an "Apply to
+/// All" check box. Every platform asks Save, Don't Save and Cancel unless the app turns `document_wording` off, when
+/// Windows and Linux ask Yes, No and Cancel. Reverting asks Revert and Cancel; Revert answers `CloseAnswer::DontSave`.
 ///
 /// The node has the alert-dialog role (`Role::ALERT_DIALOG`), described by the consequence message and any save
 /// failure reason.
@@ -70,7 +70,8 @@ pub struct UnsavedChangesDialog {
     chosen: Option<CloseAnswer>,
     /// Why the last save failed, shown under the message.
     reason: Option<String>,
-    /// The buttons are worded and ordered as a document app's save question: Don't save, Cancel, Save.
+    /// The buttons are worded and ordered as a document app's save question (Don't Save, Cancel, Save) on every
+    /// platform; off, Windows and Linux ask Yes, No and Cancel.
     document_wording: bool,
     title: Option<Label>,
     message: Option<Label>,
@@ -92,7 +93,7 @@ impl UnsavedChangesDialog {
             open: true,
             chosen: None,
             reason: None,
-            document_wording: false,
+            document_wording: true,
             title: None,
             message: None,
             note: None,
@@ -115,7 +116,8 @@ impl UnsavedChangesDialog {
     }
 
     /// Words and orders the buttons as a document app's save question on every platform: Don't save, Cancel and Save
-    /// last, the accepting answer at the end.
+    /// last, the accepting answer at the end. On by default, so every app asks the same; off, Windows and Linux ask
+    /// Yes, No and Cancel (PhotoCraft's choice in photocraft#826).
     #[must_use]
     pub fn document_wording(mut self, on: bool) -> Self {
         self.document_wording = on;

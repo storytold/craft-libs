@@ -37,7 +37,7 @@ rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] 
 block2 = "0.6.2"
 craft-appkit = { workspace = true }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSAccessibilityProtocols", "NSApplication", "NSButton", "NSControl", "NSOpenPanel", "NSPanel", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSText", "NSTextField", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSAccessibilityProtocols", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSText", "NSTextField", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL", "objc2-core-foundation"] }
 
 # The Linux and BSD Save panel asks the desktop portal itself, which reports the file type picked.
@@ -47,6 +47,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 futures-lite = "2"
 log = "0.4"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Makes zenity's box the app window's own on X11 (`WM_TRANSIENT_FOR`): the version craft-window and winit already
+# build, so the apps' Cargo.lock gains no crate.
+x11rb = { version = "0.13", default-features = false }
 
 [features]
 suite = ["screen-testing", "craft-ui/suite"]

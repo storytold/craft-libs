@@ -2431,6 +2431,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "serde_json",
+ "x11rb",
  "zbus",
 ]
 

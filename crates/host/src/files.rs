@@ -164,6 +164,92 @@ impl PickRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PickId(pub u64);
 
+/// The ticket of a native alert ([`Files::alert`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AlertId(pub u64);
+
+/// What an alert's button means to the platform's own alert: where it goes and which key gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AlertRole {
+    /// The default answer: Return gives it.
+    Default,
+    /// The answer that leaves: Escape and closing the alert give it.
+    Cancel,
+    /// An answer that destroys or throws away the user's work (Delete).
+    Destructive,
+    /// Any other answer (Don't Save).
+    Other,
+}
+
+/// One button of a native alert. The service places each by its role, as its platform's alert does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AlertButton {
+    /// The label, in the interface language.
+    pub label: String,
+    /// What the button means.
+    pub role: AlertRole,
+    /// The letter of a Command chord that also presses the button, where the platform's alert takes one (macOS: Cmd+D
+    /// for Don't Save); `None` for none.
+    pub command_key: Option<char>,
+}
+
+impl AlertButton {
+    /// A button labelled `label` meaning `role`.
+    pub fn new(label: impl Into<String>, role: AlertRole) -> Self {
+        AlertButton { label: label.into(), role, command_key: None }
+    }
+
+    /// Command with `letter` also presses the button, where the platform's alert takes a command key.
+    #[must_use]
+    pub const fn command_key(mut self, letter: char) -> Self {
+        self.command_key = Some(letter);
+        self
+    }
+}
+
+/// A question for the platform's own alert: what [`Files::alert`] shows where the service can (on Linux and the BSDs,
+/// the desktop's dialog tool).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NativeAlert {
+    /// The prompt's title, which heads the alert where the platform's alert has a heading of its own (zenity's);
+    /// empty for none.
+    pub title: String,
+    /// The question.
+    pub message: String,
+    /// What the user should know to answer it, under the question; empty for none.
+    pub informative: String,
+    /// The buttons, in the prompt's order.
+    pub buttons: Vec<AlertButton>,
+}
+
+impl NativeAlert {
+    /// An alert asking `message`, with `informative` under it and `buttons`.
+    pub fn new(message: impl Into<String>, informative: impl Into<String>, buttons: Vec<AlertButton>) -> Self {
+        NativeAlert { title: String::new(), message: message.into(), informative: informative.into(), buttons }
+    }
+
+    /// Heads the alert with `title`, where the platform's alert has a heading of its own.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+}
+
+/// How a native alert ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AlertAnswer {
+    /// The button at this index of [`NativeAlert::buttons`] was pressed, or Escape or closing the alert gave the
+    /// [`AlertRole::Cancel`] button.
+    Button(usize),
+    /// The alert could not be shown: the caller shows its own.
+    Unavailable,
+}
+
 /// What the user chose. On wasm a chosen file has no path the app could reopen, so an Open
 /// answer carries the bytes too and the path is the browser's file name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -355,6 +441,23 @@ pub trait Files: Send + Sync {
     fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
         let _ = picked;
         Err(FileError::Unsupported)
+    }
+    /// Shows `alert` as the platform's own alert where the service can and returns its ticket; `None` where it cannot
+    /// (no native alert on this platform or none installed, one that cannot carry this alert, a scripted service), so
+    /// the caller draws its own. Default: `None`.
+    fn alert(&self, alert: NativeAlert) -> Option<AlertId> {
+        let _ = alert;
+        None
+    }
+    /// The answer of alert `id`, once it is given; it is removed. The caller asks every pass while it waits: an alert
+    /// nobody asks about for a while is closed.
+    fn take_alert(&self, id: AlertId) -> Option<AlertAnswer> {
+        let _ = id;
+        None
+    }
+    /// Drops alert `id`: one still on screen closes without an answer.
+    fn forget_alert(&self, id: AlertId) {
+        let _ = id;
     }
 }
 

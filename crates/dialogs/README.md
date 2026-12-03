@@ -112,7 +112,7 @@ self.dialogs.show_pending(Some(frame));
 | --- | --- | --- |
 | Open, Folder | free-standing panel that doesn't block the window | modal owned by the parent |
 | Save | sheet on the parent window | modal owned by the parent |
-| Message | sheet on the parent window | modal owned by the parent |
+| Message | sheet on the parent window | Windows: modal owned by the parent. Linux, BSD: zenity's box, a dialog of an X11 parent in an X11 session; in a Wayland session a window of its own |
 
 On macOS, Open and Folder follow native apps: `-[NSOpenPanel beginWithCompletionHandler:]`
 shows a panel the user can move away from the window, and the window keeps working. A sheet stays
@@ -121,11 +121,43 @@ show this panel: its async dialogs always begin a sheet, on the main or first wi
 parent is given (`backend/macos/modal_future.rs:71-102`). The crate shows it with objc2-app-kit's
 safe bindings. A request made while the panel is open brings the panel to the front.
 
+The framework's prompts (`Files::alert`) are `NSAlert` sheets the crate makes itself with
+objc2-app-kit's safe bindings: the default button first (Return), Cancel on Escape in any interface
+language (`NSAlert` gives Escape only to a button titled "Cancel"), a destructive answer marked, and
+Don't Save on Command-D. A prompt the sheet can't carry (a list, details, the app's own content such
+as Apply to All) draws itself, and so does one without a window to put the sheet on, or whose sheet
+ends without a button.
+
 Save and message boxes are sheets through rfd's async dialogs. rfd falls back to the blocking
 `runModal` when the app isn't running or has no window (`modal_future.rs:79-118`), so on macOS
 they start only with a parent in a running app, and answer `Unavailable` otherwise. Dialogs needed
 before the event loop starts or after it ends (startup and crash messages) stay blocking `rfd`
 calls in the app.
+
+On Linux and the BSDs the crate runs zenity for a message box itself, with the arguments rfd 0.17.2
+passes, because rfd takes any text on zenity's output for the extra button's label: with GLib's
+debug output on (`G_MESSAGES_DEBUG`), Escape and even the default button answer the extra button.
+Here the extra button answers only when zenity's last line is its exact label, and a zenity that
+can't start answers `Unavailable`, as does one whose output a program it left running still holds a
+second after it ended. zenity 4 can't be attached to another program's window (its
+`--attach` does nothing). With an X11 parent in an X11 session the crate watches for zenity's
+window from before zenity starts and gives it, before the window manager takes it on, the hints of
+a dialog of the parent: `WM_TRANSIENT_FOR` and the dialog window type. The window manager then places the box over the parent, keeps it there and
+leaves it off the taskbar (GNOME on Xorg did all three, where `WM_TRANSIENT_FOR` alone, or set after
+the box mapped, left zenity's normal window on the screen's centre with a dash entry of its own).
+The box shows only as that dialog: when the crate can't reach the X server, when the box isn't the
+parent's dialog within five seconds, or when zenity ends before it was, it answers `Unavailable`.
+In a Wayland session zenity opens on Wayland, XWayland parents included, where zenity can't be
+given another program's window as its parent (its one such option, `--attach`, does nothing), so
+the box is a window of its own.
+
+The framework's prompts ask through `Files::alert`: the service shows each as a message box, one at
+a time behind any dialog asked before it, where zenity is installed, the session is an X11 one with
+an X11 parent, and the box can carry it, and the prompt draws itself otherwise. While the box waits,
+the prompt holds the window's input with a layer that draws nothing. In a Wayland session the
+prompts stay in the window, XWayland windows included (zenity opens on Wayland there): in a GNOME
+session the box opened at the screen's centre wherever the app window was, and fell behind the app
+window at a click on it.
 
 A Save that offers two or more file types is a sheet the crate makes itself, with a Format menu
 that lists each type by name, the suggested name's type chosen. Choosing a type changes the

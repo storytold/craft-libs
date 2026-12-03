@@ -537,13 +537,13 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
 }
 
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
-/// macOS, Ctrl+D or Alt with the button's letter ("No") on Linux. macOS has no Alt chord.
+/// macOS, Ctrl+D or Alt with the button's letter (D of "Don't Save") on Linux. macOS has no Alt chord.
 #[trial]
 fn the_platform_chords_answer_dont_save() {
     let cases = [
         (Os::Mac, egui::Key::D, Modifiers::COMMAND, true),
         (Os::Linux, egui::Key::D, Modifiers::COMMAND, true),
-        (Os::Linux, egui::Key::N, Modifiers::ALT, true),
+        (Os::Linux, egui::Key::D, Modifiers::ALT, true),
         (Os::Mac, egui::Key::D, Modifiers::ALT, false),
     ];
     for (os, key, mods, answers) in cases {
@@ -591,29 +591,38 @@ fn unsaved_question_keeps_long_text_inside_its_dialog() {
     assert!(message.rect.left() >= dialog.left() && message.rect.right() <= dialog.right(), "message {:?} exceeds dialog {dialog:?}", message.rect);
 }
 
-/// The unsaved-changes buttons run Yes, No, Cancel on Windows and Don't Save, Cancel, Save on macOS; on every OS Escape
-/// answers Cancel, and the Yes and No letters answer Save and Don't Save.
+/// The unsaved-changes buttons ask Save, Don't Save and Cancel on every platform, in Windows's order there (Save,
+/// Don't Save, Cancel) and Don't Save, Cancel, Save on macOS; an app that turns the document wording off asks Yes, No
+/// and Cancel on Windows. On every OS Escape answers Cancel, and the buttons' letters answer Save and Don't Save.
 #[trial]
 fn the_unsaved_question_orders_its_buttons_by_platform_and_answers_by_role() {
-    let order = |os: Os, names: [&str; 3]| {
+    let order = |os: Os, yes_no: bool, names: [&str; 3]| {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.os(os);
-        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").document_wording(!yes_no));
         fixture.idle(6);
         let lefts = names.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{os:?}: {name} shows")).rect.left());
         assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{os:?}: {names:?} run left to right, at {lefts:?}");
     };
-    order(Os::Windows, ["Yes", "No", "Cancel"]);
-    order(Os::Mac, ["Don't Save", "Cancel", "Save"]);
+    order(Os::Windows, false, ["Save", "Don't Save", "Cancel"]);
+    order(Os::Windows, true, ["Yes", "No", "Cancel"]);
+    order(Os::Mac, false, ["Don't Save", "Cancel", "Save"]);
 
-    for (key, expected) in [(egui::Key::Escape, CloseAnswer::Cancel), (egui::Key::Y, CloseAnswer::Save), (egui::Key::N, CloseAnswer::DontSave)] {
+    let answers = [
+        (false, egui::Key::Escape, CloseAnswer::Cancel),
+        (false, egui::Key::S, CloseAnswer::Save),
+        (false, egui::Key::D, CloseAnswer::DontSave),
+        (true, egui::Key::Y, CloseAnswer::Save),
+        (true, egui::Key::N, CloseAnswer::DontSave),
+    ];
+    for (yes_no, key, expected) in answers {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.os(Os::Windows);
-        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").document_wording(!yes_no));
         fixture.idle(6);
         fixture.key(key, Modifiers::NONE).idle(4);
         let answered = host.borrow_mut().take::<UnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
@@ -1478,4 +1487,220 @@ fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener()
     assert_eq!(modal_seen.borrow().first(), Some(&false), "the frame after the close sees no modal layer");
     fixture.idle(2);
     assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
+}
+
+/// A file service that shows "native" alerts by recording them and answers each with `answer` once it has been polled
+/// twice, as a box the user answers a moment later; without native alerts it answers `None`, as a scripted service
+/// does.
+struct NativeAlerts {
+    native: bool,
+    answer: craft_host::AlertAnswer,
+    asked: std::sync::Mutex<Vec<craft_host::NativeAlert>>,
+    polls: std::sync::atomic::AtomicUsize,
+    /// The polls before the box answers.
+    after: std::sync::atomic::AtomicUsize,
+    files: craft_host::NoPickFiles,
+}
+
+impl NativeAlerts {
+    fn new(native: bool, answer: craft_host::AlertAnswer, after: usize) -> Self {
+        NativeAlerts {
+            native,
+            answer,
+            asked: std::sync::Mutex::new(Vec::new()),
+            polls: std::sync::atomic::AtomicUsize::new(0),
+            after: std::sync::atomic::AtomicUsize::new(after),
+            files: craft_host::NoPickFiles::default(),
+        }
+    }
+}
+
+impl craft_host::Files for NativeAlerts {
+    fn pick(&self, request: craft_host::PickRequest) -> craft_host::PickId {
+        self.files.pick(request)
+    }
+    fn take_answer(&self, id: craft_host::PickId) -> Option<craft_host::Picked> {
+        self.files.take_answer(id)
+    }
+    fn forget(&self, id: craft_host::PickId) {
+        self.files.forget(id);
+    }
+    fn pending_pick(&self) -> Option<craft_host::PendingPick> {
+        self.files.pending_pick()
+    }
+    fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft_host::FileError> {
+        self.files.read(path)
+    }
+    fn write(&self, path: &std::path::Path, bytes: &[u8], intent: craft_host::WriteIntent) -> Result<bool, craft_host::FileError> {
+        self.files.write(path, bytes, intent)
+    }
+    fn last_folder(&self, purpose: &str) -> Option<std::path::PathBuf> {
+        self.files.last_folder(purpose)
+    }
+    fn save(&self, request: craft_host::PickRequest, bytes: Vec<u8>) -> craft_host::PickId {
+        self.files.save(request, bytes)
+    }
+    fn can_pick(&self) -> bool {
+        false
+    }
+    fn browser_saves(&self) -> bool {
+        false
+    }
+    fn alert(&self, alert: craft_host::NativeAlert) -> Option<craft_host::AlertId> {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        asked.push(alert);
+        self.native.then(|| craft_host::AlertId(asked.len() as u64))
+    }
+    fn take_alert(&self, _: craft_host::AlertId) -> Option<craft_host::AlertAnswer> {
+        (self.polls.fetch_add(1, Ordering::Relaxed) >= self.after.load(Ordering::Relaxed)).then_some(self.answer)
+    }
+}
+
+/// What the unsaved-changes question asked of a file service with or without native alerts, whether it was drawn
+/// while the alert waited, what it answered and whether it was drawn at the end.
+fn ask_unsaved_natively(
+    native: bool,
+    answer: craft_host::AlertAnswer,
+    remaining: usize,
+) -> (Vec<craft_host::NativeAlert>, bool, Option<CloseAnswer>, bool) {
+    ask_unsaved_natively_on(Os::Linux, native, answer, remaining)
+}
+
+/// [`ask_unsaved_natively`] on `os`.
+fn ask_unsaved_natively_on(
+    os: Os,
+    native: bool,
+    answer: craft_host::AlertAnswer,
+    remaining: usize,
+) -> (Vec<craft_host::NativeAlert>, bool, Option<CloseAnswer>, bool) {
+    let service = Arc::new(NativeAlerts::new(native, answer, 2));
+    let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    let host_service = Arc::new(craft_host::Host::builder(app).files(service.clone()).build());
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&dialogs);
+    fixture.host(host_service).os(os);
+    dialogs.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(remaining));
+    fixture.idle(1);
+    let drawn_while_waiting = !fixture.by_role(Role::ALERT_DIALOG).is_empty();
+    fixture.idle(6);
+    let answered = dialogs.borrow_mut().take::<UnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
+    let drawn = !fixture.by_role(Role::ALERT_DIALOG).is_empty();
+    let asked = service.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    (asked, drawn_while_waiting, answered, drawn)
+}
+
+/// The unsaved-changes question shows as the platform's own alert where the app's file service shows one (on Linux,
+/// zenity's box): it asks with its title and question and each answer on a button placed by its role (Save the
+/// default, Cancel the one Escape and closing give), draws nothing while the alert waits, and takes the alert's answer
+/// as its own. A service without native alerts and an alert that could not show get the drawn question, and so does
+/// Apply to All, which the box cannot carry.
+#[trial]
+fn the_unsaved_question_asks_the_platforms_own_alert() {
+    use craft_host::{AlertAnswer, AlertRole};
+    let (asked, drawn_while_waiting, _, _) = ask_unsaved_natively(true, AlertAnswer::Button(2), 1);
+    let question = asked.first().expect("the question asks for the platform's alert");
+    assert_eq!(question.title, "Unsaved changes", "the title heads the alert");
+    assert!(question.message.contains("poster.psd"), "the question is the alert's message: {question:?}");
+    let roles: Vec<(&str, AlertRole)> = question.buttons.iter().map(|button| (button.label.as_str(), button.role)).collect();
+    assert_eq!(roles, [("Don't Save", AlertRole::Other), ("Cancel", AlertRole::Cancel), ("Save", AlertRole::Default)], "each answer with its role");
+    assert!(!drawn_while_waiting, "nothing is drawn while the platform's alert waits");
+    for (at, expected) in [(0, CloseAnswer::DontSave), (1, CloseAnswer::Cancel), (2, CloseAnswer::Save)] {
+        let (_, _, answered, drawn) = ask_unsaved_natively(true, AlertAnswer::Button(at), 1);
+        assert_eq!(answered, Some(expected), "the alert's button {at} answers {expected:?}");
+        assert!(!drawn, "the question is never drawn beside the alert");
+    }
+    let drawn_cases = [
+        (false, AlertAnswer::Button(2), 1, "a service without native alerts"),
+        (true, AlertAnswer::Unavailable, 1, "an alert that could not show"),
+        (true, AlertAnswer::Button(2), 3, "Apply to All"),
+    ];
+    for (native, answer, remaining, case) in drawn_cases {
+        let (_, _, answered, drawn) = ask_unsaved_natively(native, answer, remaining);
+        assert!(answered.is_none() && drawn, "{case}: the question is drawn and waits for its own answer");
+    }
+}
+
+/// The alert's Don't Save carries D, the letter of its Command chord (Cmd+D on macOS, Ctrl+D elsewhere), so the macOS
+/// sheet gives it Command-D in any interface language; no other button carries one. zenity's box takes no key of this
+/// kind.
+#[trial]
+fn the_alert_gives_dont_save_its_command_letter() {
+    for os in [Os::Mac, Os::Linux] {
+        let (asked, ..) = ask_unsaved_natively_on(os, true, craft_host::AlertAnswer::Button(2), 1);
+        let question = asked.first().expect("the question asks for the platform's alert");
+        for button in &question.buttons {
+            let wanted = (button.label == "Don't Save").then_some('D');
+            assert_eq!(button.command_key, wanted, "{} on {os:?}", button.label);
+        }
+    }
+}
+
+/// While the platform's alert waits, the window takes no pointer or keys of its own: the box is another program's
+/// window (zenity's), which leaves the app's window live under it. Once the box answers, the window takes its input
+/// again.
+#[trial]
+fn the_window_takes_no_input_while_the_platforms_alert_waits() {
+    let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Button(1), usize::MAX));
+    let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let (typed, pressed) = (Rc::new(RefCell::new(String::new())), Rc::new(Cell::new(0)));
+    let (shown, field, presses) = (Rc::clone(&dialogs), Rc::clone(&typed), Rc::clone(&pressed));
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Layer name", Bind::bound(&mut *field.borrow_mut())).show(ui);
+        if craft_ui::buttons::Button::new("Count").show(ui).clicks > 0 {
+            presses.set(presses.get() + 1);
+        }
+        shown.borrow_mut().run(ui);
+    });
+    fixture.host(Arc::new(craft_host::Host::builder(app).files(service.clone()).build())).os(Os::Linux);
+    fixture.settle();
+    let (name, count) = (fixture.by_label("Layer name").expect("the window's field shows"), fixture.by_label("Count").expect("the button shows"));
+    fixture.click(&name).settle();
+    dialogs.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+    fixture.idle(3);
+    assert_eq!(service.asked.lock().unwrap_or_else(|e| e.into_inner()).len(), 1, "the question went to the platform's alert");
+    assert!(fixture.by_role(Role::ALERT_DIALOG).is_empty(), "nothing is drawn while the box waits");
+    fixture.type_text("x").idle(2).click(&name).type_text("y").idle(2).click(&count).idle(2);
+    assert_eq!(*typed.borrow(), "", "keys while the box waits reach nothing in the window");
+    assert_eq!(pressed.get(), 0, "a click while the box waits reaches nothing in the window");
+    service.after.store(0, Ordering::Relaxed);
+    fixture.idle(4);
+    assert!(!dialogs.borrow().is_open::<UnsavedChangesDialog>(), "the box's answer closed the question");
+    fixture.click(&name).type_text("z").idle(2).click(&count).idle(2);
+    assert_eq!((typed.borrow().as_str(), pressed.get()), ("z", 1), "after the answer the window takes its keys and clicks again");
+}
+
+/// After the question is answered, the keys go back to the field that had them: with the platform's alert answered
+/// Cancel, with the alert unable to show (the prompt then draws itself, answered Escape), and with the drawn prompt.
+#[trial]
+fn the_keys_go_back_to_the_field_after_the_question() {
+    for (native, answer) in
+        [(true, craft_host::AlertAnswer::Button(1)), (true, craft_host::AlertAnswer::Unavailable), (false, craft_host::AlertAnswer::Unavailable)]
+    {
+        let service = Arc::new(NativeAlerts::new(native, answer, usize::MAX));
+        let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let typed = Rc::new(RefCell::new(String::new()));
+        let (shown, field) = (Rc::clone(&dialogs), Rc::clone(&typed));
+        let mut fixture = Fixture::new(move |ui| {
+            TextField::new("Layer name", Bind::bound(&mut *field.borrow_mut())).show(ui);
+            shown.borrow_mut().run(ui);
+        });
+        fixture.host(Arc::new(craft_host::Host::builder(app).files(service.clone()).build())).os(Os::Linux);
+        fixture.settle();
+        let name = fixture.by_label("Layer name").expect("the field shows");
+        fixture.click(&name).settle();
+        fixture.type_text("a").idle(2);
+        dialogs.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+        fixture.idle(3);
+        service.after.store(0, Ordering::Relaxed);
+        fixture.idle(4);
+        if dialogs.borrow().is_open::<UnsavedChangesDialog>() {
+            // Drawn: from the start, or after the alert couldn't show.
+            fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        }
+        assert!(!dialogs.borrow().is_open::<UnsavedChangesDialog>(), "native {native}, {answer:?}: the question was answered");
+        fixture.type_text("b").idle(2);
+        assert_eq!(typed.borrow().as_str(), "ab", "native {native}, {answer:?}: the keys came back to the field");
+    }
 }
