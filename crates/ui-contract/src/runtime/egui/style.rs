@@ -78,30 +78,29 @@ pub(crate) struct ThemeFills {
 /// mode), and that style's panel, window and well fills are the theme's. An app's own egui code and a host's panel
 /// background (`primitives::HostStyle::paint_panel`) then take the theme the framework's parts draw in, not egui's
 /// dark default. `root`, whose style was copied before the begin hook ran, takes the same visuals.
+///
+/// The theme reaches egui's style when it changes (its mode or its surfaces), not on every pass: an app that sets egui's
+/// visuals of its own after that keeps them until the theme changes again, so what the app shows is what its window
+/// reports as its background (`windows::hit`).
 pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, fills: ThemeFills) {
     let theme = match mode {
         Mode::Light => Theme::Light,
         Mode::Dark => Theme::Dark,
     };
+    let key = egui::Id::new("craft.theme_visuals");
+    if ctx.data(|data| data.get_temp::<(Theme, ThemeFills)>(key)) == Some((theme, fills)) {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(key, (theme, fills)));
     if ctx.theme() != theme {
         ctx.set_theme(theme);
     }
-    let same = |visuals: &egui::Visuals| {
-        visuals.dark_mode == (theme == Theme::Dark)
-            && visuals.panel_fill == fills.panel
-            && visuals.window_fill == fills.window
-            && visuals.extreme_bg_color == fills.field
-    };
-    if !same(&ctx.style_of(theme).visuals) {
-        ctx.style_mut_of(theme, |style| {
-            style.visuals.panel_fill = fills.panel;
-            style.visuals.window_fill = fills.window;
-            style.visuals.extreme_bg_color = fills.field;
-        });
-    }
-    if !same(&root.style().visuals) {
-        root.style_mut().visuals = ctx.style_of(theme).visuals.clone();
-    }
+    ctx.style_mut_of(theme, |style| {
+        style.visuals.panel_fill = fills.panel;
+        style.visuals.window_fill = fills.window;
+        style.visuals.extreme_bg_color = fills.field;
+    });
+    root.style_mut().visuals = ctx.style_of(theme).visuals.clone();
 }
 
 /// Sets the spacing between the children `ui` lays out.
