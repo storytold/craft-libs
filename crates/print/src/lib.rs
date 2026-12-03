@@ -14,6 +14,8 @@ pub mod browser;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
+#[cfg(any(test, windows))]
+mod font_names;
 pub mod spool;
 
 pub(crate) mod dev_mode;
