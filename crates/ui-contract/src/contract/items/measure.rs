@@ -4,7 +4,7 @@
 use super::{ItemsHooks, key_hash};
 use super::{header, rows};
 use crate::contract::body::EnvFacts;
-use crate::contract::collection::RowState;
+use crate::contract::collection::{CollectionProps, RowState};
 use crate::contract::run::{Measuring, ShowAt};
 use crate::contract::{Collection, Internal, ItemCx, Props, Show as _};
 use crate::runtime::access::SetPosition;
@@ -46,7 +46,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             Some(text) if self.source.is_empty() => super::empty_text::width(at.0, scx.tokens, text),
             _ => 0.0,
         };
-        rows.max(empty).max(comp.ideal_width(item, self.source.len(), scx)).min(room.x)
+        rows.max(empty).max(comp.ideal_width(item, Self::line(at.0.ctx(), id), scx)).min(room.x)
     }
 
     /// The largest ideal size of the rows in this pass, the sum of their ideal widths, and the widest cell each column's
@@ -131,6 +131,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             dress: comp.dress_inputs(),
             env: EnvFacts::of(env),
         })
+    }
+
+    /// The ideal widths of the rows added up, as the last measure of the largest row recorded them (`largest_in`),
+    /// whatever room it was in: what the rows take side by side. 0 where the items were not measured.
+    pub(super) fn line(ctx: &egui::Context, id: Id) -> f32 {
+        layout_memory::measured(ctx, run_id(id)).map_or(0.0, |measured| measured.took.x)
     }
 
     /// The length of the rows side by side at their ideal widths, as the last measure of the largest row in the room
@@ -362,15 +368,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The env the rows lay out under, from the collection's env `env`: the collection's arena, the child size (else
     /// the collection's `size`), the child glyph role, and the surface the rows sit on (`own`, else the one the
     /// collection sits on). The rows lay out their own content: no line or first line of the body around reaches them.
-    /// A collection that scrolls its rows is their scroll owner: a reveal in a row comes to it. The content step adds
+    /// A collection that owns scrolling is its rows' scroll owner: a reveal in a row comes to it. A collection
+    /// sharing a view retains that owner for nested rows. The content step adds
     /// the app values its body gives (the row-hook contract on `ItemCx`).
     pub(super) fn rows_env(comp: &C, env: &Env, id: Id, size: craft_theme::ControlSize, own: Option<SurfaceKind>) -> Env {
         let (child_size, child_glyphs) = (comp.props(Internal::new()).child_size, comp.props(Internal::new()).child_glyphs);
-        let owns = super::hooks::scrolls_rows(comp.items(), env);
+        let owner = row_scroll_owner(comp.items(), env, id);
         env.derive(|scoped| {
-            if owns {
-                scoped.scroll_owner = Some(ScrollOwner { id, view: false });
-            }
+            scoped.scroll_owner = owner;
             scoped.arena = Some(ArenaId::new(id));
             scoped.size = child_size.unwrap_or(size);
             if let Some(role) = child_glyphs {
@@ -465,4 +470,14 @@ struct ItemsInputs {
     content: (Option<u64>, Option<u64>),
     dress: u64,
     env: EnvFacts,
+}
+
+/// Preserve the containing view for a collection that leaves its wheel to that view. A capped or independent
+/// scrolling collection becomes the new owner for its descendants.
+fn row_scroll_owner(props: &CollectionProps, env: &Env, id: Id) -> Option<ScrollOwner> {
+    if super::hooks::scrolls_rows(props, env) && !super::hooks::shares_view(props, env) {
+        Some(ScrollOwner { id, view: false })
+    } else {
+        env.scroll_owner
+    }
 }
