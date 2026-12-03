@@ -1249,6 +1249,29 @@ fn container_background_color_does_not_leak_into_character_shading() {
     }
 }
 
+/// `<mark>` is a highlighter colour, which tools that clear or look for highlights find, while
+/// CSS `background-color` on a span stays character shading (storytold/wordcraft#8694).
+#[test]
+fn mark_is_a_highlight_while_a_span_background_stays_shading() {
+    let doc = import(r#"<p><mark>reference</mark></p><p><span style="background-color:#ffff00">that</span></p>"#);
+    let runs = |i: usize| match &*doc.body[i] {
+        craft_wordmodel::Block::Para(p) => p.runs.clone(),
+        b => panic!("expected paragraph, got {b:?}"),
+    };
+    let marked = runs(0);
+    assert!(!marked.is_empty(), "expected a run for the marked text");
+    for r in &marked {
+        assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "mark is a highlight");
+        assert_eq!(r.props.shading, None, "a highlight is not character shading");
+    }
+    let spanned = runs(1);
+    assert!(!spanned.is_empty(), "expected a run for the spanned text");
+    for r in &spanned {
+        assert_eq!(r.props.highlight, None, "a span's background is not a highlight");
+        assert_eq!(r.props.shading, Some(craft_wordmodel::Rgb(255, 255, 0)), "a span's background stays shading");
+    }
+}
+
 /// Verify that table background colors cascade down to cell shading through implicit or explicit
 /// row groups (`tbody`, `thead`, `tfoot`), but do not leak into cell character shading.
 #[test]

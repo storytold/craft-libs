@@ -87,6 +87,9 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
         size: e.size,
         font: if code || in_code { None } else { e.shown_font().map(Arc::from) },
         background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
+        // Left unset: a highlight reaches the text formats as `background` above, and setting it
+        // here as well would turn every highlight into a highlight and shading on the way back.
+        highlight: None,
         ins: None,
         del: None,
         fmt_change: None,

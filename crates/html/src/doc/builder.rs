@@ -1199,7 +1199,9 @@ impl<'r> Builder<'r> {
             "sub" => fmt.sub = true,
             "small" => fmt.size = Some(fmt.size.map_or(10.0, |s| (s * 0.833).max(1.0))),
             "big" => fmt.size = Some(fmt.size.map_or(14.0, |s| (s * 1.2).min(1638.0))),
-            "mark" => fmt.background = Some(craft_wordmodel::Rgb(255, 255, 0)),
+            // A highlighter colour, as the app's highlighter writes; CSS `background-color` on a
+            // span stays character shading.
+            "mark" => fmt.highlight = Some(craft_wordmodel::props::Highlight::Yellow),
             "font" => apply_font_attributes(attrs, &mut fmt),
             "a" => {
                 if let Some(href) = attr(attrs, "href").filter(|h| craft_wordmodel::link::is_safe_href(h)) {
