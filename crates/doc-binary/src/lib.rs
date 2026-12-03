@@ -713,7 +713,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             && let Some((_, kind, id)) = ctx.notes.get(at).filter(|(n, _, _)| *n == cp)
         {
             pb.push('\u{FFFC}', anchor_props(ctx, cp));
-            pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: c.to_string() });
+            let mark = typed_mark(ctx, cp, c);
+            pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: mark.to_string() });
             cp = cp.saturating_add(units);
             continue;
         }
@@ -1015,6 +1016,16 @@ fn num_of(ilfo: i32) -> Option<u32> {
         0x0001..=0x07FE | -0x07FE..=-1 => Some(ilfo.unsigned_abs()),
         _ => None,
     }
+}
+
+/// A note's typed reference mark `c` at `cp`: the placeholder `(` plus `sprmCSymbol` stands for a symbol, as in
+/// `push_formatted`; other marks are the character itself.
+fn typed_mark(ctx: &WalkCtx<'_>, cp: u32, c: char) -> char {
+    if c != '(' {
+        return c;
+    }
+    let fc = ctx.pieces.span(cp).and_then(|s| s.fc_at(cp)).unwrap_or(0);
+    symbol_operand(ctx.chpx_bins.chpx_run(ctx.word, fc).grpprl).and_then(|(_, x)| char::from_u32(u32::from(x))).unwrap_or(c)
 }
 
 /// Resolve the character properties for the character at `cp`: the CHPX grpprl of its FC,
