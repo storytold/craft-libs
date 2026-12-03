@@ -203,7 +203,17 @@ mod tests {
     }
 
     fn group(children: Vec<Item>) -> GroupItem {
-        GroupItem { opacity: 1.0, blend: Default::default(), isolated: false, knockout: false, clip: None, clip_rule: FillRule::NonZero, mask: None, actual_text: None, children }
+        GroupItem {
+            opacity: 1.0,
+            blend: Default::default(),
+            isolated: false,
+            knockout: false,
+            clip: None,
+            clip_rule: FillRule::NonZero,
+            mask: None,
+            actual_text: None,
+            children,
+        }
     }
 
     fn answer(set: bool, takes_effect: bool) -> PageOverprint {
