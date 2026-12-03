@@ -10,8 +10,8 @@
 //!    Neither error leads to a search of `PATH` or the install folders.
 //! 2. Each directory on `PATH`, in order. Empty entries are skipped, and a relative entry is
 //!    resolved against the current directory at the time of the lookup. On Windows the search tries
-//!    `<name>.exe`, then each `.com`, `.bat` or `.cmd` suffix that `PATHEXT` lists, in its order.
-//!    Elsewhere it tries the bare name, then `<name>.exe`. A name that already has an extension is
+//!    `<name>.exe`, then each `.com`, `.exe`, `.bat` or `.cmd` suffix that `PATHEXT` lists, in its
+//!    order, first as `PATHEXT` spells it and then in lowercase. Elsewhere it tries the bare name, then `<name>.exe`. A name that already has an extension is
 //!    tried as it is.
 //! 3. The install folders [`known_dirs`] lists.
 //!
@@ -662,11 +662,19 @@ fn candidate_names(program: &str, windows: bool, pathext: Option<&OsStr>) -> Vec
     if !windows {
         return vec![program.to_owned(), format!("{program}.exe")];
     }
+    // A suffix is tried as `PATHEXT` spells it and then in lowercase, so a folder with
+    // case-sensitive names finds `tool.CMD` as well as `tool.cmd`.
     let mut suffixes = vec![".exe".to_owned()];
     for ext in pathext.map(OsStr::to_string_lossy).unwrap_or_default().split(';') {
-        let ext = ext.trim().to_ascii_lowercase();
-        if WINDOWS_SUFFIXES.contains(&ext.as_str()) && !suffixes.contains(&ext) {
-            suffixes.push(ext);
+        let ext = ext.trim();
+        let lower = ext.to_ascii_lowercase();
+        if !WINDOWS_SUFFIXES.contains(&lower.as_str()) {
+            continue;
+        }
+        for spelling in [ext.to_owned(), lower] {
+            if !suffixes.contains(&spelling) {
+                suffixes.push(spelling);
+            }
         }
     }
     suffixes.iter().map(|ext| format!("{program}{ext}")).collect()
@@ -1253,7 +1261,10 @@ mod tests {
     #[test]
     fn windows_exe_and_pathext_order_is_honored() {
         let pathext = OsStr::new(".COM;.EXE;.BAT;.CMD;.VBS;.cmd;;");
-        assert_eq!(candidate_names("ffmpeg", true, Some(pathext)), ["ffmpeg.exe", "ffmpeg.com", "ffmpeg.bat", "ffmpeg.cmd"]);
+        assert_eq!(
+            candidate_names("ffmpeg", true, Some(pathext)),
+            ["ffmpeg.exe", "ffmpeg.COM", "ffmpeg.com", "ffmpeg.EXE", "ffmpeg.BAT", "ffmpeg.bat", "ffmpeg.CMD", "ffmpeg.cmd"]
+        );
         assert_eq!(candidate_names("ffmpeg", true, None), ["ffmpeg.exe"]);
         assert_eq!(candidate_names("ffmpeg.exe", true, Some(pathext)), ["ffmpeg.exe"]);
         assert_eq!(candidate_names("ffmpeg", false, Some(pathext)), ["ffmpeg", "ffmpeg.exe"]);
@@ -1265,6 +1276,24 @@ mod tests {
         assert_eq!(locate(&s).unwrap(), cmd);
         let exe = d.file("tool.exe");
         assert_eq!(locate(&s).unwrap(), exe);
+    }
+
+    /// In a folder with case-sensitive names, a `PATHEXT` suffix in uppercase finds a file whose
+    /// name has the suffix in uppercase, and still finds one in lowercase.
+    #[cfg(unix)]
+    #[test]
+    fn a_pathext_suffix_keeps_its_spelling_in_a_case_sensitive_folder() {
+        let upper = Scratch::new("pathext-upper");
+        let lower = Scratch::new("pathext-lower");
+        let pathext = OsStr::new(".CMD");
+        let cmd = upper.file("tool.CMD");
+        let mut s = search("tool", None, Some(upper.path().as_os_str()), &[]);
+        s.windows = true;
+        s.pathext = Some(pathext);
+        assert_eq!(locate(&s).unwrap(), cmd, "tool.CMD was missed");
+        let lowercase = lower.file("tool.cmd");
+        s.path_list = Some(lower.path().as_os_str());
+        assert_eq!(locate(&s).unwrap(), lowercase);
     }
 
     /// A file without an execute bit is skipped on the search path and refused as an explicit path.
