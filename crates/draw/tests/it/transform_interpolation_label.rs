@@ -6,7 +6,7 @@ use craft_behavior::{geometry::quad::BoxState, kurbo::Rect};
 use craft_draw::ui::transform::{Interpolation, TransformFields, TransformGroups, TransformRow};
 use craft_ui::{
     bars::{Bar, BarKind},
-    contract::{Bind, Show as _, ShowContainer as _},
+    contract::{Bind, ShowContainer as _},
     testing::{Fixture, trial},
 };
 
