@@ -54,9 +54,7 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         fixture.room(Vec2::new(480.0, 480.0));
         fixture.settle();
 
-        let selected = |fixture: &Fixture, label| {
-            fixture.by_label(label).is_some_and(|target| fixture.tree().selected_of(target.node) == Some(true))
-        };
+        let selected = |fixture: &Fixture, label| fixture.by_label(label).is_some_and(|target| fixture.tree().selected_of(target.node) == Some(true));
         assert!(selected(&fixture, "Hard Round"), "the loaded brush starts outlined in {view:?}");
 
         let search = fixture.by_label("Search").expect("the panel has a search field");
