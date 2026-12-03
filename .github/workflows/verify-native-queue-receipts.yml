@@ -40,13 +40,17 @@ jobs:
           cargo build --locked -p craft-print --example probe_receipt
           cargo test --locked -p craft-print --lib windows_job_observer | tee native-mapping.log
           grep -E 'windows_job_observer_maps_the_native_id_even_before_completion.*ok' native-mapping.log
+      - name: Stage the compiled probe and its dependency lock together
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path probe-artifact | Out-Null
+          Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'debug/examples/probe_receipt.exe') probe-artifact/
+          Copy-Item Cargo.lock,native-mapping.log probe-artifact/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-receipt-probe
-          path: |
-            ${{ env.CARGO_TARGET_DIR }}/debug/examples/probe_receipt.exe
-            Cargo.lock
-            native-mapping.log
+          path: probe-artifact/
+          if-no-files-found: error
       - name: Compare real queue IDs for a resumed job and a job removed while paused
         run: ./.github/qa/native-receipt-queues.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
