@@ -669,6 +669,78 @@ fn a_cancel_drops_the_injected_step_held_back_behind_a_press() {
     assert!(craft_ui::runtime::windows::WindowHost::of(&frames.ctx).injected_idle(), "nothing stays queued or in flight");
 }
 
+/// The press frame runs twice (the app discards its first pass), and the application cancels injected input in the
+/// rerun. The injected move the one-press rule held back behind the press still waits then, so the cancel drops it: it
+/// never arrives, and nothing stays in flight.
+#[trial]
+fn a_cancel_in_a_rerun_of_the_press_frame_drops_the_held_back_step() {
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let rerun = Rc::new(std::cell::Cell::new(false));
+    let (sink, discard) = (log.clone(), rerun.clone());
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let pass = queue_pass(&ctx);
+        let host = craft_ui::runtime::windows::WindowHost::of(&ctx);
+        if discard.get() {
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("the press frame runs twice");
+            } else {
+                host.cancel_injected();
+            }
+        }
+        sink.borrow_mut().push(pass);
+        host.injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    queue_moves(&mut frames, 6, &mut show);
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    rerun.set(true);
+    let passes = frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    rerun.set(false);
+    assert_eq!(passes, 2, "the press frame ran twice");
+    frames.frame(vec![pointer::moved(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::release(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.idle(3, &mut show);
+    let log = log.borrow();
+    let press = log.iter().position(|pass| pass.pressed).expect("a pass ran the press");
+    let after = log.get(press..).unwrap_or_default();
+    assert!(after.iter().all(|pass| pass.injected_moves == 0 && !pass.injected), "no injected move arrives after the cancel: {log:?}");
+    assert!(craft_ui::runtime::windows::WindowHost::of(&frames.ctx).injected_idle(), "nothing stays queued or in flight");
+}
+
+/// An injected move that rests, held back behind the user's press, arrives in the next frame and rests from there: the
+/// pass it arrives in asks for the pass that ends its rest, so a client waiting for the move's reply gets it without
+/// other input.
+#[trial]
+fn a_resting_step_held_back_behind_a_press_asks_for_the_pass_that_ends_its_rest() {
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    use std::sync::{Arc, Mutex, PoisonError};
+    const REST: f64 = 0.5;
+    let mut show = |ui: &mut Ui| {
+        WindowHost::of(ui.ctx()).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    // Every repaint request with its delay, as the native event loop gets it.
+    let wakes: Arc<Mutex<Vec<f64>>> = Arc::default();
+    let sink = Arc::clone(&wakes);
+    frames.ctx.set_repaint_observer(move |info| sink.lock().unwrap_or_else(PoisonError::into_inner).push(info.delay.as_secs_f64()));
+    frames.idle(2, &mut show);
+    let host = WindowHost::of(&frames.ctx);
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_resting(Pos2::new(20.0, QUEUED_Y), craft_keymap::Mods::NONE, None, REST));
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    wakes.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    frames.frame(vec![], &mut show);
+    let asked = std::mem::take(&mut *wakes.lock().unwrap_or_else(PoisonError::into_inner));
+    assert!(!host.injected_idle(), "the move rests after it arrived");
+    assert!(asked.iter().any(|delay| (delay - REST).abs() < 1e-6), "the pass the move arrives in asks for the pass that ends its rest: {asked:?}");
+    frames.advance(REST);
+    frames.idle(2, &mut show);
+    assert!(host.injected_idle(), "the rest has ended");
+}
+
 /// A cancel takes out the injected step's own events, not a user's equal ones held with it: the user presses the
 /// pointer, then A, in the frame whose input also takes an injected press of A. The one-press rule holds both A presses
 /// behind the pointer press; after the cancel the next frame gets the user's A press and release, and no other.

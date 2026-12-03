@@ -456,6 +456,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     let frame = pass::frame_nr(ctx, viewport);
     let blurred = input.events.iter().any(|event| matches!(event, Event::WindowFocused(false)));
     let held = crate::runtime::frame::held_for(ctx, viewport, frame);
+    let waiting = crate::runtime::frame::held_waiting(ctx, viewport);
     let retargets = |lane: &Lane| lane.withdrawn || lane.flight.as_ref().is_some_and(|flight| flight.pass >= pass_nr && flight.focus != focused);
     // A target change reads the kept tree for the nodes its node actions address.
     let changed = Service::<Injected>::run(ctx, |injected| injected.lanes.get(&viewport).is_some_and(retargets));
@@ -483,10 +484,21 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             if flight.pass < pass_nr {
                 // Events of the step that the frame it entered held back (behind a real press there, H0) arrive in this
                 // pass: the step's pass is this one too, so it acts for the client, and the next step waits for it. A
-                // step that rests rests from here on.
-                if flight.step.events.iter().any(|event| held.iter().any(|waiting| same_input(waiting, event))) {
+                // step that rests rests from here on, and asks for the pass that ends its rest.
+                if flight.step.events.iter().any(|event| held.iter().any(|delivered| same_input(delivered, event))) {
                     flight.pass = pass_nr;
                     flight.held_back = false;
+                    if flight.until.is_some()
+                        && let Some(now) = input.time
+                    {
+                        flight.until = Some(now + flight.step.rest);
+                        wake = Some(flight.step.rest);
+                    }
+                    return !lane.queue.is_empty();
+                }
+                // A rerun of the frame that held the step back gets none of what it held: the step's events still wait
+                // for the next frame, so the step stays in flight, and a cancel finds it.
+                if flight.held_back && contains_run(&waiting, &flight.step.events) {
                     return !lane.queue.is_empty();
                 }
                 if let (Some(until), Some(now)) = (flight.until, input.time)

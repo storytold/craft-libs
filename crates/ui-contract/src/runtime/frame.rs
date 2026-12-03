@@ -784,6 +784,11 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
+/// The events `viewport` holds for its next frame.
+pub(crate) fn held_waiting(ctx: &Context, viewport: ViewportId) -> Vec<egui::Event> {
+    PerViewport::<ViewportRecord>::with_existing(ctx, viewport, |record| record.held.waiting()).unwrap_or_default()
+}
+
 /// Removes the last run that `same` matches with `events` from what `viewport` holds for its next frame, and says
 /// whether there was one: an injected step held back and then cancelled never arrives.
 pub(crate) fn drop_held(ctx: &Context, viewport: ViewportId, events: &[egui::Event], same: fn(&egui::Event, &egui::Event) -> bool) -> bool {
