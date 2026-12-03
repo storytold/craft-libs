@@ -177,9 +177,8 @@ fn hold(job: &Job, title: &str) {
 /// chosen for another printer ([`crate::settings_for`]).
 fn chosen_settings(device: &PrinterDevice, job: &Job) -> Result<Option<PrintTicket>, Error> {
     let Some(settings) = crate::settings_for(job, device.name()) else { return Ok(None) };
-    // A grayscale job's settings are converted with their public colour set to monochrome, so a
-    // colour mode the dialog kept in them doesn't come back as the ticket's colour.
-    let dev_mode = if job.grayscale { dev_mode::monochrome(settings.dev_mode()) } else { settings.dev_mode().clone() };
+    // Override the public colour field before the driver converts its opaque settings.
+    let dev_mode = job.output_color().map_or_else(|| settings.dev_mode().clone(), |color| dev_mode::with_color(settings.dev_mode(), color));
     let converted = {
         let _provider = print_ticket_provider();
         PrintTicket::from_dev_mode(device, dev_mode.as_bytes())
@@ -226,7 +225,10 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
         let bytes = seed.to_dev_mode(&device).map_err(|e| unreadable(&e))?;
         let whole = crate::whole_dev_mode(bytes).ok_or_else(|| unreadable(&"the driver's settings are shorter than they say"))?;
         let dev_mode = rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))?;
-        Ok(if job.grayscale { dev_mode::monochrome(&dev_mode) } else { dev_mode })
+        Ok(match job.output_color() {
+            Some(color) => dev_mode::with_color(&dev_mode, color),
+            None => dev_mode,
+        })
     };
     // Earlier settings the driver reads but then refuses to merge or convert back are left out
     // the same way; an error with the job's own options alone is returned.
@@ -245,7 +247,7 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
 fn retry_monochrome(device: &PrinterDevice, validated: &PrintTicket) -> Option<PrintTicket> {
     let _provider = print_ticket_provider();
     let base = rgb::DevMode::from_bytes(crate::whole_dev_mode(validated.to_dev_mode(device).ok()?)?).ok()?;
-    let expected = dev_mode::monochrome(&base);
+    let expected = dev_mode::with_color(&base, crate::OutputColor::Monochrome);
     if dev_mode::grey(&expected) != Some(true) {
         return None;
     }

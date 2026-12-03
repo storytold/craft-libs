@@ -208,6 +208,25 @@ fn grey_pages_print_on_a_driver_that_has_no_grey_option() {
     assert!(!Job::default().grey_pages, "off unless the caller says so");
 }
 
+#[trial]
+fn explicit_color_is_validated_after_a_grayscale_job() {
+    let mut job = Job { duplex: Some(Duplex::ShortEdge), ..Job::default() };
+    job.set_output_color(Some(OutputColor::Monochrome));
+    let gray = ticket_xml(&job, false);
+    job.set_output_color(Some(OutputColor::Color));
+    let color = ticket_xml(&job, false);
+    assert!(color.contains("psk:Color"));
+    assert!(color.contains("psk:TwoSidedShortEdge"));
+    assert!(verify_job_options(&color, &job, 3, Offered::default()).is_ok());
+    assert!(verify_job_options(&gray, &job, 3, Offered::default()).is_err());
+    assert!(verify_job_options(&without(&color, "PageOutputColor"), &job, 3, Offered::default()).is_err());
+    assert!(dialog_xml(&job, Grey::Monochrome).unwrap().contains("psk:Color"));
+    assert!(!driver_settings_xml(&gray, &job).unwrap().contains("PageOutputColor"));
+    job.set_output_color(None);
+    assert!(!ticket_xml(&job, false).contains("PageOutputColor"));
+    assert!(driver_settings_xml(&gray, &job).unwrap().contains("PageOutputColor"));
+}
+
 /// A ticket written for these tests in the shape of a converted driver dialog's settings: the
 /// job-scope schema features, a custom paper with its parameters, pages per sheet, binding
 /// and a poster, a media type, a vendor's quality and the driver's private settings.
