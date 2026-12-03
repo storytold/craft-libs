@@ -30,7 +30,12 @@ fn two_rows(parts: &BrushCardParts, env: &Env) -> Vec<PresetRow<u32>> {
 }
 
 fn panel_rows(_: &(), _: &Env) -> Vec<PresetRow<u32>> {
-    vec![PresetRow::group(3, "General Brushes", 0), PresetRow::item(1, "Soft Round", 1), PresetRow::item(HARD, "Hard Round", 1)]
+    vec![
+        PresetRow::group(4, "Brush Library", 0),
+        PresetRow::item(1, "Soft Round", 2),
+        PresetRow::group(3, "General Brushes", 2),
+        PresetRow::item(HARD, "Hard Round", 4),
+    ]
 }
 
 #[trial]
@@ -59,6 +64,7 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
             fixture.click(&search).key(Key::A, Modifiers::COMMAND).type_text(query).settle();
             assert!(fixture.by_label("No presets match").is_none(), "{query}: no search notice in {view:?}");
             assert!(fixture.by_label("Soft Round").is_none(), "{query}: no unrelated tile in {view:?}");
+            assert_eq!(fixture.by_label("Brush Library").is_some(), query != "qzxv");
             assert_eq!(fixture.by_label("General Brushes").is_some(), query != "qzxv");
             assert_eq!(fixture.by_label("Hard Round").is_some(), query == "Hard");
             assert!(!selected(&fixture, "Hard Round"), "editing clears the outline in {view:?}");

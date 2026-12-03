@@ -620,7 +620,9 @@ fn shown_rows<K>(rows: &[PresetRow<K>], open: &[bool], matcher: Option<&Matcher>
         let mut keep = vec![false; rows.len()];
         let mut path: Vec<usize> = Vec::new();
         for (at, row) in rows.iter().enumerate() {
-            path.truncate(row.depth);
+            while path.last().is_some_and(|&ancestor| rows[ancestor].depth >= row.depth) {
+                path.pop();
+            }
             if (!row.is_group() || group_search) && (found(&row.label) || row.search_name.as_deref().is_some_and(found)) {
                 keep[at] = true;
                 for &ancestor in &path {
