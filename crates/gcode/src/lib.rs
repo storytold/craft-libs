@@ -136,6 +136,8 @@ pub fn check_power(what: &str, power: u32) -> Result<(), Error> {
 }
 
 /// Builds one program: [`Writer::new`] writes the header, [`Writer::finish`] the footer.
+/// Feed and passes can change between contours ([`Writer::set_feed`], [`Writer::set_passes`]), so
+/// one program can hold operations with different settings.
 #[derive(Debug)]
 pub struct Writer {
     out: String,
@@ -172,6 +174,16 @@ impl Writer {
     pub fn set_feed(&mut self, feed_mm_per_min: f64) -> Result<(), Error> {
         check_feed(feed_mm_per_min)?;
         self.settings.feed_mm_per_min = feed_mm_per_min;
+        Ok(())
+    }
+
+    /// Changes how many times each contour is traced, 1–[`MAX_PASSES`], for the contours that
+    /// follow. A refused count leaves the previous one in effect.
+    pub fn set_passes(&mut self, passes: u32) -> Result<(), Error> {
+        if passes == 0 || passes > MAX_PASSES {
+            return Err(Error::Settings(format!("passes {passes} is outside the 1–{MAX_PASSES} range")));
+        }
+        self.settings.passes = passes;
         Ok(())
     }
 
@@ -337,5 +349,55 @@ mod tests {
         w.contour(&[(0.0, 0.0), (2.0, 0.0)], false, 1).unwrap();
         let g = w.finish();
         assert!(g.contains("G1 X1.0000 Y0.0000 F1000\n") && g.contains("G1 X2.0000 Y0.0000 F300\n"), "{g}");
+    }
+
+    #[test]
+    fn a_program_that_never_changes_passes_keeps_its_bytes() {
+        let mut w = Writer::new(Settings { passes: 2, ..Settings::default() }, "golden").unwrap();
+        w.contour(&[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)], true, 500).unwrap();
+        assert_eq!(
+            w.finish(),
+            "; golden\nG21 ; millimetres\nG90 ; absolute coordinates\nG17 ; XY plane\n\
+             M4 S0 ; laser off until the first cut\n\
+             G0 X0.0000 Y0.0000\nM4 S500 ; pass 1 of 2\n\
+             G1 X10.0000 Y0.0000 F1000\nG1 X10.0000 Y5.0000 F1000\nG1 X0.0000 Y0.0000 F1000\nM5\n\
+             G0 X0.0000 Y0.0000\nM4 S500 ; pass 2 of 2\n\
+             G1 X10.0000 Y0.0000 F1000\nG1 X10.0000 Y5.0000 F1000\nG1 X0.0000 Y0.0000 F1000\nM5\n\
+             M5 ; tool off\nG0 X0 Y0 ; return to origin\n"
+        );
+    }
+
+    #[test]
+    fn set_passes_traces_like_a_writer_built_with_that_count() {
+        let path = [(0.0, 0.0), (4.0, 0.0), (4.0, 2.0)];
+        let mut w = Writer::new(Settings::default(), "test").unwrap();
+        w.set_passes(3).unwrap();
+        w.contour(&path, true, 500).unwrap();
+        assert_eq!(w.finish(), program(Settings { passes: 3, ..Settings::default() }, &path, true));
+    }
+
+    #[test]
+    fn set_passes_refuses_a_bad_count_and_keeps_the_old_one() {
+        let mut w = Writer::new(Settings { passes: 2, ..Settings::default() }, "").unwrap();
+        for passes in [0, MAX_PASSES + 1, u32::MAX] {
+            assert!(matches!(w.set_passes(passes), Err(Error::Settings(_))));
+        }
+        w.contour(&[(0.0, 0.0), (1.0, 0.0)], false, 1).unwrap();
+        assert_eq!(w.finish().matches("G1 ").count(), 2);
+    }
+
+    #[test]
+    fn operations_with_different_pass_counts_share_one_program() {
+        let mut w = Writer::new(Settings::default(), "").unwrap();
+        w.set_passes(1).unwrap();
+        w.contour(&[(0.0, 0.0), (1.0, 0.0)], false, 100).unwrap();
+        w.set_passes(2).unwrap();
+        w.contour(&[(5.0, 0.0), (6.0, 0.0)], false, 100).unwrap();
+        let g = w.finish();
+        assert_eq!(g.matches("G1 X1.0000").count(), 1, "{g}");
+        assert_eq!(g.matches("G1 X6.0000").count(), 2, "{g}");
+        assert_eq!(g.matches("; pass ").count(), 2, "{g}");
+        assert!(g.contains("S100 ; pass 1 of 2") && g.contains("S100 ; pass 2 of 2"), "{g}");
+        assert!(g.find("; pass 1 of 2").unwrap() > g.find("G1 X1.0000").unwrap(), "{g}");
     }
 }
