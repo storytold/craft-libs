@@ -12,7 +12,8 @@ fn open(mut filters: FontFilters) -> Fixture {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     // Use the repository's existing bundled Inter face, the same input as the picker suite.
     let inter = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
-    catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default()).expect("bundled Inter");
+    let added = catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default());
+    assert!(added.is_ok(), "bundled Inter must load: {added:?}");
     catalog.rescan();
     let mut family = String::new();
     let mut settings = FontPickerSettings::default();
@@ -27,7 +28,7 @@ fn open(mut filters: FontFilters) -> Fixture {
     fixture
 }
 
-fn hint_is_italic(fixture: &mut Fixture, hint: &str) -> bool {
+fn hint_is_italic(fixture: &mut Fixture, hint: &str) -> Option<bool> {
     let shapes = fixture.frame_shapes();
     let mut pending: Vec<_> = shapes.iter().collect();
     while let Some(shape) = pending.pop() {
@@ -35,28 +36,28 @@ fn hint_is_italic(fixture: &mut Fixture, hint: &str) -> bool {
             Shape::Text(text) if text.galley.job.text == hint => {
                 let sections = &text.galley.job.sections;
                 assert!(!sections.is_empty(), "the hint has painted text sections");
-                return sections.iter().all(|section| section.format.italics);
+                return Some(sections.iter().all(|section| section.format.italics));
             }
             Shape::Vec(children) => pending.extend(children),
             Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
             _ => {}
         }
     }
-    panic!("hint was not painted: {hint}");
+    None
 }
 
 #[trial]
 fn search_and_class_filter_share_an_italic_empty_hint() {
     let mut search = open(FontFilters::default());
     search.type_text("ungenerated font test query").settle();
-    assert!(hint_is_italic(&mut search, "No matches found."));
+    assert_eq!(hint_is_italic(&mut search, "No matches found."), Some(true));
 
     let mut class = open(FontFilters { class: Some(FontClass::SlabSerif), ..Default::default() });
-    assert!(hint_is_italic(&mut class, "No matches found."));
+    assert_eq!(hint_is_italic(&mut class, "No matches found."), Some(true));
 }
 
 #[trial]
 fn unstarred_favorites_keep_their_existing_hint() {
     let mut favorites = open(FontFilters { favorites: true, ..Default::default() });
-    assert!(!hint_is_italic(&mut favorites, "No favorite fonts yet: click the star beside a font to add it."));
+    assert_eq!(hint_is_italic(&mut favorites, "No favorite fonts yet: click the star beside a font to add it."), Some(false));
 }
