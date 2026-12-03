@@ -238,6 +238,63 @@ fn a_tool_groups_corner_triangle_is_large_enough_to_see_and_press() {
         let mark = fixture.part_rect(owner.get().expect("the flyout button shows"), PartKey::new("mark")).expect("the corner mark");
         assert!(mark.expand(0.5).contains_rect(triangle), "{density:?}: the press area {mark:?} does not hold the triangle {triangle:?}");
         assert!(!mark.contains(button.center()), "{density:?}: the press area {mark:?} covers the middle of the button {button:?}");
+        let glyph = glyph_bounds(&shapes, button);
+        assert!(!mark.intersects(glyph.shrink(0.5)), "{density:?}: the press area {mark:?} overlaps the glyph {glyph:?}");
+    }
+}
+
+/// The bounds of the textured glyph mesh drawn on `button`.
+fn glyph_bounds(shapes: &[egui::Shape], button: Rect) -> Rect {
+    let glyphs: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+            _ => None,
+        })
+        .filter(|bounds| button.contains_rect(*bounds))
+        .collect();
+    let [glyph] = glyphs[..] else { panic!("one glyph on the button, not {glyphs:?}") };
+    glyph
+}
+
+/// The color of the opaque vertices of the corner triangle and of the glyph drawn on `button`.
+fn corner_and_glyph_colors(shapes: &[egui::Shape], button: Rect) -> (egui::Color32, egui::Color32) {
+    let mut corner = None;
+    let mut glyph = None;
+    for shape in shapes {
+        let egui::Shape::Mesh(mesh) = shape else { continue };
+        let bounds = mesh.calc_bounds();
+        if !button.contains_rect(bounds) {
+            continue;
+        }
+        let Some(vertex) = mesh.vertices.iter().find(|vertex| vertex.color.a() > 0) else { continue };
+        if mesh.texture_id != egui::TextureId::default() {
+            glyph = Some(vertex.color);
+        } else if bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x {
+            corner = Some(vertex.color);
+        }
+    }
+    (corner.expect("a corner triangle"), glyph.expect("a glyph"))
+}
+
+/// A tool group's corner triangle is drawn in the glyph's resting ink, selected or not, and keeps that ink while the
+/// face is drawn unavailable.
+#[trial]
+fn a_tool_groups_corner_triangle_is_drawn_in_the_glyphs_ink() {
+    for selected in [false, true] {
+        let colors = |enabled: bool| {
+            let all = tools(&[UNDO, REDO, CUT]);
+            let mut fixture = Fixture::new(move |ui| {
+                FlyoutButton::new(&all, &UNDO).selected(selected).enabled(enabled).show(ui);
+            });
+            fixture.settle();
+            let button = fixture.by_role(Role::BUTTON).first().map(|node| node.rect).expect("the rail button");
+            corner_and_glyph_colors(&fixture.frame_shapes(), button)
+        };
+        let (corner, glyph) = colors(true);
+        assert_eq!(corner, glyph, "selected {selected}: the triangle is drawn in {corner:?}, the glyph in {glyph:?}");
+        let (dimmed, _) = colors(false);
+        assert_eq!(dimmed, glyph, "selected {selected}: the unavailable triangle is drawn in {dimmed:?}, not the glyph's ink {glyph:?}");
     }
 }
 

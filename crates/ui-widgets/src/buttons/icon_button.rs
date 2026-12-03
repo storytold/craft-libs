@@ -114,6 +114,11 @@ impl PopupMark {
     pub fn tool_group_side(cx: &StyleCx<'_>) -> f32 {
         (cx.tokens.size.icon.md * 0.3).round().max(4.0)
     }
+
+    /// The side of the glyph an icon button styled in `cx` draws, which a corner mark's press area stays clear of.
+    pub fn glyph_side(cx: &StyleCx<'_>) -> f32 {
+        face::icon_face(cx).glyph.side
+    }
 }
 
 /// How an icon button's pointer press affects the focused control.
@@ -221,6 +226,10 @@ impl Component for IconButton<'_> {
         }
         let group_mark_ink = glyph.color.on.as_ref().map_or(glyph.color.off.rest, |ink| ink.rest);
         let group_mark_on = States::new(group_mark_ink, group_mark_ink, group_mark_ink, group_mark_ink);
+        // The triangle keeps the glyph's resting ink, so it reads wherever the glyph does (on a picture's scrim too), and
+        // keeps it while the shown tool is unavailable, since the flyout still opens.
+        let group_mark_rest = glyph.color.off.rest;
+        let group_mark_off = States::new(group_mark_rest, group_mark_rest, group_mark_rest, group_mark_rest);
         IconButtonStyle {
             surface,
             metrics: face.metrics,
@@ -233,7 +242,7 @@ impl Component for IconButton<'_> {
             mark_inset: cx.tokens.space.gap.tight,
             arrow: cx.tokens.size.icon.glyph_sm,
             mark_color: cx.color(cx.tokens.color.text.faint),
-            group_mark_color: Stateful::new(cx.color(cx.tokens.color.text.muted)).on(group_mark_on),
+            group_mark_color: Stateful::new(group_mark_rest).off(group_mark_off).on(group_mark_on),
             overlay: over_picture.then(|| cx.state_layer()),
         }
     }

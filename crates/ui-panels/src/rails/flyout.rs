@@ -44,6 +44,10 @@ pub struct FlyoutButtonStyle {
     /// The side of the corner square a press opens the flyout from: the painted triangle's side with its inset on
     /// either side.
     mark: f32,
+    /// The side of the painted triangle with its inset from the corner: the corner square never shrinks below it.
+    painted: f32,
+    /// The side of the glyph the face draws in the button's middle, which the corner square's padding stays clear of.
+    glyph: f32,
     /// The button's glyph role, which its face shows the icon in.
     glyphs: GlyphRole,
 }
@@ -290,6 +294,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
             mark: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight * 2.0,
+            painted: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight,
+            glyph: PopupMark::glyph_side(cx),
             glyphs: cx.glyph_role(),
         }
     }
@@ -327,9 +333,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             });
         }
         if self.has_flyout() {
-            // The corner square holds the painted triangle and its inset, which shrinks before the triangle does.
-            let third = (rect.width().min(rect.height()) / 3.0).max(0.0);
-            let side = cx.style.mark.min(third);
+            // The corner square holds the painted triangle and its inset. Its padding around them ends where the
+            // centered glyph begins, so a press on the glyph picks the shown tool, while a press on the painted
+            // triangle always opens the flyout.
+            let short = rect.width().min(rect.height());
+            let third = (short / 3.0).max(0.0);
+            // The glyph is snapped to whole points, so the clear band is rounded down.
+            let clear = ((short - cx.style.glyph) / 2.0).floor().max(0.0);
+            let side = cx.style.mark.min(third).min(clear).max(cx.style.painted.min(third));
             let mark = if cx.flow.is_rtl() {
                 Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - side), Vec2::splat(side))
             } else {
