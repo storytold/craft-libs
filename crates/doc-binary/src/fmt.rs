@@ -472,18 +472,23 @@ pub(crate) fn stylesheet(raw: &[crate::stsh::RawStyle], fonts: &[String], standa
         }
         // A paragraph style's list: `sprmPIlfo` and `sprmPIlvl` among its sprms and its bases', the last one saying.
         if kind == StyleKind::Paragraph {
-            let (mut ilfo, mut ilvl) = (0i32, 0u8);
+            let (mut ilfo, mut ilvl) = (None, 0u8);
             for s in style_chain(raw, istd).into_iter().filter_map(|i| raw.get(i)) {
                 for prl in sprm::iter(&s.papx) {
                     match (prl.op, prl.operand) {
-                        (crate::P_ILFO, [b0, b1, ..]) => ilfo = i32::from(i16::from_le_bytes([*b0, *b1])),
+                        (crate::P_ILFO, [b0, b1, ..]) => ilfo = Some(i32::from(i16::from_le_bytes([*b0, *b1]))),
                         (crate::P_ILVL, [level, ..]) => ilvl = (*level).min(8),
                         _ => {}
                     }
                 }
             }
-            if let Some(num) = crate::num_of(ilfo) {
-                para.numbering = Some(craft_wordmodel::props::NumRef { num, level: ilvl });
+            // A sprm that names no list (0, or an index that resolves to none) removes the list a base style
+            // supplies; `num: 0` says so, where `None` would inherit it.
+            if let Some(ilfo) = ilfo {
+                para.numbering = Some(match crate::num_of(ilfo) {
+                    Some(num) => craft_wordmodel::props::NumRef { num, level: ilvl },
+                    None => craft_wordmodel::props::NumRef { num: 0, level: 0 },
+                });
             }
         }
         if para.outline_level.is_none() && kind == StyleKind::Paragraph {
