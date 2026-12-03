@@ -220,6 +220,20 @@ fn a_device_with_a_lower_limit_than_the_context_refuses_before_any_input_is_read
     assert_eq!(ctx.reads, 0, "the device's limit is checked before the input is read");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_device_with_too_few_workgroups_refuses_before_any_input_is_read() {
+    // Two 16-pixel workgroups a side: 32 × 32 fits, 48 × 48 does not.
+    let Some((device, queue, _)) = crate::tests::device_with(|l| wgpu::Limits { max_compute_workgroups_per_dimension: 2, ..l }) else { return };
+    let r = registry(FilterProvider::with_device(device, queue));
+    let mut ctx = Capped::new(DeviceCaps::default());
+    let input = ctx.upload_buffer("in", &noise(48, 48, 13)).expect("upload");
+    invalid(r.dispatch(&mut ctx, &FilterJob::new(Filter::Lut(Box::default()), 48, 48).job(&[input])));
+    assert_eq!(ctx.reads, 0, "the device's workgroups are checked before the input is read");
+    let input = ctx.upload_buffer("in", &noise(32, 32, 13)).expect("upload");
+    dispatch(&r, &mut ctx, &FilterJob::new(Filter::Lut(Box::default()), 32, 32).job(&[input])).expect("fits");
+}
+
 #[test]
 fn a_context_without_a_device_fails_the_job_with_its_own_fault() {
     let r = registry(FilterProvider::new());

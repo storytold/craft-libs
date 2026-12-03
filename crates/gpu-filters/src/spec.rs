@@ -81,19 +81,28 @@ impl Filter {
 
     /// The bytes of the largest buffer a run of this filter on `pixels` pixels makes: the blur's
     /// intermediate image holds 8 bytes a pixel, every other image 4; the blur's weights hold 4
-    /// bytes for each of its `ceil(3 sigma) + 1` taps, and the lookup tables 4 × 256 × 4 bytes, so
-    /// a small image's bound still covers them.
+    /// bytes for each of its `ceil(3 sigma) + 1` taps (in `f32`, as [`kernel`] has them), the
+    /// lookup tables 4 × 256 × 4 bytes and the parameters 16, so a small image's bound still
+    /// covers them. It saturates rather than overflow, whatever the parameters.
     pub fn largest_buffer(&self, pixels: u64) -> u64 {
-        match self {
-            Filter::GaussianBlur { sigma } => {
-                let taps = if sigma.is_finite() && *sigma >= 0.0 { (3.0 * f64::from(*sigma)).ceil() as u64 + 1 } else { 1 };
-                pixels.saturating_mul(8).max(taps.saturating_mul(4))
-            }
+        let largest = match self {
+            Filter::GaussianBlur { sigma } => pixels.saturating_mul(8).max(blur_radius(*sigma).saturating_add(1).saturating_mul(4)),
             Filter::Lut(_) => pixels.saturating_mul(4).max(LUT_BYTES),
             Filter::Composite { .. } => pixels.saturating_mul(4),
-        }
+        };
+        largest.max(PARAMS_BYTES)
     }
 }
+
+/// How many pixels the blur of `sigma` reaches to each side, `ceil(3 sigma)` in `f32`: what
+/// [`kernel`] uses, so the buffer bound and the weights agree. A sigma out of range saturates (one
+/// that is negative or not a number gives 0).
+pub(crate) fn blur_radius(sigma: f32) -> u64 {
+    (3.0 * sigma).ceil() as u64
+}
+
+/// The bytes of the parameter buffer a device run uploads: four `u32`.
+pub(crate) const PARAMS_BYTES: u64 = 4 * 4;
 
 /// The bytes of the lookup-table buffer a device run uploads: four 256-entry tables of `u32`.
 pub(crate) const LUT_BYTES: u64 = 4 * 256 * 4;
@@ -109,7 +118,7 @@ pub(crate) fn opacity_weight(opacity: f32) -> u32 {
 /// of 0 is the single weight 1. Both paths take these weights, computed here once.
 pub fn kernel(sigma: f32) -> Result<Vec<f32>, Error> {
     Filter::GaussianBlur { sigma }.validate()?;
-    let radius = (3.0 * sigma).ceil() as usize;
+    let radius = blur_radius(sigma) as usize;
     let mut weights = Vec::with_capacity(radius + 1);
     weights.push(1.0f64);
     let two_s2 = 2.0 * f64::from(sigma) * f64::from(sigma);

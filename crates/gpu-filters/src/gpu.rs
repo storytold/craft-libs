@@ -83,6 +83,16 @@ impl GpuFilters {
         limits.max_buffer_size.min(limits.max_storage_buffer_binding_size)
     }
 
+    /// Whether a `width × height` run fits the device's workgroups per dimension, checked
+    /// before any input is uploaded (or, by a provider, read).
+    pub fn check_groups(&self, width: u32, height: u32) -> Result<(), Error> {
+        let groups = self.device.limits().max_compute_workgroups_per_dimension;
+        if width.div_ceil(GROUP) > groups || height.div_ceil(GROUP) > groups {
+            return Err(Error::TooLarge { width, height });
+        }
+        Ok(())
+    }
+
     /// `filter` applied to `inputs` on the device, with the inputs and the result as tightly
     /// packed `width × height` RGBA8 images (see [`crate::cpu::apply`]).
     pub fn apply(&self, filter: &Filter, width: u32, height: u32, inputs: &[&[u8]]) -> Result<Vec<u8>, Error> {
@@ -92,10 +102,7 @@ impl GpuFilters {
         if needed > limit {
             return Err(Error::BufferLimit { needed, limit });
         }
-        let groups = self.device.limits().max_compute_workgroups_per_dimension;
-        if width.div_ceil(GROUP) > groups || height.div_ceil(GROUP) > groups {
-            return Err(Error::TooLarge { width, height });
-        }
+        self.check_groups(width, height)?;
         // The pipelines leave the cache while a run uses them and go back only when the device
         // reported no error, so pipelines that failed are not used again.
         let cached = self.pipelines.lock().map_err(|_| device_error("the pipeline cache lock is poisoned"))?.take();

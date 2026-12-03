@@ -217,6 +217,10 @@ impl GpuProvider for FilterProvider {
         if needed > limit {
             return Err(fault(Error::BufferLimit { needed, limit }));
         }
+        // So are its workgroups per dimension.
+        if let Some(d) = &self.device {
+            d.check_groups(spec.width, spec.height).map_err(fault)?;
+        }
         // Every input's size is checked before any bytes are read.
         let expected = pixels * 4;
         for input in &job.inputs {
@@ -253,6 +257,10 @@ mod device {
         pub(super) fn buffer_limit(&self) -> u64 {
             self.0.buffer_limit()
         }
+
+        pub(super) fn check_groups(&self, width: u32, height: u32) -> Result<(), Error> {
+            self.0.check_groups(width, height)
+        }
     }
 }
 
@@ -271,6 +279,10 @@ mod device {
         }
 
         pub(super) fn buffer_limit(&self) -> u64 {
+            match *self {}
+        }
+
+        pub(super) fn check_groups(&self, _width: u32, _height: u32) -> Result<(), Error> {
             match *self {}
         }
     }

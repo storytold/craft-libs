@@ -246,5 +246,21 @@ fn the_buffer_bound_covers_the_tables_and_the_weights_of_small_images() {
     assert_eq!(Filter::GaussianBlur { sigma: 40.0 }.largest_buffer(1), 121 * 4);
     assert_eq!(kernel(40.0).map(|k| k.len()), Ok(121));
     assert_eq!(Filter::GaussianBlur { sigma: 1.0 }.largest_buffer(64), 512);
-    assert_eq!(Filter::Composite { opacity: 1.0 }.largest_buffer(3), 12);
+    // the four-u32 parameter buffer is the floor
+    assert_eq!(Filter::Composite { opacity: 1.0 }.largest_buffer(1), 16);
+    assert_eq!(Filter::Composite { opacity: 1.0 }.largest_buffer(5), 20);
+    // the bound takes the kernel's radius, in f32: 3 × 10.666667 is 32 in f32 (33 in f64)
+    let sigma = 10.666667f32;
+    assert_eq!(Filter::GaussianBlur { sigma }.largest_buffer(1), kernel(sigma).map(|k| k.len() as u64 * 4).expect("kernel"));
+    assert_eq!(Filter::GaussianBlur { sigma }.largest_buffer(1), 33 * 4);
+}
+
+#[test]
+fn the_buffer_bound_saturates_for_any_sigma() {
+    for sigma in [f32::MAX, f32::INFINITY] {
+        assert_eq!(Filter::GaussianBlur { sigma }.largest_buffer(1), u64::MAX, "{sigma}");
+    }
+    for sigma in [f32::NAN, -1.0, f32::NEG_INFINITY] {
+        assert_eq!(Filter::GaussianBlur { sigma }.largest_buffer(1), 16, "{sigma}");
+    }
 }
