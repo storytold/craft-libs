@@ -1,6 +1,7 @@
 //! Video scope math (no UI): the waveform, parade, histogram and the YUV and HLS vectorscopes of
 //! a frame, as count grids ("how many samples land on this cell"), plus numeric summaries
-//! ([`summary`]) and the density-to-pixels mapping a UI draws ([`paint`]).
+//! ([`summary`]), the density-to-pixels mapping a UI draws ([`paint`]) and focus peaking's edge
+//! mask ([`peaking`]).
 //!
 //! The input is a [`Signal`]: the frame's R'G'B' code values (display-encoded, 0..1 nominal;
 //! values outside it are super-whites and sub-blacks of float or HDR frames), decimated to at most
@@ -35,6 +36,7 @@ pub mod gpu;
 #[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
 mod gpu_tests;
 pub mod paint;
+pub mod peaking;
 pub mod summary;
 #[cfg(test)]
 mod tests;
