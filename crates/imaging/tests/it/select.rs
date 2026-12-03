@@ -26,6 +26,8 @@ struct Fake {
     selection: Option<Rect>,
     floating: Option<Rect>,
     document: u64,
+    /// The cursor Cmd shows inside the selection when the active layer has no pixels to cut.
+    uncut: Option<craft_behavior::Cursor>,
 }
 
 impl Fake {
@@ -70,6 +72,10 @@ impl SelectionProbe for Fake {
 
     fn on_floating(&self, at: Point) -> bool {
         self.floating.is_some_and(|piece| piece.contains(at))
+    }
+
+    fn uncut_layer_cursor(&self) -> Option<craft_behavior::Cursor> {
+        self.uncut.clone()
     }
 }
 
@@ -993,6 +999,26 @@ where
     hold(rig, mods);
     rig.fixture().frame(Vec::new());
     craft_ui::runtime::cursor::current(&ctx)
+}
+
+// Cmd inside the selection shows the scissors, unless the active layer has no pixels to cut (a type layer): then the
+// probe's cursor (the app's Move tool cursor), as the reference application does (photocraft#18121). Cmd+Alt keeps the
+// copy badge and no Cmd the move cursor.
+#[trial]
+fn cmd_inside_the_selection_shows_the_probes_cursor_over_a_layer_without_pixels() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    let everywhere = Rect::new(-1.0e4, -1.0e4, 1.0e4, 1.0e4);
+    let scissors = Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors));
+    let mut pixels = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::selected(everywhere));
+    assert_eq!(lasso_cursor(&mut pixels, Modifiers::COMMAND), Some(scissors.clone()), "a pixel layer: the scissors");
+    let mover = Cursor::System(CursorIcon::Grab);
+    let type_layer = Fake { uncut: Some(mover.clone()), ..Fake::selected(everywhere) };
+    let mut text = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), type_layer);
+    assert_eq!(lasso_cursor(&mut text, Modifiers::COMMAND), Some(mover.clone()), "a type layer: the probe's cursor");
+    assert_ne!(lasso_cursor(&mut text, Modifiers::COMMAND | Modifiers::ALT), Some(mover.clone()), "Cmd+Alt keeps the copy badge");
+    assert_eq!(lasso_cursor(&mut text, Modifiers::NONE), Some(Cursor::System(CursorIcon::Move)), "no Cmd: the move cursor");
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake { uncut: Some(mover.clone()), ..Fake::selected(everywhere) });
+    assert_eq!(lasso_cursor(&mut lasso, Modifiers::COMMAND), Some(mover), "the Lasso too");
 }
 
 // The lassos show an arrow with its tip where the outline starts and the tool's icon below right of it, as the reference
