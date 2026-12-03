@@ -344,6 +344,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         let (mut ticket, mut paper) = driver_ticket(&device, job, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
+        let mut keep_one_job = false;
         // Jobs of one copy each, for collated copies that can't be one job.
         let mut jobs = 1;
         // The capabilities are read when the ticket lacks a requested value: they tell a driver
@@ -354,17 +355,18 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         let ordered = ticket::ordered_copies(job, count);
         if checked.is_err() || ordered {
             let offered = driver_offers(&device);
-            if ordered && offered.collate == Some(false) {
+            keep_one_job = ordered && offered.software_copies;
+            if keep_one_job || (ordered && offered.collate == Some(false)) {
                 let single = Job { copies: 1, ..job.clone() };
                 (ticket, paper) = driver_ticket(&device, &single, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 // Two-sided as the driver will print it, the queue's default included.
                 let copies = job.copies.clamp(1, 999);
-                match ticket::one_job_sides(xml) {
+                match ticket::one_job_sides(xml, keep_one_job && offered.duplex != Some(false)) {
                     Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
-                    None if job.collate => jobs = copies,
-                    None => return Err(uncollated_refusal()),
+                    None if job.collate && !keep_one_job => jobs = copies,
+                    None => return Err(copy_order_refusal(keep_one_job)),
                 }
             } else if checked.is_err() {
                 ticket::verify_job_options(xml, job, count, offered)?;
@@ -382,8 +384,8 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         if let Some(r) = repeat {
             updated = read.repeated(&edits, r)?;
             if updated.is_none() {
-                if !r.collate {
-                    return Err(uncollated_refusal());
+                if !r.collate || keep_one_job {
+                    return Err(copy_order_refusal(keep_one_job));
                 }
                 (repeat, jobs) = (None, r.copies);
             }
@@ -446,7 +448,10 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     })
 }
 
-fn uncollated_refusal() -> Error {
+fn copy_order_refusal(keep_one_job: bool) -> Error {
+    if keep_one_job {
+        return spool_error("the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent");
+    }
     spool_error("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
 }
 

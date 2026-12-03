@@ -426,6 +426,8 @@ pub(crate) struct Offered {
     pub grey: Option<bool>,
     /// The collation feature (`DocumentCollate`) has a Collated option.
     pub collate: Option<bool>,
+    /// The driver advertises copy order but applies both document and page multiplication.
+    pub software_copies: bool,
 }
 
 /// What these PrintCapabilities offer ([`Offered`]); all unknown when the document is not
@@ -448,7 +450,25 @@ pub(crate) fn offered(capabilities_xml: &str) -> Offered {
         color: Some(options("PageOutputColor").any(|n| !named(n, "Monochrome") && !named(n, "Grayscale"))),
         grey: Some(options("PageOutputColor").any(|n| named(n, "Monochrome") || named(n, "Grayscale"))),
         collate: Some(options("DocumentCollate").any(|n| named(n, "Collated"))),
+        software_copies: root.children().any(unreliable_copy_provider),
     }
+}
+
+// Match the native provider's qualified DEVMODE profile, independent of the queue name,
+// translated captions and provider version. This v3 PCL driver accepts both collation
+// modes but repeats the pages and the document in either mode (storytold/craft-libs#4983).
+fn unreliable_copy_provider(parameter: roxmltree::Node<'_, '_>) -> bool {
+    const FAMILY: &str = "http://schemas.microsoft.com/windows/printing/oemdriverpt/KONICA_MINOLTA Universal PCL/";
+    if !parameter.has_tag_name((NS_PSF, "ParameterDef")) {
+        return false;
+    }
+    let Some((prefix, "PageDevmodeSnapshot")) = parameter.attribute("name").and_then(|name| name.split_once(':')) else { return false };
+    let Some(version) = parameter.lookup_namespace_uri(Some(prefix)).and_then(|uri| uri.strip_prefix(FAMILY)).and_then(|rest| rest.strip_suffix('/'))
+    else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    parts.clone().count() == 4 && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Whether the requested copies have a meaningful collation order.
@@ -459,11 +479,11 @@ pub(crate) fn ordered_copies(job: &Job, pages: usize) -> bool {
 
 /// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on
 /// both sides; `None` when the copies can't safely share one job: a
-/// duplex option other than the schema's (the blank backs would be guessed), several pages per
+/// ambiguous duplex settings (the blank backs would be guessed), several pages per
 /// sheet, binding (booklets and offset stacking included) or stapling, which would treat every
 /// copy as one document.
 #[cfg(windows)]
-pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
+pub(crate) fn one_job_sides(xml: &str, require_duplex_option: bool) -> Option<bool> {
     let document = crate::xml::parse(xml).ok()?;
     let features = |names: &'static [&'static str]| {
         document.root_element().children().filter(move |n| n.has_tag_name((NS_PSF, "Feature")) && names.iter().any(|name| named(*n, name)))
@@ -471,13 +491,17 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
     fn option<'a, 'i>(feature: roxmltree::Node<'a, 'i>) -> Option<roxmltree::Node<'a, 'i>> {
         feature.children().find(|n| n.has_tag_name((NS_PSF, "Option")))
     }
-    let mut two_sided = false;
+    let mut two_sided = None;
     for feature in features(&["JobDuplexAllDocumentsContiguously", "DocumentDuplex"]) {
-        match option(feature) {
-            Some(o) if named(o, "OneSided") => {}
-            Some(o) if named(o, "TwoSidedLongEdge") || named(o, "TwoSidedShortEdge") => two_sided = true,
+        let current = match option(feature) {
+            Some(o) if named(o, "OneSided") => false,
+            Some(o) if named(o, "TwoSidedLongEdge") || named(o, "TwoSidedShortEdge") => true,
             _ => return None,
+        };
+        if two_sided.is_some_and(|earlier| earlier != current) {
+            return None;
         }
+        two_sided = Some(current);
     }
     if features(&["JobNUpAllDocumentsContiguously", "DocumentNUp"])
         .any(|f| integer(&document, f, "ScoredProperty", "PagesPerSheet").is_some_and(|n| n > 1))
@@ -489,7 +513,7 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
     {
         return None;
     }
-    Some(two_sided)
+    two_sided.or((!require_duplex_option).then_some(false))
 }
 
 /// Confirm explicit job options survived driver validation. Collation only changes output

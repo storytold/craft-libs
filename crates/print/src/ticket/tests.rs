@@ -29,6 +29,47 @@ fn a_vendor_namespace_gets_the_prefix_the_driver_declares_it_with() {
 /// A second vendor namespace, next to [`BROTHER`].
 const OTHER: &str = "http://example.com/other";
 
+#[trial]
+fn unreliable_copy_driver_uses_the_qualified_devmode_profile() {
+    let caps = |namespace: &str, profile: &str| {
+        format!(
+            r#"<psf:PrintCapabilities xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" xmlns:oem="{namespace}">
+                <psf:ParameterDef name="{profile}"/>
+                <psf:Feature name="psk:DocumentCollate">
+                    <psf:Option name="psk:Collated"/><psf:Option name="psk:Uncollated"/>
+                </psf:Feature>
+            </psf:PrintCapabilities>"#
+        )
+    };
+    let base = "http://schemas.microsoft.com/windows/printing/oemdriverpt/";
+    let profile = "oem:PageDevmodeSnapshot";
+    for version in ["1.0.0.1", "12.0.5.123"] {
+        let namespace = format!("{base}KONICA_MINOLTA Universal PCL/{version}/");
+        let advertised = offered(&caps(&namespace, profile));
+        assert_eq!(advertised.collate, Some(true));
+        assert!(advertised.software_copies);
+        assert!(!offered(&caps(&namespace, "oem:OtherParameter")).software_copies);
+    }
+    for different in ["KONICA_MINOLTA Universal PS/1.0.0.1/", "KONICA_MINOLTA Universal PCL XL/1.0.0.1/", "KONICA_MINOLTA Universal PCL//"] {
+        assert!(!offered(&caps(&format!("{base}{different}"), profile)).software_copies);
+    }
+    assert!(!offered(&caps(OTHER, profile)).software_copies);
+    assert!(!offered("<unreadable").software_copies);
+}
+
+#[cfg(windows)]
+#[trial]
+fn repeated_copies_need_a_known_effective_default_for_duplex_capable_drivers() {
+    let ticket = |features: &str| format!(r#"<psf:PrintTicket xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}">{features}</psf:PrintTicket>"#);
+    let long_edge = r#"<psf:Feature name="psk:DocumentDuplex"><psf:Option name="psk:TwoSidedLongEdge"/></psf:Feature>"#;
+    let job_simplex = r#"<psf:Feature name="psk:JobDuplexAllDocumentsContiguously"><psf:Option name="psk:OneSided"/></psf:Feature>"#;
+    assert_eq!(one_job_sides(&ticket(long_edge), true), Some(true));
+    assert_eq!(one_job_sides(&ticket(job_simplex), true), Some(false));
+    assert_eq!(one_job_sides(&ticket(&format!("{long_edge}{job_simplex}")), true), None);
+    assert_eq!(one_job_sides(&ticket(""), true), None);
+    assert_eq!(one_job_sides(&ticket(""), false), Some(false));
+}
+
 /// A ticket that names [`BROTHER`] with the prefix `a` and [`OTHER`] with `b` in its root, uses
 /// each in a `name`, and ends with `extra`.
 fn two_namespaces(a: &str, b: &str, extra: &str) -> String {
