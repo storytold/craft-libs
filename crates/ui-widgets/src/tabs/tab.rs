@@ -88,8 +88,6 @@ pub(super) fn ribbon_pad(tokens: &UiTokens) -> f32 {
     tokens.space.gap.item + tokens.space.gap.tight
 }
 
-/// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
-/// text tab, and the control pad twice over for the others.
 /// The type roles a tab's label measures and rests in: `(role, idle_role)`. `strong` is a semibold document tab and
 /// `semibold_text` a text tab whose `TextTabLook` sets the shown label semibold.
 fn label_roles(key: &TabStyleKey, strong: bool, semibold_text: bool) -> (TypeRole, TypeRole) {
@@ -102,6 +100,8 @@ fn label_roles(key: &TabStyleKey, strong: bool, semibold_text: bool) -> (TypeRol
         key.text_role.unwrap_or(if key.large || semibold_text { TypeRole::BodyStrong } else { TypeRole::Body })
     } else if key.large {
         TypeRole::Body
+    } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::PillCaption {
+        TypeRole::SectionCaption
     } else if strong {
         TypeRole::TabTitle
     } else {
@@ -113,6 +113,8 @@ fn label_roles(key: &TabStyleKey, strong: bool, semibold_text: bool) -> (TypeRol
     (role, idle_role)
 }
 
+/// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
+/// text tab, and the control pad twice over for the others.
 fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32 {
     if ribbon {
         ribbon_pad(tokens)
@@ -178,7 +180,8 @@ pub struct TabStyle {
     indicator: Option<StyleColor>,
     /// A divider at the tab's trailing edge.
     divider: bool,
-    /// The pill a panel tab in [`PanelTabLook::Pill`] shows under its label in place of the surface.
+    /// The pill a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`] shows under its label in place
+    /// of the surface.
     pill: Option<Pill>,
     close_side: CloseSide,
     /// The close glyph's side and its ink at rest and under the pointer under [`TabCloseLook::Glyph`]; none for the icon
@@ -204,8 +207,8 @@ pub struct TabStyle {
     marker_edge: StyleColor,
 }
 
-/// The pill of a panel tab in [`PanelTabLook::Pill`]: its fill in each state, its corners and its height, in the
-/// middle of the tab's height.
+/// The pill of a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`]: its fill in each state, its
+/// corners and its height, in the middle of the tab's height.
 #[derive(Clone, Debug, PartialEq)]
 struct Pill {
     fill: Stateful<StyleColor>,
@@ -528,7 +531,7 @@ impl Component for Tab<'_> {
             Stateful::new(c(clear)).off(States::new(c(clear), c(panel), c(panel), c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         };
         // A pill panel tab shows its fill as the pill instead of the surface.
-        let pill = (key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Pill).then(|| {
+        let pill = (key.kind == TabKind::Panel && matches!(key.panel_look, PanelTabLook::Pill | PanelTabLook::PillCaption)).then(|| {
             let control = c(colors.surface.control);
             Pill {
                 fill: Stateful::new(c(clear))

@@ -678,13 +678,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Where a drop kind at `place` would take a drop at `at` (the collection's layer space), with its mark.
+    /// Where a drop kind at `place` would take a drop at `at` (the collection's layer space; `screen` is the same point
+    /// on screen), with its mark.
     fn kind_spot(
         &self,
         layout: &C::ItemLayout,
         (rect, offset, rtl): (Rect, ScrollPos, bool),
         place: DropPlace,
-        at: Pos2,
+        (screen, at): (Pos2, Pos2),
+        spot_side: f32,
     ) -> Option<(DropAt<C::Key>, DropMark)> {
         match place {
             DropPlace::Between if self.source.is_empty() => {
@@ -693,8 +695,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             DropPlace::Between => self
                 .spot(layout, rect, offset, rtl, None, at)
                 .map(|spot| (DropAt::Gap { key: Some(self.source.key(spot.over)), insert: spot.insert }, spot.mark)),
+            // A point means something only where items sit at points; a flow layout takes no `Spot` drop. No bound on
+            // `at`: zoomed out, the items' space reaches past `rect`, and the target lies only over the shown body.
+            DropPlace::Spot if !matches!(layout.nav(), NavShape::Spatial) => None,
+            DropPlace::Spot => {
+                let logical = Self::logical(layout, rect, rtl, at);
+                let over = layout.hit(logical, offset).filter(|&over| self.source.enabled(over)).map(|over| self.source.key(over));
+                let mark = Rect::from_center_size(self.on_screen(at), Vec2::splat(spot_side));
+                // The items' own space, where the layout's rects are: from the rows' top left, scrolled by `offset`.
+                let own = logical + Vec2::new(offset.x as f32, offset.y as f32);
+                Some((DropAt::Spot { over, at: own }, DropMark::Into(mark)))
+            }
             DropPlace::Onto => {
-                let over = (at.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten()?;
+                // Below the header is read on screen: under a body transform an item's layer point can lie above the
+                // rows' rect.
+                let over = (screen.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten()?;
                 if !self.source.enabled(over) {
                     return None;
                 }
@@ -704,10 +719,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Whether `at` lies over the middle of a row, between the top and bottom shares where a drop lands before or
-    /// after it.
-    fn over_middle(&self, layout: &C::ItemLayout, (rect, offset, rtl): (Rect, ScrollPos, bool), at: Pos2) -> bool {
-        let Some(over) = (at.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten() else { return false };
+    /// Whether `at` (layer space; `screen` on screen) lies over the middle of a row, between the top and bottom shares
+    /// where a drop lands before or after it.
+    fn over_middle(&self, layout: &C::ItemLayout, (rect, offset, rtl): (Rect, ScrollPos, bool), (screen, at): (Pos2, Pos2)) -> bool {
+        let Some(over) = (screen.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten() else { return false };
         let row = self.screen(layout, rect, over, offset, rtl);
         let from_top = if row.height() > 0.0 { (at.y - row.min.y) / row.height() } else { 0.0 };
         (reorder::GROUP_EDGE..1.0 - reorder::GROUP_EDGE).contains(&from_top)
@@ -723,6 +738,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn kind_drop(&mut self, comp: &C, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: (Rect, ScrollPos, bool), own: bool) {
         let xf = self.xf;
         let (rect, _, rtl) = place;
+        let spot_side = cx.core.env.shared_tokens().size.handle.sm;
         let drops = comp.drops();
         for kind in drops {
             if own && !matches!(kind.place(), DropPlace::Onto) {
@@ -731,10 +747,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
             let onto_too = || drops.iter().any(|other| matches!(other.place(), DropPlace::Onto) && other.payload() == kind.payload());
-            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, place, point) {
+            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, place, (at, point)) {
                 continue;
             }
-            let Some((at, mark)) = self.kind_spot(layout, place, kind.place(), point).filter(|(at, _)| kind.accepts(&*payload, at)) else {
+            let Some((at, mark)) = self.kind_spot(layout, place, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
+            else {
                 continue;
             };
             if !own {
@@ -750,7 +767,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Step 9: sweeps, row drags, drops and the free-layout move, from the collection's own press and the drag session.
+    /// The press of the part of the collection that holds the pointer's press, when the collection moves the selection
+    /// from it (`Collection::moves_from_part`). That press is the part's own, never the collection's: its phase drives
+    /// the move, its release commits it and its cancel cancels it. With it, whether the part is a body part, whose
+    /// phase reads in the rows' space already.
+    fn moving_part_press(comp: &C, cx: &Cx<'_, C>) -> Option<(PressPhase, bool)> {
+        let part = crate::runtime::pointer::pressed_part(&cx.core.ctx, cx.core.id).filter(|&part| comp.moves_from_part(part))?;
+        let result = cx.part_if_declared(part)?;
+        Some((result.press.phase, result.body)).filter(|(phase, _)| phase.is_press())
+    }
+
+    /// Step 9: sweeps, row drags, drops and the free-layout move, from the collection's own press (or the press of a
+    /// part it moves from) and the drag session.
     /// A click without a drag starts no row session and changes no order.
     pub(super) fn drag_step(
         &mut self,
@@ -762,17 +790,28 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     ) {
         self.drags.pending = None;
         let free = matches!(layout.nav(), NavShape::Spatial);
-        let phase = cx.core.press.phase;
-        if phase.is_press() && !matches!(phase, PressPhase::Cancel { .. }) {
+        let part_phase = if free { Self::moving_part_press(comp, cx) } else { None };
+        let from_part = part_phase.is_some();
+        let in_rows = part_phase.is_some_and(|(_, body)| body);
+        let phase = part_phase.map_or(cx.core.press.phase, |(phase, _)| phase);
+        if !from_part && phase.is_press() && !matches!(phase, PressPhase::Cancel { .. }) {
             self.sweep_to(cx, layout, Placement { rect, offset, rtl }, phase);
         }
-        // The pointer comes in screen space; the rows and a move's offset are in the rows' own space.
+        // The pointer comes in screen space, a body part's press in the rows' own space, where the rows and a move's
+        // offset are.
         let xf = self.xf;
         let layer = |point: Pos2| xf.map_or(point, |map| map.to_layer(point));
+        let pressed = |point: Pos2| if in_rows { point } else { layer(point) };
         match phase {
+            // A sweep opens only from the collection's own press, so none runs beside a part's move.
+            PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary && from_part => {
+                self.free_move(cx, pressed(start.origin), pressed(pos));
+            }
             PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
                 let origin = layer(start.origin);
-                let hit = (origin.y >= rect.min.y)
+                // The header lies above the rows on screen; under a body transform an item's layer point can lie above
+                // the rows' rect.
+                let hit = (start.origin.y >= rect.min.y)
                     .then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset))
                     .flatten()
                     .filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
@@ -780,6 +819,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     && let Some(at) = hit
                 {
                     if free && self.drags.grabbed.is_none() {
+                        // A move carries the selection, so the drag moves the item it started on: a plain press outside
+                        // the selection that the click would have picked picks now, and so does a press a part of the
+                        // item handed on to it (a Dot's body), which left the selection alone.
+                        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
+                        let pick = self.drags.pick.take().and_then(|key| self.index_of(&key));
+                        let handed = (self.drags.moving.is_none() && !(mods.shift || mods.cmd) && !self.holds(at)).then_some(at);
+                        if let Some(at) = pick.or(handed) {
+                            self.click_pick(comp, at, false, false, mods);
+                        }
                         self.free_move(cx, origin, layer(pos));
                         if !props.drag_payloads.is_empty()
                             && !rect.contains(layer(pos))
@@ -801,7 +849,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             PressPhase::Release { start, pos, .. } => {
                 if let Some(gesture) = self.drags.moving.take() {
-                    self.events.push(CollectionEvent::Move(EditEvent::commit(gesture, Mixed::Same(Vec2::ZERO), layer(pos) - layer(start.origin))));
+                    self.events.push(CollectionEvent::Move(EditEvent::commit(
+                        gesture,
+                        Mixed::Same(Vec2::ZERO),
+                        pressed(pos) - pressed(start.origin),
+                    )));
                 }
                 for (gesture, before, after) in self.drags.sweep.take().map(|sweep| sweep.open).unwrap_or_default() {
                     self.events.push(CollectionEvent::Toggle(EditEvent::commit(gesture, Mixed::Same(before), after)));

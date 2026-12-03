@@ -884,3 +884,35 @@ fn corner_badges_stay_inside_the_tile_and_apart() {
         }
     }
 }
+
+/// A plain tile asked for two name lines wraps a long name onto them instead of cutting it, and grows by one caption
+/// line; with the default one line the name is cut and the tile keeps its height.
+#[trial]
+fn a_tile_with_two_name_lines_wraps_its_name_and_grows_by_a_line() {
+    const NAME: &str = "Channels shuffle with a long name";
+    let shown = |lines: u8| {
+        let mut frames = Frames::new();
+        let (mut rect, mut shapes) = (Rect::NOTHING, Vec::new());
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(96.0, 400.0));
+                rect = in_region(ui, region, |ui| Tile::new(NAME).name_lines(lines).show(ui).response.rect);
+            });
+        }
+        let rows = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(text) if NAME.starts_with(text.galley.job.text.split('\u{2026}').next().unwrap_or_default()) => {
+                    Some(text.galley.rows.len())
+                }
+                _ => None,
+            })
+            .expect("the name is painted");
+        (rect, rows)
+    };
+    let (one, one_rows) = shown(1);
+    let (two, two_rows) = shown(2);
+    assert_eq!(one_rows, 1, "one line by default");
+    assert_eq!(two_rows, 2, "the long name wraps onto the second line");
+    assert!(two.height() > one.height(), "the tile grows by the second line: {one:?} -> {two:?}");
+}

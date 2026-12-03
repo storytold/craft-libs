@@ -170,6 +170,126 @@ impl Rig {
     }
 }
 
+/// An uncapped tiled display of a document whose sides have no divisor near the texture-side factor (8191 is prime)
+/// wraps a base far coarser than that factor; zoomed out to the factor, the view still reads the document no coarser
+/// than a device pixel, in a detail texture, instead of only the coarse base.
+#[trial]
+fn an_uncapped_tiled_display_with_a_coarse_wrap_base_still_reads_detail() {
+    let document = Document::new(8191, 8191);
+    let probe = Fixture::new(|_| {});
+    let side = u32::try_from(probe.ctx().input(|input| input.max_texture_side)).unwrap_or(u32::MAX).clamp(1, 4096);
+    let zoom = 1.0 / f64::from(8191_u32.div_ceil(side));
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.5, 4095.5), zoom);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    let finest = reads.iter().map(|(_, factor)| *factor).min().unwrap_or(u32::MAX);
+    assert!(f64::from(finest) * zoom <= 1.0, "the view reads the document no coarser than a device pixel: {reads:?}");
+}
+
+/// Detail follows the source coordinates of repeated copies, including disjoint corners
+/// at a two-axis seam. Neither a flat one-texel base nor a coarse union may substitute for them.
+#[trial]
+fn wrapped_detail_reads_visible_source_copies_and_their_seams() {
+    const SIDE: u32 = 8191;
+    let read_at = |point: Point| {
+        let document = Document::new(SIDE, SIDE);
+        let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), point, 1.0);
+        let shown = Rc::clone(&document);
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS);
+        fixture.settle();
+        let reads = document.reads.borrow().clone();
+        reads.into_iter().filter(|(_, factor)| *factor == 1).map(|(region, _)| region).collect::<Vec<_>>()
+    };
+    let centre = Point::new(4095.0, 4095.0);
+    let original = read_at(centre);
+    assert!(!original.is_empty());
+    assert_eq!(read_at(Point::new(centre.x + f64::from(SIDE), centre.y - f64::from(SIDE))), original);
+    let seam = read_at(Point::new(f64::from(SIDE), -f64::from(SIDE)));
+    for (x, y) in [(0, 0), (0, SIDE as i32 - 1), (SIDE as i32 - 1, 0), (SIDE as i32 - 1, SIDE as i32 - 1)] {
+        assert!(seam.iter().any(|r| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1), "no detail at ({x}, {y}): {seam:?}");
+    }
+    assert!(seam.iter().all(|region| region.width() < 1500 && region.height() < 1500), "separate seam regions stay small: {seam:?}");
+}
+
+/// At far zoom, even when the view includes more copies than the old tile budget, the
+/// detail covers the whole view using a bounded number of repeating quads.
+#[trial]
+fn coarse_wrapped_detail_repeats_across_the_whole_far_zoom_view() {
+    let document = Document::new(8191, 8191);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(20_000.0, -30_000.0), 0.002);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let meshes = textured(&shapes);
+    assert_eq!(meshes.len(), 2, "one repeating base and one repeating detail, not thousands of copies");
+    let (base, detail) = (meshes[0], meshes[1]);
+    assert!(near(base.calc_bounds(), detail.calc_bounds()), "the detail covers the same whole view as the base");
+    assert!(detail.vertices.iter().map(|vertex| vertex.uv.x).fold(0.0f32, f32::max) > 31.0);
+    assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+}
+
+/// Moving across the copy-count threshold keeps a full-period detail texture in the same
+/// sampling store, instead of doing another full-source reduction on the UI thread.
+#[trial]
+fn wrapped_detail_reuses_its_read_when_crossing_the_copy_threshold() {
+    let document = Document::new(8191, 8191);
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.0, 4095.0), 0.0045)));
+    let (shown, held) = (Rc::clone(&document), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(held.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS).settle();
+    assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+    for zoom in [0.002, 0.0045] {
+        let mut given = view.get();
+        given.zoom = zoom;
+        view.set(given);
+        document.reads.borrow_mut().clear();
+        fixture.settle();
+        assert!(document.reads.borrow().is_empty(), "the plan is unchanged across copy threshold at {zoom}: {:?}", document.reads.borrow());
+    }
+}
+
+/// A huge prime-sided document has no factor to wrap at but its side: the uncapped display finds it from the sides'
+/// common divisors, not by trying every factor up to the side (a billion checks here), and reads detail finer than it.
+#[trial]
+fn an_uncapped_tiled_display_of_a_huge_prime_document_wraps_at_its_side() {
+    const PRIME: u32 = 1_000_000_007;
+    let document = Document::new(PRIME, PRIME);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(f64::from(PRIME) / 2.0, f64::from(PRIME) / 2.0), 1e-6);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    assert!(reads.iter().any(|(_, factor)| *factor == PRIME), "the base wraps at the only common divisor that fits: {reads:?}");
+    assert!(reads.iter().any(|(_, factor)| *factor < PRIME), "detail reads finer than the wrapping base: {reads:?}");
+}
+
 #[trial]
 fn a_pass_the_display_skipped_loses_no_damage() {
     let mut rig = rig(Document::new(400, 300), 1.0);

@@ -485,9 +485,8 @@ impl Component for Slider<'_> {
                     let next = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true));
                     *cx.memory::<Held>() = held;
                     cx.begin();
-                    if key == TRACK
-                        && let Some(next) = next
-                    {
+                    // The move that crossed the slop is the drag's first move: it lands in this pass.
+                    if let Some(next) = next {
                         cx.propose(at(next));
                     }
                 }

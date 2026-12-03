@@ -24,6 +24,7 @@ use crate::markers::{MarkerColor, MarkerId};
 use crate::model::{ActionId, ClipId, ClipInfo, EditPointInfo, MasterVolume, TimelineModel, TrackId, TrackInfo, TrackKind, TrackPane, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
 use crate::timecode::TimeFormat;
+use craft_behavior::dock::SplitSize;
 use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, PartKey,
     PressPhase, PressState, Proposal, ScrollPos, SelectionChange, Sense,
@@ -1315,15 +1316,16 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 }
                 if both {
                     // The rules read nothing that changes: their revision is fixed.
-                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules, 0)
-                        .divider_label(words.divider.clone());
-                    let split = split.show(ui, |ui, body| {
-                        for (side, rect) in body.group_frames::<Side>() {
-                            let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
-                            Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
-                        }
-                    });
-                    edits.extend(split.output.share().into_iter().map(TimelineEdit::Divider));
+                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), SplitSize::Ratio(share), rules, 0)
+                        .divider_label(words.divider.clone())
+                        .show(ui, |ui, body| {
+                            for (side, rect) in body.group_frames::<Side>() {
+                                let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
+                                Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
+                            }
+                        });
+                    let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
+                    edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown, &pane_rects);
                 let axis = time_axis(&Env::of(ui).view());

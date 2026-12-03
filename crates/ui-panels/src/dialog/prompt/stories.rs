@@ -144,7 +144,7 @@ fn standard_prompt_without_cancel(ui: &mut Ui, data: &mut StoryData) -> StoryOut
     StoryOutput::default()
 }
 
-#[story(UnsavedChangesDialog, covers = [], drive = Drive::Never)]
+#[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
 fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let remaining = if *data.value("several_documents", true) { 3 } else { 1 };
     let mut dialog = UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(remaining);
@@ -154,10 +154,10 @@ fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     if *data.value("save_unavailable", false) {
         dialog = dialog.save_blocked(Some("Stop recording first".into()));
     }
-    dialog.show(ui).into()
+    dialog.opened(data.bind("open", true)).show(ui).into()
 }
 
-#[story(UnsavedChangesDialog, covers = [], drive = Drive::Never)]
+#[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
 fn unsaved_changes_dialog_save_unavailable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let open = opener(ui, data, "Show save question…");
     if *open && UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").save_blocked(Some("Stop recording first".into())).show(ui).answer.is_some()

@@ -277,7 +277,7 @@ pub enum Politeness {
 }
 
 /// The kind of popup a component opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PopupKind {
     /// A menu.
@@ -604,6 +604,9 @@ pub struct SubNode {
     pub(crate) key_part: Option<std::sync::Arc<str>>,
     /// The whole key the node reports as its author id.
     pub(crate) key: Option<std::sync::Arc<str>>,
+    /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
+    /// body is document content (`Collection::body_is_document`).
+    pub(crate) ltr_axis: bool,
 }
 
 /// The key of the part `part` of the component keyed `owner`: `<owner>.<part>`, the one composition every part key uses.
@@ -643,6 +646,7 @@ impl SubNode {
             run: None,
             key_part: None,
             key: None,
+            ltr_axis: false,
         }
     }
 

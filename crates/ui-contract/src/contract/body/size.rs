@@ -228,7 +228,7 @@ impl<'b> BodyHooks<'b> {
     /// The least height of a container whose row line has a least height (`ContainerProps::least_height`): that line
     /// and the container's frame.
     pub(super) fn least_line(&self, props: &ContainerProps, place: &crate::runtime::env::Env) -> Option<f32> {
-        props.least_height.map(|least| least + self.frame_size(props, &place.tokens, 0.0).y)
+        props.least_height.map(|least| least.points(&place.tokens) + self.frame_size(props, &place.tokens, 0.0).y)
     }
 
     /// What the container's frame adds to its regions' size: the padding on each side, and on a layer that keeps
@@ -386,7 +386,7 @@ impl<'b> BodyHooks<'b> {
     pub(super) fn wanted_width(&self, props: &ContainerProps) -> Option<f32> {
         self.measured_body.map(|body| {
             let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
-            self.regions_size(props, body, header, self.measured_footer, end).x.max(self.least_width)
+            self.regions_size(props, body, header, self.measured_footer, end).x.max(self.least_width).min(self.most_width)
         })
     }
 
@@ -411,6 +411,23 @@ impl<'b> BodyHooks<'b> {
     /// the layer keeps the inset from the screen edge the host places it with. `env` is the env `ui`'s children are
     /// placed under.
     pub(super) fn mount_room(&self, props: &ContainerProps, (ui, env): (&Ui, &Env), id: Id, at: ShowAt, tokens: &UiTokens) -> Vec2 {
+        // A layer whose placement has a position and a size of its own (the user's, or a resizable float's default) shows
+        // at that rect (`LayerHost`), so a run that has no rect yet, as a measuring run in the opener's flow, takes the
+        // room of that rect: the flow the opener shows it from may have no room left (photocraft#18850). The placement
+        // is read as the host reads it: in screen space, with the container's own tokens. A sized layer hung from its
+        // anchor has no position; the host fits it to the room the anchor leaves, so it keeps the flow's room here.
+        if let (Some(overlay), true, ShowAt::Flow) = (overlay_of(props), self.fixed, at)
+            && !overlay.is_full_window()
+        {
+            let ctx = ui.ctx();
+            let opened = overlay.opened_in(env);
+            let overlay = opened.in_screen(areas::layer_to_screen(ctx, ui.layer_id()));
+            let screen = crate::contract::overlay::screen_for(ctx, env, &overlay);
+            let placement = super::placement::shown_placement(ctx, id, props.save.as_ref(), &overlay, None, screen, tokens);
+            if let (Some(_), Some(size)) = (placement.pos, placement.size) {
+                return Vec2::from(size);
+            }
+        }
         match (overlay_of(props), self.fixed) {
             (Some(overlay), false) => {
                 let overlay = &overlay.opened_in(env);
@@ -472,7 +489,12 @@ impl<'b> BodyHooks<'b> {
                         Some(role) => super::regions::least_of(tokens, Some(role)),
                         None => cap.map_or(room.x, |cap| room.x.min(cap)),
                     };
-                    Vec2::new(x, props.room_height.unwrap_or(y))
+                    // A most height is a share of the flow's whole height, not of what the earlier siblings left: in the
+                    // real run a sibling above that fills has taken its share already, which the measuring run counted as
+                    // nothing. It never exceeds what is left.
+                    let whole = if env.unbounded.1 { f32::INFINITY } else { ui.max_rect().height() };
+                    let most = props.most_height.map(|crate::contract::MostHeight::Share(share)| (whole * share).min(y));
+                    Vec2::new(x, props.room_height.or(most).unwrap_or(y))
                 }
             },
         }

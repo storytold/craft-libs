@@ -203,8 +203,9 @@ pub struct Button<'a> {
     /// Whether a command button shows its command's chord after the label.
     #[prop]
     chord: ButtonChord,
-    /// The kind of popup the button opens: AccessKit reports it.
+    /// The kind of popup the button opens: AccessKit reports it, and, while selected, it shows the on look.
     #[prop(into)]
+    #[style_key]
     popup: Option<PopupKind>,
     /// Whether the popup the button opens is open, as the host knows it.
     #[prop(into)]
@@ -223,6 +224,11 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     frame: super::ButtonFrame,
+    /// The face pads its label by the tight gap at each side and is at least as wide as it is high: a bar's short
+    /// painted label ("F1", "+") packs as its icon buttons do.
+    #[style_key]
+    #[prop(flag)]
+    tight: bool,
 }
 
 impl<'a> Button<'a> {
@@ -247,6 +253,7 @@ impl<'a> Button<'a> {
             arrangement: Arrangement::default(),
             ink: TextInk::Normal,
             frame: super::ButtonFrame::Face,
+            tight: false,
         }
         .label(label)
     }
@@ -344,10 +351,23 @@ impl Component for Button<'_> {
             Some(tint) => ButtonStyle::tinted(cx, tint),
             None => ButtonStyle::of(cx),
         };
+        // A button that opens a popup shows the on look while selected, as a toggle does: a menu that picks a channel
+        // other than its default marks that it is set. A tinted face keeps its tint.
+        if key.popup.is_some() && key.tint.is_none() {
+            let (off, on) = (cx.variant_look(), face::on_parts(cx));
+            style.surface = face::on_surface(cx, &off, &on);
+            style.icon.color = style.icon.color.on(on.text.off);
+            style.text.color = style.text.color.on(on.text.off);
+        }
         if key.arrangement == Arrangement::Stacked {
             let parts = face::arranged_look(cx, key.arrangement);
             style.surface = face::surface(cx, &parts);
             style.metrics = face::stacked_metrics(cx, &parts);
+        }
+        if key.tight {
+            let gap = cx.tokens.space.gap.tight;
+            (style.metrics.padding.start, style.metrics.padding.end) = (gap, gap);
+            style.metrics.min_size.x = style.metrics.min_size.x.max(style.metrics.min_size.y);
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));

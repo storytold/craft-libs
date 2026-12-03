@@ -117,14 +117,14 @@ impl CancelReason {
     }
 }
 
+/// Why a captured press ended, as the reason the gesture it carried ends without a commit.
 impl From<crate::press::PressCancel> for CancelReason {
-    /// Escape, removal and a host change keep their meaning; every other press cancel is a blur.
     fn from(cancel: crate::press::PressCancel) -> Self {
         use crate::press::PressCancel;
         match cancel {
             PressCancel::Escape => CancelReason::Escape,
             PressCancel::Removed => CancelReason::Removed,
-            // The host ended what the press acted on, so the document moved under the gesture.
+            // `cancel_press_of`: the host's own state no longer matches what the press acts on.
             PressCancel::Host => CancelReason::HostChanged,
             _ => CancelReason::Blur,
         }

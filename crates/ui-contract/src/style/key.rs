@@ -21,6 +21,9 @@ pub enum Ink {
     OnDark,
     /// Accent-coloured text on panels and sunken surfaces: a prominent readout.
     Accent,
+    /// The secondary text colour on panels and sunken surfaces: a glyph that marks its neighbour without drawing the
+    /// eye, such as a sampler's eyedropper beside its swatch.
+    Muted,
 }
 
 /// How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a

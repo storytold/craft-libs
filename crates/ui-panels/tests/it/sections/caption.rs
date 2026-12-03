@@ -105,6 +105,29 @@ fn a_strong_section_header_under_the_row_look_stands_taller_than_a_panel_title()
     assert!((section - title).abs() < 0.5, "under Panel the two are alike ({section} against {title})");
 }
 
+/// A band section paints a filled rect behind its heading, across the section's width, and reads its title in
+/// capitals; an overline paints none.
+#[trial]
+fn a_band_section_fills_a_band_behind_its_capital_title() {
+    let band = |strength| {
+        let mut fixture = Fixture::new(move |ui| {
+            Section::new("Parameters").strength(strength).show(ui, |ui, _| {
+                ui.label("body");
+            });
+        });
+        fixture.room(ROOM).settle();
+        let heading = fixture.by_role(craft_ui::contract::Role::HEADING).first().expect("the title row is a heading").rect;
+        let filled = fixture.frame_shapes().iter().any(
+            |shape| matches!(shape, Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.contains_rect(heading) && rect.rect.width() >= ROOM.x / 2.0),
+        );
+        (fixture, filled)
+    };
+    let (banded, filled) = band(HeaderStrength::Band);
+    assert!(filled, "a filled band lies behind the heading");
+    assert!(banded.texts().iter().any(|run| run.text == "PARAMETERS"), "the band's title is in capitals");
+    assert!(!band(HeaderStrength::Overline).1, "an overline has no band");
+}
+
 /// The height of a sub-heading's title row under `row`.
 fn subheading_height(row: craft_ui::sections::QuietTitleRow) -> f32 {
     let mut fixture = Fixture::new(|ui| {

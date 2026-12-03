@@ -18,8 +18,7 @@ fn interrupted_selection_starts_at_the_displayed_marker_and_eventually_settles()
     assert!(midway.moving && midway.rect.left() > 0.0 && midway.rect.left() < 100.0);
     assert_eq!(frame(&mut state, "c", 200.0, 1.5, true).rect, midway.rect);
     let settled = frame(&mut state, "c", 200.0, 3.0, true);
-    assert_eq!(settled.rect, rect(200.0));
-    assert!(!settled.moving);
+    assert_eq!((settled.rect, settled.moving), (rect(200.0), false));
 }
 #[trial]
 fn resize_motion_off_and_clock_reset_snap_without_leaving_stale_motion() {

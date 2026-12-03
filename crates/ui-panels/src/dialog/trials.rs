@@ -3,8 +3,8 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{
-    BlockingOverlay, ButtonPlace, Dialog, DialogHost, DialogResult, PromptChoice, RecoveredDocument, RecoveryAnswer, RecoveryDialog, StackDialog,
-    StandardPrompt, UnsavedChangesDialog,
+    BlockingOverlay, ButtonPlace, Dialog, DialogHost, DialogResult, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument, RecoveryAnswer,
+    RecoveryDialog, StackDialog, StandardPrompt, UnsavedChangesDialog,
 };
 use crate::buttons::Button;
 use crate::choice::Checkbox;
@@ -379,7 +379,11 @@ fn apply_to_all_shows_only_with_several_documents_and_rides_the_answer() {
     // Save on macOS, Yes elsewhere.
     let save = ["Save", "Yes"];
     let unsaved = |remaining: usize, tick: bool| {
-        let (offered, result) = ticked_and_accepted(UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf").remaining(remaining), tick, &save);
+        let (offered, result) = ticked_and_accepted(
+            HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf").remaining(remaining)),
+            tick,
+            &save,
+        );
         match result {
             Some(DialogResult::Ok(answer)) => (offered, answer.answer, answer.apply_to_all),
             other => panic!("the dialog answers Save: {other:?}"),
@@ -1240,11 +1244,12 @@ fn a_prompts_footer_buttons_answer_to_its_key() {
 
 #[trial]
 fn a_blocked_save_gives_no_save_answer_and_refuses_the_script_choice() {
-    let (host, fixture) = hosted(UnsavedChangesDialog::new(CloseScope::Close, "poster").save_blocked(Some("Unavailable".into())));
+    let (host, fixture) =
+        hosted(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster").save_blocked(Some("Unavailable".into()))));
     let save = fixture.by_label("Save").or_else(|| fixture.by_label("Yes")).expect("Save is shown");
     assert!(fixture.tree().is_disabled_key(save.node));
     let mut host = host.borrow_mut();
-    let dialog = host.get_mut::<UnsavedChangesDialog>().expect("open dialog");
+    let dialog = host.get_mut::<HostedUnsavedChangesDialog>().expect("open dialog");
     let ctx = fixture.ctx();
     assert!(dialog.confirm(ctx).is_none());
     let value = serde_json::json!("save");
@@ -1293,4 +1298,48 @@ fn unsaved_dialog_exposes_its_stable_automation_key() {
     });
     fixture.settle();
     assert_eq!(fixture.tree().find_key("unsaved").len(), 1);
+}
+
+/// photocraft#18850: a resizable dialog with a default size, shown by an app whose panels already took the window's
+/// height (its flow has no room left), stands its side buttons in one column in a window tall enough for them. Its
+/// measuring run took the room from that flow, 0 high, and stood the buttons in a row.
+#[trial]
+fn a_sized_dialog_shown_after_the_apps_panels_keeps_its_side_buttons_in_a_column() {
+    let open = std::rc::Rc::new(Cell::new(true));
+    let shown = std::rc::Rc::clone(&open);
+    let mut fixture = Fixture::new(move |ui| {
+        // The app's panels take the whole height first.
+        ui.allocate_space(Vec2::new(ui.available_width(), ui.available_height()));
+        let mut now = shown.get();
+        if now {
+            Dialog::new("Options")
+                .opened(Bind::bound(&mut now))
+                .resizable(true)
+                .overlay(|overlay| overlay.size(Vec2::new(700.0, 400.0)))
+                .button_place(ButtonPlace::Side)
+                .buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Prev", DialogRole::Other),
+                    FooterButton::new("Next", DialogRole::Other),
+                ])
+                .show(ui, |ui, _| {
+                    for line in 0..30 {
+                        Text::new(format!("Line {line}")).show(ui);
+                    }
+                });
+        }
+        shown.set(now);
+    });
+    fixture.window(TALL_WIDE);
+    fixture.settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let (ok, cancel, prev, next) = (rect("OK"), rect("Cancel"), rect("Prev"), rect("Next"));
+    assert!(
+        ok.max.y <= cancel.min.y && cancel.max.y <= prev.min.y && prev.max.y <= next.min.y,
+        "OK, Cancel, Prev, Next top to bottom: {ok:?} {cancel:?} {prev:?} {next:?}"
+    );
+    for button in [cancel, prev, next] {
+        assert!(same_column(ok, button), "one column, one width: {ok:?} {button:?}");
+    }
 }

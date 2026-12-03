@@ -43,6 +43,8 @@ pub struct Common {
     pub(crate) automation_key: Option<std::sync::Arc<str>>,
     /// `Props::live`.
     pub(crate) live: Live,
+    /// `Props::fill_weight`; read through `layout::weight_of`, which applies the default.
+    pub(crate) fill_weight: Option<f32>,
 }
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
@@ -82,6 +84,7 @@ impl Common {
             sizing: None,
             automation_key: None,
             live: Live::Idle,
+            fill_weight: None,
         }
     }
 }
@@ -145,6 +148,13 @@ pub trait Props: Meta + Sized {
     /// the room offered there (a plot that takes the height its panel leaves).
     fn sizing(mut self, sizing: Sizing) -> Self {
         self.set_sizing(sizing, Internal::new());
+        self
+    }
+
+    /// A child filling the main axis of a `Stack` or `Row` takes `weight` shares of the room left; the default is 1, and
+    /// a non-finite or non-positive weight counts as 1.
+    fn fill_weight(mut self, weight: f32) -> Self {
+        self.common_mut(Internal::new()).fill_weight = Some(weight);
         self
     }
 

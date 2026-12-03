@@ -71,13 +71,22 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             .rename(props.rename || self.lead.key.as_ref().is_some_and(|key| comp.can_rename_section(key)))
             .type_ahead(props.type_ahead)
             .digits(props.digit_keys)
-            .space(true)
+            .space(props.space != crate::contract::collection::SpaceAction::None)
             .multi_select(matches!(props.select, crate::contract::collection::SelectMode::Multi | crate::contract::collection::SelectMode::Cells))
             .moves(true)
             .deletes(props.deletable)
             .owner_arrows(props.item_keys == crate::contract::collection::ItemKeys::Owner)
             .stacked(self.stacked(comp))
             .home_row(self.layout.as_ref().map_or(0, |layout| layout.first_navigable()))
+    }
+
+    /// A collection whose Space is the app's (`SpaceAction::None`) does not activate on it either, so the press stays
+    /// a shortcut candidate.
+    fn keys(&self, comp: &C, own: focus::KeyUse) -> focus::KeyUse {
+        if comp.items().space != crate::contract::collection::SpaceAction::None {
+            return own;
+        }
+        own.with_activate(if own.activate.enter() { focus::ActivateKeys::Enter } else { focus::ActivateKeys::Neither })
     }
 
     fn instance_scope(&self, comp: &C) -> Option<crate::runtime::commands::CommandScope> {
@@ -94,6 +103,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.capped = comp.items().max_rows.is_some();
         self.scrolls = scrolls_rows(comp.items(), env);
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
+        // A collection in the body of a view (a canvas's node graph) leaves the wheel to the view, which pans or zooms
+        // what the collection shows.
+        self.in_view = shares_view(comp.items(), env);
         self.overflow = overflow;
         self.selection = match comp.selection() {
             Some(bind) => match bind.get() {
@@ -213,24 +225,25 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
 
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         let sizing = comp.props(Internal::new()).sizing;
+        let weight = crate::layout::body::weight_of(comp.common(Internal::new()));
         // A collection that measured its width from its content takes that width; the column it sits in holds it.
         let width = if let Some(role) = sizing.role_width() {
             let most = role.points(place.tokens.tokens());
             // One the row may narrow takes its room, never more than the role's width.
             if sizing.role_width_narrows() {
-                crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true).min(most)
+                crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true, weight).min(most)
             } else {
                 most
             }
         } else if self.content_sized(comp) || self.from_content.0 {
             size.x
         } else {
-            crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true)
+            crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true, weight)
         };
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) if !self.from_content.1 && !self.capped => {
-                crate::layout::body::fill_size(ui, place, id, Axis::Y, size.y, self.room.y, true)
+                crate::layout::body::fill_size(ui, place, id, Axis::Y, size.y, self.room.y, true, weight)
             }
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) => size.y.min(self.room.y),
             (true, Sizing::Content | Sizing::FillWidth) => size.y.min(self.room.y),
@@ -239,18 +252,28 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         Vec2::new(width, height)
     }
 
-    fn geometry(&mut self, _: &C, mcx: &crate::contract::MeasureCx<'_, C>, (_, content): (Rect, Rect), rtl: bool) -> Option<Rc<dyn std::any::Any>> {
+    fn geometry(
+        &mut self,
+        comp: &C,
+        mcx: &crate::contract::MeasureCx<'_, C>,
+        (_, content): (Rect, Rect),
+        rtl: bool,
+    ) -> Option<Rc<dyn std::any::Any>> {
         let view = self.below_header(content);
         self.place_from_end(view.height());
         let clear = self.clear_of_bar(view, scroll_bar_thickness(mcx.tokens), rtl);
         let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
-        let (_, order) = self.built(&layout, view, offset);
+        // `self.xf` is set later, in `updated`; the transform is read from the props here.
+        let xf = comp.props(Internal::new()).transform.map(|zoom| areas::body_map(view.min, zoom.scale, zoom.offset));
+        let (_, order) = self.built(&layout, view, offset, xf);
         let rects: Vec<(C::Key, Rect)> = order.iter().map(|&at| (self.source.key(at), self.screen(&layout, view, at, offset, rtl))).collect();
         self.row_parts.clear();
         for (&at, (key, rect)) in order.iter().zip(&rects) {
-            let shown = rect.intersect(view);
+            // The row's hover part sits where the row shows: through the body transform, when there is one.
+            let on_screen = xf.map_or(*rect, |map| Rect::from_two_pos(map.to_screen(rect.min), map.to_screen(rect.max)));
+            let shown = on_screen.intersect(view);
             if !self.source.section_stop(at) && shown.is_positive() {
                 self.row_parts.push((key_hash(key), at, shown));
             }
@@ -286,7 +309,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             {
                 wheel::register(&cx.core.ctx, taker.notch(self.notch).gated(taker.gated || cx.core.env.wheel() == WheelScope::Gated));
             }
-        } else if self.scrolls {
+        } else if self.scrolls && !self.in_view {
             // The taker covers the whole collection, header row and frame included: the wheel over the header scrolls
             // the rows (Shift sideways).
             let view = self.below_header(cx.core.content_rect);
@@ -332,15 +355,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         let lead_at = self.lead.key.as_ref().and_then(|key| self.index_of(key));
         let props = comp.items().clone();
-        if cx.core.resolved.enabled
-            && props.deletable
-            && props.delete_target == crate::contract::DeleteTarget::FocusOrHover
-            && !cx.core.memory.is_peek()
-            && !crate::runtime::measure::active(&cx.core.ctx)
-        {
-            crate::runtime::keys::register_hover_delete(&cx.core.ctx, cx.core.id);
+        // The keys the collection has no use for are not taken under the pointer.
+        let hover = crate::contract::HoverKeys {
+            delete: props.hover_keys.delete && props.deletable,
+            rename: props.hover_keys.rename && props.rename,
+            activate: props.hover_keys.activate,
+        };
+        if cx.core.resolved.enabled && hover.any() && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
+            crate::runtime::keys::register_hover_keys(&cx.core.ctx, cx.core.id, hover);
         }
-        let Some(layout) = self.layout.take() else { return };
+        // A clone, not a take: the steps below read `self.layout` too (a free layout's picks add without a range).
+        let Some(layout) = self.layout.clone() else { return };
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
         let at = Placement { rect, offset, rtl };
         // A press lands on the rows the user saw: the offset of the last pass, before this pass's wheel share (8.3).
@@ -403,7 +428,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if let Some(at) = self.page_reveal.take().filter(|&at| layout.shown(at)) {
             cx.core.reveal = Some(self.screen(&layout, rect, at, ScrollPos::default(), rtl));
         }
-        self.layout = Some(layout);
     }
 
     fn apply(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
@@ -458,7 +482,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             None => (0..layout.column_count() as u64).collect(),
         };
         let grid = layout.grid().map(|grid| self.grid_screen(&layout, grid, rect, rtl));
-        let (shown, order) = self.built(&layout, rect, offset);
+        let (shown, order) = self.built(&layout, rect, offset, self.xf);
         self.visible = shown.first().copied().unwrap_or(0)..shown.last().map_or(0, |last| last + 1);
         let command_scope = comp.props(Internal::new()).command_scope;
         if let Some(scope) = command_scope {
@@ -478,6 +502,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let mut stripe: Option<(usize, usize)> = None;
         let transform = comp.props(Internal::new()).transform;
         let (parent, clip) = (ui.layer_id(), rect.intersect(ui.clip_rect()));
+        // The collection's rect in the rows' space, where the rows' `Ui`s and clips lie: through a transform, its body
+        // layer's.
+        let rows_rect = transform.map_or(rect, |transform| areas::body_transform(rect.min, transform.scale, transform.offset).inverse() * rect);
         let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
@@ -521,9 +548,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let mut fit_widest = 0.0_f32;
         let aligns = self.header.aligns();
         let place_rows = |ui: &mut Ui| {
+            // The body parts and paint under the rows, in the rows' space: before the rows, so the rows stack over them.
+            crate::primitives::sensing::place_body_parts(ui, id, false);
+            comp.paint_body_under(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
             // The items of a collection whose items are members of its run share one `Ui` under the collection's env.
             let members_ui = C::MEMBERS.then(|| {
-                let builder = UiBuilder::new().max_rect(rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
+                let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
                 let members_ui = alloc::child(ui, builder);
                 let installed = Env::install_for(&members_ui, base_env.clone());
                 (members_ui, installed)
@@ -617,7 +647,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 drop(icx);
                 item = Props::id(item, item_id);
                 // A scrolled row slides under the frozen rows: it never paints into their band.
-                let below_frozen = Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + layout.frozen_band(at)), rect.max);
+                let below_frozen = Rect::from_min_max(Pos2::new(rows_rect.min.x, rows_rect.min.y + layout.frozen_band(at)), rows_rect.max);
                 let clip = below_frozen.intersect(ui.clip_rect());
                 let row_ui = match &members_ui {
                     Some(_) => None,
@@ -757,6 +787,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 self.show_members(comp, &mut members_ui, cx, (base, &base_env), members, &mut shown_rows);
                 Env::restore(&ctx, installed);
             }
+            crate::primitives::sensing::place_body_parts(ui, id, true);
+            comp.paint_body_over(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
         };
         match transform {
             Some(transform) => {
@@ -776,6 +808,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         focus::register_row_groups(&ctx, id, rtl, row_groups);
         self.shown = shown_rows;
         cx.core.grid = crate::contract::GridPlace::grid(len, columns.len());
+        cx.core.body_document = comp.body_is_document();
         self.take_extent(&layout, comp.items().lead_room);
         if self.scrolls && !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
@@ -1242,7 +1275,8 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
     }
     if scrolls {
         // A descendant's reveal, left for this pass: taken against this pass's rows (peeked while measuring).
-        if let Some(asked) = if quiet { crate::contract::peek_reveal(&ctx, id) } else { crate::contract::take_reveal(&ctx, id) } {
+        let into = Some(core.response.layer_id);
+        if let Some(asked) = if quiet { crate::contract::peek_reveal(&ctx, id, into) } else { crate::contract::take_reveal(&ctx, id, into) } {
             // The rows scroll along y only: the reveal moves them along it and passes the rest on.
             let along = Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y));
             let (by, shown) = crate::contract::steps::reveal_move(asked, along);
@@ -1478,6 +1512,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 /// scroll along that axis belongs to the collection, so such a body is a second owner.
 fn shares_scroll(props: &CollectionProps, env: &Env) -> bool {
     env.scroll_owner.is_some() && if props.overflow == Axis::X { env.unbounded.0 } else { env.unbounded.1 }
+}
+
+/// Whether a collection shares the containing view's scroll and document key scope. A capped collection owns
+/// its own scrolling even inside a view.
+pub(super) fn shares_view(props: &CollectionProps, env: &Env) -> bool {
+    env.in_view_body() && props.max_rows.is_none()
 }
 
 /// Whether the collection scrolls its rows itself in the scope `env`: a capped one does, bounded by its rows, inside a

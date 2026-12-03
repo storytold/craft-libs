@@ -1,11 +1,13 @@
 //! The histogram: how tall the bins are drawn, how overlapping channels combine, the selection band and what the
 //! plot reports for the pointer, the keys and the stale mark.
 
+use std::cell::RefCell;
+
 use craft_imaging::ui::histogram::paint::{rgb_heights, rgb_mesh, tone_heights};
-use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramScale};
-use craft_ui::contract::Show as _;
-use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, Mesh, Pos2, Rect, Shape, Vec2, pos2};
+use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramScale, LevelRange};
+use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::{Fixture, Frames, pointer, trial};
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Ui, Vec2, pos2};
 
 const PLOT: Vec2 = Vec2::new(256.0, 100.0);
 const TOLERANCE: f32 = 1e-5;
@@ -92,4 +94,30 @@ fn levels_up_runs_the_bins_bottom_to_top_with_counts_to_the_right() {
         };
         assert!(reach(0.875) > reach(0.125), "larger counts extend further along the count axis");
     }
+}
+
+/// A drag over the plot selects the whole bins under its two ends, whichever way it runs, and a click on a plot that
+/// shows a selection clears it.
+#[trial]
+fn a_drag_selects_a_level_range_and_a_click_clears_it() {
+    // Few bins, so each slot is many points wide and a drag's ends lie inside slots, not on their edges.
+    let bins = 16;
+    let counts = vec![1u32; bins];
+    let data = HistogramData::tone(counts.as_slice(), ChannelColor::Neutral);
+    let rect = rect();
+    let selection = RefCell::new(None::<LevelRange>);
+    let mut show = |ui: &mut Ui| {
+        let _ = Histogram::new("Histogram", &data).selection(Bind::bound(&mut *selection.borrow_mut())).show_at(ui, rect);
+    };
+    let slot = |x: f32| ((x - rect.left()) / rect.width() * bins as f32).floor();
+    let (low, high) = (rect.left() + 0.2 * rect.width(), rect.left() + 0.7 * rect.width());
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    for (from, to) in [(low, high), (high, low)] {
+        pointer::drag(&mut frames, pos2(from, rect.center().y), Vec2::new(to - from, 0.0), &mut show);
+        let selected = *selection.borrow();
+        assert_eq!(selected, Some(LevelRange::new(slot(low), slot(high))), "the drag from {from} to {to} selects the whole bins under its ends");
+    }
+    pointer::click(&mut frames, rect.center(), &mut show);
+    assert_eq!(*selection.borrow(), None, "a click clears the selection the plot shows");
 }

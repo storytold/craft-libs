@@ -8,6 +8,7 @@ use crate::form::{Field, FieldGroup};
 use crate::layout_components::Stack;
 use crate::primitives::{Completer, Completion, IconSpec, LineBreak, LineBreaks, SubmitKey};
 use crate::runtime::env::Message;
+use crate::style::TypeRole;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{IconId, Mixed, PlainText};
 use craft_theme::ControlSize;
@@ -72,6 +73,12 @@ fn text_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         first.inner
     });
     out.inner.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// A name set in the heading role, as the Properties panel shows the node's label.
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_heading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TextField::new("Node name", data.bind("heading", String::from("Base color"))).role(TypeRole::Heading).show(ui).into()
 }
 
 #[story(TextField<'static, PlainText>, covers = [LongText], drive = Drive::Never)]
