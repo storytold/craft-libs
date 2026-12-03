@@ -117,7 +117,23 @@ fn media_options_named(name: &str) -> Vec<PageMediaSize> {
         return Vec::new();
     };
     let capabilities = PrintCapabilities { document };
-    capabilities.page_media_sizes().collect()
+    offered_medias(device, capabilities.page_media_sizes())
+}
+
+/// The driver's papers as they are offered ([`ticket::offered_papers`]): its own custom size only
+/// as its default ticket chooses it, at the size that ticket sets. The default ticket is asked for
+/// only when the driver has such a paper.
+fn offered_medias(device: &PrinterDevice, medias: impl IntoIterator<Item = PageMediaSize>) -> Vec<PageMediaSize> {
+    let medias: Vec<PageMediaSize> = medias.into_iter().collect();
+    let chosen = if medias.iter().any(sized_by_parameters) { default_media(device) } else { None };
+    ticket::offered_papers(medias, chosen, sized_by_parameters, |m| {
+        paper_identity(m).map(|(namespace, name)| (namespace.to_string(), name.to_string()))
+    })
+}
+
+/// Whether parameters give `media` its size, as they give the driver's own custom size.
+fn sized_by_parameters(media: &PageMediaSize) -> bool {
+    !media.option().parameters_dependent().is_empty()
 }
 
 fn media_micrometres(media: &PageMediaSize) -> (u32, u32) {
@@ -232,8 +248,8 @@ pub(crate) fn paper_catalog(name: &str) -> Option<crate::WindowsPaperCatalog> {
     };
     crate::xml::parse(std::str::from_utf8(&xml).ok()?).ok()?;
     let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&xml).ok()? };
-    let papers = capabilities
-        .page_media_sizes()
+    let papers = offered_medias(&device, capabilities.page_media_sizes())
+        .into_iter()
         .filter(|media| {
             let size = media.size();
             !size.is_roll() && size.width_in_micron() != 0 && size.height_in_micron() != 0
@@ -284,13 +300,33 @@ pub(crate) fn exact_form_margins(form: &WindowsPaperForm, job: &Job, sheet: (f64
 }
 
 fn default_media_key(device: &PrinterDevice) -> Option<String> {
-    let ticket = {
-        let _provider = print_ticket_provider();
-        let mut builder = PrintTicketBuilder::new(device).ok()?;
-        builder.merge(PrintTicket::default()).ok()?;
-        builder.build().ok()?
-    };
+    let ticket = default_ticket(device)?;
     ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?.map(|(_, local)| local)
+}
+
+/// The ticket the driver gives a new job: the printer's defaults, complete.
+fn default_ticket(device: &PrinterDevice) -> Option<PrintTicket> {
+    let _provider = print_ticket_provider();
+    // The builder closes its provider when it is dropped, before the guard.
+    let mut builder = PrintTicketBuilder::new(device).ok()?;
+    builder.merge(PrintTicket::default()).ok()?;
+    builder.build().ok()
+}
+
+/// The paper [`default_ticket`] chooses, with the parameters the ticket sets for it, so a custom
+/// size reads at the size it is set to.
+fn default_media(device: &PrinterDevice) -> Option<PageMediaSize> {
+    let ticket = default_ticket(device)?;
+    let document = PrintTicketDocument::parse_from_bytes(ticket.get_xml()).ok()?;
+    let feature = document.features.into_iter().find(|f| f.name.local_name == "PageMediaSize" && f.name.namespace_ref() == Some(NS_PSK))?;
+    let option = feature.options.into_iter().next()?;
+    let needed = option.parameters_dependent();
+    let parameters = document
+        .parameter_inits
+        .into_iter()
+        .filter(|p| needed.iter().any(|n| n.local_name == p.name.local_name && n.namespace == p.name.namespace))
+        .collect();
+    Some(PageMediaSize::new(option, parameters))
 }
 
 pub(crate) fn form_from_driver_settings(settings: &crate::DriverSettings) -> Option<(String, String)> {
@@ -440,7 +476,8 @@ fn driver_ticket(
     .map_err(spool_error)?;
     let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&capabilities_xml).map_err(spool_error)? };
     let capabilities_xml = std::str::from_utf8(&capabilities_xml).map_err(spool_error)?;
-    let medias: Vec<PageMediaSize> = capabilities.page_media_sizes().collect();
+    // The papers as listed, so a paper chosen from the list is found here at the same size.
+    let medias = offered_medias(device, capabilities.page_media_sizes());
     let media = if let Some(form) = form {
         Some(resolve_paper_form(&medias, form, device.name(), sheet, job.scaling)?)
     } else {

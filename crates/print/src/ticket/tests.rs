@@ -778,6 +778,25 @@ fn konica_duplex_choices_are_checked_against_validated_sides_binding_and_orienta
     assert!(!driver_xml(&Job::default(), false, &caps).unwrap().contains("DocumentKMDuplex"));
 }
 
+/// storytold/pdfcraft#7550: a driver's own custom size is offered only as its default ticket
+/// chooses it, never at its capabilities' default parameters (an Epson L3250's A4-sized one,
+/// beside A4).
+#[trial]
+fn a_custom_size_is_offered_only_as_the_default_ticket_chooses_it() {
+    // Namespace, keyword, size, and whether parameters size it.
+    type Media = (&'static str, &'static str, (u32, u32), bool);
+    let a4: Media = (NS_PSK, "ISOA4", (210_000, 297_000), false);
+    let custom = |size| -> Media { (NS_PSK, "CustomMediaSize", size, true) };
+    let offered =
+        |chosen: Option<Media>| offered_papers([a4, custom((210_000, 297_000))], chosen, |m| m.3, |m| Some((m.0.to_string(), m.1.to_string())));
+    assert_eq!(offered(Some(a4)), [a4], "the default is A4, not the custom size");
+    assert_eq!(offered(None), [a4], "no default ticket");
+    let stock = custom((103_886, 76_200));
+    assert_eq!(offered(Some(stock)), [a4, stock], "at the size the default ticket sets");
+    let vendor: Media = ("urn:vendor", "CustomMediaSize", (103_886, 76_200), true);
+    assert_eq!(offered(Some(vendor)), [a4], "the same keyword in another namespace is another paper");
+}
+
 #[trial]
 fn default_form_preserves_the_driver_namespace_and_requires_one_named_option() {
     let feature = r#"<f:Feature name="k:PageMediaSize"><f:Option name="v:Letter"/></f:Feature>"#;
