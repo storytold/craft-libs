@@ -41,8 +41,13 @@ pub(super) fn widest(items: &[String], size: f32) -> f32 {
     items.iter().map(|s| text_w(s, size)).fold(0.0, f32::max)
 }
 
+/// Text in `rect`; `angle` degrees clockwise turns it about the rect's centre (axis titles).
 pub(super) fn text(out: &mut Vec<GraphicItem>, rect: Rect, s: &str, size: f32, align: TextAlign, bold: bool) {
-    out.push(GraphicItem::Text { rect: rect.arr(), text: s.to_string(), size, color: TEXT, bold, align, font: None });
+    text_angle(out, rect, s, size, align, bold, 0.0);
+}
+
+pub(super) fn text_angle(out: &mut Vec<GraphicItem>, rect: Rect, s: &str, size: f32, align: TextAlign, bold: bool, angle: f32) {
+    out.push(GraphicItem::Text { rect: rect.arr(), text: s.to_string(), size, color: TEXT, bold, align, font: None, angle });
 }
 
 /// Text centred on `cx` with its top at `y`.
@@ -63,8 +68,35 @@ pub(super) fn stroke(out: &mut Vec<GraphicItem>, segs: Vec<PathSeg>, color: Rgb,
     }
 }
 
+/// A line through `pts` drawn one segment at a time, each in the colour of the point it ends at
+/// (`colour(i)` for the segment into point `i`), as Word draws a series that varies colours by
+/// point. A missing point breaks the line. `close` adds the segment from the last point back to
+/// the first, in the first point's colour (radar). Word draws that one first, so with two points
+/// it lies under the segment from the first point to the second.
+pub(super) fn point_segments(out: &mut Vec<GraphicItem>, pts: &[Option<(f32, f32)>], close: bool, colour: impl Fn(usize) -> Rgb, width: f32) {
+    let n = pts.len();
+    let mut segment = |from: usize, to: usize| {
+        if let (Some(Some((x0, y0))), Some(Some((x1, y1)))) = (pts.get(from), pts.get(to)) {
+            stroke(out, vec![PathSeg::Move(*x0, *y0), PathSeg::Line(*x1, *y1)], colour(to), width);
+        }
+    };
+    if close && n >= 2 {
+        segment(n - 1, 0);
+    }
+    for k in 1..n {
+        segment(k - 1, k);
+    }
+}
+
 fn swatch(out: &mut Vec<GraphicItem>, x: f32, y: f32, color: Rgb) {
-    out.push(GraphicItem::Shape { rect: [x, y, SWATCH, SWATCH], kind: ShapeKind::Rectangle, fill: Some(color), stroke: None, stroke_width: 0.0 });
+    out.push(GraphicItem::Shape {
+        rect: [x, y, SWATCH, SWATCH],
+        kind: ShapeKind::Rectangle,
+        fill: Some(color),
+        stroke: None,
+        stroke_width: 0.0,
+        alpha: 1.0,
+    });
 }
 
 pub(super) fn seg(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<PathSeg> {

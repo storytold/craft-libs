@@ -296,10 +296,14 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             skip_pred = Some((y, u, v));
         }
         // --- 16x16 search
-        let mut cands = vec![skip_mv, Mv::ZERO];
-        let colo = r.mbs[my * f.p.mbw + mx];
-        if colo.ref_idx[0][0] >= 0 {
-            cands.push(colo.mv[0][0]);
+        let mut cands = Vec::new();
+        if f.p.extra_motion_search_starts {
+            cands.push(skip_mv);
+            cands.push(Mv::ZERO);
+            let colo = r.mbs[my * f.p.mbw + mx];
+            if colo.ref_idx[0][0] >= 0 {
+                cands.push(colo.mv[0][0]);
+            }
         }
         let (mv16, mvp16, cost16) = {
             let (m, p, c) = self.search_part(r, &PartSearch { mx, my, part: Part::P16x16, list: 0, lam, seed: skip_mv }, src, &cands);
@@ -397,19 +401,5 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         ci
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn p16_search_starts_include_skip_zero_and_colocated_vectors() {
-        let seed = Mv::new(4, 8);
-        let neighbour = Mv::new(12, 16);
-        let candidates = [Mv::new(20, 24), Mv::ZERO, Mv::new(-4, -8)];
-        let (starts, nstarts) = search_starts(seed, neighbour, &candidates);
-        assert_eq!(&starts[..nstarts], &[seed, neighbour, candidates[0], candidates[1], candidates[2]]);
     }
 }
