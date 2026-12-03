@@ -240,11 +240,12 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
             }
         }
         C_CR => {
-            // COLORREF 0x00BBGGRR, stored little-endian: operand bytes are R, G, B.
-            if let [r, g, b, ..] = prl.operand
-                && let (r, g, b) = (*r, *g, *b)
-            {
-                p.color = Some(TextColor::Rgb(Rgb(r, g, b)));
+            // COLORREF 0x00BBGGRR, stored little-endian: operand bytes are R, G, B, and the fourth, 0xFF,
+            // marks the automatic colour ([MS-DOC] `COLORREF.fAuto`).
+            if let [r, g, b, auto, ..] = prl.operand {
+                p.color = Some(if *auto == 0xFF { TextColor::Auto } else { TextColor::Rgb(Rgb(*r, *g, *b)) });
+            } else if let [r, g, b] = prl.operand {
+                p.color = Some(TextColor::Rgb(Rgb(*r, *g, *b)));
             }
         }
         C_HPS => {
