@@ -1,7 +1,7 @@
 //! The settings document without a window: rows, applied edits, rebase and row conditions.
 
-use craft_i18n::{Folder, Word};
 use craft_i18n::matcher::Matcher;
+use craft_i18n::{Folder, Word};
 use craft_theme::Rgba;
 use craft_ui::patterns::preferences::{
     CustomSettings, PageInfo, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage,
@@ -11,6 +11,7 @@ use craft_ui::testing::{Fixture, trial};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use toml::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
