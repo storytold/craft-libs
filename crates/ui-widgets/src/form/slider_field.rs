@@ -10,7 +10,7 @@ use crate::contract::{
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, StyleCx};
-use crate::text::{NumberField, RangeAlert};
+use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
 use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, decimals_for_step};
 use egui::{Rect, Response, Vec2, pos2};
@@ -178,6 +178,10 @@ pub struct SliderField<'a> {
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
     truncate_typed: bool,
+    /// Leave the number field empty and omit the slider thumb and fill while this row is disabled.
+    /// The bound value is retained and shown normally when the row is enabled again.
+    #[prop(flag)]
+    blank_when_disabled: bool,
     /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
     field_width: f32,
     /// The field's range alert of this pass, which `finish` reports.
@@ -248,6 +252,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             explicit_plus: false,
             truncate_typed: false,
+            blank_when_disabled: false,
             field_width: 0.0,
             out_of_range: None,
         }
@@ -297,6 +302,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
             truncate_typed: self.truncate_typed,
+            blank: false,
         }
     }
 }
@@ -339,6 +345,7 @@ struct Look {
     select_on_focus: bool,
     explicit_plus: bool,
     truncate_typed: bool,
+    blank: bool,
 }
 
 /// The composite's check, which its children check their values with.
@@ -357,7 +364,7 @@ impl Look {
     /// The slider showing `shown`. Its check is the composite's, so a value the composite refuses or warns about
     /// looks invalid or warned on the slider too, and a value it fixes is fixed before the composite adopts it.
     fn slider<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, face: Option<TrackFace<'c>>) -> Slider<'c> {
-        let mut bind = Bind::given(shown);
+        let mut bind = Bind::given(if self.blank { Mixed::Mixed } else { shown });
         if let Some(reset) = self.reset {
             bind = bind.reset(reset);
         }
@@ -372,6 +379,7 @@ impl Look {
             .short(self.short)
             .label(name.clone())
             .pointer_modifiers(self.pointer_modifiers);
+        let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
         let slider = match self.pointer_model_step {
             Some(step) => slider.pointer_model_step(step),
             None => slider,
@@ -408,9 +416,10 @@ impl Look {
     /// The number field showing `shown`, with the composite's check as the slider has it. `length_scale` is
     /// [`Look::length_scale`]'s answer.
     fn field<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, length_scale: Option<f64>) -> NumberField<'c> {
-        let number = match shown {
-            Mixed::Same(value) => Mixed::Same(Some(value)),
-            Mixed::Mixed => Mixed::Mixed,
+        let number = match (self.blank, shown) {
+            (true, _) => Mixed::Same(None),
+            (false, Mixed::Same(value)) => Mixed::Same(Some(value)),
+            (false, Mixed::Mixed) => Mixed::Mixed,
         };
         let mut bind = Bind::given(number);
         if let Some(reset) = self.reset {
@@ -486,10 +495,11 @@ impl Look {
             Some(sizing) => field.sizing(sizing),
             None => field,
         };
-        match &self.unit {
+        let field = match &self.unit {
             Some(unit) => field.unit(unit.clone()),
             None => field,
-        }
+        };
+        if self.blank { field.unit_placement(UnitPlacement::After) } else { field }
     }
 }
 
@@ -575,7 +585,7 @@ impl Component for SliderField<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shown = shown_of(cx.value());
         let name = cx.label();
-        let look = self.look();
+        let look = Look { blank: self.blank_when_disabled && !cx.resolved.enabled, ..self.look() };
         let (track, field) = match self.layout {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
