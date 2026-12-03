@@ -7,6 +7,7 @@ mod draft_lasso_alt_close;
 mod draft_lasso_retract;
 mod lock;
 mod marquee;
+mod marquee_fixed_ratio_fit;
 mod move_gesture;
 mod outside;
 mod quad;
