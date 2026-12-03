@@ -594,26 +594,31 @@ impl From<StoredChart> for Chart {
         chart.x_min = x_min.resolve(|| original.as_ref().and_then(|c| c.x_min));
         chart.x_max = x_max.resolve(|| original.as_ref().and_then(|c| c.x_max));
         if needs_line_settings {
-            let mut by_name = std::collections::HashMap::new();
-            let mut by_formula = std::collections::HashMap::new();
+            // Index unique candidates by name, by value formula, and by both in case
+            // the individual keys are ambiguous.
+            let mut source_series = std::collections::HashMap::new();
             if let Some(original) = &original {
-                for s in &original.series {
-                    by_name.entry(s.name.as_str()).and_modify(|candidate| *candidate = None).or_insert(Some(s));
+                for s in original.series.iter().filter(|s| s.kind.unwrap_or(original.kind) == ChartType::Scatter) {
+                    let name = Some(s.name.as_str());
+                    let mut record = |key| {
+                        source_series.entry(key).and_modify(|candidate| *candidate = None).or_insert(Some(s));
+                    };
+                    record((name, None));
                     if let Some(formula) = s.refs.values.as_deref() {
-                        by_formula.entry((s.name.as_str(), formula)).and_modify(|candidate| *candidate = None).or_insert(Some(s));
+                        record((None, Some(formula)));
+                        record((name, Some(formula)));
                     }
                 }
             }
+            let find = |name, formula| source_series.get(&(name, formula)).copied().flatten();
             for (s, missing) in chart.series.iter_mut().zip(missing_lines) {
                 if missing && s.kind.unwrap_or(chart.kind) == ChartType::Scatter {
-                    // Duplicate names need a unique value formula to identify the source.
-                    let name = s.name.as_str();
-                    let previous = by_name
-                        .get(name)
-                        .copied()
-                        .flatten()
-                        .or_else(|| by_formula.get(&(name, s.refs.values.as_deref()?)).copied().flatten())
-                        .filter(|previous| previous.kind == s.kind);
+                    let name = Some(s.name.as_str());
+                    let formula = s.refs.values.as_deref();
+                    let previous = formula.and_then(|formula| find(None, Some(formula)).or_else(|| find(name, Some(formula)))).or_else(|| {
+                        find(name, None)
+                            .filter(|previous| formula.zip(previous.refs.values.as_deref()).is_none_or(|(stored, original)| stored == original))
+                    });
                     s.scatter_lines =
                         scatter_line_override(s.line.as_ref()).or_else(|| previous.map(|previous| previous.scatter_lines)).unwrap_or(true);
                 }

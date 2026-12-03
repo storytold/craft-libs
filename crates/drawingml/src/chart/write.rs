@@ -1261,6 +1261,12 @@ mod tests {
         for series in &mut namesakes.series {
             series.name = "Forecast".into();
         }
+        // Both the name and the value formula of the marker-only series also
+        // appear separately on other series.
+        let mut budget = namesakes.series[1].clone();
+        budget.name = "Budget".into();
+        budget.scatter_lines = true;
+        namesakes.series.push(budget);
         let (xml, _) = super::chart_xml(&namesakes);
         let source = crate::chart::read::read_chart_xml(&xml).unwrap();
         let mut stored = legacy_json(&source);
@@ -1277,6 +1283,45 @@ mod tests {
         stored["series"][0]["refs"] = serde_json::json!({});
         let unmatched: Chart = serde_json::from_value(stored).unwrap();
         assert!(unmatched.series[0].scatter_lines);
+    }
+
+    #[test]
+    fn legacy_scatter_prefers_value_formulas_after_names_change() {
+        // Original chart generated from ECMA-376 chart elements.
+        let xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+          <c:chart><c:plotArea>
+            <c:scatterChart><c:scatterStyle val="marker"/>
+              <c:ser><c:idx val="0"/><c:tx><c:v>Forecast</c:v></c:tx><c:yVal><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f></c:numRef></c:yVal></c:ser>
+            </c:scatterChart>
+            <c:scatterChart><c:scatterStyle val="lineMarker"/>
+              <c:ser><c:idx val="1"/><c:tx><c:v>Actual</c:v></c:tx><c:yVal><c:numRef><c:f>Sheet1!$C$2:$C$3</c:f></c:numRef></c:yVal></c:ser>
+            </c:scatterChart>
+          </c:plotArea></c:chart>
+        </c:chartSpace>"#;
+        let mut legacy = crate::chart::read::read_chart_xml(xml).unwrap();
+        let marker_formula = legacy.series[0].refs.values.clone();
+        let line_formula = legacy.series[1].refs.values.clone();
+        legacy.series[1].name = legacy.series[0].name.clone();
+        legacy.series[0].name = "Prior forecast".into();
+
+        let restored: Chart = serde_json::from_value(legacy_json(&legacy)).unwrap();
+        let (xml, kept) = super::chart_xml(&restored);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert_eq!(rebuilt.series[0].refs.values, marker_formula);
+        assert_eq!(rebuilt.series[1].refs.values, line_formula);
+        assert!(!rebuilt.series[0].scatter_lines, "the renamed forecast stays marker-only");
+        assert!(rebuilt.series[1].scatter_lines, "the reused name does not hide the actuals' line");
+
+        // A name can still identify a series with no value formula. A conflicting
+        // value formula makes the same name insufficient evidence.
+        legacy.series[0].name = legacy.series[1].name.clone();
+        legacy.series[0].refs.values = None;
+        let same_name: Chart = serde_json::from_value(legacy_json(&legacy)).unwrap();
+        assert!(!same_name.series[0].scatter_lines);
+        legacy.series[0].refs.values = Some("Sheet1!$D$2:$D$3".into());
+        let different_formula: Chart = serde_json::from_value(legacy_json(&legacy)).unwrap();
+        assert!(different_formula.series[0].scatter_lines);
     }
 
     #[test]
