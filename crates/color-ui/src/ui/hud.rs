@@ -369,7 +369,11 @@ impl Component for HudPick<'_> {
                             values = stored;
                             picked = false;
                         }
-                        PointerEvent::Released { button: PointerButton::Secondary, .. } | PointerEvent::Gone => path.forget_pointer(),
+                        PointerEvent::Released { button: PointerButton::Secondary, .. } | PointerEvent::Gone => {
+                            path.forget_pointer();
+                            // Keep this pass's picks, but discard components their RGB cannot represent.
+                            values = model.from_srgb(model.to_srgb(&values.values));
+                        }
                         _ => {}
                     }
                 }
