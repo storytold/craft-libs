@@ -1151,7 +1151,7 @@ pub(crate) fn kept_also_under<K: PartialEq + Send + Sync + 'static>(ctx: &Contex
 
 /// Whether the running pass may take kept transcripts: it is not a rerun that shows something the measuring pass did
 /// not see (an edit, a held update, input, an app's own reason).
-fn reuse_allowed(ctx: &Context) -> bool {
+pub(crate) fn reuse_allowed(ctx: &Context) -> bool {
     sizing::rerun_reasons(ctx).is_none_or(|reasons| !reasons.is_empty() && reasons.iter().all(|reason| *reason == sizing::Rerun::Layout))
 }
 
@@ -1428,6 +1428,10 @@ pub(crate) mod guard {
         ("layout::body::Brackets", "bracket reports: opened by each sweep of the bracketed row and taken after its body"),
         ("layout::body::Cursors", "grid and spread cursors: opened and closed by the body's own run"),
         ("layout::body::ShrinkReports", "shrink reports: opened and closed by the row's own first sweep; the widths go through emit_record"),
+        (
+            "layout::body::LevelledCache",
+            "levelled unit probes: pure memoization keyed by unit, host version, levels, env style/scope inputs, line ratio, DPI, tokens, and font generation",
+        ),
         ("layout::body::LeastReports", "least reports: opened and closed by the row's own least sweep; the widths go through emit_record"),
         ("layout::body::FillLeasts", "fill leasts: opened and closed by the row's own first sweep; the sum goes through contribute"),
         ("layout::body::RowShortfalls", "shortfalls: asked and taken by the container around the row in the same measuring sweep"),
