@@ -25,13 +25,26 @@ pub enum FileData {
 }
 
 impl FileData {
-    /// The file's length in bytes, from the data itself (a host's `size` field is not trusted).
+    /// The file's length in bytes, from the data itself (a host's `size` field is not trusted):
+    /// [`byte_count`] for bytes, the `Blob`'s own size for a file.
     pub fn size(&self) -> f64 {
         match self {
-            Self::Bytes(array) => f64::from(array.length()),
+            Self::Bytes(array) => byte_count(array),
             Self::Blob(blob) => blob.size(),
         }
     }
+}
+
+/// The length in bytes of bytes a host passed in, to check against a size limit before copying
+/// them. Read as the page's own number: `Uint8Array::length` and `Uint8Array::byte_length` are
+/// `u32`s, so a buffer past 4 GiB would wrap to a small length. Infinite when the length can't be
+/// read, so every size limit refuses it.
+pub fn byte_count(bytes: &js_sys::Uint8Array) -> f64 {
+    js_sys::Reflect::get(bytes, &JsValue::from_str("byteLength"))
+        .ok()
+        .and_then(|length| length.as_f64())
+        .filter(|length| *length >= 0.0)
+        .unwrap_or(f64::INFINITY)
 }
 
 /// A message from the host.
@@ -42,7 +55,8 @@ pub enum Message {
     /// sent no name or one that cleans to nothing.
     Open { name: Option<String>, data: FileData },
     /// Attach one PDF page to the current drawing without opening another document.
-    /// Bytes stay a view until the app checks their length. Page numbers start at one.
+    /// Bytes stay a view until the app checks their length with [`byte_count`] (not the view's
+    /// own `length` or `byte_length`, which wrap past 4 GiB). Page numbers start at one.
     AttachPdf { name: String, bytes: js_sys::Uint8Array, page: u32, insertion: [f64; 3], width: f64, height: f64 },
     /// The save with this `id` is stored.
     Saved { id: String },
@@ -387,6 +401,17 @@ mod tests {
             js_sys::Reflect::set(&data, &key.into(), &value).unwrap();
             assert!(read(Incoming::AttachPdf, &data).is_none(), "invalid {key} must be dropped");
         }
+    }
+
+    #[wasm_bindgen_test]
+    fn a_buffer_past_4_gib_keeps_its_size() {
+        // No test can allocate 4 GiB, so a stand-in carries the lengths a real one reports.
+        let past = 4_294_967_306.0;
+        let big: js_sys::Uint8Array = obj(&[("length", past.into()), ("byteLength", past.into())]).unchecked_into();
+        assert!(FileData::Bytes(big).size() > f64::from(u32::MAX), "not wrapped to a small length");
+        let unreadable: js_sys::Uint8Array = obj(&[]).unchecked_into();
+        assert!(FileData::Bytes(unreadable).size() > past, "an unreadable length is over every limit");
+        assert_eq!(FileData::Bytes(js_sys::Uint8Array::new(&buffer(3))).size(), 3.0);
     }
 
     fn buffer(len: u32) -> js_sys::ArrayBuffer {
