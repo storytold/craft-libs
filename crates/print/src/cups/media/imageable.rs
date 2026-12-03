@@ -9,7 +9,7 @@ use craft_plist::Value;
 /// This performs driver discovery and belongs on a worker thread.
 #[cfg(unix)]
 pub fn paper_margins(printer: &str, media_key: &str, width_pt: f64, height_pt: f64) -> Option<[f64; 4]> {
-    use super::{Destination, Server, catalog_queue, destination_path, media_keyword, printer_attributes, selected_scheduler, system_ppd_directory};
+    use super::{Destination, catalog_queue, destination_path, media_keyword, selected_scheduler, system_ppd_directory};
     if !media_keyword(media_key) || !valid_size(width_pt, height_pt) {
         return None;
     }
@@ -23,14 +23,49 @@ pub fn paper_margins(printer: &str, media_key: &str, width_pt: f64, height_pt: f
         return Some(margins);
     }
     let dest = Destination { name: queue.into(), is_class: false };
-    let records = match &server {
-        Server::Unix(_) => binary_database(&printer_attributes(&server, &destination_path(&dest).ok()?, &["media-col-database"]).ok()?)?,
+    let path = destination_path(&dest).ok()?;
+    if let Some(edges) = ipp_records(&server, &dest, &path).and_then(|records| database_margins(&records, media_key, size)) {
+        return Some(edges);
+    }
+
+    // Some schedulers omit the keys for every media-col entry, including borderless stock.
+    // Ask the selected local scheduler for that queue’s own driver under the caller’s access.
+    // A redirect, denied read, missing driver or unknown form leaves its margins unmeasured.
+    let ppd = scheduler_ppd(&server, &path)?;
+    ppd_margins(&ppd, media_key, size)
+}
+
+#[cfg(unix)]
+fn scheduler_ppd(server: &super::Server, path: &str) -> Option<String> {
+    use super::{DISCOVERY_TIMEOUT, Server};
+    use crate::cups::{DeadlineReader, connect, read_reply};
+    use std::{io::Write, time::Instant};
+
+    match server {
+        Server::Unix(_) => {}
+        Server::Tcp(addr) if addr.ip().is_loopback() => {}
+        _ => return None,
+    }
+    let mut socket = connect(server).ok()?;
+    let mut stream = DeadlineReader { stream: &mut socket, end: Instant::now() + DISCOVERY_TIMEOUT, now: &Instant::now };
+    write!(stream, "GET {path}.ppd HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.authority()).ok()?;
+    stream.flush().ok()?;
+    let bytes = read_reply(&mut stream).ok()?;
+    bytes.starts_with(b"*PPD-Adobe:").then(|| crate::ppd_text(&bytes))
+}
+
+#[cfg(unix)]
+fn ipp_records(server: &super::Server, dest: &super::Destination, path: &str) -> Option<Vec<Value>> {
+    use super::{Server, printer_attributes};
+
+    match server {
+        Server::Unix(_) => binary_database(&printer_attributes(server, path, &["media-col-database"]).ok()?),
         Server::Tcp(addr) if addr.ip().is_loopback() => {
-            binary_database(&printer_attributes(&server, &destination_path(&dest).ok()?, &["media-col-database"]).ok()?)?
+            binary_database(&printer_attributes(server, path, &["media-col-database"]).ok()?)
         }
         _ => {
             let request = "{\n OPERATION Get-Printer-Attributes\n GROUP operation-attributes-tag\n ATTR charset attributes-charset utf-8\n ATTR language attributes-natural-language en\n ATTR uri printer-uri $uri\n ATTR name requesting-user-name $user\n ATTR keyword requested-attributes media-col-database\n STATUS successful-ok\n}\n";
-            let (output, status) = super::tool::query(std::path::Path::new("ipptool"), &server, &dest, request)?;
+            let (output, status) = super::tool::query(std::path::Path::new("ipptool"), server, dest, request)?;
             if !status.success() {
                 return None;
             }
@@ -47,10 +82,9 @@ pub fn paper_margins(printer: &str, media_key: &str, width_pt: f64, height_pt: f
                 }
                 records.extend_from_slice(forms);
             }
-            records
+            Some(records)
         }
-    };
-    database_margins(&records, media_key, size)
+    }
 }
 
 fn same_sheet(actual: [f64; 2], wanted: [f64; 2]) -> bool {
