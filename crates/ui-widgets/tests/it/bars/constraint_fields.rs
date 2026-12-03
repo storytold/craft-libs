@@ -5,7 +5,7 @@ use craft_behavior::geometry::Constraint;
 use craft_ui::bars::{Bar, BarKind, ConstraintFields};
 use craft_ui::contract::{Bind, Entry, Role, ShowContainer as _};
 use craft_ui::runtime::env::UnitKind;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -162,4 +162,43 @@ fn fixed_size_secondary_click_keeps_the_units_menu() {
     for label in ["Pixels", "Inches", "Centimetres"] {
         assert!(fixture.by_label(label).is_some(), "unit menu retains {label}");
     }
+}
+
+/// With its own Height unit, a unit picked on Width changes Width alone: Height keeps showing and reading its unit,
+/// and the pick is reported as Width's (photocraft#18145).
+#[trial]
+fn a_unit_picked_on_width_leaves_heights_own_unit() {
+    let state = Rc::new(Cell::new(Constraint::Size(100.0, 64.0)));
+    let units = Rc::new(Cell::new((UnitKind::Pixels, UnitKind::Pixels)));
+    let picks = Rc::new(Cell::new((None, None)));
+    let (seen, held, reported) = (state.clone(), units.clone(), picks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let list = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches"), Entry::new(UnitKind::Centimetres, "Centimetres")];
+        let mut value = seen.get();
+        let (width_unit, height_unit) = held.get();
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let shown =
+                ConstraintFields::new(Bind::bound(&mut value)).size_units(width_unit, &list, 100.0, DOCUMENT).height_unit(height_unit).show(ui);
+            if shown.unit_picked.is_some() {
+                reported.set((shown.width_unit_picked, shown.height_unit_picked));
+                held.set((shown.width_unit_picked.unwrap_or(width_unit), shown.height_unit_picked.unwrap_or(height_unit)));
+            }
+        });
+        seen.set(value);
+    });
+    fixture.room(ROOM).settle();
+    let (width, _) = fields(&fixture);
+    fixture.frame(vec![pointer::moved(width.center()), pointer::secondary(width.center(), true)]);
+    fixture.frame(vec![pointer::secondary(width.center(), false)]);
+    fixture.settle();
+    let inches = fixture.by_label("Inches").expect("a secondary click on Width opens the units menu");
+    fixture.click(&inches).settle();
+    assert_eq!(picks.get(), (Some(UnitKind::Inches), None), "the pick belongs to Width");
+    assert_eq!(state.get(), Constraint::Size(100.0, 64.0), "a unit pick keeps the size in pixels");
+
+    // Width now reads inches (100 pixels per inch), Height still pixels.
+    let (width, height) = fields(&fixture);
+    type_into(&mut fixture, &width, "2");
+    type_into(&mut fixture, &height, "30");
+    assert_eq!(state.get(), Constraint::Size(200.0, 30.0));
 }

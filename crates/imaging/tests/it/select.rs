@@ -371,7 +371,8 @@ fn marquee_corners_follow_constraint_and_modifiers() {
     assert!(square.width() > 0.0 && square.width() == square.height(), "{square:?}");
 
     marquee.tool_mut().tool().constraint(Constraint::Ratio(2.0, 1.0));
-    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 12.0), NONE, NONE);
+    // #18142: the largest 2 : 1 box inside the drag, bound here by its width.
+    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 40.0), NONE, NONE);
     assert_eq!(events, [commit((10.0, 10.0, 50.0, 30.0), SelectionOperation::New)]);
 
     marquee.tool_mut().tool().constraint(Constraint::Size(10.0, 10.0));
