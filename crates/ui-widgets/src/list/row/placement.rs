@@ -773,7 +773,9 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         cell_inset: 6.0,
         cell_pad: 4.0,
         handle: 8.0,
+        // design: allow[literal-size/vec2](the test fixture's fixed sizes, as its other fields)
         bar_inset: Vec2::new(4.0, 6.0),
+        // design: allow[literal-size/corner-radius](the test fixture's fixed sizes, as its other fields)
         bar_corner: CornerRadius::same(2),
         stroke: StrokeTokens { thin: 1.0, medium: 1.5, thick: 2.0, heavy: 3.0, ..StrokeTokens::default() },
     };
