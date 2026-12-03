@@ -36,7 +36,7 @@ fn the_type_magnifier_precedes_the_label_and_uses_disabled_ink_when_disabled() {
                 ui,
                 |scope| scope.enabled = Some(showing.get()),
                 |ui| {
-                    LayerFilterBar::new(Bind::bound(&mut filter)).show(ui);
+                    let _ = LayerFilterBar::new(Bind::bound(&mut filter)).show(ui);
                 },
             );
         });
@@ -74,7 +74,7 @@ fn only_kind_has_the_translated_filter_type_tooltip() {
         let mut filter = LayerFilter::default();
         filter.by = by;
         let mut fixture = Fixture::new(move |ui| {
-            LayerFilterBar::new(Bind::bound(&mut filter)).show(ui);
+            let _ = LayerFilterBar::new(Bind::bound(&mut filter)).show(ui);
         });
         fixture.settle();
         let name = match by {
