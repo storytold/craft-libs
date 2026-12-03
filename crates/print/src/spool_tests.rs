@@ -186,7 +186,7 @@ fn stand_in_print_helper() {
     let result = isolated::helper(
         &directory,
         move |token| if refuses { false } else { token.cancel() },
-        |pdf, job, _token| {
+        |pdf, job, _token, observe| {
             assert_eq!(pdf, PDF);
             assert_eq!(job.printer.as_deref(), Some("test queue"));
             reached("driver");
@@ -208,6 +208,14 @@ fn stand_in_print_helper() {
                     Ok(Receipt::message("spooled synthetic job".into()))
                 }
                 "after-receipt" => Ok(Receipt { message: "queued job 42".into(), job_id: Some(JobId::Windows(42)), status: None }),
+                "after-observation" => {
+                    observe(Receipt {
+                        message: "observed native job 43".into(),
+                        job_id: Some(JobId::Windows(43)),
+                        status: Some(NativeStatus::WindowsHResult(0)),
+                    });
+                    std::process::exit(27);
+                }
                 _ => Ok(Receipt::message("spooled synthetic job".into())),
             }
         },
@@ -226,6 +234,21 @@ fn helper_crash_after_acceptance_keeps_the_receipt_and_exit_code() {
     assert!(matches!(
         failure,
         Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(29)), receipt: Some(Receipt { job_id: Some(JobId::Windows(42)), .. }), .. }
+    ));
+}
+
+#[trial]
+fn helper_crash_before_terminal_reply_keeps_the_observed_native_job_id() {
+    let marks = tempfile::tempdir().unwrap();
+    let failure =
+        Submission::new().submit_tracking(PDF, &job(), |dir| helper_command(dir, marks.path(), None, "after-observation", false)).unwrap_err();
+    assert!(matches!(
+        failure,
+        Failure::OutcomeUnknown {
+            status: Some(NativeStatus::ProcessExit(27)),
+            receipt: Some(Receipt { job_id: Some(JobId::Windows(43)), status: Some(NativeStatus::WindowsHResult(0)), .. }),
+            ..
+        }
     ));
 }
 
