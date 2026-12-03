@@ -1,0 +1,99 @@
+name: Track native print progress, per-job cancellation, and final receipts
+on:
+  push:
+    branches: [verify/print-isolated-job-progress-4859]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  driver:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          repository: storytold/pdfcraft
+          github-token: ${{ github.token }}
+          run-id: 47029086246
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          path: fixture
+      - name: Resolve the complete winprint draft and archive its exact dependency graph
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $disk.Root "receipt-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+          python .github/qa/resolve-native-receipt.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item .github/qa/probe_receipt.rs crates/print/examples/probe_receipt.rs
+      - name: Build the native helper and run shared receipt checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p craft-print --example probe_receipt
+          cargo test --locked -p craft-print --lib | tee native-mapping.log
+          grep -E 'the_last_processed_sheet_does_not_replace_a_lost_receipt.*ok' native-mapping.log
+          grep -E 'cancelling_a_tracked_job_targets_that_entry_even_after_another_submission.*ok' native-mapping.log
+      - name: Stage the compiled probe and its dependency lock together
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path probe-artifact | Out-Null
+          Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'debug/examples/probe_receipt.exe') probe-artifact/
+          Copy-Item Cargo.lock,native-mapping.log probe-artifact/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-receipt-probe
+          path: probe-artifact/
+          if-no-files-found: error
+      - name: Verify normal progress and a failing observer on two private Windows queues
+        run: ./.github/qa/native-receipt-queues.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-queue-receipts
+          path: evidence/
+  inspect:
+    if: always() && needs.driver.result != 'cancelled'
+    needs: driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: native-queue-receipts
+          path: evidence
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils tesseract-ocr
+      - name: Read four numbered sheets from each submission
+        run: |
+          set -euo pipefail
+          for outcome in normal panic; do
+            pdfinfo "evidence/$outcome.pdf" | grep -Eq '^Pages: +4$'
+            for i in 1 2 3 4; do
+              pdftoppm -f "$i" -l "$i" -singlefile -scale-to 1600 -png "evidence/$outcome.pdf" page
+              tesseract page.png stdout 2>/dev/null | grep -E "RC PAGE $i"
+            done
+          done
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python .github/qa/resolve-native-receipt.py
+      - name: Run shared receipt, targeted cancellation and real helper-protocol tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p craft-print --lib | tee tests.log
+          grep -E 'the_last_processed_sheet_does_not_replace_a_lost_receipt.*ok' tests.log
+          grep -E 'cancelling_a_tracked_job_targets_that_entry_even_after_another_submission.*ok' tests.log
+          cargo clippy --locked -p craft-print --lib -- -D warnings
