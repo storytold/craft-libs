@@ -248,6 +248,8 @@ const SHIFT_RANGE: RangeInclusive<f64> = -1296.0..=1296.0;
 const TRACKING_RANGE: RangeInclusive<f64> = -1000.0..=10000.0;
 /// The range of the scale fields, percent.
 const SCALE_RANGE: RangeInclusive<f64> = 0.0..=1000.0;
+/// Percentage shortcuts shared by the vertical and horizontal scale menus.
+const SCALE_PRESETS: [f32; 6] = [50.0, 75.0, 100.0, 125.0, 150.0, 200.0];
 /// The rotation presets, degrees.
 pub const ROTATION_PRESETS: [f32; 9] = [-180.0, -135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0, 180.0];
 /// The Insert Aki Left and Right presets, thousandths of an em.
@@ -352,9 +354,11 @@ impl Cell {
              presets: &'static [f32],
              change: fn(f32) -> CharacterChange| PlainCell { label: label.clone(), mark, value, range, percent, presets, change };
         Some(match self {
-            Cell::VerticalScale => cell(&words.vertical_scale, "↕T", values.vertical_scale, SCALE_RANGE, true, &[], CharacterChange::VerticalScale),
+            Cell::VerticalScale => {
+                cell(&words.vertical_scale, "↕T", values.vertical_scale, SCALE_RANGE, true, &SCALE_PRESETS, CharacterChange::VerticalScale)
+            }
             Cell::HorizontalScale => {
-                cell(&words.horizontal_scale, "↔T", values.horizontal_scale, SCALE_RANGE, true, &[], CharacterChange::HorizontalScale)
+                cell(&words.horizontal_scale, "↔T", values.horizontal_scale, SCALE_RANGE, true, &SCALE_PRESETS, CharacterChange::HorizontalScale)
             }
             Cell::Rotation => cell(&words.rotation, "↻", values.rotation, ROTATION_RANGE, false, &ROTATION_PRESETS, CharacterChange::Rotation),
             Cell::AkiLeft => cell(&words.aki_left, "|A", values.aki_left, AKI_RANGE, false, &AKI_PRESETS, CharacterChange::AkiLeft),

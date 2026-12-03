@@ -196,7 +196,7 @@ pub fn explain_sized(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
             let value = final_colors.get(token);
             ColorOrigin {
                 token,
-                source: values::source(token, mode),
+                source: values::ControlDerivation::for_app(theme, app).source(token, mode),
                 derived: steps.color.derived.get(token),
                 pin: steps.color.pins.get(&token).copied(),
                 contrast_move: changed(steps.color.before_pass.get(token), value),

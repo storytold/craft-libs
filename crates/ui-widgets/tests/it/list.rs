@@ -1,8 +1,10 @@
 //! List rows: the rename draft, the row menu and the trailing parts a row reveals.
 
 use craft_behavior::{EditEvent, Mixed, keyed};
+use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{CollectionEvent, Props as _, RowHeight, ShowCollection as _, request_rename};
 use craft_ui::list::{List, ListRow, RowEvent};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Vec2};
 use std::cell::RefCell;
@@ -246,6 +248,36 @@ fn text_rows_are_shorter_than_control_rows() {
         assert!(text.height() < control.height(), "a text row is shorter: {text:?} against {control:?}");
     }
     assert!(text[2].top() - text[0].top() < control[2].top() - control[0].top(), "text rows follow each other closer");
+}
+
+/// The rects of the three rows of a list shown in `place`.
+fn placed_rects(place: ControlPlace) -> Vec<egui::Rect> {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(place);
+            },
+            |ui| {
+                let keys = [0_usize, 1, 2];
+                let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+                List::new("Places").natural_height(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 300.0));
+    fixture.settle();
+    NAMES.iter().map(|name| fixture.by_label(name).expect("the row's node").rect).collect()
+}
+
+/// A page's own list of places in the side menu's place stands its rows taller than the same list elsewhere, as the
+/// menu's buttons stand, so Open's places and Export's tasks read as places.
+#[trial]
+fn a_list_in_a_side_menu_has_taller_place_rows() {
+    let (standard, side) = (placed_rects(ControlPlace::Standard), placed_rects(ControlPlace::SideMenu));
+    for (standard, side) in standard.iter().zip(&side) {
+        assert!(side.height() > standard.height(), "a side-menu row is taller: {side:?} against {standard:?}");
+    }
 }
 
 /// The rect of a list row with a thumbnail of `size` and the thumbnail's rect (the rect it paints into, inside its
@@ -597,6 +629,23 @@ fn an_empty_event_log_says_so_in_the_collections_empty_text() {
     let list = fixture.by_role(Role::LIST).into_iter().next().expect("the list");
     assert!(empty.rect.left() < list.rect.center().x, "the text starts at the reading start");
     assert!(fixture.by_role(Role::STATUS).is_empty(), "no notice");
+}
+
+/// DeckCraft's Custom Shows with no shows: a content-sized list with no rows takes its empty text's width, not the
+/// whole room, so a dialog sized from its rows stays inside the window.
+#[trial]
+fn an_empty_content_sized_list_takes_its_empty_texts_width_not_the_room() {
+    use craft_ui::contract::{Role, Sizing};
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: [u64; 0] = [];
+        let source = keyed(&keys, |key: &u64| *key);
+        let _ =
+            List::new("Shows").sizing(Sizing::Content).empty("No shows").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+    });
+    fixture.settle();
+    let list = fixture.by_role(Role::LIST).into_iter().next().expect("the list");
+    let room = fixture.ctx().content_rect().width();
+    assert!(list.rect.width() < room / 2.0, "the empty list keeps to its text: {} in {room}", list.rect.width());
 }
 
 /// A single click on a finding activates it, so the app goes to what it is about.
@@ -1380,6 +1429,48 @@ fn a_toggle_glyph_rests_muted_and_reads_normal_under_the_pointer() {
     );
 }
 
+/// A dimmed row (a shape inside a hidden group) rests its on toggle in `text.faint` with its name, not in the
+/// `text.muted` of an ordinary row's toggle.
+#[trial]
+fn a_dimmed_rows_toggle_glyph_rests_faint() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{RowInk, ToggleCell};
+    use craft_ui::runtime::env::Env;
+    use egui::Color32;
+    use std::cell::Cell;
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let seen = Rc::new(Cell::new((egui::Rect::NOTHING, Color32::TRANSPARENT)));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let text = Env::of(ui).tokens.tokens().color.text;
+        let [r, g, b, a] = text.faint.0;
+        let columns = vec![ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            held.set((icx.cell(&EYE).unwrap_or(egui::Rect::NOTHING), Color32::from_rgba_unmultiplied(r, g, b, a)));
+            ListRow::new(NAMES[*key]).cells(icx.cells()).toggle(ToggleCell::eye(EYE, true)).ink(RowInk::Dimmed)
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let (cell, faint) = seen.get();
+    let mut tints: Vec<Color32> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if cell.contains(mesh.calc_bounds().center()) => Some(mesh.vertices.iter().map(|vertex| vertex.color)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|color| color.a() > 0)
+        .collect();
+    tints.dedup();
+    assert!(!tints.is_empty() && tints.iter().all(|tint| *tint == faint), "the dimmed row's eye rests in text.faint {faint:?}: {tints:?}");
+}
+
 /// Two rows whose eye cell is on and whose lock cell is off; the source does not flip the first row's cells.
 struct LockedFirst;
 
@@ -1728,6 +1819,43 @@ fn a_revealed_row_past_unbuilt_rows_taller_than_the_estimate_shows_wholly_in_one
     assert!(in_view(&fixture, "Photo 00"), "the first row scrolls back wholly into view");
 }
 
+/// A row that comes back just above the first row in view (an undo that restores it) and is revealed in the same pass
+/// shows: the reveal names it as the anchor, so the anchor rule does not keep the row that was first in view in place
+/// and push the revealed row out above the view.
+#[trial]
+fn a_row_restored_above_the_view_and_revealed_stays_in_view() {
+    use std::cell::{Cell, RefCell};
+    const ROWS: usize = 40;
+    let keys = Rc::new(RefCell::new((0..ROWS).filter(|&at| at != 20).collect::<Vec<usize>>()));
+    let reveal = Rc::new(Cell::new(None::<usize>));
+    let (shown, asked) = (keys.clone(), reveal.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = shown.borrow().clone();
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut list = List::new("Slides");
+        if let Some(key) = asked.take() {
+            list = list.reveal(key);
+        }
+        list.show_items(ui, &source, &mut |key, _| ListRow::new(format!("Slide {key:02}")));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let view = |fixture: &Fixture| fixture.by_label("Slides").expect("the list's node").rect;
+    let in_view = |fixture: &Fixture, name: &str| fixture.by_label(name).is_some_and(|row| view(fixture).contains_rect(row.rect));
+    // A reveal from below puts Slide 21 at the top of the view.
+    reveal.set(Some(ROWS - 1));
+    fixture.idle(2);
+    reveal.set(Some(21));
+    fixture.idle(2);
+    let top = fixture.by_label("Slide 21").expect("the revealed row").rect;
+    assert!((top.top() - view(&fixture).top()).abs() <= 2.0 && !in_view(&fixture, "Slide 19"), "Slide 21 is first in view");
+
+    keys.borrow_mut().insert(20, 20);
+    reveal.set(Some(20));
+    fixture.idle(3);
+    assert!(in_view(&fixture, "Slide 20"), "the restored and revealed row shows");
+}
+
 /// One disclosure glyph: a section's disclosure and a row's trailing disclosure each paint one filled triangle, the
 /// same size, and no stroked chevron.
 #[trial]
@@ -1797,6 +1925,39 @@ fn a_thumbnails_frame_is_square_and_lies_outside_its_picture() {
     let inner = frame.rect.shrink(frame.stroke.width);
     assert!(inner.contains_rect(picture) && picture.contains_rect(inner.shrink(0.01)), "the picture fills the frame's inside: {frame:?} {picture:?}");
     assert!(row.contains_rect(frame.rect), "the row holds the frame: {row:?} {frame:?}");
+}
+
+/// Custom slide proportions survive list layout; unusable ratios take the same square geometry as a square thumbnail.
+#[trial]
+fn custom_thumbnail_ratios_keep_their_geometry_and_invalid_ratios_are_square() {
+    use craft_ui::list::{ThumbAspect, ThumbSize};
+    let ratios = [1.37, 2.71, 0.63, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0];
+    let pictures = Rc::new(RefCell::new(vec![egui::Rect::NOTHING; ratios.len() + 1]));
+    let painted = pictures.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..=ratios.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Slide sizes").show_items(ui, &source, &mut |key, _| {
+            let at = *key;
+            let aspect = ratios.get(at).copied().map(ThumbAspect::from_ratio).unwrap_or(ThumbAspect::SQUARE);
+            let painted = painted.clone();
+            ListRow::new(format!("Slide size {at}")).thumb_aspect(ThumbSize::Large, aspect, move |_, rect| painted.borrow_mut()[at] = rect)
+        });
+    });
+    fixture.room(Vec2::new(600.0, 1800.0));
+    fixture.settle();
+    let pictures = pictures.borrow();
+    let square = pictures[ratios.len()];
+    assert!(square.is_positive());
+    for (at, ratio) in ratios.into_iter().enumerate() {
+        let picture = pictures[at];
+        assert!(fixture.by_label(&format!("Slide size {at}")).expect("the row").rect.contains_rect(picture));
+        if ratio.is_finite() && ratio > 0.0 {
+            assert!((picture.width() / picture.height() - ratio).abs() < 0.001, "the picture keeps its custom aspect");
+        } else {
+            assert!((picture.width() - square.width()).abs() < 0.01 && (picture.height() - square.height()).abs() < 0.01);
+        }
+    }
 }
 
 /// A row whose label comes from styled spans draws its match, and nothing else of the label, on the highlight, and the
@@ -2312,11 +2473,7 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     let field = egui_focused(fixture.ctx()).expect("the rename field takes the focus");
     assert_eq!(caret(fixture.ctx(), field), Some(name.chars().count()), "the field opens with the whole name selected");
     fixture.key(Key::Home, Modifiers::NONE);
-    eprintln!("DIAG rename caret: right after Home {:?} focused {:?}", caret(fixture.ctx(), field), egui_focused(fixture.ctx()) == Some(field));
-    for frame in 0..3 {
-        fixture.idle(1);
-        eprintln!("DIAG rename caret: idle {frame} {:?} focused {:?}", caret(fixture.ctx(), field), egui_focused(fixture.ctx()) == Some(field));
-    }
+    fixture.idle(3);
     assert_eq!(caret(fixture.ctx(), field), Some(0), "later frames keep the caret the user put");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(edits(&seen).is_empty(), "Escape ends the rename with no edit: {:?}", seen.borrow());
