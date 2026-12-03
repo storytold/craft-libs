@@ -1088,7 +1088,7 @@ impl<'a> CharacterControls<'a> {
                         let value = mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))));
                         let label = words.leading.clone();
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-                            NumberField::named(label, Bind::given(value))
+                            NumberField::named(label.clone(), Bind::given(value))
                                 .lengths(unit.lengths())
                                 .range(LEADING_RANGE)
                                 .presets(&leading_presets)
