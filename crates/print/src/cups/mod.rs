@@ -468,7 +468,7 @@ pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8],
             }
         };
         let authority = endpoint.authority();
-        let request = print_job_request_for(&authority, &path, pdf, job, user);
+        let request = print_job_request_for(&authority, &path, pdf, job, user, cfg!(target_os = "macos"));
         // Never retry exchange errors: the scheduler may already have accepted the job.
         let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT)?;
         let parsed = parse_reply(&reply)?;
@@ -787,10 +787,12 @@ fn print_job_request(queue: &str, pdf: &[u8], job: &Job) -> Vec<u8> {
 }
 
 fn print_job_request_path(path: &str, pdf: &[u8], job: &Job) -> Vec<u8> {
-    print_job_request_for("localhost", path, pdf, job, "")
+    print_job_request_for("localhost", path, pdf, job, "", cfg!(target_os = "macos"))
 }
 
-fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, user: &str) -> Vec<u8> {
+/// `apple`: the server is Apple's CUPS, whose PDF filter must be told a landscape job's
+/// orientation (`turns_landscape`).
+fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, user: &str, apple: bool) -> Vec<u8> {
     let mut r = Request::new(OPERATION_PRINT_JOB);
     r.group(GROUP_OPERATION);
     r.attribute(TAG_CHARSET, "attributes-charset", b"utf-8");
@@ -831,7 +833,7 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
         .as_bytes(),
     );
     // RFC 8011 §5.2.10, landscape: as `lp` asks it of Apple's CUPS (see `turns_landscape`).
-    if super::turns_landscape(pdf, job, cfg!(target_os = "macos")) {
+    if super::turns_landscape(pdf, job, apple) {
         r.attribute(TAG_ENUM, "orientation-requested", &4u32.to_be_bytes());
     }
     r.end();
