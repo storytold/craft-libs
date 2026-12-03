@@ -3472,6 +3472,7 @@ dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
  "chrono",
+ "craft-heif",
  "craft-tiff",
  "proptest",
  "quick-xml 0.41.0",
