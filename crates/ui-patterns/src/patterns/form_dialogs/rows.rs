@@ -1063,7 +1063,9 @@ impl<'p> Pass<'p> {
             self.alert(alert);
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
-            if let Some(v) = shown.edit.value().cloned().flatten() {
+            // A display-clamped field can restore a stored value outside the shown range on cancel.
+            let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
+            if let Some(v) = value.copied().flatten() {
                 self.work.set(line.key, FieldValue::Number(v));
             }
         });

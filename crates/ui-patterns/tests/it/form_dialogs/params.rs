@@ -1857,7 +1857,8 @@ fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
             row = row.alert_decimals(4);
         }
         let mut fixture = Fixture::new(move |ui| {
-            let out = ParamRows::new("Form", std::slice::from_ref(&row), Bind::bound(&mut *shown.borrow_mut())).show(ui);
+            let params = [row.clone(), Param::new("next", "Next", ParamKind::bool(false))];
+            let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
             if let Some(out) = out.out_of_range {
                 *noted.borrow_mut() = Some(out);
             }
