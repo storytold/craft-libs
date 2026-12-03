@@ -94,7 +94,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if !cx.core.resolved.enabled || !cx.core.intents.has_targeted_access() {
             return;
         }
-        let (_, built) = self.built(layout, place.rect, place.offset);
+        let (_, built) = self.built(layout, place.rect, place.offset, self.xf);
         let built: Vec<usize> = built
             .into_iter()
             .filter(|&at| {
@@ -169,7 +169,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         };
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(part) = request.target else { continue };
-            let (_, built) = self.built(layout, place.rect, place.offset);
+            let (_, built) = self.built(layout, place.rect, place.offset, self.xf);
             // Section stops have no toggle cells, and the keys are read without recording them.
             let (source, header) = (&*self.source, &self.header);
             let found = super::members::with_item_hashes(&cx.core.ctx, cx.core.id, |hash| {

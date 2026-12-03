@@ -231,6 +231,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The collection senses the wheel itself (a tab strip stepping its tabs): the wheel is its own, not the rows'
     /// scroll.
     own_wheel: bool,
+    /// The collection is in the body of a view (a canvas): the view takes the wheel over it.
+    in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
@@ -318,6 +320,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             from_content: (false, false),
             scrolls: true,
             own_wheel: false,
+            in_view: false,
             capped: false,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
