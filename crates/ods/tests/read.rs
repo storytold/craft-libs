@@ -142,6 +142,15 @@ fn keep_white_space_leaves_values_and_the_other_fields_alone() {
     assert_ne!(a.text, b.text);
 }
 
+/// A string cell without `office:string-value` has its text for a value, so the option reaches it.
+#[test]
+fn keep_white_space_reaches_the_value_of_a_text_only_string_cell() {
+    let bytes = row(&format!(r#"<table:table-cell office:value-type="string">{}</table:table-cell>"#, para(" Item ")));
+    let value_of = |options: &Options| read(&bytes, options).unwrap().sheets[0].cells[&CellRef::new(0, 0)].value();
+    assert_eq!(value_of(&Options::default()), Some(Value::text("Item")));
+    assert_eq!(value_of(&Options { keep_white_space: true, ..Options::default() }), Some(Value::text(" Item ")));
+}
+
 /// Spaces kept as written count against the one-cell and the whole-document text limits, as
 /// the text they would collapse to does not.
 #[test]
