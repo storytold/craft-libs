@@ -20,7 +20,10 @@ impl Reader {
             "uldb" => Some(Underline::Double),
             "ulth" => Some(Underline::Thick),
             "ulw" => Some(Underline::Words),
-            "ulwave" => Some(Underline::Wave),
+            "ulwave" | "ulhwave" => Some(Underline::Wave),
+            "ululdbwave" => Some(Underline::DoubleWave),
+            "ulldash" => Some(Underline::Dash),
+            "ulthd" => Some(Underline::Dotted),
             "ul" => Some(Underline::Single),
             _ => None,
         };
@@ -190,9 +193,8 @@ impl Reader {
             "prdate" => self.st.chg_p.date = pv as u32,
             "b" => self.st.fmt.bold = on,
             "i" => self.st.fmt.italic = on,
-            "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd" => {
-                self.st.fmt.underline = on
-            }
+            "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd"
+            | "ululdbwave" => self.st.fmt.underline = on,
             "ulnone" => self.st.fmt.underline = false,
             "strike" | "striked" => self.st.fmt.strike = on,
             "super" | "up" => {
