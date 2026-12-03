@@ -18,6 +18,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Input is checked (finite, increasing times, one value per sample) and the output is bounded by
   `Limits`.
 
+### Windowless root
+
+- Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
+  `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
+  and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs

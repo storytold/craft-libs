@@ -6,10 +6,10 @@ use craft_behavior::{CanvasView, PixelSize};
 use craft_ui::canvas::{AppPaint, Canvas, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
 use craft_ui::canvas_controls::PixelGrid;
 use craft_ui::contract::{Show as _, ShowContainer as _};
-use craft_ui::primitives::{Checker, Revision};
+use craft_ui::primitives::{Checker, MAX_TEXTURE, Revision};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureId, Vec2};
+use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureFilter, TextureId, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -168,6 +168,126 @@ impl Rig {
         self.document.change(revision, damage);
         self.frame()
     }
+}
+
+/// An uncapped tiled display of a document whose sides have no divisor near the texture-side factor (8191 is prime)
+/// wraps a base far coarser than that factor; zoomed out to the factor, the view still reads the document no coarser
+/// than a device pixel, in a detail texture, instead of only the coarse base.
+#[trial]
+fn an_uncapped_tiled_display_with_a_coarse_wrap_base_still_reads_detail() {
+    let document = Document::new(8191, 8191);
+    let probe = Fixture::new(|_| {});
+    let side = u32::try_from(probe.ctx().input(|input| input.max_texture_side)).unwrap_or(u32::MAX).clamp(1, 4096);
+    let zoom = 1.0 / f64::from(8191_u32.div_ceil(side));
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.5, 4095.5), zoom);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    let finest = reads.iter().map(|(_, factor)| *factor).min().unwrap_or(u32::MAX);
+    assert!(f64::from(finest) * zoom <= 1.0, "the view reads the document no coarser than a device pixel: {reads:?}");
+}
+
+/// Detail follows the source coordinates of repeated copies, including disjoint corners
+/// at a two-axis seam. Neither a flat one-texel base nor a coarse union may substitute for them.
+#[trial]
+fn wrapped_detail_reads_visible_source_copies_and_their_seams() {
+    const SIDE: u32 = 8191;
+    let read_at = |point: Point| {
+        let document = Document::new(SIDE, SIDE);
+        let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), point, 1.0);
+        let shown = Rc::clone(&document);
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS);
+        fixture.settle();
+        let reads = document.reads.borrow().clone();
+        reads.into_iter().filter(|(_, factor)| *factor == 1).map(|(region, _)| region).collect::<Vec<_>>()
+    };
+    let centre = Point::new(4095.0, 4095.0);
+    let original = read_at(centre);
+    assert!(!original.is_empty());
+    assert_eq!(read_at(Point::new(centre.x + f64::from(SIDE), centre.y - f64::from(SIDE))), original);
+    let seam = read_at(Point::new(f64::from(SIDE), -f64::from(SIDE)));
+    for (x, y) in [(0, 0), (0, SIDE as i32 - 1), (SIDE as i32 - 1, 0), (SIDE as i32 - 1, SIDE as i32 - 1)] {
+        assert!(seam.iter().any(|r| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1), "no detail at ({x}, {y}): {seam:?}");
+    }
+    assert!(seam.iter().all(|region| region.width() < 1500 && region.height() < 1500), "separate seam regions stay small: {seam:?}");
+}
+
+/// At far zoom, even when the view includes more copies than the old tile budget, the
+/// detail covers the whole view using a bounded number of repeating quads.
+#[trial]
+fn coarse_wrapped_detail_repeats_across_the_whole_far_zoom_view() {
+    let document = Document::new(8191, 8191);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(20_000.0, -30_000.0), 0.002);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let meshes = textured(&shapes);
+    assert_eq!(meshes.len(), 2, "one repeating base and one repeating detail, not thousands of copies");
+    let (base, detail) = (meshes[0], meshes[1]);
+    assert!(near(base.calc_bounds(), detail.calc_bounds()), "the detail covers the same whole view as the base");
+    assert!(detail.vertices.iter().map(|vertex| vertex.uv.x).fold(0.0f32, f32::max) > 31.0);
+    assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+}
+
+/// Moving across the copy-count threshold keeps a full-period detail texture in the same
+/// sampling store, instead of doing another full-source reduction on the UI thread.
+#[trial]
+fn wrapped_detail_reuses_its_read_when_crossing_the_copy_threshold() {
+    let document = Document::new(8191, 8191);
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.0, 4095.0), 0.0045)));
+    let (shown, held) = (Rc::clone(&document), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(held.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS).settle();
+    assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+    for zoom in [0.002, 0.0045] {
+        let mut given = view.get();
+        given.zoom = zoom;
+        view.set(given);
+        document.reads.borrow_mut().clear();
+        fixture.settle();
+        assert!(document.reads.borrow().is_empty(), "the plan is unchanged across copy threshold at {zoom}: {:?}", document.reads.borrow());
+    }
+}
+
+/// A huge prime-sided document has no factor to wrap at but its side: the uncapped display finds it from the sides'
+/// common divisors, not by trying every factor up to the side (a billion checks here), and reads detail finer than it.
+#[trial]
+fn an_uncapped_tiled_display_of_a_huge_prime_document_wraps_at_its_side() {
+    const PRIME: u32 = 1_000_000_007;
+    let document = Document::new(PRIME, PRIME);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(f64::from(PRIME) / 2.0, f64::from(PRIME) / 2.0), 1e-6);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    assert!(reads.iter().any(|(_, factor)| *factor == PRIME), "the base wraps at the only common divisor that fits: {reads:?}");
+    assert!(reads.iter().any(|(_, factor)| *factor < PRIME), "detail reads finer than the wrapping base: {reads:?}");
 }
 
 #[trial]
@@ -672,4 +792,134 @@ fn colour_at(shapes: &[Shape], at: Pos2) -> [f32; 4] {
 fn encloses(points: &[Pos2], at: Pos2) -> bool {
     let edges = points.iter().zip(points.iter().cycle().skip(1));
     edges.filter(|(a, b)| (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
+}
+
+/// A canvas at `pixels_per_point` showing a display of `document`, with no checkerboard, through whatever view `view`
+/// holds at each frame.
+fn sampling_canvas(document: Rc<Document>, view: Rc<Cell<CanvasView>>, pixels_per_point: f32) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*document).show_at(ui, body.rect);
+        });
+    });
+    fixture.pixels_per_point(pixels_per_point).room(CANVAS);
+    fixture.settle();
+    fixture
+}
+
+/// How each texture a frame of `fixture` draws is magnified, in paint order: the whole document, then the detail.
+fn magnification(fixture: &mut Fixture) -> Vec<TextureFilter> {
+    let shapes = fixture.frame_shapes();
+    let textures = fixture.ctx().tex_manager();
+    let textures = textures.read();
+    textured(&shapes).iter().map(|mesh| textures.meta(mesh.texture_id).expect("a drawn texture is allocated").options.magnification).collect()
+}
+
+/// A view of `document`'s centre at `device_zoom` device pixels per document pixel at `pixels_per_point`.
+fn view_at(document: &Document, device_zoom: f64, pixels_per_point: f32) -> CanvasView {
+    let center = Point::new(f64::from(document.size.width) / 2.0, f64::from(document.size.height) / 2.0);
+    let zoom = CanvasView::points_per_unit(device_zoom, pixels_per_point);
+    CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), center, zoom)
+}
+
+/// photocraft#13505: a mirrored view, which PhotoCraft draws here instead of on its GPU canvas, magnified the document
+/// nearest at 108.3 %, so one row and column in twelve showed twice and every diagonal edge went in steps, while the
+/// unmirrored view on the GPU canvas filtered it. Between 1× and 2× device pixels per document pixel, off a whole
+/// number, a full-resolution texture is now filtered, mirrored or not; at whole numbers and from 2× up it stays sharp.
+#[trial]
+fn a_full_resolution_texture_is_filtered_between_whole_zooms_below_2x() {
+    use TextureFilter::{Linear, Nearest};
+    // (device zoom, pixels per point, aspect, how the texture is magnified)
+    let cases = [
+        (1.083, 1.0, 1.0, Linear),
+        (1.5, 1.0, 1.0, Linear),
+        (1.9, 1.0, 1.0, Linear),
+        (1.0, 1.0, 1.0, Nearest),
+        (1.0005, 1.0, 1.0, Nearest),
+        (2.0, 1.0, 1.0, Nearest),
+        (2.5, 1.0, 1.0, Nearest),
+        (3.0, 1.0, 1.0, Nearest),
+        // Shrunk, a texture is minified linearly in either store; it keeps the store it has at 100 %.
+        (0.5, 1.0, 1.0, Nearest),
+        // The zoom that counts is in device pixels: 150 % interface scale.
+        (1.5, 1.5, 1.0, Linear),
+        (1.0, 1.5, 1.0, Nearest),
+        (2.0, 1.5, 1.0, Nearest),
+        // Non-square pixels: the document's x axis is shown at 1.5× while its y axis is at 1×.
+        (1.0, 1.0, 1.5, Linear),
+        (2.0, 1.0, 1.5, Nearest),
+    ];
+    let document = Document::new(400, 300);
+    for (device_zoom, ppp, aspect, expected) in cases {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, ppp).flip_x(flip).aspect(aspect);
+            let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), ppp);
+            assert_eq!(magnification(&mut fixture), [expected], "{device_zoom}× at {ppp} pixels per point, aspect {aspect}, flipped {flip}");
+        }
+    }
+}
+
+/// A large document's detail texture, one texel per pixel, takes the same rule; the whole document, reduced, stays
+/// filtered at any zoom.
+#[trial]
+fn a_detail_texture_is_filtered_between_whole_zooms_below_2x() {
+    use TextureFilter::{Linear, Nearest};
+    // Past any device's texture side, so the whole document is reduced.
+    let document = Document::new(MAX_TEXTURE * 3, 300);
+    for (device_zoom, expected) in [(1.083, Linear), (1.0, Nearest), (2.0, Nearest)] {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, 1.0).flip_x(flip);
+            let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), 1.0);
+            assert_eq!(magnification(&mut fixture), [Linear, expected], "{device_zoom}×, flipped {flip}");
+        }
+    }
+}
+
+/// A mapped display's frame scales the document before the view does, so the view's zoom does not say how a texel
+/// lands on screen: its full-resolution texture stays sharp, as before photocraft#13505. A frame that doubles the
+/// document at a 150 % view shows it at 300 %, where a filtered texture would blur it.
+#[trial]
+fn a_mapped_full_resolution_texture_stays_sharp_at_any_zoom() {
+    let document = Document::new(400, 300);
+    let corners = [Point::new(0.0, 0.0), Point::new(800.0, 0.0), Point::new(800.0, 600.0), Point::new(0.0, 600.0)];
+    let frame = Homography::unit_to_quad(corners).expect("a rectangle");
+    for device_zoom in [1.083, 1.5, 1.0, 2.0] {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, 1.0).flip_x(flip);
+            let shown = Rc::clone(&document);
+            let mut fixture = Fixture::new(move |ui| {
+                Canvas::new("Document").view(view).show(ui, |ui, body| {
+                    RasterDisplay::new("Picture", &*shown).mapped(frame, 4).show_at(ui, body.rect);
+                });
+            });
+            fixture.room(CANVAS);
+            fixture.settle();
+            let magnified = magnification(&mut fixture);
+            assert!(!magnified.is_empty(), "{device_zoom}×, flipped {flip}: the mapped picture is drawn");
+            assert!(magnified.iter().all(|m| *m == TextureFilter::Nearest), "{device_zoom}×, flipped {flip}: sharp, not {magnified:?}");
+        }
+    }
+}
+
+/// The sampling follows the zoom: a texture is read again once when the zoom moves it into the other sampling, and
+/// not at all while the zoom stays in one.
+#[trial]
+fn a_zoom_into_the_other_sampling_reads_the_texture_again_once() {
+    use TextureFilter::{Linear, Nearest};
+    let document = Document::new(400, 300);
+    let whole = PixelRect::new(0, 0, 400, 300);
+    let view = Rc::new(Cell::new(view_at(&document, 1.0, 1.0)));
+    let mut fixture = sampling_canvas(Rc::clone(&document), Rc::clone(&view), 1.0);
+    let mut frame = |device_zoom: f64| {
+        view.set(view_at(&document, device_zoom, 1.0).flip_x(true));
+        document.reads.borrow_mut().clear();
+        let magnified = magnification(&mut fixture);
+        (magnified, document.reads.borrow().clone())
+    };
+    assert_eq!(frame(1.0), (vec![Nearest], vec![]), "100 %: as shown");
+    assert_eq!(frame(1.083), (vec![Linear], vec![(whole, 1)]), "108.3 %: read again, filtered");
+    assert_eq!(frame(1.083), (vec![Linear], vec![]), "108.3 % again: kept");
+    assert_eq!(frame(1.5), (vec![Linear], vec![]), "150 %: the same sampling, kept");
+    assert_eq!(frame(2.0), (vec![Nearest], vec![(whole, 1)]), "200 %: read again, sharp");
+    assert_eq!(frame(3.0), (vec![Nearest], vec![]), "300 %: the same sampling, kept");
 }
