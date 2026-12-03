@@ -15,6 +15,11 @@
 //! 4. the chosen thumbnail's coded data (its tiles, for a grid) and the primary image's EXIF and
 //!    XMP items, which the decoded thumbnail carries.
 //!
+//! [`read_probe`] describes a file the same way, for [`crate::probe`] and [`crate::items::read`]:
+//! rounds 1 and 2, then one round for the primary image's (and its alpha image's) grid
+//! descriptors and every EXIF and XMP item [`crate::items::read`] may try
+//! ([`crate::items::metadata_ranges`]), all planned from `meta`. No coded picture is read.
+//!
 //! Item extents are read from the `iloc` table heic-rs parsed, the table the decoder reads the
 //! items with, so a plan can't disagree with the reads it plans: construction method 0 is a range
 //! of the file, method 1 lies in `idat` (inside `meta`, already read), method 2 adds the ranges of
@@ -92,47 +97,140 @@ pub fn read_thumbnail(
 }
 
 fn read(r: &mut Reader<'_>, min_edge: u32, options: &Options) -> io::Result<Ranged> {
-    if r.len > MAX_SPARSE_FILE {
-        return Ok(Ranged::WholeFile("the file is too large for a sparse buffer"));
-    }
-    let Ok(len) = usize::try_from(r.len) else { return Ok(Ranged::WholeFile("the file is too large for a sparse buffer")) };
-    let Some(head) = r.fetch(0, HEAD.min(r.len))? else { return Ok(over_budget()) };
-    let Some((meta_start, meta_end)) = crate::items::meta_extent(&head) else {
-        return Ok(Ranged::WholeFile("no HEIF `meta` box among the file's first boxes"));
+    let mut s = match head_and_meta(r)? {
+        Opened::Sparse(s) => s,
+        Opened::Whole(why) => return Ok(Ranged::WholeFile(why)),
+        Opened::OverBudget => return Ok(over_budget()),
     };
-    // a `meta` box of unknown size runs to the end of the file
-    if meta_end == u64::MAX {
-        return Ok(Ranged::WholeFile("the `meta` box runs to the end of the file"));
-    }
-    if meta_end.saturating_sub(meta_start) > MAX_META_BYTES {
-        return Ok(Ranged::WholeFile("the `meta` box is larger than a ranged read takes"));
-    }
-    let mut s = Sparse { buf: vec![0u8; len], loaded: Loaded::default() };
-    s.put(0, &head);
-    if !s.load(r, &[(meta_start, meta_end)])? {
-        return Ok(over_budget());
-    }
     // Round 3: the descriptors the selection and `probe` read. A container the census caps or
     // heic-rs refuse plans nothing more: the decoder reports on it what it reports on the whole
     // file, from `meta` alone.
-    let descriptors = match guarded(|| open(&s.buf).map(|ctx| descriptors(&ctx))) {
-        Ok(Some(d)) => d,
-        Ok(None) => return Ok(over_budget()),
-        Err(_) => return Ok(decided(&s.buf, min_edge, options)),
+    let descriptors = match s.plan(|ctx| descriptors(ctx, true)) {
+        Planned::Ranges(d) => d,
+        Planned::OverBudget => return Ok(over_budget()),
+        Planned::Refused => return Ok(decided(&s.buf, min_edge, options)),
     };
     if !s.load(r, &descriptors)? {
         return Ok(over_budget());
     }
     // Round 4: the chosen thumbnail and the metadata it carries.
-    let data = match guarded(|| open(&s.buf).map(|ctx| thumbnail_data(&ctx, min_edge))) {
-        Ok(Some(d)) => d,
-        Ok(None) => return Ok(over_budget()),
-        Err(_) => return Ok(decided(&s.buf, min_edge, options)),
+    let data = match s.plan(|ctx| thumbnail_data(ctx, min_edge)) {
+        Planned::Ranges(d) => d,
+        Planned::OverBudget => return Ok(over_budget()),
+        Planned::Refused => return Ok(decided(&s.buf, min_edge, options)),
     };
     if !s.load(r, &data)? {
         return Ok(over_budget());
     }
     Ok(decided(&s.buf, min_edge, options))
+}
+
+/// What [`read_probe`] found, and what it cost.
+#[derive(Debug)]
+pub struct ProbeRead {
+    pub probe: Probed,
+    /// Bytes read from the file.
+    pub bytes_read: u64,
+    /// Calls of the reader.
+    pub reads: u32,
+}
+
+/// The outcome of a ranged probe.
+#[derive(Debug)]
+pub enum Probed {
+    /// What the whole file gives.
+    Read {
+        /// The primary image, as [`crate::probe`] reports it.
+        info: Result<Info, Error>,
+        /// The photo's EXIF and XMP, as [`crate::items::read`] reads them.
+        metadata: Result<(Option<Vec<u8>>, Option<String>), Error>,
+    },
+    /// The file can't be described from ranges within the budgets (it is not HEIF, its `meta`
+    /// box is not near its start or too large, or an EXIF or XMP item is split into too many
+    /// pieces): read it whole instead.
+    WholeFile(&'static str),
+}
+
+/// What [`crate::probe`] and [`crate::items::read`] return for a file of `len` bytes, reading
+/// only what they look at through `read_at(offset, buf)`, which fills `buf` with the file's bytes
+/// at `offset`: `ftyp` and `meta`, the primary image's grid descriptors (and its alpha image's)
+/// and the EXIF and XMP items, never a coded picture. A reader error is returned as is.
+///
+/// The reads are rounds 1 and 2 of [`read_thumbnail`] and then one more, planned from `meta`
+/// alone; the same budgets apply.
+pub fn read_probe(len: u64, read_at: &mut dyn FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<ProbeRead> {
+    let mut r = Reader { len, read_at, bytes: 0, reads: 0 };
+    let probe = probe_ranges(&mut r)?;
+    Ok(ProbeRead { probe, bytes_read: r.bytes, reads: r.reads })
+}
+
+fn probe_ranges(r: &mut Reader<'_>) -> io::Result<Probed> {
+    const OVER_BUDGET: &str = "the file's header needs more bytes or reads than a ranged read allows";
+    let mut s = match head_and_meta(r)? {
+        Opened::Sparse(s) => s,
+        Opened::Whole(why) => return Ok(Probed::WholeFile(why)),
+        Opened::OverBudget => return Ok(Probed::WholeFile(OVER_BUDGET)),
+    };
+    // Round 3: the metadata items, found without heic-rs, and the descriptors `probe` reads. Both
+    // come from `meta`, so they take one round. A container the census caps or heic-rs refuse
+    // needs no descriptor: `probe` reports on it from `meta` alone.
+    let Some(mut ranges) = crate::items::metadata_ranges(&s.buf) else {
+        return Ok(Probed::WholeFile("an EXIF or XMP item is split into more pieces than a ranged read takes"));
+    };
+    match s.plan(|ctx| descriptors(ctx, false)) {
+        Planned::Ranges(d) => ranges.extend(d),
+        Planned::OverBudget => return Ok(Probed::WholeFile(OVER_BUDGET)),
+        Planned::Refused => {}
+    }
+    if !s.load(r, &ranges)? {
+        return Ok(Probed::WholeFile(OVER_BUDGET));
+    }
+    Ok(Probed::Read { info: crate::probe(&s.buf), metadata: crate::items::read(&s.buf) })
+}
+
+/// Rounds 1 and 2, shared by [`read_thumbnail`] and [`read_probe`]: the file's first [`HEAD`]
+/// bytes and its `meta` box, in a buffer of the file's length.
+fn head_and_meta(r: &mut Reader<'_>) -> io::Result<Opened> {
+    const TOO_LARGE: &str = "the file is too large for a sparse buffer";
+    if r.len > MAX_SPARSE_FILE {
+        return Ok(Opened::Whole(TOO_LARGE));
+    }
+    let Ok(len) = usize::try_from(r.len) else { return Ok(Opened::Whole(TOO_LARGE)) };
+    let Some(head) = r.fetch(0, HEAD.min(r.len))? else { return Ok(Opened::OverBudget) };
+    let Some((meta_start, meta_end)) = crate::items::meta_extent(&head) else {
+        return Ok(Opened::Whole("no HEIF `meta` box among the file's first boxes"));
+    };
+    // a `meta` box of unknown size runs to the end of the file
+    if meta_end == u64::MAX {
+        return Ok(Opened::Whole("the `meta` box runs to the end of the file"));
+    }
+    if meta_end.saturating_sub(meta_start) > MAX_META_BYTES {
+        return Ok(Opened::Whole("the `meta` box is larger than a ranged read takes"));
+    }
+    let mut s = Sparse { buf: vec![0u8; len], loaded: Loaded::default() };
+    s.put(0, &head);
+    if !s.load(r, &[(meta_start, meta_end)])? {
+        return Ok(Opened::OverBudget);
+    }
+    Ok(Opened::Sparse(s))
+}
+
+/// What [`head_and_meta`] gives.
+enum Opened {
+    Sparse(Sparse),
+    /// Read the whole file instead (why).
+    Whole(&'static str),
+    /// The first reads pass the budgets.
+    OverBudget,
+}
+
+/// The ranges a round reads, planned from the container in the buffer so far.
+enum Planned {
+    Ranges(Vec<(u64, u64)>),
+    /// More extents than a plan names ([`MAX_PLANNED`]).
+    OverBudget,
+    /// The census caps or heic-rs refuse the container: nothing is planned.
+    Refused,
 }
 
 /// What [`crate::probe`] and [`crate::decode_thumbnail`] give on `buf`. Both apply the census caps
@@ -165,13 +263,14 @@ fn over_budget() -> Ranged {
     Ranged::WholeFile("the thumbnail needs more bytes or reads than a ranged read allows")
 }
 
-/// The ranges of the derived images whose descriptors [`choose_thumbnail`] and [`crate::probe`]
-/// read: the primary image, its alpha image, and the `thmb` candidates that are grids.
-/// `None` past [`MAX_PLANNED`] extents.
-fn descriptors(ctx: &Context<'_>) -> Option<Vec<(u64, u64)>> {
+/// The ranges of the derived images whose descriptors [`crate::probe`] reads, the primary image and
+/// its alpha image, when they are grids; with `thumbnails`, also those of the `thmb` candidates
+/// [`choose_thumbnail`] reads. `None` past [`MAX_PLANNED`] extents.
+fn descriptors(ctx: &Context<'_>, thumbnails: bool) -> Option<Vec<(u64, u64)>> {
     let primary = ctx.meta.primary;
     let alpha = ctx.alpha_item(primary).ok().flatten();
-    let candidates = ctx.meta.refs.iter().filter(|r| r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)).map(|r| r.from);
+    let candidates =
+        ctx.meta.refs.iter().filter(|r| thumbnails && r.kind == heic_rs::meta::iref::RefKind::Thmb && r.to.contains(&primary)).map(|r| r.from);
     let mut out = Vec::new();
     for id in [primary].into_iter().chain(alpha).chain(candidates) {
         if ctx.meta.item(id).is_some_and(|i| i.is_grid()) {
@@ -287,6 +386,15 @@ impl Sparse {
         dst.copy_from_slice(bytes);
         self.loaded.insert(start, start.saturating_add(bytes.len() as u64));
         true
+    }
+
+    /// The ranges `plan` names on the container parsed from the buffer so far ([`open`]).
+    fn plan(&self, plan: impl FnOnce(&Context<'_>) -> Option<Vec<(u64, u64)>>) -> Planned {
+        match guarded(|| open(&self.buf).map(|ctx| plan(&ctx))) {
+            Ok(Some(ranges)) => Planned::Ranges(ranges),
+            Ok(None) => Planned::OverBudget,
+            Err(_) => Planned::Refused,
+        }
     }
 
     /// Reads what `ranges` cover and is not loaded yet, widened to [`ALIGN`] and merged, so

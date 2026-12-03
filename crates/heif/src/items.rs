@@ -134,20 +134,23 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
 /// file's bytes gives the same EXIF as [`read`] of the whole file.
 pub fn exif_ranges(bytes: &[u8]) -> Vec<(u64, u64)> {
     let Some(c) = Container::read(bytes, MAX_CANDIDATES) else { return Vec::new() };
-    let Some(iloc) = &c.iloc else { return Vec::new() };
-    let mut order: Vec<(u8, usize)> =
-        c.items.iter().enumerate().filter(|(_, it)| it.kind == Kind::Exif).filter_map(|(i, it)| Some((it.rank(c.primary.is_some())?, i))).collect();
-    order.sort_by_key(|&(rank, _)| rank);
-    let mut out = Vec::new();
-    for (_, i) in order {
-        if let Some(Some(place)) = c.places.get(i)
-            && place.extents <= MAX_EXIF_RANGES.saturating_sub(out.len())
-            && let Some(ranges) = iloc.file_ranges(place, bytes.len() as u64)
-        {
-            out.extend(ranges);
-        }
-    }
-    out
+    c.file_ranges(Kind::Exif).0
+}
+
+/// The byte ranges of the file that [`read`] reads past `ftyp` and `meta`: those of every EXIF and
+/// XMP item it may try, as [`exif_ranges`] gives them for EXIF. `None` when some item that
+/// [`read`] may try lies in more than [`MAX_EXIF_RANGES`] extents (for its kind, in all): then
+/// only the whole file gives what [`read`] gives. Empty for a file [`read`] refuses or that holds
+/// no such item in the file itself.
+///
+/// [`read`] of a buffer of the file's length in which `ftyp`, `meta` and these ranges hold the
+/// file's bytes gives what [`read`] of the whole file gives, whatever the other bytes hold.
+pub fn metadata_ranges(bytes: &[u8]) -> Option<Vec<(u64, u64)>> {
+    let Some(c) = Container::read(bytes, MAX_CANDIDATES) else { return Some(Vec::new()) };
+    let (mut out, exif_complete) = c.file_ranges(Kind::Exif);
+    let (xmp, xmp_complete) = c.file_ranges(Kind::Xmp);
+    out.extend(xmp);
+    (exif_complete && xmp_complete).then_some(out)
 }
 
 /// Every EXIF and XMP item of a HEIF file, whichever image it describes, in `iinf` order. An error
@@ -369,6 +372,34 @@ impl<'a> Container<'a> {
             None => (Vec::new(), false),
         };
         Some(c)
+    }
+
+    /// The file ranges of the items of `kind` [`read`] may try, in the order it tries them, at most
+    /// [`MAX_EXIF_RANGES`] in all: an item that would pass it adds none. The boolean is false
+    /// when one was left out so. An item [`Container::gather`] reads from `meta`, or can't read
+    /// whatever the file holds, needs no range.
+    fn file_ranges(&self, kind: Kind) -> (Vec<(u64, u64)>, bool) {
+        let Some(iloc) = &self.iloc else { return (Vec::new(), true) };
+        let mut order: Vec<(u8, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.kind == kind)
+            .filter_map(|(i, it)| Some((it.rank(self.primary.is_some())?, i)))
+            .collect();
+        order.sort_by_key(|&(rank, _)| rank);
+        let (mut out, mut complete) = (Vec::new(), true);
+        for (_, i) in order {
+            let Some(Some(place)) = self.places.get(i) else { continue };
+            if place.extents > MAX_EXIF_RANGES.saturating_sub(out.len()) {
+                complete = false;
+                continue;
+            }
+            if let Some(ranges) = iloc.file_ranges(place, self.file.len() as u64) {
+                out.extend(ranges);
+            }
+        }
+        (out, complete)
     }
 
     /// The bytes of `items[i]`, at most `limit` of them.

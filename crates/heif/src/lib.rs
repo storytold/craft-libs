@@ -39,7 +39,9 @@ mod vui;
 mod ycc;
 
 #[cfg(feature = "decode")]
-pub use ranged::{HEAD, MAX_META_BYTES, MAX_READ_BYTES, MAX_READS, MAX_SPARSE_FILE, Ranged, ThumbnailRead, read_thumbnail};
+pub use ranged::{
+    HEAD, MAX_META_BYTES, MAX_READ_BYTES, MAX_READS, MAX_SPARSE_FILE, ProbeRead, Probed, Ranged, ThumbnailRead, read_probe, read_thumbnail,
+};
 #[cfg(feature = "decode")]
 use std::borrow::Cow;
 
@@ -668,6 +670,9 @@ fn metadata(ctx: &Context<'_>) -> (Option<Vec<u8>>, Option<String>) {
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_icc;
+#[cfg(test)]
+#[cfg(feature = "decode")]
+mod tests_probe;
 #[cfg(test)]
 #[cfg(feature = "decode")]
 mod tests_ranged;

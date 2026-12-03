@@ -1275,3 +1275,72 @@ fn exif_ranges_are_what_read_needs() {
     assert!(exif_ranges(&split).is_empty());
     assert_eq!(meta_extent(b"not a heif at all"), None);
 }
+
+/// `metadata_ranges` names every file byte `read` looks at past `meta`, for EXIF and XMP alike:
+/// with the rest of the file set to 0 and again to 0xFF, `read` gives what it gives on the whole
+/// file. Two XMP items of which the first is the photo's, a split EXIF item and one in `idat`.
+#[test]
+fn metadata_ranges_are_all_read_looks_at() {
+    let other = xmp_with("not the photo's");
+    let files = [
+        Heif::new()
+            .item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::File, 3)
+            .xmp(3, ("application/rdf+xml", ""), xmp_with("the photo").into_bytes())
+            .xmp(4, ("application/rdf+xml", ""), other.into_bytes())
+            .cdsc(2, &[1])
+            .cdsc(3, &[1])
+            .build(),
+        Heif::new()
+            .item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::Idat, 1)
+            .xmp(3, ("application/rdf+xml", ""), xmp_with("t").into_bytes())
+            .build(),
+    ];
+    for f in files {
+        let (_, meta_end) = meta_extent(&f).unwrap();
+        let ranges = metadata_ranges(&f).unwrap();
+        for fill in [0, 0xff] {
+            let mut sparse = vec![fill; f.len()];
+            for (a, b) in [(0, meta_end)].into_iter().chain(ranges.iter().copied()) {
+                let (a, b) = (usize::try_from(a).unwrap(), usize::try_from(b).unwrap());
+                sparse[a..b].copy_from_slice(&f[a..b]);
+            }
+            assert_eq!(read(&sparse), read(&f), "fill {fill:#x}");
+        }
+        let (e, x) = read(&f).unwrap();
+        assert!(e.is_some() && x.is_some());
+    }
+}
+
+/// An EXIF or XMP item split into more extents than a ranged read takes leaves `read` nothing to
+/// plan: `metadata_ranges` says so instead of leaving the item out, and a ranged probe reads the
+/// file whole after its head and `meta`.
+#[test]
+fn a_split_metadata_item_is_not_planned() {
+    let exif = Heif::new().item(2, b"Exif", exif_item(&[], &SWEEP_TIFF), Store::File, 4 * MAX_EXIF_RANGES).cdsc(2, &[1]).build();
+    let mut xmp = Heif::new();
+    xmp.items.push(Part {
+        id: 2,
+        kind: b"mime",
+        mime: ("application/rdf+xml", ""),
+        data: xmp_with("split").into_bytes(),
+        store: Store::File,
+        extents: 4 * MAX_EXIF_RANGES,
+    });
+    for f in [exif, xmp.build()] {
+        assert!(read(&f).is_ok_and(|(e, x)| e.is_some() || x.is_some()));
+        assert_eq!(metadata_ranges(&f), None);
+        #[cfg(feature = "decode")]
+        {
+            let mut reads = 0;
+            let r = crate::read_probe(f.len() as u64, &mut |off, buf: &mut [u8]| {
+                reads += 1;
+                let at = usize::try_from(off).unwrap();
+                buf.copy_from_slice(&f[at..at + buf.len()]);
+                Ok(())
+            })
+            .unwrap();
+            assert!(matches!(r.probe, crate::Probed::WholeFile(_)), "{:?}", r.probe);
+            assert!(r.bytes_read <= crate::HEAD.max(f.len() as u64) && reads <= 2);
+        }
+    }
+}

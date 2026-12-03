@@ -39,6 +39,17 @@ let r = craft_heif::read_thumbnail(len, 256, &Default::default(), &mut |off, buf
 // r.thumbnail: Ranged::Read { info, thumbnail } or Ranged::WholeFile(why); r.bytes_read, r.reads
 ```
 
+`read_probe` does the same for a catalogue's description of a file: what `probe` and `items::read`
+return, from `ftyp`, `meta`, the primary image's grid descriptors and the EXIF and XMP items alone.
+No coded picture is read, the thumbnail's included, so it reads less than `read_thumbnail`; the
+budgets are the same, and a file it can't describe from ranges (an EXIF or XMP item split into
+more than 16 pieces, among others) comes back as `Probed::WholeFile`.
+
+```rust
+let r = craft_heif::read_probe(len, &mut |off, buf| file.read_exact_at(buf, off))?;
+// r.probe: Probed::Read { info, metadata: (exif, xmp) } or Probed::WholeFile(why); r.bytes_read, r.reads
+```
+
 Chroma is upsampled like libheif by default.
 `craft_heif::Options { chroma: craft_heif::Chroma::Apple, ..Default::default() }` matches Apple's
 decoder (and so Photoshop on macOS) instead; the two differ only next to sharp colour edges, where
@@ -59,6 +70,9 @@ without heic-rs:
   can't be sure it saw them all: `Scan::complete` is false for an incomplete or damaged item
   catalog, and an item whose bytes can't be read comes back as `Unreadable`. An app that must
   prove a file has no location (before an export that removes it) refuses when unsure.
+- `items::metadata_ranges` names the file ranges `items::read` reads past `meta` (every EXIF and XMP
+  item it may try), so a reader that fetches ranges can read the metadata alone; `items::exif_ranges`
+  does so for EXIF only.
 - `items::exif_tiff` finds the TIFF stream in an `Exif` item, with or without a correct offset
   field or an `Exif\0\0` prefix.
 
