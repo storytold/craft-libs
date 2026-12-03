@@ -1401,6 +1401,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 // A refusal after an earlier allowed update (the drag crossed into a locked row) or at the drop takes the
                 // preview back with a `Cancel`, so a prohibited move never stays shown nor lands.
                 let refused_now = refuse_disallowed(model, &mut edits, move_refused, &mut memory.moving);
+                drop_repeated_update(&mut edits, memory.moving.as_ref());
                 let allowed = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Update { .. })));
                 let ended = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Commit { .. } | EditEvent::Cancel { .. })));
                 held.refused = still_refused(held.refused, refused_now, allowed || ended || !pressed);
@@ -1633,6 +1634,14 @@ fn retarget_move(edits: &mut Vec<TimelineEdit>, moving: Option<&(GestureId, Clip
         }
     }
     target.refused
+}
+
+/// Leaves out of `edits` a clip update that repeats the last update of the running gesture `moving`. A held move's
+/// capture reports an update in every pass its press drags, also while the pointer rests; the host is told a move only
+/// when it changes, as the lane tells it, so a still drag doesn't redraw the host (or ask for another pass) every frame.
+fn drop_repeated_update(edits: &mut Vec<TimelineEdit>, moving: Option<&(GestureId, ClipEdit)>) {
+    let Some((id, last)) = moving else { return };
+    edits.retain(|edit| !matches!(edit, TimelineEdit::Clip(EditEvent::Update { id: now, value, .. }) if now == id && value == last));
 }
 
 /// The running clip gesture after `edits`: their last update, or none once one of them ends it.
