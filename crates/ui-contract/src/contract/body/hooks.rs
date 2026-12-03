@@ -5,7 +5,8 @@ use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end, footer_rule_under,
-    gap_of, header_gap_of, label_extra_of, least_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
+    gap_of, header_gap_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of, shared_labels,
+    shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -175,7 +176,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
-        self.sized_in(comp.props(Internal::new()), ui, place, id, size)
+        self.sized_in(comp.props(Internal::new()), ui, place, id, size, layout::body::weight_of(comp.common(Internal::new())))
     }
 
     fn fills_width(&self, comp: &C) -> bool {
@@ -467,7 +468,7 @@ impl BodyHooks<'_> {
         }
     }
 
-    fn sized_in(&self, props: &ContainerProps, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
+    fn sized_in(&self, props: &ContainerProps, ui: &Ui, place: &Env, id: Id, size: Vec2, weight: f32) -> Vec2 {
         match self.sizing(props) {
             Sizing::Fill => {
                 use craft_behavior::Axis;
@@ -476,8 +477,8 @@ impl BodyHooks<'_> {
                 // size once the room is less.
                 let room = crate::layout::flow_room(ui, place);
                 let (x, y) = (
-                    crate::layout::fill_size(ui, place, id, Axis::X, size.x, room.x, self.given.0),
-                    crate::layout::fill_size(ui, place, id, Axis::Y, size.y, room.y, self.given.1),
+                    crate::layout::fill_size(ui, place, id, Axis::X, size.x, room.x, self.given.0, weight),
+                    crate::layout::fill_size(ui, place, id, Axis::Y, size.y, room.y, self.given.1, weight),
                 );
                 Vec2::new(x, y)
             }
@@ -490,16 +491,16 @@ impl BodyHooks<'_> {
                 let room = if held { room.min(crate::layout::flow_room(ui, place).x) } else { room };
                 // Given the height of the row line it sits on, it fills that line (`given_axes`).
                 let height = if self.given.1 {
-                    crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, crate::layout::flow_room(ui, place).y, true)
+                    crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, crate::layout::flow_room(ui, place).y, true, weight)
                 } else {
                     size.y
                 };
-                Vec2::new(crate::layout::fill_size(ui, place, id, craft_behavior::Axis::X, size.x, room, self.given.0 || held), height)
+                Vec2::new(crate::layout::fill_size(ui, place, id, craft_behavior::Axis::X, size.x, room, self.given.0 || held, weight), height)
             }
             // Its content's width, and the height as `Fill` takes it.
             Sizing::FillHeight => {
                 let room = crate::layout::flow_room(ui, place);
-                Vec2::new(size.x, crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1))
+                Vec2::new(size.x, crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1, weight))
             }
             Sizing::Content => size,
         }
@@ -646,9 +647,6 @@ impl BodyHooks<'_> {
             if plan.real {
                 crate::runtime::focus::end_body(&plan.ctx, plan.id);
             }
-            if plan.real && props.end.is_some() {
-                self.end_step(pass, ui, &mut plan);
-            }
         } else {
             // A collapsed body keeps its last full size in layout memory, so opening it again places by that size
             // and asks for no discard pass.
@@ -658,6 +656,14 @@ impl BodyHooks<'_> {
             }
         }
         self.close_label(&mut plan);
+        // The end region's controls are not the label's: the real run shows them once the label scope closed, as the
+        // measuring run did before it opened.
+        if plan.real && plan.is_open && props.end.is_some() {
+            self.end_step(pass, ui, &mut plan);
+            if props.label.is_some() {
+                scope::name_the_container(&plan.ctx, plan.id);
+            }
+        }
         // B4 footer: under the control column of a label-scoped container, which starts where the label step put
         // the control.
         if props.footer.is_some() {
@@ -813,6 +819,7 @@ impl BodyHooks<'_> {
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
         self.least_width = least_of(&env.tokens, props.least_width);
+        self.most_width = most_of(&env.tokens, props.most_width);
         let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
         if !matches!(props.mount, Mount::Inline | Mount::Pane(_))
             && let Some(why) = if quiet { crate::runtime::overlay::peek_close(&ctx, id) } else { crate::runtime::overlay::take_close(&ctx, id) }
@@ -966,7 +973,7 @@ impl BodyHooks<'_> {
         // takes the scroll bar's, and places by it. A reveal that moves nothing queues no jump, so it costs no pass. The
         // part of the rect the moved view shows goes on to the scroll owner around.
         if let Some((scroll, view)) = scroll.zip(self.view)
-            && let Some(rect) = crate::contract::take_reveal(&core.ctx, core.id)
+            && let Some(rect) = crate::contract::take_reveal(&core.ctx, core.id, Some(core.response.layer_id))
         {
             let view = self.shown_view(scroll, view);
             let (by, _) = crate::contract::steps::reveal_move(rect, view);
@@ -1017,49 +1024,57 @@ impl BodyHooks<'_> {
         let (layer, rect) = self.begin_measure_run(at, pass.core_mut(), padding);
         let mut values = AppValues::default();
         pass.content_env(&mut values);
-        // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. The content is
-        // laid out as overflowing along every axis it scrolls, beside the bars; when its overflow leaves another view
-        // (content that fits), the sweep is taken back and the content runs once more at that view. Content that
-        // overflows, whose children are the costly ones to run twice, runs once. Content that overflows beside the
+        // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. Vertical
+        // scroll bodies assume overflow first so long overflowing lists measure once; horizontal-only and overlay
+        // bodies assume zero inset so non-overflowing bars/ribbons run one sweep (overlay bars without strips never
+        // shrink the view, so no draft re-sweep is needed at all). When the overflow leaves another view (content that
+        // fits), the sweep is taken back and the content runs once more at that view. Content that overflows beside the
         // vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
         // run when it fits there: wrapped text that the lane pushed onto another line shows no bar.
-        let overflows = crate::contract::MAX_EXTENT;
-        (self.last_extent, self.view_moves, self.lane_overflows) = ((overflows, overflows), None, None);
-        if scroll_of(&self.props).is_some() {
-            let ctx = at.ui.ctx().clone();
-            let (outcome, _) = crate::contract::draft(
-                &ctx,
-                || {
-                    self.sweeps(pass, at, (layer, rect), &values);
-                    (self.view_moves.take(), self.lane_overflows.take())
-                },
-                |(moves, lane)| moves.is_none() && lane.is_none(),
-            );
-            let overflow = match outcome {
-                (Some(extent), _) => Some(extent),
-                (None, Some((x, _))) => {
-                    // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
-                    // leaves the view with the lane and runs again beside it.
-                    self.last_extent = (x, 0.0);
-                    crate::contract::draft(
-                        &ctx,
-                        || {
-                            self.sweeps(pass, at, (layer, rect), &values);
-                            self.lane_overflows = None;
-                            self.view_moves.take()
-                        },
-                        Option::is_none,
-                    )
-                    .0
-                }
-                (None, None) => None,
-            };
-            if let Some(extent) = overflow {
-                self.last_extent = extent;
+        if let Some(scroll) = scroll_of(&self.props) {
+            let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
+            let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
+            (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
+            if no_room_taken {
                 self.sweeps(pass, at, (layer, rect), &values);
                 (self.view_moves, self.lane_overflows) = (None, None);
+            } else {
+                let ctx = at.ui.ctx().clone();
+                let (outcome, _) = crate::contract::draft(
+                    &ctx,
+                    || {
+                        self.sweeps(pass, at, (layer, rect), &values);
+                        (self.view_moves.take(), self.lane_overflows.take())
+                    },
+                    |(moves, lane)| moves.is_none() && lane.is_none(),
+                );
+                let overflow = match outcome {
+                    (Some(extent), _) => Some(extent),
+                    (None, Some((x, _))) => {
+                        // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
+                        // leaves the view with the lane and runs again beside it.
+                        self.last_extent = (x, 0.0);
+                        crate::contract::draft(
+                            &ctx,
+                            || {
+                                self.sweeps(pass, at, (layer, rect), &values);
+                                self.lane_overflows = None;
+                                self.view_moves.take()
+                            },
+                            Option::is_none,
+                        )
+                        .0
+                    }
+                    (None, None) => None,
+                };
+                if let Some(extent) = overflow {
+                    self.last_extent = extent;
+                    self.sweeps(pass, at, (layer, rect), &values);
+                    (self.view_moves, self.lane_overflows) = (None, None);
+                }
             }
         } else {
+            (self.last_extent, self.view_moves, self.lane_overflows) = ((0.0, 0.0), None, None);
             self.sweeps(pass, at, (layer, rect), &values);
         }
         self.end_measure_run(at, pass.core().id, key, content)
@@ -1680,7 +1695,7 @@ impl BodyHooks<'_> {
             room_x: plan.room.x,
             scroll: plan.scroll,
             layout: &props.layout,
-            line: layout::BodyLine { shared: plan.line, least: props.least_height.unwrap_or(0.0) },
+            line: layout::BodyLine { shared: plan.line, least: props.least_height.map_or(0.0, |least| least.points(&env.tokens)) },
             columns: LabelColumns::of(props, !self.wide() && !self.held(props, env)),
             env: body_env,
             reveal_clip,
@@ -2145,10 +2160,12 @@ impl BodyHooks<'_> {
         let id = core.id;
         let open = if self.open_given { self.open } else { open_now(comp, &mut *core.memory, id, props) };
         let flows = matches!(at.at, ShowAt::Flow) && in_flow(comp.container_props());
-        self.measure_open_room(at, id, open, flows)
+        let weight = comp.fill_weight();
+        self.measure_open_room(at, id, open, flows, weight)
     }
 
-    fn measure_open_room(&mut self, at: &Measuring<'_, '_>, id: Id, open: bool, flows: bool) -> Result<bool, Vec2> {
+    /// `measure_room` once the body knows whether it is open; `weight` is the body's fill weight (`weight_of`).
+    fn measure_open_room(&mut self, at: &Measuring<'_, '_>, id: Id, open: bool, flows: bool, weight: f32) -> Result<bool, Vec2> {
         let props = Arc::clone(&self.props);
         self.open = open || self.shown_closed;
         self.open_at_read = self.open;
@@ -2170,6 +2187,7 @@ impl BodyHooks<'_> {
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
+        self.most_width = most_of(&at.env.tokens, props.most_width);
         self.room = match at.width {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
@@ -2205,11 +2223,11 @@ impl BodyHooks<'_> {
             return Err(Vec2::ZERO);
         }
         if let Some(share) = crate::layout::fill_share(at.place, x).filter(|_| flows && self.given.0) {
-            self.room.x = share;
+            self.room.x = share * weight;
         }
         let mut scrolled_share = false;
         if let Some(share) = crate::layout::fill_share(at.place, y).filter(|_| flows && self.given.1) {
-            self.room.y = share;
+            self.room.y = share * weight;
             scrolled_share = scrolled_y;
         }
         // A body that fills both axes its parent gives it takes the room, whatever its contents take: a parent's
@@ -2307,7 +2325,7 @@ impl BodyHooks<'_> {
         // The least width holds in the measure a parent places it by, as in its own extent (`wanted_width`): a row
         // measuring a side menu among its children gave it only its content's width, so the menu shrank to its widest
         // row's name.
-        let took = Vec2::new(took.x.max(self.least_width + pad.x), took.y);
+        let took = Vec2::new(took.x.max(self.least_width + pad.x).min(self.most_width + pad.x), took.y);
         self.overflow = (took.x - self.room.x).max(0.0);
         // A body wider than the room overflows it, or scrolls along it; either way the container keeps to the room.
         Vec2::new(took.x.min(self.room.x), if vertical { took.y.min(self.room.y) } else { took.y })
