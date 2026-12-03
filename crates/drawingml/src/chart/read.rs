@@ -151,8 +151,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
     c.plot_fill = simple_fill(pa.child(Local("spPr")));
 
     let mut kinds: Vec<ChartType> = vec![];
-    // The value axis the first plot group uses is the primary one; a group on another value axis
-    // (a combo chart's line on the right) is on the secondary axis.
+    // A group on a different value axis from the primary one uses a secondary scale.
     let val_map: std::collections::HashMap<&str, bool> = pa
         .children(Local("valAx"))
         .filter_map(|a| {
@@ -215,7 +214,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
     });
     // Scatter groups have two value axes. Keep their horizontal bounds separately
     // from the primary category plot's value scale in a combination chart.
-    if let Some(g) = pa.elements().find(|g| matches!(g.local(), "scatterChart" | "bubbleChart")) {
+    if !legacy && let Some(g) = pa.elements().find(|g| matches!(g.local(), "scatterChart" | "bubbleChart")) {
         let ids: Vec<&str> = g.children(Local("axId")).filter_map(|a| a.attr_local("val")).collect();
         if let Some(ax) = pa.children(Local("valAx")).find(|a| {
             matches!(a.child(Local("axPos")).and_then(|p| p.attr_local("val")), Some("b" | "t"))
@@ -233,6 +232,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
     }
     if legacy {
         for s in &mut c.series {
+            s.scatter_lines = false;
             if s.marker.as_deref() == Some("none") {
                 s.marker = None;
             }
@@ -253,24 +253,38 @@ fn group_value_axis(val_map: &std::collections::HashMap<&str, bool>, g: &El) -> 
 /// The primary value axis is the one on the left (bottom for bar charts); the secondary one
 /// sits on the right or top, or crosses the category axis at its maximum.
 fn primary_value_axis(pa: &El, val_map: &std::collections::HashMap<&str, bool>, legacy: bool) -> Option<String> {
-    let secondary_placed = |a: &El| {
-        // Crossing at the maximum also places a value axis at the normal edge when
-        // the category axis is reversed; it does not make that axis secondary.
+    let crosses_reversed_category = |a: &El| {
         let cross_id = a.child(Local("crossAx")).and_then(|c| c.attr_local("val"));
-        let reversed = !legacy
+        cross_id.is_some()
             && pa.elements().any(|cat| {
                 matches!(cat.local(), "catAx" | "dateAx")
-                    && cross_id.is_some()
                     && cat.child(Local("axId")).and_then(|id| id.attr_local("val")) == cross_id
                     && cat.path(&[Local("scaling"), Local("orientation")]).and_then(|o| o.attr_local("val")) == Some("maxMin")
-            });
-        (a.child(Local("crosses")).and_then(|c| c.attr_local("val")) == Some("max") && !reversed)
+            })
+    };
+    let secondary_placed = |a: &El| {
+        // Crossing at the maximum places a value axis at the normal edge when the
+        // category axis is reversed.
+        (a.child(Local("crosses")).and_then(|c| c.attr_local("val")) == Some("max") && (legacy || !crosses_reversed_category(a)))
             || matches!(a.child(Local("axPos")).and_then(|c| c.attr_local("val")), Some("r" | "t"))
     };
     let val_axes_by_id: std::collections::HashMap<&str, &El> =
         pa.children(Local("valAx")).filter_map(|a| Some((a.child(Local("axId")).and_then(|c| c.attr_local("val"))?, a))).collect();
-    let used: Vec<String> = pa.elements().filter(|g| g.local().ends_with("Chart")).filter_map(|g| group_value_axis(val_map, g)).collect();
-    used.iter().find(|id| val_axes_by_id.get(id.as_str()).is_some_and(|a| !secondary_placed(a))).or(used.first()).cloned()
+    let used: Vec<_> = pa.elements().filter(|g| g.local().ends_with("Chart")).filter_map(|g| Some((g, group_value_axis(val_map, g)?))).collect();
+    let primary_axes = || used.iter().filter(|(_, id)| val_axes_by_id.get(id.as_str()).is_some_and(|a| !secondary_placed(a)));
+    // A reversed horizontal bar plot defines the main scale of a range chart.
+    // The scatter overlay's left axis can also look primary by placement alone.
+    if !legacy
+        && pa.child(Local("scatterChart")).is_some()
+        && let Some((_, id)) = primary_axes().find(|(g, id)| {
+            matches!(g.local(), "barChart" | "bar3DChart")
+                && g.child(Local("barDir")).and_then(|d| d.attr_local("val")) == Some("bar")
+                && val_axes_by_id.get(id.as_str()).is_some_and(|axis| crosses_reversed_category(axis))
+        })
+    {
+        return Some(id.clone());
+    }
+    primary_axes().next().or(used.first()).map(|(_, id)| id.clone())
 }
 
 /// The chart type of a plot group (`name` is its element name), or `None` for an unknown group.
@@ -753,14 +767,23 @@ mod tests {
 
     #[test]
     fn reversed_horizontal_bars_keep_their_axis_with_a_scatter_overlay() {
-        let c = super::read_chart_xml(REVERSED_BAR_SCATTER).expect("generated chart");
-        assert_eq!(c.kind, super::ChartType::Combo);
-        assert!(!c.series[0].secondary_axis, "bar values use the primary valuation scale");
-        assert!(c.series[1].secondary_axis, "scatter y values use a separate scale");
-        assert!(c.y_min.is_some_and(|min| min > c.y2_max.unwrap_or_default()));
-        assert!(c.x_max.is_some_and(|max| max > c.series[1].x_values[0].unwrap_or_default()));
-        assert!(c.series[1].scatter_lines);
-        assert_eq!(c.series[1].marker.as_deref(), Some("none"));
+        let xml = std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap();
+        let start = xml.find("<c:barChart>").unwrap();
+        let middle = xml.find("<c:scatterChart>").unwrap();
+        let end = xml.find("</c:scatterChart>").unwrap() + "</c:scatterChart>".len();
+        let scatter_first = format!("{}{}{}{}", &xml[..start], &xml[middle..end], &xml[start..middle], &xml[end..]);
+        for xml in [xml, scatter_first.as_str()] {
+            let c = super::read_chart_xml(xml.as_bytes()).expect("generated chart");
+            assert_eq!(c.kind, ChartType::Combo);
+            let bars = c.series.iter().find(|s| s.kind == Some(ChartType::StackedBar)).unwrap();
+            let scatter = c.series.iter().find(|s| s.kind == Some(ChartType::Scatter)).unwrap();
+            assert!(!bars.secondary_axis, "bars use the primary value scale");
+            assert!(scatter.secondary_axis, "scatter y values use a separate scale");
+            assert!(c.y_min.is_some_and(|min| min > c.y2_max.unwrap_or_default()));
+            assert!(c.x_max.is_some_and(|max| max > scatter.x_values[0].unwrap_or_default()));
+            assert!(scatter.scatter_lines);
+            assert_eq!(scatter.marker.as_deref(), Some("none"));
+        }
     }
 
     #[test]

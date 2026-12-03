@@ -564,55 +564,59 @@ impl From<StoredChart> for Chart {
         let series = std::mem::take(&mut stored.series);
         let x_min = std::mem::take(&mut stored.x_min);
         let x_max = std::mem::take(&mut stored.x_max);
-        let all_legacy = x_min.is_missing() && x_max.is_missing() && series.iter().all(|s| s.scatter_lines.is_missing());
-        let needs_migration = x_min.is_missing() || x_max.is_missing() || series.iter().any(|s| s.scatter_lines.is_missing());
-        let has_numeric_x_axis = matches!(stored.kind, ChartType::Scatter | ChartType::Bubble)
-            || series.iter().any(|s| matches!(s.kind, Some(ChartType::Scatter | ChartType::Bubble)));
-        let original = stored
-            .raw
-            .as_deref()
-            .filter(|_| has_numeric_x_axis && needs_migration && !stored.verbatim)
-            .and_then(|raw| read::read_chart_model(raw.as_bytes(), false));
-        let x_min = x_min.resolve(|| original.as_ref().and_then(|c| c.x_min));
-        let x_max = x_max.resolve(|| original.as_ref().and_then(|c| c.x_max));
-        let mut original_by_name = std::collections::HashMap::new();
-        if let Some(original) = &original {
-            for s in &original.series {
-                original_by_name.entry(s.name.as_str()).and_modify(|candidate| *candidate = None).or_insert(Some(s));
-            }
-        }
-        let series = series
-            .into_iter()
-            .enumerate()
-            .map(|(index, mut series)| {
-                let scatter_lines = std::mem::take(&mut series.scatter_lines).resolve(|| {
-                    // The stored order normally agrees with the XML. After a reorder, a
-                    // unique name can still identify the source series.
-                    original
-                        .as_ref()
-                        .and_then(|c| c.series.get(index))
-                        .filter(|s| s.kind == series.kind && s.name == series.name)
-                        .or_else(|| original_by_name.get(series.name.as_str()).copied().flatten().filter(|s| s.kind == series.kind))
-                        .is_some_and(|s| s.scatter_lines)
-                });
-                series.into_model((scatter_lines,))
-            })
-            .collect();
-        let mut chart = stored.into_model((series, x_min, x_max));
-        if all_legacy && let Some(mut original) = original {
-            // An unchanged legacy chart can also differ in marker suppression and how its
-            // axes were classified. Upgrade that state only if the legacy reader agrees.
-            let raw = chart.raw.take();
+        let missing_lines: Vec<_> = series.iter().map(|s| s.scatter_lines.is_missing()).collect();
+        let all_legacy = x_min.is_missing() && x_max.is_missing() && missing_lines.iter().all(|&missing| missing);
+        let needs_line_settings = missing_lines.iter().any(|&missing| missing);
+        let needs_bounds = x_min.is_missing() || x_max.is_missing();
+        let mut chart = stored.into_model((series.into_iter().map(Series::from).collect(), None, None));
+        let raw = chart.raw.take();
+        let source = raw.as_deref().filter(|_| !chart.verbatim);
+        let mut original = source.filter(|_| needs_bounds || needs_line_settings).and_then(|raw| read::read_chart_model(raw.as_bytes(), false));
+
+        if all_legacy && original.is_some() {
+            // Recover markers and axis assignments too when the stored model agrees with
+            // the old reader. This lets the writer keep the full XML of an unedited chart.
             let kept = std::mem::take(&mut chart.kept);
-            if chart != original && raw.as_deref().and_then(|raw| read::read_chart_model(raw.as_bytes(), true)).is_some_and(|legacy| chart == legacy)
+            if source.and_then(|raw| read::read_chart_model(raw.as_bytes(), true)).is_some_and(|legacy| chart == legacy)
+                && let Some(mut original) = original.take()
             {
                 original.raw = raw;
                 original.kept = kept;
                 return original;
             }
-            chart.raw = raw;
             chart.kept = kept;
         }
+        chart.x_min = x_min.resolve(|| original.as_ref().and_then(|c| c.x_min));
+        chart.x_max = x_max.resolve(|| original.as_ref().and_then(|c| c.x_max));
+        if needs_line_settings {
+            let mut by_name = std::collections::HashMap::new();
+            let mut by_formula = std::collections::HashMap::new();
+            if let Some(original) = &original {
+                for s in &original.series {
+                    by_name.entry(s.name.as_str()).and_modify(|candidate| *candidate = None).or_insert(Some(s));
+                    if let Some(formula) = s.refs.values.as_deref() {
+                        by_formula.entry((s.name.as_str(), formula)).and_modify(|candidate| *candidate = None).or_insert(Some(s));
+                    }
+                }
+            }
+            for (s, missing) in chart.series.iter_mut().zip(missing_lines) {
+                if missing && s.kind.unwrap_or(chart.kind) == ChartType::Scatter {
+                    // Duplicate names need a unique value formula to identify the source.
+                    let name = s.name.as_str();
+                    let previous = by_name
+                        .get(name)
+                        .copied()
+                        .flatten()
+                        .or_else(|| by_formula.get(&(name, s.refs.values.as_deref()?)).copied().flatten())
+                        .filter(|previous| previous.kind == s.kind);
+                    s.scatter_lines = previous.map_or_else(
+                        || !matches!(s.line.as_ref().and_then(|line| line.fill.as_ref()), Some(Fill::None)),
+                        |previous| previous.scatter_lines,
+                    );
+                }
+            }
+        }
+        chart.raw = raw;
         chart
     }
 }
