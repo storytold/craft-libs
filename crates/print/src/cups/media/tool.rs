@@ -37,13 +37,18 @@ pub(super) fn remote_media(server: &Server, destination: &Destination) -> Option
 
 #[cfg(unix)]
 fn remote_media_with(program: &Path, server: &Server, destination: &Destination) -> Option<MediaCatalog> {
+    let (output, status) = query(program, server, destination, MEDIA_REQUEST)?;
+    catalog_from_output(status, &output)
+}
+
+#[cfg(unix)]
+pub(super) fn query(program: &Path, server: &Server, destination: &Destination, attributes: &str) -> Option<(Vec<u8>, std::process::ExitStatus)> {
     use std::io::Write as _;
 
     let mut request = tempfile::NamedTempFile::new().ok()?;
-    request.write_all(MEDIA_REQUEST.as_bytes()).ok()?;
+    request.write_all(attributes.as_bytes()).ok()?;
     let mut command = media_command(program, server, destination, request.path())?;
-    let (output, status) = crate::output_within_status(&mut command, super::DISCOVERY_TIMEOUT, &crate::Clock::REAL).ok()?;
-    catalog_from_output(status, &output)
+    crate::output_within_status(&mut command, super::DISCOVERY_TIMEOUT, &crate::Clock::REAL).ok()
 }
 
 fn catalog_from_output(status: std::process::ExitStatus, output: &[u8]) -> Option<MediaCatalog> {

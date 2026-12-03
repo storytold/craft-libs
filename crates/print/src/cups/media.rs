@@ -2,6 +2,9 @@
 //! dotCooCoo's VectorCraft PR #10581, including its use of ipptool for driverless queues.
 
 #[cfg(any(test, unix))]
+pub(crate) mod imageable;
+
+#[cfg(any(test, unix))]
 pub(crate) mod tool;
 
 use super::{DISCOVERY_TIMEOUT, Destination, GROUP_END, GROUP_OPERATION, GROUP_PRINTER, Reader, Request, Server};
@@ -365,21 +368,28 @@ pub fn media_catalog_at(endpoints: &[Server], destination: &Destination) -> Resu
     let path = destination_path(destination)?;
     let mut error = Error::Spool("no CUPS endpoint selected".into());
     for endpoint in endpoints {
-        let mut request = Request::new(0x000B); // Get-Printer-Attributes (RFC 8011 §4.2.5).
-        request.group(GROUP_OPERATION);
-        request.attribute(TAG_CHARSET, "attributes-charset", b"utf-8");
-        request.attribute(TAG_LANGUAGE, "attributes-natural-language", b"en");
-        request.attribute(TAG_URI, "printer-uri", format!("ipp://{}{path}", endpoint.authority()).as_bytes());
-        request.attribute(TAG_KEYWORD, "requested-attributes", b"media-supported");
-        request.additional(TAG_KEYWORD, "media-default");
-        request.additional(TAG_KEYWORD, "media-size-supported");
-        request.end();
-        match post(std::slice::from_ref(endpoint), &path, &request.bytes, DISCOVERY_TIMEOUT, false) {
+        match printer_attributes(endpoint, &path, &["media-supported", "media-default", "media-size-supported"]) {
             Ok(reply) => return parse_media_reply(&reply),
             Err(failure) => error = failure,
         }
     }
     Err(error)
+}
+
+fn printer_attributes(endpoint: &Server, path: &str, attributes: &[&str]) -> Result<Vec<u8>, Error> {
+    let mut request = Request::new(0x000B);
+    request.group(GROUP_OPERATION);
+    request.attribute(TAG_CHARSET, "attributes-charset", b"utf-8");
+    request.attribute(TAG_LANGUAGE, "attributes-natural-language", b"en");
+    request.attribute(TAG_URI, "printer-uri", format!("ipp://{}{path}", endpoint.authority()).as_bytes());
+    if let Some((first, rest)) = attributes.split_first() {
+        request.attribute(TAG_KEYWORD, "requested-attributes", first.as_bytes());
+        for attribute in rest {
+            request.additional(TAG_KEYWORD, attribute);
+        }
+    }
+    request.end();
+    post(std::slice::from_ref(endpoint), path, &request.bytes, DISCOVERY_TIMEOUT, false)
 }
 
 #[derive(Default)]
