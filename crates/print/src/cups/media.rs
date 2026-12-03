@@ -112,7 +112,7 @@ fn valid_size(width: f64, height: f64) -> bool {
 // CUPS instances are user presets, not IPP destinations. lpoptions takes queue/instance,
 // while the PPD and the IPP printer URI belong to the base queue.
 #[cfg(any(test, unix))]
-fn catalog_queue(printer: &str) -> Option<&str> {
+pub(crate) fn catalog_queue(printer: &str) -> Option<&str> {
     let (queue, instance) = printer.split_once('/').map_or((printer, None), |(q, i)| (q, Some(i)));
     let valid = |part: &str| {
         !part.is_empty()
@@ -164,7 +164,7 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
 // Ask libcups (through lpstat) which scheduler lpoptions uses. Never look up a remote
 // queue in the local PPD directory or replace its configured CUPS access with plain HTTP.
 #[cfg(unix)]
-fn selected_scheduler() -> Option<Server> {
+pub(crate) fn selected_scheduler() -> Option<Server> {
     let mut command = std::process::Command::new("lpstat");
     command.arg("-H");
     let (output, status) = crate::output_within_status(&mut command, crate::DISCOVERY_LIMIT, &crate::Clock::REAL).ok()?;
@@ -194,7 +194,7 @@ fn scheduler_server(output: &str) -> Option<Server> {
 }
 
 #[cfg(unix)]
-fn system_ppd_directory(server: &Server) -> bool {
+pub(crate) fn system_ppd_directory(server: &Server) -> bool {
     match server {
         Server::Unix(path) => {
             ["/run/cups/cups.sock", "/var/run/cups/cups.sock", "/private/var/run/cupsd"].iter().any(|socket| path == std::path::Path::new(socket))

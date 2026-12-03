@@ -467,7 +467,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
 pub fn parse_lpoptions(out: &str) -> Vec<(String, String)> {
     out.lines()
         .filter_map(|l| {
-            let (head, choices) = l.split_once(':')?;
+            let (head, choices) = l.rsplit_once(':')?;
             let (key, _) = name_label(head);
             let current = choices.split_whitespace().find_map(|c| c.strip_prefix('*'))?;
             Some((key.to_string(), current.to_string()))
@@ -527,20 +527,22 @@ fn local_ppd(printer: &str) -> Option<String> {
     Some(ppd_text(&bytes))
 }
 
-/// The driver's job options for a printer (CUPS: its PPD, with the queue's current defaults);
+/// The driver's job options for a CUPS queue or saved instance, from its PPD or client listing;
 /// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
 /// when the user asks, not every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
-        // Queue names never contain `/`; anything else is not a queue and not a path to follow.
-        if !is_ppd_keyword(printer) {
-            return Vec::new();
-        }
-        let mut options = local_ppd(printer).map(|ppd| parse_ppd(&ppd)).unwrap_or_default();
-        let current = queue_defaults(std::process::Command::new("lpoptions").args(["-p", printer, "-l"]), QUEUES_LIMIT);
-        apply_queue_defaults(&mut options, &current);
-        options
+        let Some(queue) = cups::media::catalog_queue(printer) else { return Vec::new() };
+        let ppd = cups::media::selected_scheduler().filter(cups::media::system_ppd_directory).and_then(|_| local_ppd(queue));
+        let mut command = std::process::Command::new("lpoptions");
+        command.args(["-p", printer, "-l"]);
+        let listing = output_within_status(&mut command, QUEUES_LIMIT, &Clock::REAL)
+            .ok()
+            .filter(|(_, status)| status.success())
+            .map(|(bytes, _)| bytes)
+            .unwrap_or_default();
+        cups::options::driver_options(ppd.as_deref(), &String::from_utf8_lossy(&listing))
     }
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
     {
@@ -763,13 +765,6 @@ fn printers_via(
         }
     };
     printers_parsed(&queues, available.as_deref())
-}
-
-/// The queue's current choices from `lpoptions -p NAME -l`, run like the `lpstat` commands: its
-/// output capped, and given `limit` to answer (none when it doesn't).
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-fn queue_defaults(command: &mut std::process::Command, limit: std::time::Duration) -> Vec<(String, String)> {
-    output_within(command, limit, &Clock::REAL).map(|out| parse_lpoptions(&String::from_utf8_lossy(&out))).unwrap_or_default()
 }
 
 /// The most of a command's output that is read: far more than any `lpstat` listing.
