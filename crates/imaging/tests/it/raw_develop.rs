@@ -357,7 +357,8 @@ fn the_window_title_names_the_raw_shown() {
     assert_eq!(same, window, "the raw shows in the same window");
 }
 
-// Guards what the tile lookup must keep: a filter has no filmstrip to look in, and a raw past the strip must not panic.
+// Guards what the tile lookup must keep: a filter has no filmstrip to look in, and an index past a populated strip
+// must not panic and falls back to the opened subject.
 #[trial]
 fn the_window_title_names_the_opened_subject_without_a_tile_shown() {
     let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)));
@@ -371,6 +372,24 @@ fn the_window_title_names_the_opened_subject_without_a_tile_shown() {
     host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(7, settings.clone(), settings, None);
     let (_, title) = own_window(&windows, &mut host);
     assert!(title.contains("Layer 1"), "a raw without a tile leaves the opened name: {title}");
+}
+
+#[trial]
+fn the_window_title_falls_back_to_the_opened_subject_past_a_populated_filmstrip() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)));
+    let mut host = DialogHost::new();
+    host.open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), Source::new()));
+    let settings = RawDevelopSettings::default();
+    host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(1, settings.clone(), settings.clone(), None);
+    let (_, title) = own_window(&windows, &mut host);
+    assert!(title.contains("IMG_0002.CR3"), "a tile in range is named: {title}");
+
+    host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(7, settings.clone(), settings, None);
+    let (_, title) = own_window(&windows, &mut host);
+    assert!(
+        title.contains("IMG_0001.CR3") && !title.contains("IMG_0002.CR3"),
+        "an index past a two-tile strip falls back to the opened subject: {title}"
+    );
 }
 
 /// The key `key` going down or up, as a keyboard reports it.
