@@ -402,3 +402,110 @@ fn levelled_unit_cache_remeasures_when_input_changes_content_at_same_version() {
     assert_eq!(VERSION_SLOT.with(|s| s.borrow().level0_probes), 0, "subsequent resize reuses refreshed cache entry");
     assert_eq!(VERSION_SLOT.with(|s| s.borrow().shown_level), Some(0));
 }
+
+#[trial]
+fn levelled_unit_probes_remaining_levels_on_any_positive_shortfall() {
+    use std::cell::Cell;
+
+    let level1_probed = std::rc::Rc::new(Cell::new(false));
+    let shown_level = std::rc::Rc::new(Cell::new(None::<usize>));
+    let room = std::rc::Rc::new(Cell::new(260.0_f32));
+
+    let (probed, shown, room_cell) = (std::rc::Rc::clone(&level1_probed), std::rc::Rc::clone(&shown_level), std::rc::Rc::clone(&room));
+    let mut frames = Frames::new();
+    let run = |frames: &mut Frames, w: f32| {
+        room_cell.set(w);
+        probed.set(false);
+        shown.set(None);
+        frames.idle(1, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, 60.0))), |ui| {
+                Slab::new(ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth)).id_salt("subpixel_row").show(ui, |ui, _| {
+                    levelled_unit(ui, Id::unique("subpixel_unit"), 2, |ui, level| {
+                        if ui.is_sizing_pass() && level == 1 {
+                            probed.set(true);
+                        }
+                        let width = if level == 0 { 260.0 } else { 90.0 };
+                        let _ = ui.allocate_exact_size(Vec2::new(width, 20.0), egui::Sense::hover());
+                        if !ui.is_sizing_pass() {
+                            shown.set(Some(level));
+                        }
+                    });
+                });
+            });
+        });
+    };
+
+    run(&mut frames, 260.0);
+    assert!(!level1_probed.get(), "when room fits level 0 (260.0), remaining levels must not be probed");
+    assert_eq!(shown_level.get(), Some(0));
+
+    run(&mut frames, 259.75);
+    assert!(level1_probed.get(), "a positive 0.25 shortfall must still probe remaining levels");
+    assert_eq!(shown_level.get(), Some(1), "plan_levels must select level 1 when room (259.75) is below level 0 (260.0)");
+}
+
+#[trial]
+fn levelled_unit_cache_invalidates_when_embedded_shell_region_changes() {
+    use craft_ui::runtime::env::{BodyMode, ShellCx, ShellEntry, WindowKey, with_env};
+    use std::cell::Cell;
+
+    let level0_probes = std::rc::Rc::new(Cell::new(0usize));
+    let shown_level = std::rc::Rc::new(Cell::new(None::<usize>));
+    let mut frames = Frames::new();
+    let run = |frames: &mut Frames, region: Rect, slot_w: f32| {
+        let probes = std::rc::Rc::clone(&level0_probes);
+        let shown = std::rc::Rc::clone(&shown_level);
+        probes.set(0);
+        frames.idle(1, |ui| {
+            let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(slot_w, 60.0)))
+                .with_region(region);
+            with_env(
+                ui,
+                |overrides| shell.put(&mut overrides.values),
+                |ui| {
+                    craft_ui::runtime::env::Env::run_with_host_version(ui, 1, |ui| {
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(slot_w, 60.0))), |ui| {
+                            Slab::new(ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth)).id_salt("embed_row").show(
+                                ui,
+                                |ui, _| {
+                                    levelled_unit(ui, Id::unique("embed_unit"), 2, |ui, level| {
+                                        if ui.is_sizing_pass() && level == 0 {
+                                            probes.set(probes.get() + 1);
+                                        }
+                                        let region_w = craft_ui::runtime::env::Env::of(ui)
+                                            .get::<ShellEntry>()
+                                            .0
+                                            .and_then(|s| s.region())
+                                            .map_or(260.0, |r| r.width());
+                                        let w = match level {
+                                            0 if region_w >= 250.0 => 260.0,
+                                            0 => 120.0,
+                                            _ => 60.0,
+                                        };
+                                        let _ = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
+                                        if !ui.is_sizing_pass() {
+                                            shown.set(Some(level));
+                                        }
+                                    });
+                                },
+                            );
+                        });
+                    });
+                },
+            );
+        });
+    };
+
+    run(&mut frames, Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 200.0)), 200.0);
+    assert_eq!(shown_level.get(), Some(1), "wide embedded region (300) makes level 0 = 260 > 200 so level 1 is chosen");
+
+    // Changing only the slot width at the same embedded shell region must reuse the cached measurements.
+    run(&mut frames, Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 200.0)), 195.0);
+    assert_eq!(level0_probes.get(), 0, "same embedded shell region at new slot width must hit cache");
+    assert_eq!(shown_level.get(), Some(1));
+
+    // Changing the embedded shell region invalidates `ShellEntry::levelled_key` and forces re-measurement.
+    run(&mut frames, Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0)), 190.0);
+    assert!(level0_probes.get() > 0, "changing embedded shell region must miss cache and re-measure");
+    assert_eq!(shown_level.get(), Some(0), "narrower embedded region (200) makes level 0 = 120 <= 190 so level 0 fits");
+}

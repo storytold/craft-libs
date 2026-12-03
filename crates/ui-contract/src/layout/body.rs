@@ -1172,7 +1172,9 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         let fixed = rect.width() - leaves.iter().map(|leaf| leaf.took).sum::<f32>();
         let shortfall = fixed + leaves.iter().map(|leaf| leaf.widths.ideal).sum::<f32>() - room;
         let short = shortfall >= 0.5;
-        if (short || labelled.is_some()) && meta.needs_rest {
+        // `plan_levels` switches to a narrower level for any positive shortfall (`total > room`), so probe remaining
+        // levels whenever `shortfall > 0.0` while preserving the level-0 fast path when `room` fits level 0.
+        if (shortfall > 0.0 || labelled.is_some()) && meta.needs_rest {
             crate::contract::keeping_ids(&ctx, || {
                 layout_memory::probing(&ctx, || {
                     pass_state::with::<ShrinkReports, _>(&ctx, |reports| {
