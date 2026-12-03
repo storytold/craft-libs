@@ -557,7 +557,7 @@ impl Reader {
                     r.iter()
                         .map(|c| {
                             let start = at;
-                            at += usize::from(c.colspan.max(1));
+                            at += c.colspan.max(1) as usize;
                             start
                         })
                         .collect()
