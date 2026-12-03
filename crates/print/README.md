@@ -321,3 +321,14 @@ host submit callback and keep active work alive when closing a window. Queue-def
 represented by `None`, independently of explicit one-sided, long-edge or short-edge choices.
 Receipts and backend errors remain unmodified data for the app to display. These controls work
 on WASM too; browser PDF printing remains an app-owned service.
+
+### Windows PostScript passthrough
+
+For a compatible v3 PostScript driver and an installed Ghostscript console executable, craft-print
+can send the prepared sheets as EPS to retain their CMYK values. The driver's validated job settings
+still apply. The Windows converter is found under the system's Ghostscript installation or selected
+with the absolute CRAFT_PRINT_GHOSTSCRIPT path.
+
+Unavailable passthrough or conversion failure before submission uses the XPS route. An attempted
+native PostScript submission returns its result directly. Cancelling during preparation prevents
+submission. Jobs that require software copy expansion continue through XPS.

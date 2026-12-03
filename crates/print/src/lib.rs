@@ -20,6 +20,8 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+#[cfg(any(test, windows))]
+mod postscript;
 pub mod spool;
 
 pub(crate) mod dev_mode;

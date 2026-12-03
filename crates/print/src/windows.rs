@@ -531,13 +531,47 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         let mut first = Some(print_ticket_provider());
         #[cfg(test)]
         hold(job, HELD_CONVERSION_TITLE);
-        ticket.to_dev_mode(&device).map_err(spool_error)?;
-        cancel.start_sending()?;
-        // Written once sending: a cancelled job leaves no copy of the document behind.
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(written)?;
-        file.write_all(&spool_pdf).map_err(written)?;
-        drop(file);
+        let dev_mode = ticket.to_dev_mode(&device).map_err(spool_error)?;
         let xps_driver = device.is_xps_driver().ok();
+        let write_job = || -> Result<(), Error> {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(written)?;
+            file.write_all(&spool_pdf).map_err(written)
+        };
+        use crate::postscript::windows as postscript;
+        // The driver can stage a PostScript job only when the PDF is already composed into the
+        // physical sheets it will send. Leave the established copy expansion cases to XPS.
+        let postscript = (xps_driver == Some(false) && repeat.is_none() && jobs == 1)
+            .then(postscript::ghostscript)
+            .flatten()
+            .zip(crate::whole_dev_mode(dev_mode).and_then(|bytes| crate::rgb::DevMode::from_bytes(bytes).ok()))
+            .filter(|(_, settings)| crate::rgb::postscript_passthrough(device.name(), Some(settings)) == Ok(true));
+        let staged = if let Some((program, settings)) = postscript {
+            // Conversion takes place in the same private temporary directory as the XPS input.
+            // Release the print ticket provider while the converter runs.
+            drop(first.take());
+            write_job()?;
+            if let Some(prepared) = postscript::prepare(&program, device.name(), settings, &path, (paper, count), job.grayscale, cancel)? {
+                cancel.start_sending()?;
+                log::info!(target: "craft_print::windows", "submitting via PostScript passthrough");
+                let _ = sender.send((0, count));
+                prepared
+                    .send(device.name(), &job.title, &mut |done| {
+                        let _ = sender.send((done, count));
+                    })
+                    .map_err(spool_error)?;
+                return Ok((None, 1));
+            }
+            log::info!(target: "craft_print::windows", "PostScript preparation failed before submission; using XPS");
+            first = Some(print_ticket_provider());
+            ticket.to_dev_mode(&device).map_err(spool_error)?;
+            true
+        } else {
+            false
+        };
+        cancel.start_sending()?;
+        if !staged {
+            write_job()?;
+        }
         let mut printer = WinPdfPrinter::new(device);
         if let Some(dpi) = max_render_dpi(xps_driver) {
             printer.max_render_dpi(dpi);
