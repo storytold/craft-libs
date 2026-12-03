@@ -63,7 +63,7 @@ pub use document_window::{DocumentWindow, DocumentWindowOutput, DocumentWindowSt
 // The app's document windows: one main window or a peer window for each document (craft-libs#5013).
 mod document_windows;
 
-pub use document_windows::{DocumentWindows, LastWindow, WindowModel, keep_root_running, window_cycle_pressed};
+pub use document_windows::{DocumentWindows, LastWindow, WindowModel, hide_root, window_cycle_pressed};
 
 // The title bar: the bar, its title and its output.
 pub use title_bar::{Title, TitleBar, TitleBarOutput, TitleBarStyle, UnsavedMark};

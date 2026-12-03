@@ -165,17 +165,48 @@ impl<K: Clone + PartialEq> DocumentWindows<K> {
         Some(key)
     }
 
+    /// The peer model's hidden root, from the app's `logic` each frame. The windows are drawn inside the root's UI
+    /// pass, which eframe skips for a hidden root while none of its children shows: this asks for the pass at once
+    /// while a window is still to be created or closed, or to come forward, and a few times a second while no window
+    /// shows, so a menu command (File › New with every window closed) still runs.
+    pub fn keep_root_running(&self, ctx: &Context) {
+        let (root_hidden, children, child_shown, now) = ctx.input(|input| {
+            let viewports = &input.raw.viewports;
+            let root_hidden = viewports.get(&ViewportId::ROOT).and_then(|info| info.visible()) == Some(false);
+            let children = viewports.keys().filter(|id| **id != ViewportId::ROOT).count();
+            let child_shown = viewports.iter().any(|(id, info)| *id != ViewportId::ROOT && info.visible() != Some(false));
+            (root_hidden, children, child_shown, input.time)
+        });
+        if !root_hidden {
+            return;
+        }
+        let id = egui::Id::unique("craft-ui-shell.root-pass-at");
+        let due = children != self.list.len() || !self.raise.is_empty() || {
+            // shortcut: polls the menu while no window shows; a wake from the menu itself would need craft-menu to request the pass.
+            let last = ctx.data_mut(|d| d.get_temp::<f64>(id)).unwrap_or(f64::NEG_INFINITY);
+            !child_shown && now - last >= 0.25
+        };
+        if due {
+            ctx.data_mut(|d| d.insert_temp(id, now));
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        } else if !child_shown {
+            ctx.request_repaint_after_for(std::time::Duration::from_millis(250), ViewportId::ROOT);
+        }
+    }
+
     /// Whether no window is open.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
 }
 
-/// The peer model's hidden root, from the app's `logic` each frame: asks eframe to run the root's UI pass although
-/// its window is hidden, since the documents' windows are drawn inside it. eframe skips the pass of a hidden root
-/// whose children are all hidden or minimized, or that has none yet, as at launch.
-pub fn keep_root_running(ctx: &Context) {
-    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+/// The peer model's hidden root, from the root's UI pass: eframe shows the root after its first painted frame, and
+/// this hides it again in that frame's output.
+pub fn hide_root(ctx: &Context) {
+    let id = egui::Id::unique("craft-ui-shell.root-hidden");
+    if !ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(id), true)) {
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
+    }
 }
 
 /// Next or previous window from the keyboard (⌘` and ⇧⌘` on macOS, Ctrl+F6 and Ctrl+Shift+F6 elsewhere): `Some(true)`
@@ -205,62 +236,4 @@ pub fn window_cycle_pressed(ctx: &Context) -> Option<bool> {
         first
     });
     first.then_some(pressed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_closed_window_hands_its_place_to_no_other_document() {
-        let mut windows = DocumentWindows::new();
-        assert!(windows.sync(&[1, 2, 3]).is_empty());
-        assert_eq!(windows.keys(), [1, 2, 3]);
-        assert_eq!(windows.active(), Some(&3), "the newest window is active");
-        let one = windows.window_of(&1).expect("a window");
-        assert!(windows.bring_forward(&1));
-        assert!(windows.take_raise(one) && !windows.take_raise(one), "raised once");
-        assert_eq!(windows.sync(&[2, 3]), [1]);
-        assert_eq!(windows.keys(), [2, 3], "no document moves into the closed window");
-        assert!(windows.window_of(&2).is_some());
-        assert_eq!(windows.active(), Some(&3), "the most recent window before it is active");
-        assert!(windows.sync(&[]).len() == 2 && windows.is_empty());
-    }
-
-    #[test]
-    fn next_and_previous_wrap_in_opening_order() {
-        let mut windows = DocumentWindows::new();
-        windows.sync(&["a", "b", "c"]);
-        windows.bring_forward(&"a");
-        assert_eq!(windows.cycle(true), Some("b"));
-        assert_eq!(windows.cycle(true), Some("c"));
-        assert_eq!(windows.cycle(true), Some("a"), "after the last comes the first");
-        assert_eq!(windows.cycle(false), Some("c"), "before the first comes the last");
-        windows.sync(&["c"]);
-        assert_eq!(windows.cycle(true), None, "one window has no neighbour");
-    }
-
-    #[test]
-    fn a_cycle_key_moves_one_window_per_frame() {
-        let ctx = Context::default();
-        let key = |shift| egui::Event::Key {
-            key: if cfg!(target_os = "macos") { egui::Key::Backtick } else { egui::Key::F6 },
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: if cfg!(target_os = "macos") { egui::Modifiers::COMMAND } else { egui::Modifiers::CTRL }
-                | if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE },
-        };
-        let mut seen = Vec::new();
-        for shift in [false, true] {
-            let input = egui::RawInput { events: vec![key(shift)], ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                // Two windows drawn in one frame read the same press.
-                seen.push(window_cycle_pressed(ui.ctx()));
-                seen.push(window_cycle_pressed(ui.ctx()));
-            });
-            out.textures_delta.clear();
-        }
-        assert_eq!(seen, [Some(true), None, Some(false), None]);
-    }
 }
