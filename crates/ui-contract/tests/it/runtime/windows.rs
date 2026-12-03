@@ -15,6 +15,7 @@ use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _,
 };
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::focus::FocusPolicy;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSpec};
@@ -187,7 +188,7 @@ fn windows_for_standard_restart() -> Windows {
 fn graceful_restart_keeps_the_current_normal_rect_even_while_fullscreen_facts_lag() {
     let windows = windows_for_standard_restart();
     let host = WindowHost::of(&windows.ctx);
-    windows.ctx.set_zoom_factor(1.25);
+    windows.root_env(RootEnv::default().scale(Scale::new(1.25)));
     let first = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
     windows.root_info(reported_root(first, false, false));
     windows.frame(vec![], vec![], |_| {});
@@ -195,6 +196,9 @@ fn graceful_restart_keeps_the_current_normal_rect_even_while_fullscreen_facts_la
     windows.root_info(reported_root(moved, false, false));
 
     let out = windows.frame(vec![], vec![], |_| {
+        assert!((windows.ctx.zoom_factor() - 1.25).abs() < f32::EPSILON, "the action runs at the supplied interface zoom");
+        let current = windows.ctx.input(|input| input.raw.viewports.get(&ViewportId::ROOT).map(|info| (info.inner_rect, info.outer_rect)));
+        assert_eq!(current, Some((Some(moved), Some(moved))), "the action sees the moved and resized window in the current input");
         assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
     });
     assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Fullscreen(true))));
