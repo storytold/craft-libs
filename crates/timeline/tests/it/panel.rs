@@ -1136,6 +1136,26 @@ fn a_transition_ends_resize_cursor_holds_through_its_drag_and_goes_on_release() 
     assert_ne!(panel.fixture.cursor_icon(), resize, "the cursor goes with the button");
 }
 
+/// A held move reports an update when it changes, not in every frame it rests: a host that redraws on each update
+/// would run every frame of a still drag twice. It reports again once the pointer moves on.
+#[trial]
+fn a_resting_move_reports_no_new_update_until_it_moves() {
+    let mut panel = panel();
+    let body = panel.at(V1, 4.0);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    panel.fixture.drag_hold_at(body, by);
+    assert!(panel.updates() > 0, "premise: the move runs");
+    panel.clear();
+    for _ in 0..4 {
+        panel.fixture.frame(vec![moved(body + by)]);
+    }
+    assert_eq!(panel.updates(), 0, "a resting move reports no update");
+    panel.fixture.frame(vec![moved(body + by * 2.0)]);
+    assert!(panel.updates() > 0, "the move reports again once the pointer moves on");
+    panel.fixture.release_at(body + by * 2.0);
+    assert_eq!(panel.commits(), 1, "the release commits the move");
+}
+
 /// An edit the model does not allow (a linked partner on a locked track) reports no update and shows not-allowed.
 #[trial]
 fn a_refused_edit_reports_no_update_and_shows_not_allowed() {

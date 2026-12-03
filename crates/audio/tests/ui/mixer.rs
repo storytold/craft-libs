@@ -254,6 +254,43 @@ fn a_mixer_over_a_footer_bar_scrolls_its_strips_down_to_their_names() {
     assert!(name.rect.max.y <= bar.min.y + 0.5, "the strip's name stands over the footer bar: {:?} against {bar:?}", name.rect);
 }
 
+/// A row of strips with every region settles: once it has, each frame runs one pass, as a frame with nothing new does,
+/// for a Clip Mixer's shared row of clip strips and a Track Mixer's row of track strips.
+#[trial]
+fn a_settled_strip_row_runs_one_pass_a_frame() {
+    for (kind, share) in [(StripKind::Clip, true), (StripKind::Track, false)] {
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+                StripRow::new("Mixer").share(share).show(ui, &[0, 1, 2], |ui, index| {
+                    ChannelStrip::new(["A1", "A2", "A3"][index], format!("Audio {index}"))
+                        .kind(kind)
+                        .pan(|ui, _| {
+                            Text::new("Pan").show(ui);
+                        })
+                        .mode(|ui, _| {
+                            Text::new("Read").show(ui);
+                        })
+                        .switches(|ui, _| {
+                            for label in ["M", "S"] {
+                                Button::new(label).show(ui);
+                            }
+                        })
+                        .fader_meter(|ui, _| {
+                            Stack::new().fill().show(ui, |ui, _| Text::new("Fader").show(ui));
+                        })
+                        .value(|ui, _| {
+                            Text::new("0.0").show(ui);
+                        })
+                        .show(ui);
+                });
+            });
+        });
+        fixture.room(Vec2::new(300.0, 400.0)).settle();
+        let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        assert!(passes.iter().all(|passes| *passes == 1), "{kind:?} strips: the settled row's frames each run one pass: {passes:?}");
+    }
+}
+
 /// The tops of a strip's mode and pan regions, as a strip of `kind` draws them.
 fn mode_and_pan_tops(kind: StripKind) -> (f32, f32) {
     let mut fixture = Fixture::new(move |ui| {

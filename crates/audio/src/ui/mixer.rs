@@ -164,8 +164,8 @@ fn section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'sta
         None => row,
     };
     row.show(ui, |ui, _| {
-        let took = Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| region(ui, cx)).output.rect.height();
-        SectionGroup::report(ui, name, took);
+        let shown = Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| region(ui, cx)).output;
+        SectionGroup::report_shown(ui, name, &shown);
     });
 }
 
