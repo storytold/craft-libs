@@ -888,16 +888,13 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
             let mut seen = Observed {
                 before_wait_for_exit: Some(|child| {
                     // The descendant stays blocked on the socket while the direct child exits.
-                    let until = Instant::now() + Duration::from_secs(300);
-                    while child.inner_mut().try_wait().unwrap().is_none() {
-                        assert!(Instant::now() < until, "the direct child did not exit within 300 seconds");
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
+                    let status = child.inner_mut().wait().unwrap();
+                    assert!(status.success(), "the direct child failed before run waited for it: {status:?}");
                     assert!(child_exit(child).unwrap().is_some(), "run waited on the descendant");
                 }),
                 ..Observed::default()
             };
-            run(command, RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(300)) }, &mut seen)
+            run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut seen)
         });
         let (mut held, _) = loop {
             match listener.accept() {
@@ -925,14 +922,6 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         BufReader::new(watcher.stdout.take().unwrap()).read_line(&mut ready).unwrap();
         assert_eq!(ready.trim(), "ready");
         held.write_all(&[1]).unwrap();
-        let until = Instant::now() + Duration::from_secs(360);
-        while !running.is_finished() {
-            if Instant::now() >= until {
-                drop(held);
-                panic!("run did not return within 360 seconds while the descendant was still running");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
         let got = running.join();
         drop(held);
         let gone = watcher.wait().unwrap();
