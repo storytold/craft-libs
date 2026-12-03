@@ -482,6 +482,25 @@ fn job_options_survive_the_process_boundary() {
         driver_settings: Some(DriverSettings::new("Office λ", dev_mode)),
     };
     assert_eq!(across(&expected), Ok(expected));
+    use crate::{Edge, Staple};
+    let staples = [
+        Staple::TopLeft,
+        Staple::TopRight,
+        Staple::BottomLeft,
+        Staple::BottomRight,
+        Staple::DualLeft,
+        Staple::DualRight,
+        Staple::DualTop,
+        Staple::DualBottom,
+        Staple::Saddle,
+    ];
+    for staple in staples.map(Some).into_iter().chain([None]) {
+        for punch in [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom].map(|edge| Some(crate::Punch { edge, holes: None })).into_iter().chain([None])
+        {
+            let job = Job { finishing: crate::Finishing { staple, punch, output_bin: None }, ..job() };
+            assert_eq!(across(&job), Ok(job.clone()), "{staple:?} {punch:?}");
+        }
+    }
     for duplex in [None, Some(Duplex::Off), Some(Duplex::LongEdge), Some(Duplex::ShortEdge)] {
         for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
             let job = Job { duplex, scaling, ..job() };

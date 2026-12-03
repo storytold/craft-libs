@@ -81,8 +81,9 @@ impl Finishing {
         *self == Self::default()
     }
 
-    /// Refuse a hole count other than 2, 3 or 4, and an output bin name that isn't a keyword:
-    /// neither can be sent as asked, and a job is not sent without what it asked for.
+    /// Refuse a hole count other than 2, 3 or 4, and an output bin name with a character other
+    /// than a letter, digit, `-`, `_` or `.`: neither can be sent as asked, and a job is not sent
+    /// without what it asked for.
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn check(&self) -> Result<(), Error> {
         if let Some(Punch { holes: Some(holes), .. }) = self.punch

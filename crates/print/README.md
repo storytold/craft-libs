@@ -156,7 +156,9 @@ whose name matches without case. A choice the driver doesn't list, or drops whil
 the ticket, refuses the job, and so does a hole count, which the Print Schema has no keyword for.
 A choice the job makes replaces the driver dialog's (`driver_settings_dialog`) for that feature.
 A hole count other than 2, 3 or 4, or a bin name other than letters, digits, `-`, `_` and `.`, is
-refused on every platform before anything is sent.
+refused on every platform before anything is sent. On CUPS the bin name must also be an IPP
+keyword (RFC 8011 §5.1.4: a lowercase letter first, no uppercase letter), checked before `lp`
+runs or the print server is reached.
 
 `driver_settings_dialog(&mut job, parent)` opens the job printer's driver dialog
 ([`DocumentProperties`](https://learn.microsoft.com/en-us/windows/win32/printdocs/documentproperties)),
