@@ -157,11 +157,15 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
     sides.contains(&true)
 }
 
-/// Whether the element states a background of its own: a `bgcolor` attribute or a `background`
-/// or `background-color` declaration. Such an element replaces the background it would inherit,
-/// a `<mark>`'s default yellow included, as browsers show.
-fn declares_background(attrs: &[(String, String)], css: &str) -> bool {
-    attr(attrs, "bgcolor").is_some() || decls(css).any(|(name, _)| matches!(name.as_str(), "background" | "background-color"))
+/// The background the element's own declarations paint, with nothing inherited: `None` when it
+/// states none, states a transparent one, or states one the CSS parser drops. A `bgcolor`
+/// attribute is not a declaration, so an inline element's never counts; `background: inherit`
+/// paints the parent's, so that is passed in.
+fn own_background(css: &str, parent_bg: Option<Rgb>) -> Option<Rgb> {
+    let mut probe = Fmt::default();
+    let (mut align, mut preserve, mut page_break, mut page_break_after) = (None, false, false, false);
+    apply_style(css, &mut probe, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
+    probe.background
 }
 
 /// A declaration block's declarations, at most [`MAX_DECLS`]: (property in lower case, value
@@ -1249,9 +1253,9 @@ impl<'r> Builder<'r> {
             .last()
             .and_then(|e| if !self.page && matches!(e.name.as_str(), "body" | "html") { None } else { e.fmt.background.or(e.block_background) });
         apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
-        if declares_background(attrs, css) {
-            // Its own background replaces the one it would inherit; a highlight paints over
-            // character shading, so it would hide this element's colour.
+        if own_background(css, parent_bg).is_some() {
+            // A background of its own replaces the one it would inherit, a `<mark>`'s default
+            // yellow included; a highlight paints over character shading, so it would hide it.
             fmt.highlight = None;
         }
         if kind == ElKind::Pre {

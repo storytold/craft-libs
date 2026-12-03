@@ -1292,6 +1292,36 @@ fn a_mark_that_states_its_own_background_is_not_a_highlight() {
     }
 }
 
+/// A mark's highlight survives what paints no background of its own: a `bgcolor` attribute an
+/// inline element never applies, a transparent child, and a colour the CSS parser drops
+/// (storytold/wordcraft#8694).
+#[test]
+fn a_marks_highlight_survives_what_paints_no_background() {
+    for (html, what) in [
+        (r#"<p><mark bgcolor="red">x</mark></p>"#, "an inline bgcolor"),
+        (r#"<p><mark><span style="background:none">x</span></mark></p>"#, "a transparent child"),
+        (r#"<p><mark style="background-color:not-a-color">x</mark></p>"#, "a colour the parser drops"),
+    ] {
+        let doc = import(html);
+        let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
+        assert!(!p.runs.is_empty(), "expected a run for {what}");
+        for r in &p.runs {
+            assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "{what} keeps the highlight");
+            assert_eq!(r.props.shading, None, "{what} paints no shading");
+        }
+    }
+}
+
+/// A highlight paints over character shading, so it is the colour a flow exports when a run has
+/// both (storytold/wordcraft#8694).
+#[test]
+fn a_highlight_exports_over_the_shading_it_paints_on() {
+    let flow = parse(r#"<p><span style="background-color:#ff0000"><mark>marked</mark></span></p>"#);
+    let html = export_flow(&flow, "en").to_ascii_lowercase();
+    assert!(html.contains("background-color:#ffff00"), "the highlight is what shows: {html}");
+    assert!(!html.contains("background-color:#ff0000"), "the shading under it does not: {html}");
+}
+
 /// HTML has no highlight of its own, so a flow's highlight goes out as the background colour it
 /// paints, as a document's highlight does (storytold/wordcraft#8694).
 #[test]
