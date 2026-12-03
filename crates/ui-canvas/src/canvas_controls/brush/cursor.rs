@@ -44,12 +44,12 @@ pub struct BrushCursorOptions {
     pub painting: PaintingCursor,
     /// Show Only Crosshair While Painting.
     pub show_only_crosshair_while_painting: bool,
-    /// Caps Lock switches to the precise crosshair.
+    /// Caps Lock swaps the precise crosshair and the brush tip.
     pub caps_lock_precise: bool,
 }
 
 impl BrushCursorOptions {
-    /// Painting cursors `painting`, Caps Lock switching to the crosshair.
+    /// Painting cursors `painting`, Caps Lock swapping the crosshair and the brush tip.
     pub fn new(painting: PaintingCursor) -> Self {
         BrushCursorOptions { painting, show_only_crosshair_while_painting: false, caps_lock_precise: true }
     }
@@ -61,7 +61,7 @@ impl BrushCursorOptions {
         self
     }
 
-    /// Whether Caps Lock switches to the crosshair.
+    /// Whether Caps Lock swaps the crosshair and the brush tip.
     #[must_use]
     pub fn caps_lock_precise(mut self, on: bool) -> Self {
         self.caps_lock_precise = on;
@@ -73,7 +73,8 @@ impl BrushCursorOptions {
 /// returns from `CanvasTool::cursor` at `CursorPriority::Tool`.
 ///
 /// The rules, in order (Photoshop's Preferences › Cursors):
-/// 1. Caps Lock with [`BrushCursorOptions::caps_lock_precise`]: the crosshair, whatever else is set.
+/// 1. Caps Lock with [`BrushCursorOptions::caps_lock_precise`]: the crosshair, whatever else is set, except under
+///    Precise, where it is the Normal Brush Tip by the rules below.
 /// 2. Standard: the tool's [`icon`](Self::icon), hotspot at its centre. Precise: the crosshair.
 /// 3. While [`painting`](Self::painting) with [`BrushCursorOptions::show_only_crosshair_while_painting`]: the
 ///    crosshair.
@@ -166,10 +167,13 @@ impl<'a> BrushCursor<'a> {
 
     fn painted(&self, reach: f32, options: &BrushCursorOptions, view: &CanvasView, caps_lock: bool) -> PaintedCursor {
         // Rules 1 and 2.
-        if caps_lock && options.caps_lock_precise {
-            return self.crosshair();
-        }
-        match options.painting {
+        let swap = caps_lock && options.caps_lock_precise;
+        let painting = match options.painting {
+            PaintingCursor::Precise if swap => PaintingCursor::NormalBrushTip,
+            _ if swap => return self.crosshair(),
+            painting => painting,
+        };
+        match painting {
             PaintingCursor::Precise => return self.crosshair(),
             PaintingCursor::Standard => return PaintedCursor::tool(self.icon.clone(), (Vec2::X + Vec2::Y) * (ICON_BOX / 2.0), self.badge),
             PaintingCursor::NormalBrushTip | PaintingCursor::FullSizeBrushTip => {}
@@ -178,7 +182,7 @@ impl<'a> BrushCursor<'a> {
         if self.painting && options.show_only_crosshair_while_painting {
             return self.crosshair();
         }
-        let full = options.painting == PaintingCursor::FullSizeBrushTip;
+        let full = painting == PaintingCursor::FullSizeBrushTip;
         // Rule 5.
         let unit = sanitize(self.tip.diameter) / 2.0;
         let axes_for = |radius: f64| [self.pose.x_axis, self.pose.y_axis].map(|axis| view.map_vec(axis * radius));
