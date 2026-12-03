@@ -895,12 +895,23 @@ impl Writer {
         self.paragraph_borders(p, out);
         if let (Some(li), Some((n, label))) = (p.list, &ls) {
             let lv = li.level.min(8);
-            out.push_str(&format!("\\ls{n}\\ilvl{lv}\\fi-360\\li{}", 720 * (u32::from(lv) + 1)));
+            out.push_str(&format!("\\ls{n}\\ilvl{lv}"));
+            // The paragraph's own indents go after the list reference so they win over the
+            // level's defaults; write the defaults only where the paragraph doesn't set them.
+            if p.spacing.first.is_none() {
+                out.push_str("\\fi-360");
+            }
+            if p.spacing.left.is_none() {
+                out.push_str(&format!("\\li{}", 720 * (u32::from(lv) + 1)));
+            }
             // The closing brace ends the label; a space after it would be text.
             out.push_str(&format!(" {{\\listtext\\pard\\plain {}\\tab}}", esc(label)));
         } else {
             out.push(' ');
         }
+        // Direct spacing and indents last: after a list reference, so the paragraph wins over
+        // the list level's defaults.
+        out.push_str(&spacing_words(&p.spacing));
         self.base = para_style_id(p).and_then(|id| self.style_bases.get(&id).cloned()).unwrap_or_else(|| style_fmt(p.kind));
         self.inlines(&p.inlines, out);
         self.base = Fmt::default();
@@ -917,6 +928,7 @@ impl Writer {
     /// Previous direct layout values belong inside oldpprops, after the style defaults.
     fn old_para_ctl(&mut self, p: &Para, intbl: bool) -> String {
         let mut out = self.para_ctl(p, intbl);
+        out.push_str(&spacing_words(&p.spacing));
         self.paragraph_borders(p, &mut out);
         out
     }
@@ -979,7 +991,6 @@ impl Writer {
                 Kind::Normal => {}
             }
         }
-        out.push_str(&spacing_words(&p.spacing));
         out
     }
 

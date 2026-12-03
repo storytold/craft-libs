@@ -2529,3 +2529,13 @@ fn export_uses_the_documents_paragraph_styles() {
     // A style outside the fixed slots follows from 10 and the paragraph uses it.
     assert!(rtf.contains("\\s10") && rtf.contains("Pull Quote;"), "{rtf}");
 }
+
+/// A list paragraph's own indents are written after the list reference, so the level's defaults
+/// do not replace them on the round trip.
+#[test]
+fn a_list_paragraph_keeps_the_indent_it_set() {
+    let d = import(br"{\rtf1\ansi\pard\ls1\ilvl0\li1440\fi-200 Item\par}").unwrap();
+    let again = import(export(&d).as_bytes()).unwrap();
+    let ind = |d: &Document| d.body.iter().find_map(|b| b.as_para()).map(|p| (p.props.indent_left, p.props.indent_first)).unwrap();
+    assert_eq!(ind(&again), ind(&d));
+}
