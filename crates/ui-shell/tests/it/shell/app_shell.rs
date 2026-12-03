@@ -1082,3 +1082,36 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
         assert!((button.center().y - slot.center().y).abs() <= 1.0, "{ppp}: the button {button:?} sits on the slot's middle {slot:?}");
     }
 }
+
+#[trial]
+fn fixed_extent_slots_and_body_run_once_per_resize_frame() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::contract::ShowContainer as _;
+    let slot_runs = Rc::new(Cell::new(0usize));
+    let body_runs = Rc::new(Cell::new(0usize));
+    let (slot_seen, body_seen) = (Rc::clone(&slot_runs), Rc::clone(&body_runs));
+    let mut fixture = Fixture::new(move |ui| {
+        let (slot_seen, body_seen) = (Rc::clone(&slot_seen), Rc::clone(&body_seen));
+        AppShell::new(WindowKey::main())
+            .status(
+                true,
+                |_| None,
+                move |ui, _, _: &mut ()| {
+                    slot_seen.set(slot_seen.get() + 1);
+                    Bar::new("Status", BarKind::Status).show(ui, |_, _| {});
+                },
+            )
+            .body(move |_, _, _| {
+                body_seen.set(body_seen.get() + 1);
+            })
+            .show(ui, &mut ());
+    });
+    fixture.room(Vec2::new(700.0, 400.0)).settle();
+    for width in [660.0, 620.0, 580.0] {
+        slot_runs.set(0);
+        body_runs.set(0);
+        fixture.room(Vec2::new(width, 400.0)).frame(vec![]);
+        assert_eq!(slot_runs.get(), 1, "fixed-extent status slot must run once on resize to {width}");
+        assert_eq!(body_runs.get(), 1, "fixed-extent body pane must run once on resize to {width}");
+    }
+}
