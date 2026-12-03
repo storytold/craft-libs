@@ -12,9 +12,14 @@ const TYPES: &[&str] =
     &["FeatureCollection", "Feature", "Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon", "GeometryCollection"];
 const GEOMETRY_TYPES: [&str; 6] = ["Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"];
 
-/// Whether the start of `bytes` (its first 64 KiB) is a JSON object whose own `"type"` member
-/// names a GeoJSON object, for telling GeoJSON from other `.json` files. A `"type"` inside a
-/// nested object, as in TopoJSON, does not count.
+/// Whether the start of `bytes` is a JSON object whose own `"type"` member names a GeoJSON
+/// object, for telling GeoJSON from other `.json` files. A `"type"` inside a nested object, as
+/// in TopoJSON, does not count. Member names and the type are compared after JSON unescaping,
+/// as [`read_geojson`](crate::read_geojson) reads them.
+///
+/// This is a hint, not a validation: it looks at the first 64 KiB only, so a valid file whose
+/// root `type` comes later (or is repeated, where the reader keeps the last) can be missed, and
+/// a file it accepts can still fail to read.
 pub fn sniff(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(65_536)];
     let text = String::from_utf8_lossy(head);
@@ -31,11 +36,13 @@ pub fn sniff(bytes: &[u8]) -> bool {
             '"' => {
                 let Some(end) = string_end(t, i) else { return false };
                 if depth == 1
-                    && &t[i..end] == "\"type\""
+                    && unescape(&t[i..end]).as_deref() == Some("type")
                     && let Some(value) = t[end..].trim_start().strip_prefix(':')
                 {
-                    let name = value.trim_start().strip_prefix('"');
-                    return name.is_some_and(|v| TYPES.iter().any(|ty| v.strip_prefix(ty).is_some_and(|r| r.starts_with('"'))));
+                    let value = value.trim_start();
+                    let start = t.len() - value.len();
+                    let name = value.starts_with('"').then(|| string_end(t, start)).flatten().and_then(|e| unescape(&t[start..e]));
+                    return name.is_some_and(|n| TYPES.contains(&n.as_str()));
                 }
                 while chars.next().is_some_and(|(j, _)| j + 1 < end) {}
             }
@@ -43,6 +50,11 @@ pub fn sniff(bytes: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// A JSON string token (quotes included) as its text.
+fn unescape(token: &str) -> Option<String> {
+    serde_json::from_str(token).ok()
 }
 
 /// The byte just past the JSON string that starts with the quote at `start`.

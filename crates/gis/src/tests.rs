@@ -348,6 +348,10 @@ fn only_the_root_type_makes_a_file_geojson() {
     assert!(read_geojson(topo, Limits::default()).is_err(), "an unknown root type is refused, not read as an empty geometry");
     assert!(sniff_geojson(br#"{"bbox":[0,0,1,1],"note":"a \"type\": \"x\"","type":"Feature","geometry":null}"#));
     assert!(sniff_geojson(br#"{"note":"type","type":"Feature","geometry":null}"#), "a value that reads type is not the key");
+    let escaped = br#"{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}"#;
+    assert!(sniff_geojson(escaped), "escaped names are read as the reader reads them");
+    assert!(read_geojson(escaped, Limits::default()).is_ok());
+    assert!(!sniff_geojson(br#"{"type":"Features"}"#), "a type that only starts like one does not count");
 }
 
 #[test]
