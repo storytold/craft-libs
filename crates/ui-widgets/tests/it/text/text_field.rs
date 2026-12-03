@@ -778,3 +778,32 @@ fn an_inline_field_paints_no_box_until_it_holds_focus() {
     assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
     assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
 }
+
+/// A search field over a kept value empties it on its clear part, as one over the app's own text does: the field's
+/// shown value is the query a panel filters by (PdfCraft's Bookmarks search). WIP: fails on integration/print-4859
+/// (07e4797a), where the kept value keeps the typed text after the click.
+#[trial]
+fn a_kept_search_field_empties_on_its_clear_part() {
+    let shown = Rc::new(RefCell::new(None::<String>));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (seen, field) = (shown.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextField::search("Search", Bind::<String>::kept()).show(ui);
+        field.set(out.response.id);
+        *seen.borrow_mut() = match out.shown {
+            Some(craft_ui::contract::Mixed::Same(text)) => Some(text.as_str().to_owned()),
+            _ => None,
+        };
+    });
+    fixture.settle();
+    let node = fixture.node_of(id.get()).expect("the field's node");
+    fixture.click(&node);
+    fixture.type_text("child B");
+    fixture.idle(3);
+    assert_eq!(shown.borrow().as_deref(), Some("child B"));
+    let clear = fixture.part(id.get(), CLEAR).expect("a search field with text shows the clear part");
+    fixture.click(&clear);
+    fixture.idle(3);
+    assert_eq!(shown.borrow().as_deref().unwrap_or_default(), "", "the clear part empties the kept value");
+    assert_eq!(fixture.tree().value(id.get()).unwrap_or_default(), "", "the field reads empty");
+}
