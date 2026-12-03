@@ -4,11 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-dcl
-
-- New: a bounded parser for DCL dialog definition text, extracted from CADCraft
-  (storytold/cadcraft#3565) with its limits and tests.
-
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs
@@ -17,6 +12,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The native header now uses format version 2. This pre-release format supersedes the earlier
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
+
+### craft-dcl
+
+- New: a bounded parser for DCL dialog definition text, extracted from CADCraft
+  (storytold/cadcraft#3565) with its limits and tests.
 
 ## v0.1.0 — 2026-10-12
 
