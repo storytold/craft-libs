@@ -11,7 +11,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetFns, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
-use egui::{Response, Ui};
+use egui::{Color32, Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
 use super::contour::{ContourAction, ContourRequest, ContourSampler};
@@ -127,6 +127,7 @@ pub struct LayerStyleDialog<'a> {
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
     gradient_presets: &'a [(String, GradientStops)],
+    blend_if_colors: &'a [Color32],
 }
 
 impl<'a> LayerStyleDialog<'a> {
@@ -145,6 +146,7 @@ impl<'a> LayerStyleDialog<'a> {
             sampler: None,
             style_presets: None,
             gradient_presets: &[],
+            blend_if_colors: &[],
         }
     }
 
@@ -172,6 +174,13 @@ impl<'a> LayerStyleDialog<'a> {
     /// The blend modes the Blend Mode selects offer (the host's list, with `Entry::separator()` between groups).
     pub fn blend_modes(mut self, modes: &'a [Entry<String>]) -> Self {
         self.blend_modes = modes;
+        self
+    }
+
+    /// The right end of each Blend If ramp, indexed by the channel number stored in
+    /// [`BlendIf::channel`](crate::layer_style::BlendIf::channel). Unspecified channels use white.
+    pub fn blend_if_colors(mut self, colors: &'a [Color32]) -> Self {
+        self.blend_if_colors = colors;
         self
     }
 
@@ -216,6 +225,7 @@ impl<'a> LayerStyleDialog<'a> {
             sampler,
             style_presets,
             gradient_presets,
+            blend_if_colors,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<LayerStyleWords>();
@@ -249,6 +259,7 @@ impl<'a> LayerStyleDialog<'a> {
                     user_contours,
                     sampler,
                     gradient_presets,
+                    blend_if_colors,
                     channel_names,
                     words: &words,
                     units: &units,
@@ -331,6 +342,7 @@ struct PageEnv<'a> {
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
+    blend_if_colors: &'a [Color32],
     channel_names: &'a [String],
     words: &'a LayerStyleWords,
     units: &'a craft_ui::runtime::env::Units,
@@ -410,6 +422,7 @@ impl Work {
                     blend_if_channel: self.next.blend_if_channel,
                     channel_names: env.channel_names,
                     blend_modes: env.blend_modes,
+                    blend_if_colors: env.blend_if_colors,
                 };
                 let out = blending_page(ui, &input);
                 push_edit(&mut self.edit, out.edit);

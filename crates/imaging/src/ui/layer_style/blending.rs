@@ -11,7 +11,7 @@ use craft_ui::pickers::Select;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::sections::{HeaderStrength, Section};
-use egui::Ui;
+use egui::{Color32, Ui};
 
 use super::BlendIfBar;
 use super::labels::LayerStyleWords;
@@ -28,6 +28,8 @@ pub(super) struct BlendingInput<'a> {
     pub channel_names: &'a [String],
     /// The blend modes the Blend Mode select offers; a separator entry divides the groups.
     pub blend_modes: &'a [Entry<String>],
+    /// The optional ramp endpoints indexed by the host's Blend If channel number.
+    pub blend_if_colors: &'a [Color32],
 }
 
 /// What the Blending Options page reports in one pass.
@@ -173,10 +175,11 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
                     }
                 });
                 let entry = b.blend_if[shown];
+                let ramp_end = input.blend_if_colors.get(entry.channel).copied().unwrap_or(Color32::WHITE);
                 for (caption, underlying) in [(&words.this_layer, false), (&words.underlying_layer, true)] {
                     let range = if underlying { entry.underlying } else { entry.this_layer };
                     Stack::new().id_salt(("blendIf", shown, underlying)).show(ui, |ui, _| {
-                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).show(ui);
+                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).ramp_end(ramp_end).show(ui);
                         push(style_edit(&edit, style, |v: &BlendIfRange| {
                             StyleOp::Blending(BlendingOp::BlendIf { entry: shown, underlying, range: *v })
                         }));
