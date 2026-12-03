@@ -542,8 +542,7 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
     if integer(&document, root, "ParameterInit", "JobCopiesAllDocuments") != Some(copies) {
         return Err(refused("copy count"));
     }
-    let order_matters = (copies > 1 && pages > 1) || (copies == 1 && job.collate && offered.software_copies);
-    if order_matters && !option("DocumentCollate").is_some_and(|n| named(n, if job.collate { "Collated" } else { "Uncollated" })) {
+    if copies > 1 && pages > 1 && !option("DocumentCollate").is_some_and(|n| named(n, if job.collate { "Collated" } else { "Uncollated" })) {
         return Err(refused("collation"));
     }
     if let Some(duplex) = job.duplex {

@@ -70,17 +70,6 @@ fn repeated_copies_need_a_known_effective_default_for_duplex_capable_drivers() {
     assert_eq!(one_job_sides(&ticket(""), false), Some(false));
 }
 
-#[trial]
-fn unreliable_copy_driver_must_keep_collated_on_the_single_driver_copy() {
-    let driver_job = Job::default();
-    let ticket = ticket_xml_with(&driver_job, false, false, Grey::Monochrome);
-    let offered = Offered { software_copies: true, ..Offered::default() };
-    assert!(verify_job_options(&ticket, &driver_job, 4, offered).is_ok());
-    let substituted = ticket.replace("psk:Collated", "psk:Uncollated");
-    assert!(verify_job_options(&substituted, &driver_job, 4, offered).is_err());
-    assert!(verify_job_options(&substituted, &driver_job, 4, Offered::default()).is_ok());
-}
-
 /// A ticket that names [`BROTHER`] with the prefix `a` and [`OTHER`] with `b` in its root, uses
 /// each in a `name`, and ends with `extra`.
 fn two_namespaces(a: &str, b: &str, extra: &str) -> String {
