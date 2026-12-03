@@ -6,7 +6,7 @@
 //! [`read`] gives a [`Workbook`]: the worksheets with their cells (values, cached formula
 //! results, and formulas as A1 text, including shared and array formulas), the cell formats
 //! (number formats, fonts, fills, borders, alignment, protection, with palette colours
-//! resolved), user-defined cell styles, merged cells, column and row records, sheet display
+//! resolved), the formatting runs of shared strings, user-defined cell styles, merged cells, column and row records, sheet display
 //! flags, calculation settings, defined names, print areas and print titles, data validation
 //! rules, cell comments, conditional formats ("cell value is" and "formula is"), pictures with
 //! their cell anchors, the AutoFilter range, and the 1904 date flag. Widths, heights and anchors
@@ -51,6 +51,7 @@ mod styles;
 pub mod testing;
 
 pub use craft_sheet::{DEFAULT_PALETTE, quote_sheet, sheet_needs_quotes};
+pub use model::TextRun;
 pub use model::{
     Alignment, BorderLine, BorderStyle, Borders, Calc, CalcMode, Cell, CellError, CellFormat, CellRef, ClientAnchor, Color, Column, ConditionRule,
     ConditionalFormat, DataValidation, DefinedName, DifferentialFormat, DxfFill, ErrorStyle, Fill, Font, Formula, HAlign, Note, Operator, Pattern,
