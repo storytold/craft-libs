@@ -69,6 +69,35 @@ pub fn save_new(path: &Path, app: &str, snapshot: &Payload, history: Option<&Pay
 
 /// Read one complete checkpoint with allocation bounds. An unreadable snapshot, different app
 /// identifier, or unsupported container version prevents restore.
+///
+/// # Example
+///
+/// The outer error prevents recovery. A history error still leaves a verified
+/// snapshot. Ask the user before opening it as a separate recovery copy.
+///
+/// ```
+/// use craft_platform::session::checkpoint::{Limits, read};
+///
+/// # fn prepare(input: &[u8]) -> std::io::Result<()> {
+/// let saved = read(input, "my-editor", Limits { snapshot_bytes: 8_000_000, history_bytes: 32_000_000 })?;
+/// match saved.history {
+///     Ok(Some(history)) => {
+///         // The app can validate the schemas and prepare a full restore.
+///         let (snapshot, history) = (saved.snapshot, history);
+///         # let _ = (snapshot, history);
+///     }
+///     Ok(None) => {
+///         // Offer the snapshot as a recovery copy without history.
+///         # let _ = saved.snapshot;
+///     }
+///     Err(reason) => {
+///         // Explain the history error and offer the verified snapshot copy.
+///         # let _ = (saved.snapshot, reason);
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub fn read(mut input: impl Read, app: &str, limits: Limits) -> io::Result<Checkpoint> {
     let mut magic = [0; MAGIC.len()];
     input.read_exact(&mut magic)?;
