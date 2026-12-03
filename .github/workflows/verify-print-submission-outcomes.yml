@@ -1,0 +1,48 @@
+name: Verify the queue receipt and uncertain submission contracts
+on:
+  push:
+    branches: [verify/print-submission-outcomes-4859]
+permissions:
+  contents: read
+jobs:
+  submission:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Choose an isolated build directory on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $disk.Root "print-submission-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Verify CUPS and the isolated helper against disposable local transport fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p craft-print --lib -- --skip windows_native 2>&1 | tee submission-tests.log
+          grep -E 'helper_crash_after_acceptance_keeps_the_receipt_and_exit_code.*ok' submission-tests.log
+          grep -E 'lp_failure_after_acceptance_preserves_the_request_id_and_exit.*ok' submission-tests.log
+          grep -E 'ipp_keeps_the_job_id_and_native_status_when_the_reply_disagrees.*ok' submission-tests.log
+          grep -E 'direct_cups_cannot_silently_discard_secure_print_requirements.*ok' submission-tests.log
+      - name: Lint the shared submission APIs
+        shell: bash
+        run: cargo clippy --locked -p craft-print -- -D warnings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: print-submission-${{ runner.os }}
+          path: submission-tests.log
+          if-no-files-found: warn
