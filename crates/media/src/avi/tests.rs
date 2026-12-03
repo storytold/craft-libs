@@ -688,9 +688,19 @@ impl ByteSource for Runs {
 
 /// One `RIFF AVI ` holding more than 4 GB without OpenDML, as Godot's movie maker writes it: the
 /// `movi` size and the `idx1` offsets wrapped at 2^32, and the `RIFF` size wrapped and a few
-/// bytes short. Every frame is found, also the one past 4 GB.
+/// bytes short. Every frame is found, also the one past 4 GB, even when frame data at the stated
+/// `movi` end looks like a chunk header, and when JUNK between frames keeps an offset's drop
+/// under 2 GB.
 #[test]
 fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
+    for stray in [&[0u8; 0][..], b"ABCD\x20\0\0\0", b"ABCD\xf0\xff\xff\xff"] {
+        for mid_off in [3u64 << 30, 1 << 30] {
+            wrapped_riff(stray, mid_off);
+        }
+    }
+}
+
+fn wrapped_riff(stray: &[u8], mid_off: u64) {
     let wrap = 1u64 << 32;
     let mut avih = vec![0u8; 56];
     avih[24..28].copy_from_slice(&1u32.to_le_bytes());
@@ -702,8 +712,7 @@ fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
     let movi = head.len() as u64 + 8;
     head.extend(b"LIST\0\0\0\0movi");
     head.extend(chunk(b"00dc", &[1; 10]));
-    // a frame 3 GB in, then one past 4 GB
-    let mid_off = 3 << 30;
+    // a frame `mid_off` in, then one past 4 GB
     let mid = chunk(b"00dc", &[3; 8]);
     let late_off = wrap + 64;
     let late = chunk(b"00dc", &[2; 6]);
@@ -720,7 +729,9 @@ fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
     head[4..8].copy_from_slice(&((len - 8 - 6) as u32).to_le_bytes());
     let movi_size = idx1_at - movi;
     head[movi as usize - 4..movi as usize].copy_from_slice(&(movi_size as u32).to_le_bytes());
-    let src = Runs(vec![(0, head), (movi + mid_off, mid), (movi + late_off, late), (idx1_at, idx1)], len);
+    // frame data where the wrapped `movi` size ends
+    let stray_at = movi + (movi_size as u32) as u64;
+    let src = Runs(vec![(0, head), (stray_at, stray.to_vec()), (movi + mid_off, mid), (movi + late_off, late), (idx1_at, idx1)], len);
     let f = open(&src).unwrap();
     assert_eq!(f.index, IndexSource::Idx1);
     let chunks = &f.streams[0].chunks;

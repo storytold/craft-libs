@@ -383,10 +383,23 @@ const WRAP: u64 = 1 << 32;
 const MAX_WRAPS: u64 = 64;
 
 /// Whether a chunk could start at `at` (or `[.., to)` ends there): its id is four letters,
-/// digits or spaces, as every RIFF id is and stray frame data rarely is.
+/// digits or spaces, as every RIFF id is, its size fits before `to`, and where it ends either
+/// `to` is or the next id looks like one too. Stray frame data passes rarely (the first id about
+/// once in 270, both about once in 70 000).
 fn chunk_starts<S: ByteSource + ?Sized>(src: &S, at: u64, to: u64) -> bool {
-    at == to
-        || (at.checked_add(8).is_some_and(|e| e <= to) && read(src, at, 4).is_ok_and(|id| id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ')))
+    let id_at = |at: u64| {
+        at.checked_add(8).is_some_and(|e| e <= to) && read(src, at, 4).is_ok_and(|id| id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' '))
+    };
+    if at == to {
+        return true;
+    }
+    if !id_at(at) {
+        return false;
+    }
+    let Ok(h) = read(src, at, 8) else { return false };
+    let size = u64::from(le32(&h, 4));
+    let end = at + 8 + size + (size & 1);
+    end == to || (end == to + 1 && size & 1 == 1) || (end < to && id_at(end))
 }
 
 /// The real size of a `RIFF` or `LIST` chunk whose data starts at `data` inside `[.., to)`.
@@ -723,8 +736,8 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 /// relative to the `movi` list's type id, or (some writers) absolute: the first entry decides.
 /// When the `movi` list (`movi`, its type id, to `movi_end`) reaches more than 4 GB past the
 /// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
-/// wrapped: entries are in file order, so one that drops by more than 2 GB from the one before is
-/// counted on past the next 4 GB.
+/// wrapped: entries are in file order, so one that drops from the one before is counted on past
+/// the next 4 GB.
 fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, (movi, movi_end): (u64, u64)) {
     let Ok(b) = read(src, at, size.min(src.len() / 2)) else { return };
     let entries: Vec<&[u8]> = b.as_chunks::<16>().0.iter().map(|e| e.as_slice()).collect();
@@ -742,7 +755,7 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
     let (mut high, mut last) = (0u64, 0u32);
     for e in entries {
         let (id, flags, low, len) = (fourcc(e, 0), le32(e, 4), le32(e, 8), le32(e, 12));
-        if wraps && low < last && last - low > u32::MAX / 2 {
+        if wraps && low < last {
             high += WRAP;
         }
         last = low;
