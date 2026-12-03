@@ -3,8 +3,10 @@
 use super::strip;
 use super::{ColorArea, ColorStrip};
 use crate::AreaMode;
-use craft_behavior::{EditEvent, EditEvents, Metrics, PartKey, Sense};
-use craft_theme::Srgba;
+use craft_behavior::geometry::geom::clip_segment;
+use craft_behavior::kurbo::{Point, Rect as PlaneRect};
+use craft_behavior::{EditEvent, EditEvents, GesturePhase, Metrics, PartKey, PointerButton, PointerEvent, Sense};
+use craft_theme::{ModelValues, Srgba};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPOVER_PAD, PaintUi, PartsCx,
     Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
@@ -12,6 +14,7 @@ use craft_ui::contract::{
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::frame;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::pointer;
 use craft_ui::style::{ComponentStyle, StyleCx, UiTokens};
@@ -84,7 +87,7 @@ fn origin(tokens: &UiTokens, at: Pos2, start: Option<Srgba>) -> Pos2 {
 /// The area and hue strip in a popover at `at`, with the start colour under it, driven by the host's press: the pick
 /// maps the runtime's pass pointer through `ColorArea` and the strip's `value_at`, on a pass the pointer moved in
 /// (a rerun pass of the frame has no move and picks nothing); no pick while the pointer is still `at`; one gesture
-/// per open; Escape or `held(false)` commits and closes. The HUD keeps no state.
+/// per open; Escape or `held(false)` commits and closes.
 ///
 /// The host shows the HUD while its press is held and stops showing it once `closed` is reported.
 #[must_use = "show the HUD with `show`"]
@@ -95,12 +98,13 @@ pub struct ColorHud<'a> {
     color: Bind<'a, Srgba>,
     start: Option<Srgba>,
     held: bool,
+    edge_crossing: bool,
 }
 
 impl<'a> ColorHud<'a> {
     /// A HUD named `label` at `at` over `color`.
     pub fn new(label: impl Into<Label>, at: Pos2, color: Bind<'a, Srgba>) -> Self {
-        ColorHud { label: label.into(), at, color, start: None, held: true }
+        ColorHud { label: label.into(), at, color, start: None, held: true, edge_crossing: false }
     }
 
     /// The colour under `at` when the host's press began; the popover is placed so this colour's point sits at `at`.
@@ -116,9 +120,16 @@ impl<'a> ColorHud<'a> {
         self
     }
 
+    /// Picks saturation and brightness where the pointer leaves the square. Hue picks only on the painted strip,
+    /// excluding its first and last screen pixel rows.
+    pub fn with_edge_crossing(mut self) -> Self {
+        self.edge_crossing = true;
+        self
+    }
+
     /// Draws the HUD.
     pub fn show(self, ui: &mut Ui) -> ColorHudOutput {
-        let ColorHud { label, at, mut color, start, held } = self;
+        let ColorHud { label, at, mut color, start, held, edge_crossing } = self;
         let origin = origin(&Env::of(ui).tokens, at, start);
         let shown = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First).show(ui, |ui, body| {
             // A released press closes the HUD; the pick below commits in this same pass.
@@ -126,7 +137,7 @@ impl<'a> ColorHud<'a> {
                 body.request_close();
             }
             let live = held && body.is_open();
-            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live).show(ui);
+            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, edge_crossing).show(ui);
             // A commit while the press is held is Escape's: the picked colour stays and the popover closes.
             if held && (&edit.events).into_iter().any(|event| matches!(event, EditEvent::Commit { .. })) {
                 body.request_close_as(CloseReason::Escape);
@@ -174,6 +185,72 @@ struct HudPickStyle {
     plot: f32,
     strip_width: f32,
     gap: f32,
+    strip_inset: f32,
+}
+
+/// The preceding pointer sample and any model components the bound RGB could not represent, for this open only.
+#[derive(Clone, Copy, Default)]
+struct PickPath {
+    open: Option<(Pos2, u64)>,
+    previous: Option<Pos2>,
+    sampled: Option<(Srgba, ModelValues)>,
+}
+
+impl PickPath {
+    fn shown(&mut self, at: Pos2, pass: u64) {
+        if !self.open.is_some_and(|(anchor, last)| anchor == at && (last..=last.saturating_add(1)).contains(&pass)) {
+            self.restart(at);
+        }
+        self.open = Some((at, pass));
+    }
+
+    fn restart(&mut self, at: Pos2) {
+        self.previous = Some(at);
+        self.sampled = None;
+    }
+
+    fn forget_pointer(&mut self) {
+        self.previous = None;
+        self.sampled = None;
+    }
+
+    fn values_for(&mut self, bound: Srgba, defaults: ModelValues) -> ModelValues {
+        match self.sampled {
+            Some((previous, values)) if previous == bound => values,
+            _ => {
+                self.sampled = None;
+                defaults
+            }
+        }
+    }
+}
+
+/// The square is convex, so a segment starting in it has at most one exit.
+fn square_exit(area: Rect, from: Pos2, to: Pos2) -> Option<Pos2> {
+    let point = |p: Pos2| Point::new(f64::from(p.x), f64::from(p.y));
+    let rect = PlaneRect::new(f64::from(area.min.x), f64::from(area.min.y), f64::from(area.max.x), f64::from(area.max.y));
+    clip_segment(point(from), point(to), rect).map(|(_, edge)| pos2(edge.x as f32, edge.y as f32))
+}
+
+/// The gradient alone hits, excluding the first and last physical rows it covers.
+fn over_strip(painted: Rect, at: Pos2, ppp: f32) -> bool {
+    let row = (at.y * ppp).floor();
+    at.x >= painted.left() && at.x < painted.right() && row > (painted.top() * ppp).floor() && row < (painted.bottom() * ppp).ceil() - 1.0
+}
+
+fn pick_sample(area: Rect, strip: Rect, ppp: f32, previous: Option<Pos2>, at: Pos2, values: &mut ModelValues) -> bool {
+    if previous == Some(at) {
+        return false;
+    }
+    let square = if area.contains(at) { Some(at) } else { previous.filter(|from| area.contains(*from)).and_then(|from| square_exit(area, from, at)) };
+    if let Some(point) = square {
+        *values = ColorArea::new("", MODE, Bind::given(*values)).value_at(area, values, point);
+    }
+    let hue = over_strip(strip, at, ppp);
+    if hue {
+        *values = strip::value_at(strip, MODE, values, at);
+    }
+    square.is_some() || hue
 }
 
 impl HudPickStyle {
@@ -199,11 +276,12 @@ struct HudPick<'a> {
     at: Pos2,
     /// Whether the press is held and the popover open.
     live: bool,
+    edge_crossing: bool,
 }
 
 impl<'a> HudPick<'a> {
-    fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool) -> Self {
-        HudPick { common: Common::new(), color, at, live }.label(label)
+    fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool, edge_crossing: bool) -> Self {
+        HudPick { common: Common::new(), color, at, live, edge_crossing }.label(label)
     }
 }
 
@@ -218,7 +296,13 @@ impl Component for HudPick<'_> {
 
     fn style(cx: &StyleCx<'_>, _: HudPickStyleKey) -> HudPickStyle {
         let geometry = Geometry::of(cx.tokens);
-        HudPickStyle { metrics: Metrics::new(), plot: geometry.plot, strip_width: geometry.strip_width, gap: geometry.gap }
+        HudPickStyle {
+            metrics: Metrics::new(),
+            plot: geometry.plot,
+            strip_width: geometry.strip_width,
+            gap: geometry.gap,
+            strip_inset: cx.tokens.size.handle.sm,
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -240,31 +324,76 @@ impl Component for HudPick<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let running = cx.gesture().is_some();
+        let phase = cx.gesture();
+        let running = phase.is_some();
         if !self.live {
             if running {
                 cx.commit();
             }
             return;
         }
-        // Only a pass the pointer moved in picks: a rerun pass of the frame has no move. The press that opened the HUD
-        // picks nothing until the pointer leaves `at`, unless a gesture already runs.
-        let moved = pointer::with_pass_pointer(&cx.ctx, |pass| pass.stirred.then_some(pass.hover).flatten());
-        let Some(pointer) = moved.filter(|pointer| *pointer != self.at || running) else { return };
         let geometry = cx.style.geometry();
-        let (area, strip) = (geometry.area(cx.rect.min), geometry.strip(cx.rect.min));
-        let current = cx.value().copied().unwrap_or(BLACK);
-        let values = MODE.model().from_srgb(current);
-        let picked = if area.contains(pointer) {
-            Some(ColorArea::new("", MODE, Bind::given(values)).value_at(area, &values, pointer))
-        } else if strip.contains(pointer) {
-            Some(strip::value_at(strip, MODE, &values, pointer))
+        let area = geometry.area(cx.rect.min);
+        let strip = geometry.strip(cx.rect.min);
+        if self.edge_crossing && matches!(phase, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
+            return;
+        }
+        // The running gesture can still show its last proposal while the host has changed the bound colour.
+        let bound = if self.edge_crossing { self.color.value().or_else(|| cx.value()) } else { cx.value() };
+        let current = bound.copied().unwrap_or(BLACK);
+        let model = MODE.model();
+        let stored = model.from_srgb(current);
+        let (picked, path) = if self.edge_crossing {
+            let ctx = cx.ctx.clone();
+            let Some(frame) = frame::running(&ctx) else { return };
+            let strip = strip.shrink2(vec2(cx.style.strip_inset, 0.0));
+            let ppp = ctx.pixels_per_point();
+            let path = cx.core.memory.shown::<PickPath>(cx.core.id);
+            path.shown(self.at, frame.pass_nr);
+            let mut values = path.values_for(current, stored);
+            let picked = pointer::with_pass_pointer(&ctx, |pass| {
+                if pass.focus_lost {
+                    path.forget_pointer();
+                    return false;
+                }
+                let mut picked = false;
+                // Reruns and modifier-only passes contain no moves. Keep the actual order when a frame has several.
+                for event in &pass.events {
+                    match *event {
+                        PointerEvent::Moved { at, .. } => {
+                            picked |= pick_sample(area, strip, ppp, path.previous, at, &mut values);
+                            path.previous = Some(at);
+                        }
+                        PointerEvent::Pressed { button: PointerButton::Secondary, pos, .. } if pos == self.at => {
+                            path.restart(self.at);
+                            values = stored;
+                            picked = false;
+                        }
+                        PointerEvent::Released { button: PointerButton::Secondary, .. } | PointerEvent::Gone => path.forget_pointer(),
+                        _ => {}
+                    }
+                }
+                picked
+            });
+            (picked.then_some(values), Some(path))
         } else {
-            None
+            let moved = pointer::with_pass_pointer(&cx.ctx, |pass| pass.stirred.then_some(pass.hover).flatten());
+            let Some(pointer) = moved.filter(|pointer| *pointer != self.at || running) else { return };
+            let picked = if area.contains(pointer) {
+                Some(ColorArea::new("", MODE, Bind::given(stored)).value_at(area, &stored, pointer))
+            } else if strip.contains(pointer) {
+                Some(strip::value_at(strip, MODE, &stored, pointer))
+            } else {
+                None
+            };
+            (picked, None)
         };
-        let Some(picked) = picked else { return };
-        let mut next = MODE.model().to_srgb(&picked.values);
+        let Some(values) = picked else { return };
+        let mut next = model.to_srgb(&values.values);
         next.a = current.a;
+        if let Some(path) = path.filter(|path| path.previous.is_some()) {
+            path.sampled = Some((next, values));
+        }
         if next != current {
             cx.propose(next);
         }
@@ -278,6 +407,118 @@ impl Component for HudPick<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<Srgba> {
-        cx.edit_response()
+        let edit = cx.edit_response();
+        if self.edge_crossing && (!self.live || edit.events.ended().is_some()) {
+            *cx.core.memory.shown::<PickPath>(cx.core.id) = PickPath::default();
+        }
+        edit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft_ui::testing::trial;
+
+    use super::*;
+
+    const CENTER: Pos2 = pos2(1000.0, 450.0);
+    const AREA: Rect = Rect { min: pos2(923.0, 373.0), max: pos2(1075.0, 526.0) };
+    const BAR: Rect = Rect { min: pos2(1100.0, 373.0), max: pos2(1130.0, 526.0) };
+
+    fn start() -> ModelValues {
+        MODE.model().from_srgb(Srgba::rgb(0.5, 0.25, 0.25))
+    }
+
+    #[trial]
+    fn a_square_departure_picks_the_crossed_edge_even_in_the_gap() {
+        for (from, to, saturation, brightness) in [
+            (CENTER, pos2(960.0, 300.0), 37.0, 100.0),
+            (CENTER, pos2(1200.0, 400.0), 100.0, 62.0),
+            (CENTER, pos2(1085.0, 400.0), 100.0, 80.0),
+            (CENTER, pos2(850.0, 450.0), 0.0, 50.0),
+            (CENTER, pos2(960.0, 650.0), 41.0, 0.0),
+            (pos2(940.0, 500.0), pos2(1040.0, 300.0), 52.0, 100.0),
+        ] {
+            let mut values = start();
+            assert!(pick_sample(AREA, BAR, 1.0, Some(from), to, &mut values));
+            let [h, s, b, ..] = values.values;
+            assert_eq!(h, start().values[0]);
+            assert!((s.round() - saturation).abs() <= 1.0 && (b.round() - brightness).abs() <= 1.0, "{from:?} → {to:?}: {s}/{b}");
+        }
+    }
+
+    #[trial]
+    fn strip_arrival_picks_both_the_square_edge_and_hue_then_only_valid_regions_pick() {
+        let mut values = start();
+        let strip_point = pos2(1117.0, 400.0);
+        assert!(pick_sample(AREA, BAR, 1.0, Some(CENTER), strip_point, &mut values));
+        assert_eq!(values.values[0], strip::value_at(BAR, MODE, &start(), strip_point).values[0]);
+        assert!((values.values[1] - 100.0).abs() <= 1.0 && (values.values[2] - 71.0).abs() <= 1.0);
+
+        let after_strip = values;
+        let mut previous = strip_point;
+        for at in [pos2(1117.0, 370.0), pos2(1200.0, 400.0), pos2(1085.0, 420.0), pos2(1117.0, 526.0)] {
+            assert!(!pick_sample(AREA, BAR, 1.0, Some(previous), at, &mut values));
+            assert_eq!(values, after_strip);
+            previous = at;
+        }
+        assert!(pick_sample(AREA, BAR, 1.0, Some(previous), pos2(1117.0, 470.0), &mut values));
+        assert_ne!(values.values[0], after_strip.values[0]);
+        let hue = values.values[0];
+        assert!(pick_sample(AREA, BAR, 1.0, Some(pos2(1117.0, 470.0)), CENTER, &mut values));
+        assert_eq!(values.values[0], hue);
+        assert!((values.values[1] - 50.0).abs() <= 1.0 && (values.values[2] - 50.0).abs() <= 1.0);
+    }
+
+    #[trial]
+    fn painted_strip_excludes_the_gap_and_one_physical_row_at_each_end() {
+        let painted = Rect::from_min_max(pos2(10.0, 20.0), pos2(20.0, 30.0));
+        for ppp in [1.0, 2.0] {
+            let px = 1.0 / ppp;
+            assert!(!over_strip(painted, pos2(9.0, 25.0), ppp));
+            assert!(!over_strip(painted, pos2(15.0, 20.0 + 0.5 * px), ppp));
+            assert!(over_strip(painted, pos2(15.0, 20.0 + 1.5 * px), ppp));
+            assert!(over_strip(painted, pos2(15.0, 30.0 - 1.5 * px), ppp));
+            assert!(!over_strip(painted, pos2(15.0, 30.0 - 0.5 * px), ppp));
+        }
+        for y in [373.0, 525.5] {
+            let mut values = start();
+            assert!(pick_sample(AREA, BAR, 1.0, Some(CENTER), pos2(1117.0, y), &mut values));
+            assert_eq!(values.values[0], start().values[0], "an end row only clips the square pick");
+            assert_ne!(values, start());
+        }
+    }
+
+    #[trial]
+    fn an_absent_pass_or_pointer_loss_retires_the_previous_sample() {
+        let mut path = PickPath::default();
+        path.shown(CENTER, 1);
+        assert_eq!(path.previous, Some(CENTER));
+        path.previous = Some(BAR.center());
+        path.shown(CENTER, 2);
+        assert_eq!(path.previous, Some(BAR.center()));
+        path.shown(CENTER, 4);
+        assert_eq!(path.previous, Some(CENTER), "same-position reopen starts a new path");
+        path.forget_pointer();
+        path.shown(CENTER, 5);
+        assert_eq!(path.previous, None, "the next entry cannot draw a segment from a lost pointer");
+    }
+
+    #[trial]
+    fn latent_hue_survives_black_but_an_external_color_wins() {
+        let mut values = MODE.model().from_srgb(BLACK);
+        let at = BAR.center();
+        assert!(pick_sample(AREA, BAR, 1.0, None, at, &mut values));
+        assert_ne!(values.values[0], 0.0);
+        assert_eq!(MODE.model().to_srgb(&values.values), BLACK);
+        let mut path = PickPath { sampled: Some((BLACK, values)), ..Default::default() };
+        let mut picked = path.values_for(BLACK, MODE.model().from_srgb(BLACK));
+        assert!(pick_sample(AREA, BAR, 1.0, Some(at), CENTER, &mut picked));
+        assert_eq!(picked.values[0], values.values[0]);
+
+        let changed = Srgba::rgb(0.4, 0.6, 0.8);
+        let changed_values = MODE.model().from_srgb(changed);
+        assert_eq!(path.values_for(changed, changed_values), changed_values);
+        assert!(path.sampled.is_none());
     }
 }
