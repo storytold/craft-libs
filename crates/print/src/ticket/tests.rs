@@ -584,3 +584,38 @@ fn two_partially_known_papers_that_agree_are_told_apart_by_their_names() {
     let same_name = [paper(215_900, 0, Some("Legal"), true), paper(215_900, 0, Some("Legal"), true)];
     assert_eq!(matching_paper(&same_name, 612.0, 1008.0), None, "two of the same name are ambiguous too");
 }
+
+/// The papers a driver lists reach an app as its own display names, in points, once each, and a
+/// size no printer takes is not offered (storytold/craft-libs#4863).
+#[trial]
+fn a_drivers_media_options_become_its_paper_list() {
+    let offer = |width, height, display_name, standard_name: Option<&str>| MediaOffer {
+        width,
+        height,
+        display_name,
+        standard_name: standard_name.map(str::to_string),
+    };
+    let papers = paper_catalog([
+        offer(210_000, 297_000, Some("A4 (210 x 297 mm)"), Some("ISOA4")),
+        offer(215_900, 279_400, None, Some("NorthAmericaLetter")),
+        offer(210_000, 297_000, Some("A4 (210 x 297 mm)"), Some("ISOA4")),
+        offer(100_000, 150_000, None, None),
+        offer(0, 297_000, Some("A side the driver keeps elsewhere"), None),
+        offer(10_000, 20_000, Some("A strip"), None),
+        offer(6_000_000, 297_000, Some("A banner over 200 inches"), None),
+    ]);
+    let names: Vec<&str> = papers.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names[..2], ["A4 (210 x 297 mm)", "NorthAmericaLetter"], "the display name first, else the standard one, in the driver's order");
+    assert_eq!(papers.len(), 3, "the repeated A4, the zero side, the strip and the banner are not papers");
+    assert!(papers[2].name.contains("pt"), "a size with no name is named by its size: {}", papers[2].name);
+    assert!(papers[0].width < papers[0].height && (papers[0].width - 595.28).abs() < 0.01, "points: {:?}", papers[0]);
+    assert!(paper_catalog([]).is_empty());
+}
+
+/// The same name at the same size is one paper, while the same name at another size is another.
+#[trial]
+fn a_paper_the_driver_lists_twice_is_listed_once() {
+    let offer = |width| MediaOffer { width, height: 297_000, display_name: Some("Custom"), standard_name: None };
+    assert_eq!(paper_catalog([offer(210_000), offer(210_020)]).len(), 1, "a hundredth of a millimetre apart is the same size");
+    assert_eq!(paper_catalog([offer(210_000), offer(215_000)]).len(), 2, "a different size under the same name is kept");
+}
