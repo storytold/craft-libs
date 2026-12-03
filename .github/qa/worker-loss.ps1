@@ -6,6 +6,21 @@ if ($source.Count -ne 1) { throw 'Expected one source PDF' }
 $driver = 'Microsoft Print to PDF'
 Start-Service Spooler
 if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+function Test-FinishedPdf([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return $false }
+    try {
+        $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+        return $false
+    }
+    try {
+        if ($file.Length -lt 128) { return $false }
+        [void]$file.Seek(-128, [IO.SeekOrigin]::End)
+        $tail = [byte[]]::new(128)
+        $file.ReadExactly($tail, 0, $tail.Length)
+        return [Text.Encoding]::ASCII.GetString($tail) -match '%%EOF\s*$'
+    } finally { $file.Dispose() }
+}
 foreach ($case in 'control','lost') {
     $queue = "Receipt-$case-$env:GITHUB_RUN_ID"
     $port = Join-Path $out.FullName "$case.pdf"
@@ -61,7 +76,7 @@ foreach ($case in 'control','lost') {
         do {
             $final = @(Get-PrintJob -PrinterName $queue)
             if ($final.Count -ne 1 -or $final[0].ID -ne $jobId) { throw 'Queue changed jobs unexpectedly' }
-            if ((Test-Path -LiteralPath $port) -and $final[0].JobStatus.ToString() -match 'Printed|Complete|Retained') { break }
+            if ($final[0].TotalPages -eq 4 -and (Test-FinishedPdf $port)) { break }
             if ([datetime]::UtcNow -gt $deadline) { throw "Queue did not retain the completed job ($($final[0].JobStatus))" }
             Start-Sleep -Milliseconds 200
         } while ($true)
