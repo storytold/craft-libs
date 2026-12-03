@@ -45,6 +45,7 @@ craft_ui::words! {
         navigate_reset_view: "navigateBar.resetView" = "Reset View";
         navigate_fit_screen: "navigateBar.fitScreen" = "Fit Screen";
         navigate_fill_screen: "navigateBar.fillScreen" = "Fill Screen";
+        navigate_rotation_dial: "navigateBar.rotationDial" = "Rotation Angle";
 
         // canvas-navigator-a
         navigator_horizontal: "navigator.horizontal" = "Visible area horizontal position";
