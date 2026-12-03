@@ -33,7 +33,9 @@ pub enum DraftKind {
     #[default]
     Mixed,
     /// The Polygonal Lasso: each click adds a vertex, ⇧ (without ⌥) puts it in the nearest of
-    /// eight directions from the last vertex, and a drag with ⌥ held draws freehand.
+    /// eight directions from the last vertex, and a drag with ⌥ held draws freehand. A vertex is
+    /// set where the button goes up: a drag without ⌥ carries the pressed vertex to the release,
+    /// and after an ⌥ part the release sets the next vertex.
     Polygonal,
 }
 
@@ -156,6 +158,9 @@ pub struct OutlineDraft {
     /// Whether ⇧ holds a freehand drag to one line (the Freeform Pen); the Lasso's ⇧ at the press adds to the
     /// selection and its drag stays free.
     locks_shift_drag: bool,
+    /// Polygonal, button down: the index of the last point, the vertex that follows the pointer until the release
+    /// sets it (`None` after an ⌥ part and with the button up).
+    following: Option<usize>,
 }
 
 impl OutlineDraft {
@@ -173,6 +178,7 @@ impl OutlineDraft {
             document: None,
             lock: None,
             locks_shift_drag: false,
+            following: None,
         }
     }
 
@@ -210,8 +216,8 @@ impl OutlineDraft {
     /// - No outline: one begins at `at` ([`DraftEvent::Started`]). [`DraftKind::Mixed`]: ⌥ held
     ///   with `has_selection` false starts straight segments and drops ⌥ from the intent; ⌥ held
     ///   with a selection stays in the intent (subtract) and the outline is freehand.
-    ///   [`DraftKind::Polygonal`]: the press is the first vertex, and ⌥ with `has_selection`
-    ///   false is dropped from the intent too.
+    ///   [`DraftKind::Polygonal`]: the press is the first vertex (the release may carry it,
+    ///   [`release`](Self::release)), and ⌥ with `has_selection` false is dropped from the intent too.
     /// - An open outline of 3 or more points: a press near the first point, or within
     ///   `reach.same_point / zoom` of the last, closes it ([`DraftEvent::Closed`]). Near the first
     ///   point is within a quarter of the narrower side of the outline's box on screen, at least 1
@@ -240,6 +246,7 @@ impl OutlineDraft {
                 DraftKind::Polygonal => true,
             };
             self.alt_from_press = self.kind == DraftKind::Mixed && intent.alt;
+            self.following = (self.kind == DraftKind::Polygonal).then_some(0);
             return Some(DraftEvent::Started { intent });
         }
         if self.kind == DraftKind::Mixed
@@ -256,8 +263,10 @@ impl OutlineDraft {
         let vertex = self.shift_step(at);
         self.cursor = Some(vertex);
         self.down = true;
+        self.following = None;
         if self.append(vertex) {
             self.straight.push(self.points.len() - 1);
+            self.following = (self.kind == DraftKind::Polygonal).then(|| self.points.len() - 1);
         }
         Some(DraftEvent::Changed)
     }
@@ -265,7 +274,8 @@ impl OutlineDraft {
     /// The pointer moved to `at` with the button down. Freehand and Mixed: the point is added
     /// (a freehand point, not in [`straight`](Self::straight)); Mixed with ⇧ places it on the
     /// horizontal, vertical or 45° line through the previous point. Polygonal: added only while ⌥
-    /// is held (an ⌥-drag draws freehand); otherwise only the rubber band follows. Returns
+    /// is held (an ⌥-drag draws freehand); otherwise the vertex the release will set follows the
+    /// pointer ([`release`](Self::release)). Returns
     /// [`DraftEvent::Changed`] when the outline or the rubber band moved.
     pub fn drag(&mut self, at: DraftPoint) -> Option<DraftEvent> {
         if !self.down {
@@ -274,12 +284,13 @@ impl OutlineDraft {
         if !self.is_open() || !at.at.x.is_finite() || !at.at.y.is_finite() {
             return None;
         }
-        let point = if self.kind != DraftKind::Polygonal || at.mods.alt {
+        let point = if self.kind == DraftKind::Polygonal && !at.mods.alt {
+            self.follow(at)
+        } else {
+            self.following = None;
             let point = self.drag_step(at);
             self.append(point);
             point
-        } else {
-            at.at
         };
         self.cursor = Some(point);
         Some(DraftEvent::Changed)
@@ -349,6 +360,28 @@ impl OutlineDraft {
         }
     }
 
+    /// Moves the vertex the release will set to `at` ([`shift_step`](Self::shift_step) from the vertex before it), adding
+    /// it first after an ⌥ part; a vertex that lands on the one before it is dropped. Returns where it went.
+    fn follow(&mut self, at: DraftPoint) -> Point {
+        let Some(index) = self.following.filter(|&i| i + 1 == self.points.len()) else {
+            let vertex = self.shift_step(at);
+            if self.append(vertex) {
+                self.straight.push(self.points.len() - 1);
+                self.following = Some(self.points.len() - 1);
+            }
+            return vertex;
+        };
+        self.points.pop();
+        let vertex = self.shift_step(at);
+        if self.points.last() == Some(&vertex) {
+            self.straight.retain(|&i| i < index);
+            self.following = None;
+        } else {
+            self.points.push(vertex);
+        }
+        vertex
+    }
+
     /// The pointer moved to `at` with the button up: only the rubber band follows, to where a click would place the
     /// point (`shift_step`); hover moves never become vertices. [`DraftEvent::Changed`] while an outline is open.
     pub fn hover(&mut self, at: DraftPoint) -> Option<DraftEvent> {
@@ -360,17 +393,24 @@ impl OutlineDraft {
     }
 
     /// The primary button went up at `at`. Freehand: closes. Mixed: closes unless straight
-    /// segments are on (then the outline waits for the next click). Polygonal: the outline
-    /// waits. A release that closes an outline of fewer than 3 points cancels it.
+    /// segments are on (then the outline waits for the next click). Polygonal: without ⌥ the
+    /// release sets a vertex at `at` (the pressed one, carried there; after an ⌥ part a new one),
+    /// so a click without movement keeps its vertex; then the outline waits. A release that
+    /// closes an outline of fewer than 3 points cancels it.
     pub fn release(&mut self, at: DraftPoint) -> Option<DraftEvent> {
         if !self.is_open() || !self.down {
             return None;
         }
         self.down = false;
         self.lock = None;
-        if at.at.x.is_finite() && at.at.y.is_finite() {
+        let finite = at.at.x.is_finite() && at.at.y.is_finite();
+        if finite {
             self.cursor = Some(at.at);
         }
+        if self.kind == DraftKind::Polygonal && finite && !at.mods.alt {
+            self.cursor = Some(self.follow(at));
+        }
+        self.following = None;
         if self.polygonal {
             return Some(DraftEvent::Changed);
         }
@@ -518,5 +558,6 @@ impl OutlineDraft {
         self.polygonal = false;
         self.alt_from_press = false;
         self.lock = None;
+        self.following = None;
     }
 }

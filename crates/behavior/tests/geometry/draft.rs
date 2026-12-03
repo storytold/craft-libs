@@ -107,3 +107,46 @@ fn moving_a_freehand_outline_shifts_every_point_by_the_pointers_step() {
     draft.release(at(180.0, 130.0, 1.0));
     assert_eq!(draft.move_to(at(0.0, 0.0, 1.0)), None);
 }
+
+// A Polygonal Lasso vertex is set where the button goes up: a drag without ⌥ carries the pressed vertex to the
+// release (the first one too) and leaves nothing at the press; a click without movement keeps its vertex.
+#[test]
+fn a_polygon_vertex_lands_where_the_button_goes_up() {
+    let mut draft = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    draft.press(at(100.0, 100.0, 1.0), true);
+    draft.drag(at(130.0, 140.0, 1.0));
+    draft.release(at(150.0, 150.0, 1.0));
+    draft.press(at(300.0, 150.0, 1.0), true);
+    draft.release(at(300.0, 150.0, 1.0));
+    draft.press(at(300.0, 100.0, 1.0), true);
+    draft.drag(at(450.0, 200.0, 1.0));
+    assert_eq!(draft.points().last(), Some(&Point::new(450.0, 200.0)), "the vertex follows the pointer");
+    draft.release(at(400.0, 300.0, 1.0));
+    let points = [Point::new(150.0, 150.0), Point::new(300.0, 150.0), Point::new(400.0, 300.0)];
+    assert_eq!(draft.points(), points);
+    assert_eq!(draft.straight(), [1, 2]);
+}
+
+// After an ⌥ freehand part whose ⌥ was let go during the drag, the rest of the drag is a rubber band and the release
+// sets the next vertex; the freehand points stay.
+#[test]
+fn a_polygon_release_after_a_freehand_part_sets_the_next_vertex() {
+    let alt = |x: f64, y: f64| DraftPoint::new(Point::new(x, y), Mods::ALT, 1.0);
+    let mut draft = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    for (x, y) in [(100.0, 100.0), (300.0, 100.0)] {
+        draft.press(at(x, y, 1.0), true);
+        draft.release(at(x, y, 1.0));
+    }
+    draft.press(alt(300.0, 100.0), true);
+    draft.drag(alt(350.0, 150.0));
+    draft.drag(alt(400.0, 200.0));
+    draft.drag(at(350.0, 250.0, 1.0));
+    draft.release(at(300.0, 300.0, 1.0));
+    let drawn = [(100.0, 100.0), (300.0, 100.0), (350.0, 150.0), (400.0, 200.0), (300.0, 300.0)];
+    assert_eq!(draft.points(), drawn.map(|(x, y)| Point::new(x, y)));
+    // An ⌥ drag released with ⌥ still held ends at its last freehand point.
+    draft.press(alt(280.0, 310.0), true);
+    draft.drag(alt(250.0, 320.0));
+    draft.release(alt(200.0, 330.0));
+    assert_eq!(draft.points().last(), Some(&Point::new(250.0, 320.0)));
+}

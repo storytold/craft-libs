@@ -13,7 +13,9 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// The Polygonal Lasso: each click adds a vertex; the outline closes into a selection.
 ///
 /// The drawing rules are [`OutlineDraft`]'s with [`DraftKind::Polygonal`]: Shift (without Alt) puts the new vertex in
-/// the nearest of eight directions from the last vertex (not the first vertex), an Alt drag draws freehand. The first
+/// the nearest of eight directions from the last vertex (not the first vertex), an Alt drag draws freehand. A vertex
+/// lands where the button goes up: a drag without Alt carries it from the press to the release, the first vertex too,
+/// and after an Alt part whose Alt was let go the release sets the next vertex. The first
 /// click latches the operation (Alt with nothing selected is New). The outline closes on a click near the first
 /// vertex (3 or more), on a click at the last, on Enter or a double-click. Backspace, Delete or a secondary click
 /// retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
@@ -155,7 +157,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         ToolAction::Claimed
     }
 
-    /// An Alt drag adds freehand points; a selection drag moves.
+    /// An Alt drag adds freehand points, a plain drag carries the pressed vertex; a selection drag moves.
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return };
@@ -169,7 +171,8 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         apply(event, tool.bar, probe.has_selection(), &mut tool.operation, &mut tool.report);
     }
 
-    /// Ends an Alt-drag segment or a selection drag; the outline stays open.
+    /// Sets the vertex at the release (after an Alt-drag segment only once Alt is up) or ends a selection drag; the
+    /// outline stays open.
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return };
