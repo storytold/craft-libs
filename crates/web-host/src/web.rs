@@ -77,14 +77,22 @@ impl FontIndexView {
 
 /// The length in bytes of bytes a host passed in, to check against a size limit before copying
 /// them. Read as the page's own number: `Uint8Array::length` and `Uint8Array::byte_length` are
-/// `u32`s, so a buffer past 4 GiB would wrap to a small length. Infinite when the length can't be
-/// read, so every size limit refuses it.
+/// `u32`s, so a buffer past 4 GiB would wrap to a small length. Read by the typed arrays' own
+/// `byteLength` getter, so a `byteLength` the page defined on its object is not what is measured.
+/// Infinite when the length can't be read (the object isn't a typed array), so every size limit
+/// refuses it.
 pub fn byte_count(bytes: &js_sys::Uint8Array) -> f64 {
-    js_sys::Reflect::get(bytes, &JsValue::from_str("byteLength"))
-        .ok()
-        .and_then(|length| length.as_f64())
-        .filter(|length| *length >= 0.0)
-        .unwrap_or(f64::INFINITY)
+    typed_array_field(bytes, "byteLength").and_then(|length| length.as_f64()).filter(|length| *length >= 0.0).unwrap_or(f64::INFINITY)
+}
+
+/// A field of a typed array as the array itself holds it, read by `%TypedArray%.prototype`'s
+/// getter for it: an own property or a subclass's getter of the same name is not consulted.
+/// `None` when the getter throws, which it does for any object that isn't a typed array.
+fn typed_array_field(array: &JsValue, field: &str) -> Option<JsValue> {
+    let typed_array = js_sys::Object::get_prototype_of(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0)));
+    let descriptor = js_sys::Object::get_own_property_descriptor(&typed_array, &JsValue::from_str(field));
+    let getter: js_sys::Function = js_sys::Reflect::get(&descriptor, &JsValue::from_str("get")).ok()?.dyn_into().ok()?;
+    getter.call0(array).ok()
 }
 
 /// A message from the host.
@@ -618,13 +626,23 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn a_buffer_past_4_gib_keeps_its_size() {
-        // No test can allocate 4 GiB, so a stand-in carries the lengths a real one reports.
+        // A buffer's pages are committed only when written, so a 4 GiB + 10 byte one costs little.
         let past = 4_294_967_306.0;
-        let big: js_sys::Uint8Array = obj(&[("length", past.into()), ("byteLength", past.into())]).unchecked_into();
-        assert!(FileData::Bytes(big).size() > f64::from(u32::MAX), "not wrapped to a small length");
+        let big = js_sys::Reflect::construct(&js_sys::ArrayBuffer::new(0).constructor(), &js_sys::Array::of1(&past.into()))
+            .expect("a 4 GiB + 10 byte ArrayBuffer");
+        assert_eq!(FileData::Bytes(js_sys::Uint8Array::new(&big)).size(), past, "not wrapped to a small length");
         let unreadable: js_sys::Uint8Array = obj(&[]).unchecked_into();
-        assert!(FileData::Bytes(unreadable).size() > past, "an unreadable length is over every limit");
+        assert_eq!(FileData::Bytes(unreadable).size(), f64::INFINITY, "an unreadable length is over every limit");
         assert_eq!(FileData::Bytes(js_sys::Uint8Array::new(&buffer(3))).size(), 3.0);
+    }
+
+    #[wasm_bindgen_test]
+    fn a_length_the_page_defined_on_its_array_is_not_the_size() {
+        let array = js_sys::Uint8Array::new(&buffer(3));
+        let shadow = obj(&[("value", 2.0.into())]);
+        js_sys::Reflect::define_property(&array, &JsValue::from_str("byteLength"), &shadow.unchecked_into()).unwrap();
+        assert_eq!(js_sys::Reflect::get(&array, &JsValue::from_str("byteLength")).unwrap().as_f64(), Some(2.0), "the shadow is in place");
+        assert_eq!(FileData::Bytes(array).size(), 3.0);
     }
 
     fn buffer(len: u32) -> js_sys::ArrayBuffer {
