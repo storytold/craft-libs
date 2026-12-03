@@ -1392,10 +1392,10 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
 #[trial]
 fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
     let system = Arc::new(FakeSystem::new());
     let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
-    let second =
-        Monitor::new(MonitorKey::new("second", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1984, -360], [2496, 1512]);
+    let second = Monitor::new(MonitorKey::new("second", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1984, -360], [2496, 1512]);
     system.set_monitors(vec![first, second]);
     let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
     let frame = || {
@@ -1404,13 +1404,14 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
         })
     };
     let (id, _) = builder_titled(&frame(), "tool");
-    windows.ctx.set_zoom_factor(1.25);
+    let mut root = RootEnv::default();
+    root.scale = Scale::new(1.25);
+    windows.root_env(root);
     frame();
     // With interface zoom this window starts at x=2250 px, on the second display. Native scale alone places it on the first.
     let placed = Rect::from_min_size(Pos2::new(900.0, 80.0), Vec2::new(45.0, 60.0));
-    let reports = |scale| {
-        ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(scale), ..ViewportInfo::default() }
-    };
+    let reports =
+        |scale| ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(scale), ..ViewportInfo::default() };
     windows.child_info(reports(2.0));
     frame();
     frame();
