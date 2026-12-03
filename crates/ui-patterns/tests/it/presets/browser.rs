@@ -2,13 +2,19 @@
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
 use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
-use craft_ui::patterns::presets::{PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::list::ThumbAspect;
+use craft_ui::patterns::presets::{
+    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
+};
+use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::drag;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, UiBuilder, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const GROUP: u32 = 100;
 const ALPHA: u32 = 1;
@@ -64,6 +70,47 @@ fn a_preset_released_over_the_zone_reports_drop_at_and_nothing_else_does() {
         assert_eq!(drops, expected.into_iter().collect::<Vec<_>>(), "{row} released at {at:?}");
         assert_eq!(marked, expected.is_some(), "{row} over {at:?} shows the zone's mark only where it drops");
     }
+}
+
+#[trial]
+fn list_style_changes_row_size_and_text_only_does_not_paint_thumbnails() {
+    let style = Rc::new(Cell::new(PresetListStyle::Zoom));
+    let style_in_view = Rc::clone(&style);
+    let paints = Arc::new(AtomicUsize::new(0));
+    let paints_in_view = Arc::clone(&paints);
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(move |_, _| {
+            let paints = Arc::clone(&paints_in_view);
+            let thumbnail = FacePaint::new(17, move |_, _| {
+                paints.fetch_add(1, Ordering::Relaxed);
+            });
+            vec![PresetRow::item(ALPHA, "Alpha", 0).preview_face(ThumbAspect::SQUARE, thumbnail), PresetRow::item(2, "Beta", 0)]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(style_in_view.get()).show(ui);
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let step = |fixture: &Fixture| {
+        let from = fixture.by_label("Alpha").expect("Alpha row").center();
+        let to = fixture.by_label("Beta").expect("Beta row").center();
+        to.y - from.y
+    };
+    let original = step(&fixture);
+    assert!(paints.swap(0, Ordering::Relaxed) > 0, "the default list paints the preview");
+    let mut resize = |choice| {
+        style.set(choice);
+        fixture.frame(Vec::new()).settle();
+        step(&fixture)
+    };
+    let text = resize(PresetListStyle::TextOnly);
+    assert_eq!(paints.load(Ordering::Relaxed), 0, "Text Only paints no preview");
+    let small = resize(PresetListStyle::ThumbnailRows(24));
+    let large = resize(PresetListStyle::ThumbnailRows(34));
+    assert!(text < small && small < large, "{text} < {small} < {large}");
+    assert_eq!(resize(PresetListStyle::Zoom), original);
 }
 
 /// Find matches a row's `search_name` beside its label: in both views, a preset shown as "Rot" with the search name
