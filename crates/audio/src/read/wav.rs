@@ -3,7 +3,7 @@
 
 use super::source::Src;
 use crate::pcm::{PcmKind, le_u16, le_u32, le_u64, tag};
-use crate::wav::{AMBISONIC_TAIL, GUID_TAIL, WAVE_FORMAT_EXTENSIBLE, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_PCM};
+use crate::wav::{AMBISONIC_TAIL, GUID_TAIL, WAVE_FORMAT_EXTENSIBLE, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_IMA_ADPCM, WAVE_FORMAT_PCM};
 use crate::{AudioError, AudioInfo, BwfInfo, ChannelLayout, CodecId, Container, Result, SampleFormat};
 
 /// Parsed WAV layout (no sample data decoded yet).
@@ -14,10 +14,22 @@ pub(crate) struct WavLayout {
     pub data_len: u64,
 }
 
+/// Parsed IMA ADPCM WAV layout (no sample data decoded yet).
+#[cfg(feature = "adpcm")]
+pub(crate) struct WavAdpcmLayout {
+    pub info: AudioInfo,
+    pub data_start: u64,
+    pub data_len: u64,
+    pub block_align: usize,
+}
+
 /// Outcome of parsing a WAV header.
 pub(crate) enum WavParse {
     /// A PCM / float layout we decode natively.
     Native(WavLayout),
+    /// An IMA ADPCM layout we decode natively.
+    #[cfg(feature = "adpcm")]
+    ImaAdpcm(WavAdpcmLayout),
     /// A valid WAV whose codec we hand to symphonia (ADPCM, A-law, ...).
     #[cfg_attr(not(feature = "symphonia"), allow(dead_code))]
     Foreign { bwf: Option<BwfInfo> },
@@ -30,6 +42,8 @@ struct Fmt {
     block_align: u16,
     bits: u16,
     valid_bits: u16,
+    /// IMA ADPCM's `wSamplesPerBlock` fmt extension.
+    samples_per_block: Option<u16>,
     /// `dwChannelMask` of a WAVE_FORMAT_EXTENSIBLE header.
     mask: Option<u32>,
     ambisonic: bool,
@@ -58,6 +72,7 @@ fn parse_fmt(c: &[u8]) -> Result<Fmt> {
         block_align: le_u16(c, 12).ok_or_else(short)?,
         bits: le_u16(c, 14).unwrap_or(0),
         valid_bits: 0,
+        samples_per_block: None,
         mask: None,
         ambisonic: false,
     };
@@ -86,6 +101,9 @@ fn parse_fmt(c: &[u8]) -> Result<Fmt> {
         }
         fmt.mask = le_u32(c, 20);
         fmt.ambisonic = tail == AMBISONIC_TAIL;
+    }
+    if fmt.tag == WAVE_FORMAT_IMA_ADPCM && le_u16(c, 0) == Some(WAVE_FORMAT_IMA_ADPCM) && le_u16(c, 16) == Some(2) {
+        fmt.samples_per_block = le_u16(c, 18);
     }
     Ok(fmt)
 }
@@ -276,6 +294,34 @@ fn data_chunk_len(src: &Src<'_>, c: DataChunk) -> u64 {
     if empty { 0 } else { c.remaining }
 }
 
+/// Frames per channel in one IMA WAV packet of `len` bytes (`block_align` when full).
+#[cfg(feature = "adpcm")]
+pub(crate) fn ima_wav_packet_frames(len: usize, block_align: usize, channels: usize) -> usize {
+    let Some(per) = crate::adpcm::ima::samples_per_block(block_align, channels) else { return 0 };
+    if len >= block_align {
+        return per;
+    }
+    let group = 4 * channels;
+    let whole = len.saturating_sub(group) / group * group;
+    if whole == 0 {
+        return 0;
+    }
+    crate::adpcm::ima::samples_per_block(group + whole, channels).unwrap_or(0)
+}
+
+/// Frames per channel in `len` bytes of IMA WAV blocks.
+#[cfg(feature = "adpcm")]
+pub(crate) fn ima_wav_frames(len: u64, block_align: usize, channels: usize) -> u64 {
+    let Some(per) = crate::adpcm::ima::samples_per_block(block_align, channels) else { return 0 };
+    let align = block_align as u64;
+    if align == 0 {
+        return 0;
+    }
+    let full = len / align;
+    let rest = usize::try_from(len % align).unwrap_or(0);
+    full.saturating_mul(per as u64).saturating_add(ima_wav_packet_frames(rest, block_align, channels) as u64)
+}
+
 /// The sample layout of a `fmt` chunk, `None` for a format we do not read natively.
 fn pcm_layout(fmt: &Fmt) -> Result<Option<(PcmKind, SampleFormat)>> {
     Ok(Some(match (fmt.tag, fmt.bits) {
@@ -311,6 +357,7 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<WavParse> {
     let mut bwf: Option<BwfInfo> = None;
     let mut ixml_time = None;
     let mut ixml_seen = false;
+    let mut fact_frames: Option<u64> = None;
     let mut data: Option<(u64, u64)> = None;
 
     let mut pos: u64 = 12;
@@ -364,6 +411,8 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<WavParse> {
                 }
                 // The sizes come from the first `ds64` chunk that holds them.
                 b"ds64" if ds64_data.is_none() => ds64_data = le_u64(&small(64), 8),
+                // A compressed stream's `fact` chunk is its presented frames per channel.
+                b"fact" if fact_frames.is_none() => fact_frames = le_u32(&small(4), 0).map(u64::from),
                 _ => {}
             }
         }
@@ -382,6 +431,24 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<WavParse> {
         return Err(AudioError::Malformed("WAV declares a zero sample rate".into()));
     }
     let channels = usize::from(fmt.channels);
+    #[cfg(feature = "adpcm")]
+    if fmt.tag == WAVE_FORMAT_IMA_ADPCM {
+        let valid = fmt.samples_per_block.and_then(|declared| {
+            crate::adpcm::ima::samples_per_block(usize::from(fmt.block_align), channels).filter(|&per| per == usize::from(declared))
+        });
+        if valid.is_some() {
+            let (data_start, data_len) = data.ok_or_else(|| AudioError::Malformed("WAV has no data chunk".into()))?;
+            let coded = ima_wav_frames(data_len, usize::from(fmt.block_align), channels);
+            let frames = fact_frames.map_or(coded, |fact| fact.min(coded));
+            return Ok(WavParse::ImaAdpcm(WavAdpcmLayout {
+                info: AudioInfo::new(Container::Wav, CodecId::Adpcm, SampleFormat::Compressed, fmt.sample_rate, fmt.layout(), frames),
+                data_start,
+                data_len,
+                block_align: usize::from(fmt.block_align),
+            }));
+        }
+    }
+    let _ = fact_frames;
     let Some((kind, sample_format)) = pcm_layout(&fmt)? else { return Ok(WavParse::Foreign { bwf }) };
     let block = kind.bytes().checked_mul(channels).ok_or_else(|| AudioError::Malformed("block size overflow".into()))?;
     if usize::from(fmt.block_align) != block {
