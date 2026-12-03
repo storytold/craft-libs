@@ -19,7 +19,7 @@ use winprint::ticket::{FeatureOptionPack as _, FeatureOptionPackWithPredefined a
 
 use crate::sheets::{self, Fit, SAME};
 use crate::ticket::{self, Paper};
-use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, WindowsPaper, WindowsPaperForm, rgb};
+use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, WindowsPaperChoice, WindowsPaperForm, rgb};
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -81,9 +81,9 @@ pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {
     ticket::paper_catalog(media.iter().map(media_offer))
 }
 
-pub(crate) fn paper_choices_named(printer: &str) -> Vec<WindowsPaper> {
+pub(crate) fn paper_choices_named(printer: &str) -> Vec<WindowsPaperChoice> {
     let media = media_options_named(printer);
-    let mut papers: Vec<WindowsPaper> = Vec::new();
+    let mut papers: Vec<WindowsPaperChoice> = Vec::new();
     for option in &media {
         let Some(paper) = media_offer(option).paper() else { continue };
         let form = paper_identity(option)
@@ -96,7 +96,7 @@ pub(crate) fn paper_choices_named(printer: &str) -> Vec<WindowsPaper> {
                 size: media_micrometres(option),
             });
         if form.is_some() || !papers.iter().any(|entry| entry.form.is_none() && ticket::same_display_paper(&entry.paper, &paper)) {
-            papers.push(WindowsPaper { paper, form });
+            papers.push(WindowsPaperChoice { paper, form });
         }
     }
     papers
