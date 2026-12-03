@@ -43,6 +43,10 @@ pub struct SelectableText<'a> {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
+    /// The type role; the default is the body role.
+    #[style_key]
+    #[prop]
+    role: TypeRole,
     /// The text stands in a field's place: inset by the control padding and a control high, its line centred, so a
     /// readout beside a column of fields keeps their pitch.
     #[style_key]
@@ -58,8 +62,17 @@ impl<'a> SelectableText<'a> {
 
     /// Selectable text of styled `spans` named `label`, selected, copied and named as one text.
     pub fn spans(label: impl Into<Label>, spans: Vec<Span<'a>>) -> Self {
-        SelectableText { common: Common::new(), spans, wrap: Wrap::Line, mono: false, shade: Shade::Normal, tone: None, field_inset: false }
-            .label(label)
+        SelectableText {
+            common: Common::new(),
+            spans,
+            wrap: Wrap::Line,
+            mono: false,
+            shade: Shade::Normal,
+            tone: None,
+            role: TypeRole::Body,
+            field_inset: false,
+        }
+        .label(label)
     }
 
     /// The text wraps over several lines.
@@ -120,7 +133,7 @@ impl Component for SelectableText<'_> {
         } else {
             Metrics::new()
         };
-        SelectableStyle { metrics, text: TextLook::new(TypeRole::Body, Stateful::new(color).off(off)) }
+        SelectableStyle { metrics, text: TextLook::new(key.role, Stateful::new(color).off(off)) }
     }
 
     fn sense(&self) -> Sense {
@@ -157,7 +170,7 @@ impl Component for SelectableText<'_> {
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        access.value(self.run(TypeRole::Body).full_text());
+        access.value(self.run(self.role).full_text());
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

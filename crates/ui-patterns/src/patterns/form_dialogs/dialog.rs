@@ -125,7 +125,7 @@ pub enum FormLook {
     #[default]
     Standard,
     /// Every heading and caption plain label text in the normal ink with no rule (`HeaderStrength::Subheading`), and a
-    /// note in the muted ink: FilmCraft's dialogs.
+    /// note in the muted ink at the caption size: FilmCraft's dialogs.
     Plain,
 }
 

@@ -362,11 +362,15 @@ fn place(input: &Input<'_, '_>, width: f32, rows: usize) -> (Vec<SetupPlace>, Ve
     let origin = input.margins.default_wrap + sizes.gutter;
     let (mut setups, mut columns) = (Vec::with_capacity(input.setups.len()), Vec::new());
     let (mut next, mut right) = (0.0_f32, 0.0_f32);
+    // A lane holds a setup at its least width; lanes stand one gap apart from the text column's edge.
+    let lane_width = input.thumbnail + sizes.setup_slack;
     for (index, setup) in input.setups.iter().enumerate() {
         let count = setup.takes.len().max(1);
         let group = (count as f32 * sizes.take).max(input.thumbnail + sizes.setup_slack);
         let moved = input.preview.setup.filter(|(id, _)| *id == setup.id).map_or(0.0, |(_, dx)| if dx.is_finite() { dx } else { 0.0 });
-        let centre = setup.x.filter(|x| x.is_finite()).map_or(origin + next + group / 2.0, |x| x * width) + moved;
+        let stored = setup.x.filter(|x| x.is_finite()).map(|x| x * width);
+        let laned = setup.lane.filter(|_| stored.is_none()).map(|lane| origin + lane as f32 * (lane_width + sizes.setup_gap) + lane_width / 2.0);
+        let centre = stored.or(laned).unwrap_or(origin + next + group / 2.0) + moved;
         right = right.max(centre + group / 2.0 + sizes.setup_gap);
         let left = centre - count as f32 * sizes.take / 2.0;
         let first = columns.len();
@@ -379,7 +383,10 @@ fn place(input: &Input<'_, '_>, width: f32, rows: usize) -> (Vec<SetupPlace>, Ve
         }
         let anchor = rows.checked_sub(1).map(|last| setup.anchor.min(last));
         setups.push(SetupPlace { id: setup.id, index, anchor, centre, moved, columns: first..columns.len() });
-        next += group + sizes.setup_gap;
+        // A setup in a lane keeps its place out of the flow of the setups after it.
+        if laned.is_none() {
+            next += group + sizes.setup_gap;
+        }
     }
     (setups, columns, right)
 }

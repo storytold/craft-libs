@@ -8,9 +8,8 @@ use std::fmt::Write as _;
 use crate::{
     BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
     FontSlot, Gaps, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes,
-    PaletteSizes,
-    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, ThumbSamples,
-    ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
+    PaletteSizes, PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens,
+    ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
 /// The text of every token, one `key = value` line each, in a fixed order.
@@ -234,8 +233,10 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.drop.ghost", len(*ghost));
     let FaderSizes { least } = fader;
     out.line("size.fader.least", len(*least));
-    let DialogSizes { least, wrap, columns, wide, message, button, side_button, button_height } = dialog;
+    let DialogSizes { least, list, table, wrap, columns, wide, message, button, side_button, button_height } = dialog;
     out.line("size.dialog.least", len(*least));
+    out.line("size.dialog.list", len(*list));
+    out.line("size.dialog.table", len(*table));
     out.line("size.dialog.wrap", len(*wrap));
     out.line("size.dialog.columns", len(*columns));
     out.line("size.dialog.wide", len(*wide));

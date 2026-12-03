@@ -2,12 +2,13 @@
 //! arrow and Page keys, the wheel and AccessKit step the angle, round the range when it wraps. Its degree field is a
 //! `NumberField` the caller shows beside it, bound to the same value.
 
+use crate::contract::MemoProps;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
     Remember as _, Role, Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
-use crate::runtime::env::UnitKind;
+use crate::runtime::env::{EnvValue, UnitKind};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::geometry::crop::snap_angle;
@@ -70,6 +71,19 @@ impl AngleOrientation {
     }
 }
 
+/// The look of every angle dial (and pan knob) in an app. An app sets it once at its root (`RootEnv::values`); the
+/// default is the face. Both looks have the same parts' places and the same behaviour; they differ in what is filled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialLook {
+    /// A filled round face with a thin edge, an accent needle, a dot at the centre and, under a sweep, the sweep's arc.
+    #[default]
+    Face,
+    /// An open ring and a needle in the ring's ink, nothing filled and no dot or arc: FilmCraft's pan knobs.
+    Ring,
+}
+
 /// The style of an angle dial.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -82,6 +96,10 @@ pub struct AngleDialStyle {
     focus: FocusLook,
     /// The needle.
     needle: Stateful<StyleColor>,
+    /// The needle's line width.
+    needle_width: StrokeWidth,
+    /// The sweep's arc, when the look draws it.
+    arc: Option<Stateful<StyleColor>>,
     /// The dot at the centre.
     hub_fill: Stateful<StyleColor>,
     /// From the face's edge to the needle's tip.
@@ -283,16 +301,34 @@ impl Component for AngleDial<'_> {
         let states = |rest, hover, pressed, off| {
             Stateful::new(cx.color(rest)).off(States::new(cx.color(rest), cx.color(hover), cx.color(pressed), cx.color(off)))
         };
-        let face = states(colors.surface.sunken, colors.surface.sunken, colors.surface.sunken, disabled);
-        let edge = states(colors.line.control_edge, colors.text.normal, colors.text.normal, colors.line.control_edge);
+        let radius = CornerRadius::same((side / 2.0).round() as u8);
+        let muted = states(colors.text.muted, colors.text.muted, colors.text.muted, colors.text.disabled);
+        let (surface, needle, needle_width, arc, hub) = match cx.env::<DialLook>() {
+            DialLook::Ring => {
+                // The ring and the needle are one ink, brightened under the pointer; nothing inside is filled.
+                let ink = states(colors.text.muted, colors.text.normal, colors.text.normal, colors.text.disabled);
+                let surface = SurfaceLook::new(Stateful::new(cx.color(craft_theme::Rgba::TRANSPARENT)))
+                    .radius(radius)
+                    .border(ink.clone(), cx.tokens.stroke.medium);
+                (surface, ink, StrokeWidth::Medium, None, 0.0)
+            }
+            _ => {
+                let face = states(colors.surface.sunken, colors.surface.sunken, colors.surface.sunken, disabled);
+                let edge = states(colors.line.control_edge, colors.text.normal, colors.text.normal, colors.line.control_edge);
+                let surface = SurfaceLook::new(face).radius(radius).border(edge, cx.tokens.stroke.thin);
+                (surface, cx.accent_fill(), StrokeWidth::Thick, Some(muted.clone()), cx.tokens.size.handle.sm / 2.0)
+            }
+        };
         AngleDialStyle {
-            surface: SurfaceLook::new(face).radius(CornerRadius::same((side / 2.0).round() as u8)).border(edge, cx.tokens.stroke.thin),
+            surface,
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
-            needle: cx.accent_fill(),
-            hub_fill: states(colors.text.muted, colors.text.muted, colors.text.muted, colors.text.disabled),
+            needle,
+            needle_width,
+            arc,
+            hub_fill: muted,
             needle_inset: control.gap,
-            hub: cx.tokens.size.handle.sm / 2.0,
+            hub,
             dead_zone: standard * DEAD_ZONE_IN_CONTROLS,
             travel: cx.tokens.size.length.track,
         }
@@ -422,14 +458,14 @@ impl Component for AngleDial<'_> {
         let draw = ui.draw();
         let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
         let needle_radius = (radius - style.needle_inset).max(0.0);
-        if let Some(sweep) = self.sweep {
+        if let (Some(sweep), Some(arc)) = (self.sweep, &style.arc) {
             let points = (0..=48)
                 .map(|i| {
                     let angle = -sweep + 2.0 * sweep * f64::from(i) / 48.0;
                     center + AngleOrientation::Clockwise.direction(angle) * needle_radius
                 })
                 .collect();
-            draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.resolve(&style.hub_fill));
+            draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.resolve(arc));
         }
         if let Some(value) = cx.value() {
             let direction = if let Some(sweep) = self.sweep {
@@ -440,9 +476,11 @@ impl Component for AngleDial<'_> {
                 self.orientation.direction(*value)
             };
             let tip = center + direction * needle_radius;
-            draw.stroke(&PaintShape::Path(vec![center, tip]), StrokeWidth::Thick, cx.resolve(&style.needle));
+            draw.stroke(&PaintShape::Path(vec![center, tip]), style.needle_width, cx.resolve(&style.needle));
         }
-        draw.fill(&PaintShape::Circle(center, style.hub), cx.resolve(&style.hub_fill));
+        if style.hub > 0.0 {
+            draw.fill(&PaintShape::Circle(center, style.hub), cx.resolve(&style.hub_fill));
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {

@@ -34,8 +34,10 @@
         "button_height": 24.0,
         "columns": 560.0,
         "least": 380.0,
+        "list": 380.0,
         "message": 440.0,
         "side_button": 96.0,
+        "table": 380.0,
         "wide": 820.0,
         "wrap": 440.0
       },

@@ -4,12 +4,13 @@
 use super::model::{PrefValue, PreferencesModel, RowKind, RowSpec};
 use super::page::PreferencesLayout;
 use crate::buttons::Button;
-use crate::choice::{Checkbox, Segmented, Swatch};
-use crate::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::choice::{Checkbox, Segmented, Swatch, SwatchFace};
+use crate::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::layout_components::{Row, Stack};
 use crate::pickers::Select;
+use crate::primitives::ContentPainterCx;
 use crate::runtime::env::{Label, LengthUnits, UnitKind, Units};
 use crate::runtime::requests::ColorRequest;
 use crate::style::TypeRole;
@@ -38,6 +39,8 @@ pub(super) enum Kind {
         value: String,
         options: Vec<Entry<String>>,
         unit: Option<UnitKind>,
+        /// Each option's colour, by id ([`RowKind::colors`]).
+        colors: Vec<(String, Rgba)>,
     },
     Color(Rgba),
     Int {
@@ -72,7 +75,12 @@ impl ShownRow {
     pub fn of(row: &RowSpec<'_>) -> Self {
         let kind = match &row.kind {
             RowKind::Bool(value) => Kind::Bool(*value),
-            RowKind::Choice { value, options, unit } => Kind::Choice { unit: *unit, value: (*value).to_owned(), options: owned_options(options) },
+            RowKind::Choice { value, options, unit, colors } => Kind::Choice {
+                unit: *unit,
+                value: (*value).to_owned(),
+                options: owned_options(options),
+                colors: colors.iter().map(|(id, color)| ((*id).to_owned(), *color)).collect(),
+            },
             RowKind::Color(color) => Kind::Color(*color),
             RowKind::Int { value, range, unit, unit_text } => {
                 Kind::Int { value: *value, range: range.clone(), unit: *unit, unit_text: unit_text.map(|text| Label::from(text.to_owned())) }
@@ -223,7 +231,7 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             });
             record(next.map(PrefValue::Bool));
         }
-        Kind::Choice { value, options, unit } => {
+        Kind::Choice { value, options, unit, colors } => {
             let mut next = None;
             let counted: Vec<Entry<String>>;
             let options = match unit {
@@ -237,8 +245,18 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             control(ui, row, cards, |ui| {
                 next = if segments {
                     keyed(Segmented::new(label.clone(), Bind::given(value.clone()), options), control_key).show(ui).value().cloned()
-                } else {
+                } else if colors.is_empty() {
                     keyed(Select::new(label.clone(), Bind::given(value.clone()), options), control_key).show(ui).events.landed().cloned()
+                } else {
+                    // A choice among colours: each option's swatch before its name, the box as wide as its widest
+                    // option.
+                    let swatch = |id: &String, cx: &ContentPainterCx, rect: egui::Rect| {
+                        if let Some((_, color)) = colors.iter().find(|(option, _)| option == id) {
+                            SwatchFace::new(Srgba::from(*color)).paint(cx, rect);
+                        }
+                    };
+                    let select = Select::new(label.clone(), Bind::given(value.clone()), options).picture(swatch).sizing(Sizing::Content);
+                    keyed(select, control_key).show(ui).events.landed().cloned()
                 };
             });
             record(next.map(PrefValue::Choice));

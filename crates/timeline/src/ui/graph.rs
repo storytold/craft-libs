@@ -881,7 +881,7 @@ impl Component for GraphEditor<'_> {
     }
 
     /// As wide as its room, a plot high over the bottom bar. Under a property row the plot is as high as
-    /// [`inline_plot`] says for its mode.
+    /// `inline_plot` says for its mode.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let height = match self.layout {
             GraphLayout::Full => cx.style.plot + cx.style.button,

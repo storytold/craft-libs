@@ -419,6 +419,15 @@ pub struct PaletteSizes {
 pub struct DialogSizes {
     /// The least width of a dialog's content: a dialog of a few short fields opens this wide.
     pub least: f32,
+    /// The least width of the content of a dialog whose body is a list the user picks from (a preset manager), so the
+    /// dialog keeps one width while a search or filter changes the rows it shows. An app that sets `least` and not
+    /// this keeps its list dialogs as wide as its others.
+    pub list: f32,
+    /// The least width of the content of a dialog whose body is a table of several columns (a relink dialog's missing
+    /// files), so its columns and the option rows under them read on the lines the app laid them out on instead of
+    /// following the table's natural width. An app that sets `least` and not this keeps its table dialogs as wide as
+    /// its others.
+    pub table: f32,
     /// The line length a dialog's paragraphs wrap at; content wider than it widens the dialog.
     pub wrap: f32,
     /// The least room a preferences page lays its groups out in two columns in (`PageArrangement::Two`); a narrower

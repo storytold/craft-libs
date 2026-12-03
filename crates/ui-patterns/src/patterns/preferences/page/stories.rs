@@ -1,6 +1,7 @@
 //! Stories of `PreferencesPage`.
 
 use super::PreferencesLayout;
+use crate::contract::Entry;
 use crate::patterns::preferences::{
     GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesModel, PreferencesPage, PreferencesState, RowKind, RowSpec,
 };
@@ -111,10 +112,16 @@ impl PreferencesModel for Columned {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let check = |key, label| RowSpec::new(key, label, RowKind::Bool(true));
         let colors = ["Red", "Orange", "Yellow", "Green", "Blue", "Violet"].iter().map(|name| check(*name, *name)).collect();
+        // A label default is a choice among the label colours: each option's swatch before its name.
+        let tints = [("red", Rgba([0xd0, 0x40, 0x40, 0xff])), ("green", Rgba([0x40, 0xa0, 0x50, 0xff])), ("blue", Rgba([0x40, 0x70, 0xd0, 0xff]))];
+        let label = |key, name, value| {
+            let options = vec![Entry::new("red", "Red"), Entry::new("green", "Green"), Entry::new("blue", "Blue")];
+            RowSpec::new(key, name, RowKind::choice(value, options).colors(tints.to_vec()))
+        };
         let mut page = PageSpec::new("labels", "Labels", Vec::new()).arrangement(PageArrangement::Two);
         page.groups = vec![
             GroupSpec::new(Some("Colors"), colors),
-            GroupSpec::new(Some("Defaults"), vec![check("labels.video", "Video"), check("labels.audio", "Audio")]),
+            GroupSpec::new(Some("Defaults"), vec![label("labels.video", "Video", "blue"), label("labels.audio", "Audio", "green")]),
             GroupSpec::new(Some("Presets"), vec![check("labels.preset", "Keep the preset")]),
         ];
         vec![page]
@@ -133,8 +140,8 @@ impl PreferencesModel for Columned {
     fn reset_page(&mut self, _: &str) {}
 }
 
-/// A page whose groups stand in two columns (`PageArrangement::Two`); a room narrower than `size.dialog.columns`
-/// stacks them.
+/// A page whose groups stand in two columns (`PageArrangement::Two`); a room narrower than `size.dialog.columns`, or
+/// than two of its groups side by side, stacks them. Its defaults are choices among colours (`RowKind::colors`).
 #[story(PreferencesPage<'static>, covers = [], drive = Drive::Never)]
 fn preferences_page_two_columns(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PreferencesPage::new(data.bind("state", PreferencesState::default())).layout(PreferencesLayout::Classic).show(ui, &mut Columned).into()

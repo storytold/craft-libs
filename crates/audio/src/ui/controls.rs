@@ -209,7 +209,6 @@ impl<'a> PanKnob<'a> {
                         field
                             .range(self.range.clone())
                             .look(FieldLook::Inline)
-                            .enter_leaves()
                             .step(1.0)
                             .commit_decimals(0)
                             .max_decimals(0)

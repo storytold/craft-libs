@@ -57,8 +57,8 @@ pub enum PageArrangement {
     #[default]
     Stacked,
     /// In two columns of equal width, the columns' tops level: each group in order goes to the column that is shorter
-    /// so far (the first on a tie), so the page reads down the first column, then the second. A room narrower than
-    /// `size.dialog.columns` stacks the groups in order: a page of several framed groups that a wide preferences
+    /// so far (the first on a tie), so the page reads down the first column, then the second. A room narrower than `size.dialog.columns` stacks the groups
+    /// in order, and two columns wider at their least than the room stand one under the other: a page of several framed groups that a wide preferences
     /// window shows side by side (FilmCraft's Labels page).
     Two,
 }
@@ -265,6 +265,9 @@ pub enum RowKind<'a> {
         /// What each option's id counts. The row then labels the options itself, spelling each id as a number of
         /// this unit in the user's language.
         unit: Option<UnitKind>,
+        /// The colour of each option, by id, for a choice among colours ([`RowKind::colors`]); empty for a plain
+        /// choice.
+        colors: Vec<(&'a str, Rgba)>,
     },
     /// A swatch and a hex field. A press on the swatch reports [`PreferencesOutput::pick_color`]; the host opens its
     /// colour picker.
@@ -321,7 +324,19 @@ pub enum RowKind<'a> {
 impl<'a> RowKind<'a> {
     /// A choice of `options`, with `value` chosen.
     pub fn choice(value: &'a str, options: Vec<Entry<&'a str>>) -> Self {
-        RowKind::Choice { value, options, unit: None }
+        RowKind::Choice { value, options, unit: None, colors: Vec::new() }
+    }
+
+    /// Makes a choice a choice among colours (a label colour): `colors` gives each option's colour by its id. The
+    /// drop-down shows the option's colour as a swatch before its name, on the closed box and in each row of the list,
+    /// and is as wide as its widest option, not the field length, so the colour and the name read as one pair. An
+    /// option with no colour shows no swatch. Other kinds ignore it.
+    #[must_use]
+    pub fn colors(mut self, list: Vec<(&'a str, Rgba)>) -> Self {
+        if let RowKind::Choice { colors, .. } = &mut self {
+            *colors = list;
+        }
+        self
     }
 
     /// An integer field limited to `range`.

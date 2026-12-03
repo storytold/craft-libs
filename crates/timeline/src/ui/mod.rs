@@ -50,7 +50,7 @@ pub mod value_line;
 pub mod view;
 pub mod waveform;
 
-pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleWords};
+pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleSecondary, AngleWords};
 pub use clips::{
     ClipContent, ClipFace, ClipFill, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, ThumbnailMode,
     TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,

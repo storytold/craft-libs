@@ -828,7 +828,7 @@ fn an_inline_scrub_underline_sits_at_the_fonts_descent() {
 }
 
 #[trial]
-fn an_inline_field_opens_with_its_value_selected_and_keeps_its_arrows_until_enter() {
+fn an_inline_field_opens_with_its_value_selected_and_leaves_its_edit_on_enter() {
     use craft_ui::testing::Fixture;
     use std::rc::Rc;
     let value = Rc::new(Cell::new(Some(10.0)));
@@ -854,18 +854,69 @@ fn an_inline_field_opens_with_its_value_selected_and_keeps_its_arrows_until_ente
     assert_eq!(value.get(), Some(scrubbed), "typing replaces the selected value without applying the draft");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(5.0), "Enter applies the replacement");
+    assert!(fixture.focused_stop().is_none(), "Enter leaves the edit, as a hot number does");
+    let field = fixture.by_label("Size").expect("the applied field");
+    fixture.advance(1.0).click(&field).settle();
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(4.0), "a click back in selects the whole value again, so typing replaces it");
+    let field = fixture.by_label("Size").expect("the retyped field");
+    fixture.advance(1.0).click(&field).settle();
     rerun.set(true);
     fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
     assert_eq!(fixture.passes(), 2, "the step's frame ran twice");
     rerun.set(false);
     fixture.settle();
-    assert_eq!(value.get(), Some(6.0), "an arrow applies its step immediately");
+    assert_eq!(value.get(), Some(5.0), "an arrow applies its step immediately");
     fixture.type_text("7").settle();
-    assert_eq!(value.get(), Some(6.0), "a typed number waits for Enter");
+    assert_eq!(value.get(), Some(5.0), "a typed number waits for Enter");
     fixture.type_text("+1").settle();
-    assert_eq!(value.get(), Some(6.0), "the typed sum waits for Enter");
+    assert_eq!(value.get(), Some(5.0), "the typed sum waits for Enter");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(8.0), "typing replaced the selected stepped value");
+}
+
+/// An inline field in a window in the background that a host drives (a control channel) has the focus only on the
+/// frames that carry the input: Left moves the caret from the end of the clicked value instead of stepping it, Backspace
+/// takes the digit before the caret, nothing applies before Enter, and a click still selects the whole value.
+#[trial]
+fn an_inline_field_in_a_background_window_keeps_its_caret_keys_and_selection_between_inputs() {
+    use craft_ui::testing::{Fixture, pointer};
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(125.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Size", Bind::bound(&mut now)).look(FieldLook::Inline).fixed_decimals(0).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let background = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::window_blurred()]);
+        fixture.idle(4);
+        fixture.frame(vec![Event::WindowFocused(true)]);
+    };
+    let field = fixture.by_label("Size").expect("the inline field");
+    fixture.click(&field);
+    background(&mut fixture);
+    for key in [Key::ArrowLeft, Key::ArrowLeft, Key::Backspace] {
+        fixture.key(key, Modifiers::NONE);
+        background(&mut fixture);
+        assert_eq!(value.get(), Some(125.0), "nothing applies before Enter ({key:?})");
+    }
+    fixture.type_text("7");
+    background(&mut fixture);
+    assert_eq!(value.get(), Some(125.0), "the typed digit waits for Enter");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(725.0), "125 with its first digit replaced");
+
+    // Enter left the edit (q830 B), so the next click starts one.
+    let field = fixture.by_label("Size").expect("the edited field");
+    fixture.advance(1.0).click(&field);
+    background(&mut fixture);
+    fixture.type_text("7");
+    background(&mut fixture);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(7.0), "the click selected the whole value, so typing replaced it");
 }
 
 /// A drag on the popup slider of a field whose app applies each update, as the Layers panel's Opacity does, runs each
