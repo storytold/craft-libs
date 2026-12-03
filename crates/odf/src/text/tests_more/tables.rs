@@ -248,3 +248,21 @@ fn a_shared_edge_keeps_the_line_with_a_width_over_a_width_0_one() {
     assert!(out.contains(r#"fo:border-left="2pt solid #ff0000""#), "the left cell's right line: {out}");
     assert!(out.contains(r#"fo:border-bottom="1.5pt solid #00ff00""#), "the lower cell's top line: {out}");
 }
+
+#[test]
+fn the_covered_cells_under_a_cell_spanning_rows_and_columns_are_one_cell_as_wide_as_it() {
+    // A file has a covered cell for each column a spanning cell covers; in the model the cell
+    // below a spanning one is one, with the span of the one above.
+    let cell = |t: &str| format!("<table:table-cell><text:p>{t}</text:p></table:table-cell>");
+    let covered = "<table:covered-table-cell/>";
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-column table:number-columns-repeated="3"/><table:table-row><table:table-cell table:number-columns-spanned="2" table:number-rows-spanned="2"><text:p>wide</text:p></table:table-cell>{covered}{}</table:table-row><table:table-row>{covered}{covered}{}</table:table-row></table:table></office:text></office:body></office:document-content>"#,
+        cell("right"),
+        cell("below")
+    );
+    let d = import(&package(&content, None)).unwrap();
+    let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
+    assert_eq!(t.rows[1].cells.len(), 2, "the continuation and the cell beside it");
+    assert_eq!(t.rows[1].cells[0].span(), t.rows[0].cells[0].span());
+    assert_eq!(t.rows[1].cells[0].props.vmerge, craft_wordmodel::props::VMerge::Continue);
+}
