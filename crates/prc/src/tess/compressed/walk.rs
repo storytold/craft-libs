@@ -103,6 +103,7 @@ impl<'a> Walk<'a> {
         }
         self.pos.truncate(m.pos);
         self.tris.truncate(m.tri);
+        self.planes.rewind(m.tri);
         self.stack.clear();
         self.next = None;
         (self.slot, self.ri, self.pi) = (m.slot, m.ri, m.pi);

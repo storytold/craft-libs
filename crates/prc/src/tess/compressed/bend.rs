@@ -18,7 +18,7 @@ const BEND_SLOPE: f64 = 3.0;
 /// Per planar face, the running sum of its triangles' area vectors (oriented to agree), the
 /// sum of their corners and their count; and the first of its triangles taller than a
 /// tolerance, as walked: its index and its normal oriented by its fold.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Plane {
     area: V,
     corners: V,
@@ -28,12 +28,16 @@ struct Plane {
 
 /// The running planes of a walk's planar faces, kept in step with its triangles. Keyed by face
 /// so it holds only the faces walked, whatever their numbers.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub(super) struct Planes {
     faces: BTreeMap<usize, Plane>,
-    /// Per triangle walked, the face and contribution it added.
-    log: Vec<Option<(usize, V, V)>>,
+    /// Per triangle walked, the face it joined and that face's plane before it did (`None`
+    /// when the triangle started the face), restored exactly when the triangle is taken out.
+    log: Vec<Option<(usize, Option<Plane>)>>,
 }
+
+/// One [`Planes::log`] entry.
+type Logged = Option<(usize, Option<Plane>)>;
 
 impl Planes {
     /// Checks triangle `ti` with corners `t` against its face's running plane, then adds it.
@@ -45,13 +49,14 @@ impl Planes {
     ///
     /// When a corner strays more than its allowance (see [`BEND`]).
     pub(super) fn place(&mut self, n: &NormalArrays<'_>, ti: usize, t: [V; 3], tol: f64, oriented: Option<V>) -> Result<(), &'static str> {
-        self.truncate(ti);
+        self.rewind(ti);
         let face = n.face_of.get(ti).map(|&f| f as usize);
         let Some(f) = face.filter(|&f| n.planar.get(f).copied().unwrap_or(false)) else {
             self.log.push(None);
             return Ok(());
         };
-        let plane = self.faces.get(&f).copied().unwrap_or_default();
+        let prior = self.faces.get(&f).copied();
+        let plane = prior.unwrap_or_default();
         if bends(&plane, t, tol) {
             return Err("a planar face bends while rebuilding");
         }
@@ -67,22 +72,24 @@ impl Planes {
         if e.first.is_none() {
             e.first = oriented.map(|o| (ti, o));
         }
-        self.log.push(Some((f, area, corners)));
+        self.log.push(Some((f, prior)));
         Ok(())
     }
 
-    /// Takes out every triangle at or after `ti`.
-    fn truncate(&mut self, ti: usize) {
+    /// Takes out every triangle at or after `ti`, restoring each face to the plane it had
+    /// before that triangle and dropping a face it started, so the planes are as a walk that
+    /// never placed them would leave them.
+    pub(super) fn rewind(&mut self, ti: usize) {
         while self.log.len() > ti {
-            let i = self.log.len().saturating_sub(1);
-            if let Some((f, area, corners)) = self.log.pop().flatten()
-                && let Some(e) = self.faces.get_mut(&f)
-            {
-                e.area = sub(e.area, area);
-                e.corners = sub(e.corners, corners);
-                e.count = e.count.saturating_sub(1);
-                if e.first.is_some_and(|(at, _)| at == i) {
-                    e.first = None;
+            let Some((f, prior)) = self.log.pop().flatten() else {
+                continue;
+            };
+            match prior {
+                Some(p) => {
+                    self.faces.insert(f, p);
+                }
+                None => {
+                    self.faces.remove(&f);
                 }
             }
         }
@@ -97,10 +104,11 @@ impl Planes {
         (at < ti).then_some(n)
     }
 
-    /// Budget elements (8 bytes each) held: 16 per face with its map entry, 8 per triangle
-    /// logged.
+    /// Budget elements (8 bytes each) held: 16 per face with its map entry, and per triangle
+    /// logged its entry's size in elements.
     pub(super) fn held(&self) -> usize {
-        self.faces.len().saturating_mul(16).saturating_add(self.log.len().saturating_mul(8))
+        let logged = size_of::<Logged>().div_ceil(8);
+        self.faces.len().saturating_mul(16).saturating_add(self.log.len().saturating_mul(logged))
     }
 }
 
@@ -203,6 +211,43 @@ mod tests {
         let n = NormalArrays { bits: 10, binary: &[], angles: &[], planar: &planar, face_of: &face_of };
         let mut p = Planes::default();
         p.place(&n, 0, tri(0.0, [0.0, 100.0, 0.0]), 1.0, None).unwrap();
-        assert_eq!(p.held(), 24);
+        assert_eq!(p.held(), 16 + size_of::<Logged>().div_ceil(8));
+    }
+
+    #[test]
+    fn a_discarded_face_leaves_the_planes_of_a_fresh_walk() {
+        let planar = [true, true];
+        let face_of = [0u32, 1, 1];
+        let n = NormalArrays { bits: 10, binary: &[], angles: &[], planar: &planar, face_of: &face_of };
+        let mut fresh = Planes::default();
+        fresh.place(&n, 0, tri(0.0, [0.0, 100.0, 0.0]), 1.0, None).unwrap();
+
+        let mut p = fresh.clone();
+        p.place(&n, 1, tri(0.0, [0.0, 100.0, 0.0]), 1.0, Some([0.0, 0.0, 1.0])).unwrap();
+        p.place(&n, 2, tri(0.0, [100.0, 100.0, 0.3]), 1.0, None).unwrap();
+        p.rewind(1);
+        // Face 1 started after triangle 1's mark: it is gone, not held empty.
+        assert_eq!(p, fresh);
+        assert_eq!(p.held(), fresh.held());
+        assert_eq!(p.oriented(1, 3), None);
+
+        // Re-entered on another plane, face 1 starts from nothing: no bend, no old orientation.
+        p.place(&n, 1, tri(500.0, [0.0, 100.0, 500.0]), 1.0, None).unwrap();
+        p.place(&n, 2, tri(500.0, [100.0, 100.0, 500.0]), 1.0, None).unwrap();
+        fresh.place(&n, 1, tri(500.0, [0.0, 100.0, 500.0]), 1.0, None).unwrap();
+        fresh.place(&n, 2, tri(500.0, [100.0, 100.0, 500.0]), 1.0, None).unwrap();
+        assert_eq!(p, fresh);
+    }
+
+    #[test]
+    fn a_rewind_restores_a_face_it_shared_exactly() {
+        let n = arrays(&[true]);
+        let mut fresh = Planes::default();
+        fresh.place(&n, 0, tri(0.0, [0.0, 100.0, 0.1]), 1.0, None).unwrap();
+        let mut p = fresh.clone();
+        p.place(&n, 1, tri(0.0, [100.0, 100.0, 0.7]), 1.0, Some([0.0, 0.0, 1.0])).unwrap();
+        p.place(&n, 2, tri(0.0, [30.0, 70.0, 0.9]), 1.0, None).unwrap();
+        p.rewind(1);
+        assert_eq!(p, fresh);
     }
 }
