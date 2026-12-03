@@ -127,13 +127,14 @@ pub struct TabStyle {
     /// The icon before the label, in the label's ink.
     #[style(icon)]
     icon: IconLook,
-    /// Under the selected text tab's label.
+    /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
     underline: StyleColor,
     /// The bar along the selected tab's top edge: the accent in high contrast, none otherwise and on text tabs.
     indicator: Option<StyleColor>,
     /// A divider at the tab's trailing edge.
     divider: bool,
-    /// The pill a panel tab in [`PanelTabLook::Pill`] shows under its label in place of the surface.
+    /// The pill a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`] shows under its label in place
+    /// of the surface.
     pill: Option<Pill>,
     close_side: CloseSide,
     /// The close glyph's side and its ink at rest and under the pointer under [`TabCloseLook::Glyph`]; none for the icon
@@ -154,8 +155,8 @@ pub struct TabStyle {
     marker_edge: StyleColor,
 }
 
-/// The pill of a panel tab in [`PanelTabLook::Pill`]: its fill in each state, its corners and its height, in the
-/// middle of the tab's height.
+/// The pill of a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`]: its fill in each state, its
+/// corners and its height, in the middle of the tab's height.
 #[derive(Clone, Debug, PartialEq)]
 struct Pill {
     fill: Stateful<StyleColor>,
@@ -199,6 +200,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     role: TabRole,
+    /// The text-tab label role when the strip shares a row with another control, such as a menu bar.
+    #[style_key]
+    #[prop]
+    text_role: Option<TypeRole>,
     /// Large Tabs: the strip's taller form with the body type; text tabs take the strong body type and stand further apart.
     #[style_key]
     #[prop(flag)]
@@ -246,6 +251,7 @@ impl<'a> Tab<'a> {
             common: Common::new(),
             kind: TabKind::Document,
             role: TabRole::default(),
+            text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
             detail: None,
@@ -390,21 +396,26 @@ impl Component for Tab<'_> {
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = Rgba::TRANSPARENT;
         let strong = key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold;
+        // Text tabs under `TextTabLook::Accent`: a semibold selected label over an accent underline.
+        let accent_text = key.kind == TabKind::Text && cx.env::<super::TextTabLook>() == super::TextTabLook::Accent;
         // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
         // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
         let role = if ribbon {
             TypeRole::BodyStrong
-        } else if text_only && key.large {
-            // Large text tabs (a dialog's categories): the strong body type, about 13 points.
-            TypeRole::BodyStrong
-        } else if text_only || key.large {
+        } else if text_only {
+            key.text_role.unwrap_or(if key.large || accent_text { TypeRole::BodyStrong } else { TypeRole::Body })
+        } else if key.large {
             TypeRole::Body
+        } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::PillCaption {
+            TypeRole::SectionCaption
         } else if strong {
             TypeRole::TabTitle
         } else {
             TypeRole::Label
         };
-        let idle_role = if ribbon { TypeRole::Body } else { role };
+        // A ribbon tab, and an accent text tab without its own role, rest in the regular weight but measure at the
+        // semibold one, so showing a tab does not move its neighbours.
+        let idle_role = if ribbon || (accent_text && key.text_role.is_none()) { TypeRole::Body } else { role };
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
@@ -428,6 +439,7 @@ impl Component for Tab<'_> {
         };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
+        let shrinking = key.kind.shrinks_in(cx.env::<super::DocumentTabLook>());
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
         } else if text_only {
@@ -435,11 +447,16 @@ impl Component for Tab<'_> {
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
             let control = c(colors.surface.control);
             Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(control, control, control, control))
+        } else if shrinking {
+            // PdfCraft's tabs: an inactive tab under the pointer takes the hover fill, a step short of the selected tab's
+            // panel fill, so hovering never reads as selecting.
+            let pressed = c(colors.state.pressed);
+            Stateful::new(c(clear)).off(States::new(c(clear), hover, pressed, c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         } else {
             Stateful::new(c(clear)).off(States::new(c(clear), c(panel), c(panel), c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         };
         // A pill panel tab shows its fill as the pill instead of the surface.
-        let pill = (key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Pill).then(|| {
+        let pill = (key.kind == TabKind::Panel && matches!(key.panel_look, PanelTabLook::Pill | PanelTabLook::PillCaption)).then(|| {
             let control = c(colors.surface.control);
             Pill {
                 fill: Stateful::new(c(clear))
@@ -450,7 +467,15 @@ impl Component for Tab<'_> {
             }
         });
         let fill = if pill.is_some() { Stateful::new(c(clear)) } else { fill };
-        let surface = if ribbon { SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm)) } else { SurfaceLook::new(fill) };
+        let surface = if ribbon {
+            SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm))
+        } else if shrinking {
+            // Rounded at the top only: the tab stands on the bar under it.
+            let round = UiTokens::corner(tokens.shape.radius.control);
+            SurfaceLook::new(fill).radius(egui::CornerRadius { sw: 0, se: 0, ..round })
+        } else {
+            SurfaceLook::new(fill)
+        };
         let disabled = c(colors.text.disabled);
         let ink = |off: Rgba, on: Rgba| {
             Stateful::new(c(off)).off(States::new(c(off), c(off), c(off), disabled)).on(States::new(c(on), c(on), c(on), disabled))
@@ -483,14 +508,14 @@ impl Component for Tab<'_> {
             idle_role,
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, colors.text.faint)),
             icon: IconLook::new(sizes.icon, label_ink),
-            underline: c(colors.text.normal),
+            underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
             indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
             divider: key.kind.trailing_divider(),
             pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
-            shrinking: key.kind.shrinks_in(cx.env::<super::DocumentTabLook>()),
+            shrinking,
             strong,
             marker: marker.side,
             marker_color: marker.color,

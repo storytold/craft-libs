@@ -1,7 +1,7 @@
 //! The cursor service's images (8.5): a painted pointer reaches the window as its cursor image where the window takes
 //! one at its size, and is painted at the pointer otherwise.
 
-use craft_behavior::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, PaintedCursor, PointerGlyph};
+use craft_behavior::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, OutlineWeight, PaintedCursor, PointerGlyph};
 use craft_host::target::{Backend, Caps, Os, Runtime, ShellInfo};
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, ModeChoice, Rgba, Size, TextSize, ThemeDef, format, resolve};
 use craft_ui::runtime::cursor;
@@ -292,6 +292,34 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
     }
 }
 
+/// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand.
+#[trial]
+fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
+    use craft_ui::primitives::DrawingCursorLook;
+    let mut frames = frames(linux(), 2.0);
+    let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+    root.values.set(DrawingCursorLook::Monochrome);
+    frames.root(root);
+    for cursor in [
+        PaintedCursor::arrow(false),
+        PaintedCursor::arrow(true),
+        PaintedCursor::Hand,
+        PaintedCursor::Crosshair,
+        PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
+    ] {
+        let image = painted(&mut frames, cursor.clone()).image.unwrap();
+        let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
+        assert!(pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "{cursor:?} has a coloured pixel");
+        assert!(pixels().any(|p| p[0] < 30 && p[3] > 200));
+        assert!(pixels().any(|p| p[0] > 225 && p[3] > 200));
+        if cursor == PaintedCursor::Crosshair {
+            let [x, y] = image.hotspot;
+            assert_eq!(alpha(&image, x, y), 0);
+            assert!(alpha(&image, x + 10, y) > 200 && alpha(&image, x, y + 10) > 200);
+        }
+    }
+}
+
 /// An unchanged pointer hands the window the same image, so the integration uploads it to the OS once; a new size or
 /// scale makes a new one; a frame whose winner is a system cursor, or that asks for nothing, clears it (egui keeps an
 /// image until it is replaced).
@@ -337,6 +365,40 @@ fn the_cursor_image_draws_the_pointer_around_its_centre_pixel() {
         }
         assert_eq!(alpha(&image, hot[0], hot[1]), 0, "{scale}: the hotspot shows what is under it");
         assert_eq!(alpha(&image, 0, 0), 0, "{scale}: the corners are clear");
+    }
+}
+
+/// A brush tip's ring gets thicker from Thin through Extra Bold while its outer edge stays put, so the circle reads as
+/// the same size at every weight; Bold is as wide as Normal along the axes and heavier on the diagonals. Extra Bold
+/// is the weight `PaintedCursor::circle` starts with. Measured on the cursor image at display scale 1 and 2.
+#[trial]
+fn a_tip_ring_thickens_inward_with_its_outline_weight() {
+    const RADIUS: f32 = 20.0;
+    let weights = [OutlineWeight::Thin, OutlineWeight::Normal, OutlineWeight::Bold, OutlineWeight::ExtraBold];
+    for scale in [1.0, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let mut rows = Vec::new();
+        for weight in weights {
+            let image = painted(&mut frames, PaintedCursor::circle(RADIUS).weighted(weight)).image.unwrap();
+            let hot = image.hotspot;
+            // Along the horizontal centre line, right of the hotspot: the ring's covered pixels and its outer edge.
+            let covered: Vec<u16> = (hot[0]..image.size[0]).filter(|&x| alpha(&image, x, hot[1]) > 127).collect();
+            let thickness = covered.len();
+            let outer = covered.last().copied().unwrap_or_else(|| panic!("{scale} {weight:?}: the ring is drawn"));
+            // Along the diagonal: the ring's ink, summed.
+            let diagonal: u32 = (0..image.size[0] / 2).map(|d| u32::from(alpha(&image, hot[0] + d, hot[1] + d))).sum();
+            rows.push((weight, thickness, outer, diagonal));
+        }
+        let [thin, normal, bold, extra] = [rows[0], rows[1], rows[2], rows[3]];
+        assert!(thin.1 < normal.1 && normal.1 < extra.1, "{scale}: each weight up is thicker on the axis: {rows:?}");
+        assert!(bold.1 >= normal.1 && bold.1 <= extra.1, "{scale}: Bold lies between Normal and Extra Bold on the axis: {rows:?}");
+        assert!(bold.3 > normal.3, "{scale}: Bold is heavier than Normal on the diagonal: {rows:?}");
+        for row in &rows {
+            assert!(row.2.abs_diff(extra.2) <= 1, "{scale}: {:?} keeps the outer edge of Extra Bold: {rows:?}", row.0);
+        }
+        let default = painted(&mut frames, PaintedCursor::circle(RADIUS)).image.unwrap();
+        let weighted = painted(&mut frames, PaintedCursor::circle(RADIUS).weighted(OutlineWeight::ExtraBold)).image.unwrap();
+        assert_eq!(default.rgba, weighted.rgba, "{scale}: a circle starts at Extra Bold");
     }
 }
 

@@ -198,6 +198,9 @@ pub(crate) struct Board {
     modal_roots: HashMap<ViewportId, Id>,
     /// The root of the page region the window's shell shows, per viewport: where keys with nothing focused also go.
     page_roots: HashMap<ViewportId, Id>,
+    /// The window layer of each viewport whose body takes the keys pressed there with nothing focused
+    /// (`note_unfocused_keys_layer`).
+    key_layers: HashMap<ViewportId, Id>,
     /// The states published this pass, and the pass before, by an instance inside the top modal layer.
     modal_published: HashSet<StateKey>,
     modal_published_last: HashSet<StateKey>,
@@ -671,6 +674,11 @@ impl Board {
         self.registry.get(&command.id).or_else(|| self.app.as_ref()?.get(command))
     }
 
+    /// Whether `command` is the frame's app catalog's own: no linked set defines it.
+    fn in_app_catalog(&self, command: &CommandRef) -> bool {
+        self.registry.get(&command.id).is_none() && self.app.as_ref().is_some_and(|app| app.get(command).is_some())
+    }
+
     /// The scope name of `command`; commands no definition names belong to the application.
     fn scope_of(&self, command: &CommandRef) -> &str {
         self.def(command).map_or(CommandScope::APP.name(), |def| def.scope.as_str())
@@ -705,14 +713,16 @@ impl Board {
     }
 
     /// The non-app scopes around the focus, innermost first. An instance of a child scope also brings the scopes it
-    /// is declared inside, after its own.
+    /// is declared inside, after every enclosing instance's own: the keymap ranks by this order, and a panel around the
+    /// focus is nearer than a scope the focused one was only declared inside.
     fn scopes_around(&self, chain: &[Id]) -> Vec<&'static str> {
-        let mut scopes: Vec<&'static str> = Vec::new();
-        for instance in chain.iter().rev().filter_map(|id| self.instances.get(*id)) {
-            let lineage = self.lineage(instance.scope.name());
-            scopes.push(lineage[0]);
-            let parents: Vec<&'static str> = lineage[1..].iter().copied().filter(|scope| !scopes.contains(scope)).collect();
-            scopes.extend(parents);
+        let mut scopes: Vec<&'static str> = chain.iter().rev().filter_map(|id| self.instances.get(*id)).map(|i| i.scope.name()).collect();
+        for own in scopes.clone() {
+            for parent in self.lineage(own).into_iter().skip(1) {
+                if !scopes.contains(&parent) {
+                    scopes.push(parent);
+                }
+            }
         }
         scopes.retain(|scope| !is_app(scope));
         scopes
@@ -738,7 +748,8 @@ impl Board {
 
     /// Who answers for `command` ahead of the app: an instance inside the top modal layer that published its state,
     /// else the focused component when it takes the command as an edit (inside a modal layer, only when the focus
-    /// is in it).
+    /// is in it), else, outside the modal layers, the innermost instance around the focus that published its state
+    /// (a slide list's Select All with the focus in the list).
     fn declaring(&self, ctx: &Context, command: &CommandRef, from: &Vantage, reads: &mut Reads) -> Option<Declaration> {
         reads.focus = true;
         let dialog_open = from.modal_open || from.dialog_keys;
@@ -747,25 +758,32 @@ impl Board {
         if let Some(id) = published.and_then(|(_, id)| *id).filter(|_| dialog_open) {
             return Some(Declaration::Instance(id));
         }
-        let edit = self.registry.edit_of(&command.id)?;
+        let viewport = pass::current_viewport(ctx);
+        let around = || {
+            let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !dialog_open)?;
+            let published = |id: &&Id| [&self.this, &self.last].iter().any(|states| states.contains_key(&(number, Some(**id))));
+            chain.iter().rev().find(published).map(|id| Declaration::Instance(*id))
+        };
+        let Some(edit) = self.registry.edit_of(&command.id) else { return around() };
         let keys = match from.edits {
             Some(edits) => Some((edits, from.inactive.unwrap_or(EditSet::NONE))),
             None => {
                 reads.edits = true;
-                focused_edits(ctx, pass::current_viewport(ctx))
+                focused_edits(ctx, viewport)
             }
         };
         let in_reach = !dialog_open || !from.inside_modal.is_empty();
-        let (edits, inactive) = keys.filter(|_| in_reach)?;
+        let Some((edits, inactive)) = keys.filter(|_| in_reach) else { return around() };
         let inactive = inactive.contains(edit);
         // An Undo or Redo the focused part has no step for goes where `fall_through` sends it (the declaring instance
         // or the app command), so that target answers for it and its state enables the command: a toolbar Undo stays
         // enabled while the app can undo though the field cannot. Cut, Copy and Delete with nothing selected stay the
         // part's and disabled.
-        if inactive && matches!(edit, EditCommand::Undo | EditCommand::Redo) {
-            return None;
+        let falls_through = inactive && matches!(edit, EditCommand::Undo | EditCommand::Redo);
+        if !falls_through && edits.contains(edit) {
+            return Some(Declaration::Focused { inactive });
         }
-        edits.contains(edit).then_some(Declaration::Focused { inactive })
+        around()
     }
 
     /// `command` as seen by `instance`, or by the app for an app-scope command, from `from`, before the gate, and the
@@ -796,6 +814,8 @@ impl Board {
         let key = match declaring {
             Some(Declaration::Instance(id)) => self.numbers.get(command.id.as_str()).map(|&number| (number, Some(id))),
             Some(Declaration::Focused { .. }) => None,
+            // The app's states (`CommandInput::states`) enable its catalog's commands; the instance only routes them.
+            None if self.in_app_catalog(command) => self.state_key(command, None),
             None => self.state_key(command, instance),
         };
         // An app-scope state is the app's held one; an instance's is this frame's publish, else last frame's.
@@ -1007,6 +1027,10 @@ fn build_keymap(
     }
     let app_defs: Vec<CommandDef> =
         app.map(|app| app.defs().iter().filter(|def| registry.get(&def.command.id).is_none()).cloned().collect()).unwrap_or_default();
+    // `AppCatalog::new` refuses a context scope, so an app def's scope is the app's or a panel's.
+    for def in app_defs.iter().filter(|def| !def.scope.is_app()) {
+        scopes = scopes.with_panel(def.scope.as_str());
+    }
     // The window-shortcut yield below reads the registry's definitions only.
     let joined = |defs: &[CommandDef]| -> Vec<CommandDef> { defs.iter().chain(&app_defs).cloned().collect() };
     let mut defs = registry.defs_for(platform);
@@ -1429,6 +1453,25 @@ pub fn note_page_root(ctx: &Context, viewport: ViewportId, root: Id) {
     });
 }
 
+/// Records the layer whose body is running as the window layer of the running viewport that takes the keys pressed
+/// there with nothing focused (`ViewportWindow::takes_unfocused_keys`): the instances in its body take them, ahead of
+/// the window's shell and page, as long as the layer stays open.
+#[doc(hidden)]
+pub fn note_unfocused_keys_layer(ctx: &Context) {
+    if let Some(layer) = overlay::drawing_parent(ctx) {
+        note_key_layer(ctx, layer);
+    }
+}
+
+/// `note_unfocused_keys_layer` for the layer `layer`, which a replay of the note keeps.
+fn note_key_layer(ctx: &Context, layer: Id) {
+    crate::runtime::replay::journal(ctx, || layer, |ctx, &layer| note_key_layer(ctx, layer));
+    let viewport = pass::current_viewport(ctx);
+    with(ctx, |board| {
+        board.key_layers.insert(viewport, layer);
+    });
+}
+
 /// The root of the top modal layer of `viewport`, if one is open.
 pub(crate) fn modal_root(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with(ctx, |board| board.modal_roots.get(&viewport).copied())
@@ -1791,7 +1834,14 @@ fn queue(ctx: &Context, fired: Fired) {
         crate::runtime::egui::clipboard::request_paste(ctx);
         return;
     }
-    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { board.out.push(fired) });
+    // An app catalog's command goes to the app (`FrameOutput.fired`), with the instance it was routed to as its target.
+    let to_app = with(ctx, |board| fired.target.is_none() || board.in_app_catalog(&fired.command));
+    // A command a chord fires at the app sees the focused field's typed text: its draft commits in this pass, before
+    // the app reads it. A command the focused part or an instance takes itself keeps the draft; a release runs none.
+    if to_app && fired.source == FireSource::Key && fired.phase != FirePhase::Release {
+        focus::commit_focused(ctx);
+    }
+    with(ctx, |board| if to_app { board.out.push(fired) } else { board.queue.push(fired) });
     // A scoped entry is taken next pass, so the root viewport runs one.
     repaint::request_of(ctx, ViewportId::ROOT);
 }
@@ -2098,6 +2148,15 @@ pub(crate) fn begin(ctx: &Context) {
     let returning = focused.filter(|_| !shortcuts.keys.is_empty()).and_then(|focused| Returning::of(ctx, focused));
     let shell = frame::shell_root(ctx, viewport);
     let edits = focused_edits(ctx, viewport);
+    let key_layer = with(ctx, |board| board.key_layers.get(&viewport).copied());
+    let key_layer = match key_layer {
+        Some(layer) if overlay::is_open(ctx, layer) => Some(layer),
+        Some(_) => {
+            with(ctx, |board| board.key_layers.remove(&viewport));
+            None
+        }
+        None => None,
+    };
     let taken = with(ctx, |board| {
         if board.held_open != held_open {
             board.held_open = held_open;
@@ -2123,9 +2182,17 @@ pub(crate) fn begin(ctx: &Context) {
         // Nothing focused outside a modal: the window's shell root takes the commands, so a window command's key comes
         // before an app command's, and the page region's after it. Nothing holds focus there, so the chain last focused
         // stays.
+        // A window layer that takes the unfocused keys takes them in its body's instances instead, as a modal's root does.
         let chain = if chain.is_empty() && focused.is_none() {
-            let page = board.page_roots.get(&viewport).copied();
-            shell.into_iter().chain(page).collect()
+            match key_layer {
+                Some(layer) => {
+                    board.instances.iter().filter(|i| i.viewport == viewport && i.layer == Some(layer) && board.live(ctx, i)).map(|i| i.id).collect()
+                }
+                None => {
+                    let page = board.page_roots.get(&viewport).copied();
+                    shell.into_iter().chain(page).collect()
+                }
+            }
         } else {
             chain
         };
@@ -2240,10 +2307,23 @@ pub(crate) fn begin(ctx: &Context) {
     // A binding whose command is disabled where the press lands (a window command with no floating window, a canvas's
     // view command it does not offer) is passed over: the press runs the next binding of its chord, in an outer scope,
     // or of its next chord candidate, as if the disabled one were unbound.
+    // An app catalog's panel-scope binding works only while the keyboard is inside a container of its scope (sh.C9):
+    // elsewhere the keymap's panel fallthrough would run it, so it counts as unbound there.
+    let reached = |command: &CommandRef| {
+        with(ctx, |board| {
+            let scope = board.scope_of(command);
+            !board.in_app_catalog(command) || board.to_app(scope) || keys.scopes.contains(&scope)
+        })
+    };
     let enabled = |command: &CommandRef| {
+        if !reached(command) {
+            return false;
+        }
         let (_, instance) = with(ctx, |board| board.target_of(ctx, command, &board.here));
         resolve_in(ctx, command, instance, Reach::Focus, None, Reads::default()).0.enabled
     };
+    // The hold binding of `shortcut`'s key, reached as a press's is: elsewhere it is unbound and the key taps.
+    let hold_of = |shortcut: &keys::Shortcut, typing: bool| keys.hold(&shortcuts.layout, &shortcut.input, typing).filter(|hit| reached(&hit.command));
     // Whether a text component has the keys for `shortcut`'s press; one that lets command keys through leaves their
     // presses to the app's commands.
     let typing_at = |shortcut: &keys::Shortcut| {
@@ -2279,7 +2359,7 @@ pub(crate) fn begin(ctx: &Context) {
                 // held by its press. The key of a wait or of a hold binding repeats nothing, and a hold binding whose
                 // command is disabled is passed over here as it is at the press.
                 let typing = typing_at(shortcut);
-                let hold = keys.hold(&shortcuts.layout, &shortcut.input, typing).is_some_and(|hold| enabled(&hold.command));
+                let hold = hold_of(shortcut, typing).is_some_and(|hold| enabled(&hold.command));
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
                     continue;
                 }
@@ -2296,9 +2376,8 @@ pub(crate) fn begin(ctx: &Context) {
                 // Another key's press settles the wait first: keys act in the order they went down.
                 fired.extend(settle(wait.take(), time, Some(shortcut.place)));
                 let typing = typing_at(shortcut);
-                let hold = key
-                    .filter(|_| !typing && !modal_at_start)
-                    .and_then(|key| keys.hold(&shortcuts.layout, &shortcut.input, typing).map(|hold| (key, hold)));
+                // A hold binding the keyboard's place does not reach is unbound there (`hold_of`).
+                let hold = key.filter(|_| !typing && !modal_at_start).and_then(|key| hold_of(shortcut, typing).map(|hold| (key, hold)));
                 // A hold binding whose command is disabled where the press lands is passed over as a disabled press
                 // binding is: nothing waits on the key, and the press runs the key's enabled tap, or is left over where
                 // the key's other bindings are disabled too. The hold's command is then the one the app hears of below.
@@ -2327,7 +2406,8 @@ pub(crate) fn begin(ctx: &Context) {
                     // binding is a disabled hold hears of that hold at its press, as of a disabled press binding, where
                     // before only a press held past the delay was declined.
                     (None, None) => {
-                        if let Some(hit) = keys.press(&shortcuts.layout, &shortcut.input, typing, None).or(disabled) {
+                        let tapped = keys.press(&shortcuts.layout, &shortcut.input, typing, None).filter(|hit| reached(&hit.command));
+                        if let Some(hit) = tapped.or(disabled) {
                             let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
                             let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
                             decline(ctx, hit.clone(), app, &resolved, time);

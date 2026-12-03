@@ -255,6 +255,7 @@ fn a_hosted_list_manager_hands_over_kept_open_choices_and_answers_with_the_closi
     press(&mut fixture, "Delete");
     let deleted = choice(&host).expect("Delete hands its choice to the host");
     assert_eq!((deleted.action.as_str(), deleted.entry.as_deref()), ("delete", Some("b")));
+    assert!(deleted.field.is_none(), "a manager without a second box reports none");
     assert_eq!(choice(&host), None, "the choice is taken once");
     assert!(host.borrow().is_open::<HostedListManager>(), "Delete keeps the list open");
 
@@ -266,6 +267,7 @@ fn a_hosted_list_manager_hands_over_kept_open_choices_and_answers_with_the_closi
     press(&mut fixture, "Run");
     let answered = host.borrow_mut().take::<HostedListManager>();
     assert!(matches!(&answered, Some(DialogResult::Ok(run)) if run.action == "run" && run.entry.as_deref() == Some("a")), "{answered:?}");
+    assert!(matches!(&answered, Some(DialogResult::Ok(run)) if run.field.is_none()));
 }
 
 // #7979: with no entries the empty message stands in the list's own box, above the section under it, not over it.
