@@ -131,8 +131,11 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
 
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
-        // The sizing stays with the component: the layout hooks after step 1 read it through `Component::fills`.
-        self.comp.get().common_mut(Internal::new()).sizing = common.sizing;
+        // The sizing and the fill weight stay with the component: the layout hooks after step 1 read them
+        // (`Component::fills`, `layout::body::weight_of`).
+        let kept = self.comp.get().common_mut(Internal::new());
+        kept.sizing = common.sizing;
+        kept.fill_weight = common.fill_weight;
         common
     }
 
@@ -290,7 +293,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn keys(&self) -> focus::KeyUse {
-        self.comp.keys()
+        self.hooks.keys(self.comp, self.comp.keys())
     }
 
     fn sense(&self) -> Sense {
@@ -924,6 +927,7 @@ pub(crate) fn member_show<C: Show>(
         sense,
         inactive: false,
         held: false,
+        body: false,
     };
     let part_state = steps::part_state(&result, enabled || faded, None);
     // A peek that opens no lifetime stage and is dropped without a write-back, as a face's.

@@ -2,22 +2,24 @@
 
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{Axis, CancelReason, CanvasView, GESTURE_GAP, MotionMode, ZoomScheme};
+use craft_behavior::{Axis, CancelReason, CanvasView, GESTURE_GAP, MotionMode, PixelSize, ZoomFloor, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasSpace, CanvasTool, Guide, GuideKey, MiddleAutoscrollFeel, MiddleButton, Momentary, MomentaryCommands, MomentaryTool,
-    NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewCommands, ViewRequest, WheelAction, WheelNavigation,
-    WheelScheme, tool_pass,
+    NavigationOptions, PixelRect, RasterSource, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewCommands, ViewRequest, WheelAction,
+    WheelNavigation, WheelScheme, tool_pass,
 };
 use craft_ui::canvas_controls::Guides;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::primitives::Draw;
+use craft_ui::dialog::{FullWindowCanvas, FullWindowView};
+use craft_ui::primitives::{Draw, Revision};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, FirePhase, FireSource, Scope};
+use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::NumberField;
-use egui::{Key, Modifiers, Pos2, TouchPhase, Vec2};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, TouchPhase, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -410,6 +412,104 @@ fn the_wheel_line_sets_the_scroll_but_not_the_zoom_per_notch_in_the_acrobat_sche
     assert!(sideways.center.x != before.center.x && sideways.center.y == before.center.y, "Shift scrolls sideways: {before:?} -> {sideways:?}");
     wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
     assert_eq!(view.get().zoom, sideways.zoom, "Alt + wheel is no zoom in the Acrobat scheme");
+}
+
+#[trial]
+fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms() {
+    let line = f64::from(NavigationOptions::default().wheel_line);
+    for (os, lead) in [(Platform::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND), (Platform::Windows, Modifiers::CTRL | Modifiers::COMMAND)] {
+        for scheme in [WheelScheme::Scroll, WheelScheme::Zoom] {
+            let mut options = NavigationOptions::default();
+            options.wheel = scheme;
+            options.ctrl_wheel_sideways = true;
+            let (mut fixture, view, _, _) = wheel_rig(os, options);
+            // egui's own zoom modifier, under which a Cmd/Ctrl wheel reaches the canvas as a zoom factor.
+            fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+            let before = view.get();
+            wheel_line(&mut fixture, &view, -1.0, lead);
+            let sideways = view.get();
+            assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: a Cmd/Ctrl notch does not zoom");
+            assert!(
+                (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
+                "{os:?} {scheme:?}: a Cmd/Ctrl notch scrolls one line sideways: {before:?} -> {sideways:?}"
+            );
+            let at = view.get();
+            fixture.frame(vec![pointer::moved(at.rect.center())]);
+            fixture.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 6.0),
+                phase: TouchPhase::Move,
+                modifiers: lead,
+                source: egui::MouseWheelSource::Trackpad,
+            }]);
+            assert!(view.get().zoom > at.zoom, "{os:?} {scheme:?}: Cmd/Ctrl on a trackpad still zooms");
+            // Fine events stay a zoom even when their sum is a whole notch in one frame, with or without legacy
+            // pinch folding.
+            for fold in [false, true] {
+                let (mut fixture, view, _, _) = wheel_rig(os, options);
+                fixture.root(craft_ui::runtime::env::RootEnv::default().ctrl_wheel_pinch(fold));
+                fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+                let start = view.get();
+                fixture.frame(vec![pointer::moved(start.rect.center())]);
+                fixture.frame(vec![line_event(0.5, lead), line_event(0.5, lead)]);
+                let fine = view.get();
+                assert!(
+                    fine.zoom > start.zoom && fine.center == start.center,
+                    "{os:?} {scheme:?} fold={fold}: two half-line events in one frame zoom: {start:?} -> {fine:?}"
+                );
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let rounded = view.get();
+                assert!(
+                    rounded.zoom > fine.zoom && rounded.center == start.center,
+                    "{os:?} {scheme:?} fold={fold}: the next whole line in the gesture still zooms: {fine:?} -> {rounded:?}"
+                );
+                fixture.advance(GESTURE_GAP);
+                fixture.frame(vec![line_event(0.5, lead), line_event(-0.5, lead)]);
+                let reversed = view.get();
+                assert_eq!(reversed, rounded, "{os:?} {scheme:?} fold={fold}: opposing half lines cancel in one frame");
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let continued = view.get();
+                assert!(
+                    continued.zoom > reversed.zoom && continued.center == reversed.center,
+                    "{os:?} {scheme:?} fold={fold}: a canceled fine pass keeps the next whole line zooming: {reversed:?} -> {continued:?}"
+                );
+            }
+            // A touchpad pinch reported as Ctrl + wheel, continuing or reversing before a step its driver rounded
+            // to a whole notch in the same gesture. All zoom, and none scrolls.
+            for second in [0.75, -0.25] {
+                let (mut fixture, view, _, _) = wheel_rig(os, options);
+                fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+                let start = view.get();
+                fixture.frame(vec![pointer::moved(start.rect.center())]);
+                fixture.frame(vec![line_event(0.25, lead)]);
+                let first = view.get();
+                fixture.frame(vec![line_event(second, lead)]);
+                let fine = view.get();
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let rounded = view.get();
+                assert!(
+                    first.zoom > start.zoom && (fine.zoom - first.zoom).signum() == f64::from(second.signum()),
+                    "{os:?} {scheme:?} {second}: a pinch follows both fine steps: {start:?} -> {first:?} -> {fine:?}"
+                );
+                assert!(
+                    rounded.zoom > fine.zoom && rounded.center == start.center,
+                    "{os:?} {scheme:?} {second}: a pinch's rounded step zooms: {start:?} -> {fine:?} -> {rounded:?}"
+                );
+                fixture.advance(GESTURE_GAP);
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let fresh = view.get();
+                assert!(
+                    fresh.zoom == rounded.zoom && fresh.center.x != rounded.center.x && fresh.center.y == rounded.center.y,
+                    "{os:?} {scheme:?} {second}: a new whole-notch gesture scrolls sideways: {rounded:?} -> {fresh:?}"
+                );
+            }
+        }
+        let (mut fixture, view, _, _) = wheel_rig(os, NavigationOptions::default());
+        fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+        let before = view.get();
+        wheel_line(&mut fixture, &view, 1.0, lead);
+        assert!(view.get().zoom > before.zoom, "{os:?}: with the option off a Cmd/Ctrl notch zooms");
+    }
 }
 
 type LatchRig = (Fixture, Rc<Cell<CanvasView>>, Rc<Cell<Option<egui::Id>>>);
@@ -1182,6 +1282,23 @@ fn two_fingers_moving_together_pan_the_view_only_with_enable_gestures_and_before
 }
 
 #[trial]
+fn translating_fingers_pan_even_when_their_separation_changes() {
+    let shift = Vec2::new(30.0, 0.0);
+    let half = Vec2::new(50.0, 0.0);
+    let spread = Vec2::new(50.5, 0.0);
+    let gesture =
+        |at| vec![fingers(TouchPhase::Start, at, half), fingers(TouchPhase::Move, at + shift, spread), fingers(TouchPhase::End, at + shift, spread)];
+    for (pinch, gestures) in [(true, true), (false, true), (true, false)] {
+        let (before, after) = views_after(navigation(pinch, gestures, false), 0.0, false, Modifiers::NONE, &gesture);
+        let expected_zoom = if pinch && gestures { 1.01 } else { 1.0 };
+        assert!((after.zoom / before.zoom - expected_zoom).abs() < 1e-4, "pinch={pinch}, gestures={gestures}: {before:?} -> {after:?}");
+        let moved = after.to_screen(before.center) - before.to_screen(before.center);
+        let expected_pan = if gestures { shift } else { Vec2::ZERO };
+        assert!((moved - expected_pan).length() < 1.0, "pinch={pinch}, gestures={gestures}: moved {moved:?}, expected {expected_pan:?}");
+    }
+}
+
+#[trial]
 fn fractional_shift_alt_scrolls_add_up_to_whole_rungs_per_canvas() {
     let views = Rc::new([
         Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(500.0, 500.0), 1.0)),
@@ -1395,6 +1512,92 @@ fn autoscroll_stops_at_the_shown_image_edge() {
     assert!(Autoscroll::scroll(&mut oblique, Vec2::new(100.0, 50.0), wide).is_some(), "the wide axis scrolls");
     let shift = oblique.to_screen(centre) - rect.center();
     assert!((shift.x + 100.0).abs() < 1e-3 && shift.y.abs() < 1e-3, "along the screen's x, and the fitting axis stays: {shift:?}");
+}
+/// State owned by an app that opts into the extra Zoom option, separate from the shared navigation preferences.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ZoomBarState {
+    view: CanvasView,
+    options: NavigationOptions,
+    out: bool,
+    all_windows: bool,
+}
+
+fn zoom_bar_with_optional_all_windows(opt_in: bool) -> (Fixture, Rc<RefCell<ZoomBarState>>) {
+    let state = Rc::new(RefCell::new(ZoomBarState {
+        view: CanvasView::new(egui::Rect::ZERO, Point::new(1000.0, 750.0), 1.0),
+        options: NavigationOptions::default(),
+        out: false,
+        all_windows: false,
+    }));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let ZoomBarState { view, options, out, all_windows } = &mut *shown.borrow_mut();
+        let bar = craft_ui::canvas::NavigateBar::zoom(Bind::bound(view), Size::new(2000.0, 1500.0), options, Bind::bound(out));
+        let bar = if opt_in { bar.zoom_all_windows(Bind::bound(all_windows)) } else { bar };
+        bar.show(ui);
+    });
+    fixture.room(egui::vec2(1400.0, 180.0)).settle();
+    (fixture, state)
+}
+
+#[trial]
+fn zoom_all_windows_is_absent_from_the_existing_default_navigation_bar() {
+    let (fixture, state) = zoom_bar_with_optional_all_windows(false);
+    assert!(fixture.by_label("Zoom All Windows").is_none(), "existing consumers get no new control without opting in");
+    assert_eq!(fixture.by_role(Role::CHECK_BOX).len(), 2, "Resize and Scrubby remain the default Zoom checkboxes");
+    for label in ["Zoom In", "Zoom Out", "Resize Windows to Fit", "Scrubby Zoom", "Fit Screen", "Fill Screen"] {
+        assert!(fixture.by_label(label).is_some(), "the existing {label} control remains");
+    }
+    assert_eq!(state.borrow().options, NavigationOptions::default());
+    assert!(!state.borrow().all_windows);
+}
+
+#[trial]
+fn zoom_all_windows_sits_between_resize_and_scrubby_and_only_edits_its_app_binding() {
+    let (mut fixture, state) = zoom_bar_with_optional_all_windows(true);
+    let before = *state.borrow();
+    let resize = fixture.by_label("Resize Windows to Fit").expect("Resize checkbox");
+    let all = fixture.by_label("Zoom All Windows").expect("the app opted in");
+    let scrubby = fixture.by_label("Scrubby Zoom").expect("Scrubby checkbox");
+    assert_eq!(fixture.by_role(Role::CHECK_BOX).len(), 3);
+    assert!(resize.rect.right() <= all.rect.left() && all.rect.right() <= scrubby.rect.left(), "the extra checkbox is between the existing ones");
+    assert!(
+        resize.rect.top() <= all.rect.bottom()
+            && all.rect.top() <= resize.rect.bottom()
+            && all.rect.top() <= scrubby.rect.bottom()
+            && scrubby.rect.top() <= all.rect.bottom(),
+        "all three controls stay on the same row"
+    );
+    let room = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 180.0));
+    assert!(
+        [resize.rect, all.rect, scrubby.rect].into_iter().all(|rect| room.contains_rect(rect)),
+        "all three complete controls fit inside the fixture's room"
+    );
+    assert_eq!(fixture.tree().toggled_of(all.node), Some(craft_behavior::Mixed::Same(false)));
+    fixture.click(&all).settle();
+    let all = fixture.by_label("Zoom All Windows").expect("the option remains after its click");
+    assert_eq!(fixture.tree().toggled_of(all.node), Some(craft_behavior::Mixed::Same(true)));
+    assert_eq!(
+        *state.borrow(),
+        ZoomBarState { all_windows: true, ..before },
+        "only the app's bound setting changes, not its view or navigation choices"
+    );
+    fixture.click(&all).settle();
+    assert_eq!(*state.borrow(), before, "a second click restores exactly the original app state");
+}
+
+#[trial]
+fn zoom_all_windows_shows_its_explanation_after_the_real_hover_delay() {
+    let (mut fixture, state) = zoom_bar_with_optional_all_windows(true);
+    let before = *state.borrow();
+    let all = fixture.by_label("Zoom All Windows").expect("the app opted in");
+    fixture.frame(vec![pointer::moved(all.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY).settle();
+    assert!(
+        fixture.texts().iter().any(|run| run.text == "Zoom all open document windows when using the Zoom Tool"),
+        "the hovered checkbox paints the exact explanation"
+    );
+    assert_eq!(*state.borrow(), before, "hovering changes no app setting or view");
 }
 
 #[trial]
@@ -1652,4 +1855,310 @@ fn the_wheel_scrolls_during_a_tool_drag_and_the_drag_follows_the_new_view() {
     assert!((last - after.to_doc(next)).hypot() < 1e-3, "the drag's point is read through the scrolled view: {last:?}");
     assert!((last - before.to_doc(next)).hypot() > 1.0, "not through the view before the wheel");
     fixture.release_at(next);
+}
+
+/// The left canvas's scheme in the scheme trial: 50 % to 150 %.
+const NARROW: ZoomScheme = ZoomScheme::new(&[0.5, 1.0, 1.5], ZoomFloor::Fixed(0.5), 1.5);
+
+/// The right canvas's scheme: 25 % to 300 %.
+const WIDE: ZoomScheme = ZoomScheme::new(&[0.25, 0.5, 1.0, 2.0, 3.0], ZoomFloor::Fixed(0.25), 3.0);
+
+/// An image larger than the window, for the full-window canvas.
+struct Flat;
+
+impl RasterSource for Flat {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(1600, 1200)
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, _: Revision) -> Option<PixelRect> {
+        Some(PixelRect::default())
+    }
+
+    fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+        out.pixels.fill(Color32::from_rgb(0x80, 0x80, 0x80));
+    }
+}
+
+#[trial]
+fn a_canvas_takes_the_zoom_scheme_of_its_env() {
+    const DOCUMENT: Size = Size::new(4000.0, 4000.0);
+    let views = Rc::new([
+        Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)),
+        Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)),
+    ]);
+    let shown = Rc::clone(&views);
+    let mut fixture = Fixture::new(move |ui| {
+        for (left, label, scheme, view) in [(0.0_f32, "Left", NARROW, &shown[0]), (200.0, "Right", WIDE, &shown[1])] {
+            let room = egui::Rect::from_min_size(Pos2::new(left, 0.0), Vec2::new(200.0, 300.0));
+            craft_ui::testing::layout::in_region(ui, room, |ui| {
+                with_env(
+                    ui,
+                    |scope| {
+                        scope.values.set(scheme);
+                    },
+                    |ui| {
+                        let mut given = view.get();
+                        given.rect = ui.available_rect_before_wrap();
+                        let canvas = Canvas::new(label).document(DOCUMENT).view(given).show(ui, |_, _| {});
+                        view.set(canvas.output.view.unwrap_or(given));
+                    },
+                );
+            });
+        }
+    });
+    fixture.settle();
+    let ppp = fixture.ctx().pixels_per_point();
+    // Alt + wheel lines over one canvas, enough to pass either end of any of the schemes.
+    let turn = |fixture: &mut Fixture, view: &Cell<CanvasView>, dy: f32| {
+        fixture.advance(GESTURE_GAP);
+        for _ in 0..40 {
+            wheel_line(fixture, view, dy, Modifiers::ALT);
+        }
+        zoom::device(&view.get(), ppp)
+    };
+    let mut ends = Vec::new();
+    for (side, view, scheme) in [("left", &views[0], NARROW), ("right", &views[1], WIDE)] {
+        let most = turn(&mut fixture, view, 1.0);
+        let least = turn(&mut fixture, view, -1.0);
+        assert!(most <= scheme.max_device() + 1e-9, "the {side} canvas zooms in no further than its env's scheme: {most}");
+        assert!(least >= scheme.min(DOCUMENT) - 1e-9, "the {side} canvas zooms out no further than its env's scheme: {least}");
+        ends.push((least, most));
+    }
+    assert!(ends[1].1 > ends[0].1 && ends[1].0 < ends[0].0, "each canvas keeps the range of its own env: {ends:?}");
+
+    // A full-window canvas settles its view by the scheme of the env it is shown in.
+    const DOUBLED: ZoomScheme = WIDE.with_hundred(2.0);
+    let held = Rc::new(RefCell::new(FullWindowView::new()));
+    let kept = Rc::clone(&held);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = kept.borrow_mut();
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(DOUBLED);
+            },
+            |ui| {
+                let _ = FullWindowCanvas::new(Bind::bound(&mut *view), &Flat).show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    let view = held.borrow();
+    let device = view.device_zoom();
+    assert!(device > 0.0, "the full-window view settled: {device}");
+    assert!(
+        (view.zoom_percent() - DOUBLED.percent(device)).abs() < 1e-9 && (view.zoom_percent() - ZoomScheme::PHOTOSHOP.percent(device)).abs() > 1e-6,
+        "the full-window view reads its percent by the env's scheme: {}",
+        view.zoom_percent()
+    );
+}
+
+#[trial]
+fn a_wheel_navigates_but_a_queued_request_does_not() {
+    let mut options = NavigationOptions::default();
+    // So no edge clamp undoes the moves the trial makes on the fitted document.
+    options.overscroll = true;
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let passes = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let queue = Rc::new(RefCell::new(Vec::<ViewRequest>::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown, seen, asked, again) = (Rc::clone(&view), Rc::clone(&passes), Rc::clone(&queue), Rc::clone(&rerun));
+    let mut fixture = Fixture::new(move |ui| {
+        // Never given a rect, the view opens fitted in the first pass that has room.
+        let given = shown.get();
+        let commands = asked.borrow().clone();
+        let canvas =
+            Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).queued(&commands).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+        seen.borrow_mut().push(canvas.output.navigated);
+        asked.borrow_mut().clear();
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the frame twice");
+        }
+    });
+    fixture.settle();
+    assert!(view.get().zoom < 1.0, "the first show fitted the large document: {:?}", view.get());
+    assert!(!passes.borrow().iter().any(|navigated| *navigated), "the first-show fit is not the user's move");
+
+    // Whether any pass of `run` navigated, and whether the view moved.
+    let step = |fixture: &mut Fixture, run: &dyn Fn(&mut Fixture)| {
+        passes.borrow_mut().clear();
+        let before = view.get();
+        run(fixture);
+        (passes.borrow().iter().any(|navigated| *navigated), view.get() != before)
+    };
+    let at = view.get().rect.center();
+    let zoomed = step(&mut fixture, &|fixture| {
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+    });
+    assert_eq!(zoomed, (true, true), "a wheel zoom navigates");
+    let panned = step(&mut fixture, &|fixture| {
+        fixture.frame(vec![line_event(-1.0, Modifiers::NONE)]);
+    });
+    assert_eq!(panned, (true, true), "a wheel pan navigates");
+    let dragged = step(&mut fixture, &|fixture| {
+        fixture.frame(vec![pointer::middle(at, true)]);
+        for moved in 1..=4 {
+            fixture.frame(vec![pointer::moved(at + Vec2::new(20.0 * moved as f32, 0.0))]);
+        }
+        fixture.frame(vec![pointer::middle(at + Vec2::new(80.0, 0.0), false)]);
+    });
+    assert_eq!(dragged, (true, true), "a middle pan navigates");
+
+    let canvas = fixture.by_role(Role::CANVAS)[0];
+    fixture.click(&canvas);
+    let fired = step(&mut fixture, &|fixture| {
+        assert!(commands::fire(fixture.ctx(), ViewCommands::ZoomIn, FireSource::Menu), "a menu row fires the canvas's command");
+        fixture.frame(vec![]);
+    });
+    assert_eq!(fired, (true, true), "a fired view command navigates");
+
+    let asked = step(&mut fixture, &|fixture| {
+        queue.borrow_mut().push(ViewRequest::Command(ViewCommands::ZoomOut));
+        fixture.frame(vec![]);
+    });
+    assert_eq!(asked, (false, true), "a queued command moves the view and is not the user's move");
+    let placed = step(&mut fixture, &|fixture| {
+        queue.borrow_mut().push(ViewRequest::Place(ViewCommands::FitOnScreen));
+        fixture.frame(vec![]);
+    });
+    assert_eq!(placed, (false, true), "a queued placement is not the user's move");
+
+    // A frame of two passes: the wheel is the first pass's input, so only that pass navigates.
+    passes.borrow_mut().clear();
+    rerun.set(true);
+    fixture.frame(vec![line_event(-1.0, Modifiers::NONE)]);
+    rerun.set(false);
+    assert_eq!(fixture.passes(), 2, "the frame ran twice");
+    assert_eq!(*passes.borrow(), [true, false], "the second pass has no wheel of its own");
+}
+
+/// The zoom ratio and the centre's move of a canvas over the wheel `events` (one frame each) at its middle, under
+/// `options` with Invert Wheel Zoom set to `inverted`.
+fn inverted_after(mut options: NavigationOptions, inverted: bool, events: &[egui::Event]) -> (f64, Point) {
+    options.invert_wheel_zoom = inverted;
+    let frames: Vec<Vec<egui::Event>> = events.iter().map(|event| vec![event.clone()]).collect();
+    let (before, after) = views_after(options, 0.0, false, Modifiers::NONE, &|_| frames.clone());
+    (after.zoom / before.zoom, Point::new(after.center.x - before.center.x, after.center.y - before.center.y))
+}
+
+#[trial]
+fn a_wheel_zoom_runs_the_other_way_under_invert_wheel_zoom() {
+    let mut zooming = navigation(true, false, false);
+    zooming.wheel = WheelScheme::Zoom;
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    for (case, options, events) in [
+        ("a plain line in the Zoom scheme", zooming, vec![line_event(1.0, Modifiers::NONE)]),
+        ("a Shift ladder step", zooming, vec![line_event(1.0, shift)]),
+        ("a pinch", navigation(true, false, false), vec![egui::Event::Zoom(1.2)]),
+        ("Alt + a line in the Scroll scheme", navigation(true, false, false), vec![line_event(1.0, Modifiers::ALT)]),
+    ] {
+        let (upright, _) = inverted_after(options, false, &events);
+        let (flipped, _) = inverted_after(options, true, &events);
+        assert!(upright > 1.0, "{case} zooms in without the option: {upright}");
+        assert!(flipped < 1.0, "{case} zooms out with it: {flipped}");
+    }
+    // A pan is never flipped.
+    let scrolling = navigation(true, false, false);
+    let line = [line_event(-1.0, Modifiers::NONE)];
+    let (_, upright) = inverted_after(scrolling, false, &line);
+    let (_, flipped) = inverted_after(scrolling, true, &line);
+    assert!(upright.y > 0.0 && flipped == upright, "a plain line pans the same way: {upright:?} and {flipped:?}");
+}
+
+/// A canvas under a strip that takes presses (a toolbar), with its view kept in `view`; the strip's rect is returned
+/// through `strip`.
+fn canvas_under_a_strip(view: &Rc<Cell<CanvasView>>, strip: &Rc<Cell<egui::Rect>>) -> Fixture {
+    let (view, strip) = (Rc::clone(view), Rc::clone(strip));
+    Fixture::new(move |ui| {
+        let top = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.0));
+        ui.allocate_rect(top, egui::Sense::click_and_drag());
+        strip.set(top);
+        let mut given = view.get();
+        given.rect = ui.available_rect_before_wrap();
+        let shown = Canvas::new("Canvas").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+            ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+        });
+        view.set(shown.output.view.unwrap_or(given));
+    })
+}
+
+/// A middle drag that starts outside the canvas (in a toolbar) and moves over it does not pan it: the canvas never got
+/// the press, and the pan owner is picked on the press.
+#[trial]
+fn a_middle_drag_started_outside_the_canvas_does_not_pan_it() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let strip = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let mut fixture = canvas_under_a_strip(&view, &strip);
+    fixture.settle();
+    let start = view.get();
+    let at = strip.get().center();
+    middle(&mut fixture, at, true);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(at + Vec2::new(0.0, 40.0 * step as f32))]);
+    }
+    let over = at + Vec2::new(0.0, 160.0);
+    assert!(start.rect.contains(over), "the drag ends over the canvas");
+    middle(&mut fixture, over, false);
+    assert_eq!(view.get().center, start.center, "a drag the canvas never got the press of does not pan it");
+}
+
+/// A middle drag that starts on the canvas keeps panning it while the pointer leaves it for the toolbar, until the
+/// release: the owner picked on the press holds through the drag.
+#[trial]
+fn a_middle_drag_started_on_the_canvas_keeps_panning_it_outside() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let strip = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let mut fixture = canvas_under_a_strip(&view, &strip);
+    fixture.settle();
+    let start = view.get();
+    let at = start.rect.center();
+    middle(&mut fixture, at, true);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(0.0, 24.0))]);
+    let inside = view.get().center;
+    assert_ne!(inside, start.center, "the drag pans the canvas it started on");
+    let outside = strip.get().center();
+    assert!(!start.rect.contains(outside), "the pointer leaves the canvas");
+    fixture.frame(vec![pointer::moved(outside)]);
+    assert_ne!(view.get().center, inside, "the canvas keeps panning with the pointer outside it");
+    middle(&mut fixture, outside, false);
+}
+
+#[trial]
+fn middle_content_pan_belongs_to_the_innermost_canvas_and_respects_slop() {
+    let initial = CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0);
+    let outer = Rc::new(Cell::new(initial));
+    let inner = Rc::new(Cell::new(initial));
+    let (outer_view, inner_view) = (Rc::clone(&outer), Rc::clone(&inner));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = outer_view.get();
+        given.rect = ui.available_rect_before_wrap();
+        let shown = Canvas::new("Outer").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, _| {
+            let mut inner_given = inner_view.get();
+            inner_given.rect = ui.available_rect_before_wrap();
+            let inner_shown = Canvas::new("Inner").document(Size::new(4000.0, 4000.0)).view(inner_given).show(ui, |ui, body| {
+                ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+            });
+            inner_view.set(inner_shown.output.view.unwrap_or(inner_given));
+        });
+        outer_view.set(shown.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    let outer_start = outer.get();
+    let inner_start = inner.get();
+    let at = inner_start.rect.center();
+    middle(&mut fixture, at, true);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(0.5, 0.0))]);
+    assert_eq!(inner.get().center, inner_start.center, "sub-slop movement is not a pan");
+    assert_eq!(outer.get().center, outer_start.center);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(48.0, 0.0))]);
+    assert_ne!(inner.get().center, inner_start.center, "the inner canvas owns the content pan");
+    assert_eq!(outer.get().center, outer_start.center, "a nested content pan must not also move the outer canvas");
+    middle(&mut fixture, at + Vec2::new(48.0, 0.0), false);
 }
