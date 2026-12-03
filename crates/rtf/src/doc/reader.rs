@@ -94,6 +94,9 @@ pub(super) struct Reader {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    /// The row being read's own properties, and those of the finished rows of the table.
+    pub(super) row_props: super::state::RowProps,
+    pub(super) table_rows: Vec<super::state::RowProps>,
     pub(super) created: Option<(u32, u32, u32, u32, u32)>,
     pub(super) rule_pending: bool,
     // Notes and comments (only when the caller wants them).
@@ -144,6 +147,8 @@ impl Reader {
         std::mem::swap(&mut o.row_header, &mut self.row_header);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
+        std::mem::swap(&mut o.row_props, &mut self.row_props);
+        std::mem::swap(&mut o.table_rows, &mut self.table_rows);
         o
     }
 
@@ -528,6 +533,7 @@ impl Reader {
             rights.truncate(out.len());
             self.table.push(out);
             self.table_rights.push(rights);
+            self.table_rows.push(std::mem::take(&mut self.row_props));
         }
     }
 
@@ -543,8 +549,17 @@ impl Reader {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
+            // Each row's height (negative: exactly) and whether it keeps from breaking across pages.
+            let props = std::mem::take(&mut self.table_rows);
+            let extra = props.iter().any(|r| r.height != 0 || r.keep).then(|| {
+                Box::new(model::TableExtra {
+                    heights: props.iter().map(|r| (r.height != 0).then(|| (r.height.unsigned_abs() as f32 / 20.0, r.height < 0))).collect(),
+                    keep_rows: props.iter().map(|r| r.keep).collect(),
+                    ..Default::default()
+                })
+            });
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
+            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }
 }
