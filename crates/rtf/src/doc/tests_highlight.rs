@@ -34,3 +34,20 @@ fn a_highlight_stays_a_highlight_and_a_shading_a_shading_through_a_save() {
         assert!(odd.highlight.is_none() && odd.shading.is_some(), "{odd:?}");
     }
 }
+
+#[test]
+fn a_highlight_in_a_note_stays_a_highlight_through_a_save() {
+    let d = import(br"{\rtf1\ansi{\colortbl;\red255\green255\blue0;}\pard Body{\footnote\pard {\highlight1 Note}\par}\par}").unwrap();
+    let saved = export(&d);
+    assert!(saved.contains(r"\highlight"), "the note's highlight is a shading now: {saved}");
+}
+
+#[test]
+fn hidden_text_stays_hidden_through_a_save() {
+    use craft_wordmodel::props::CharProps;
+    let para = craft_wordmodel::Paragraph::with_text("Secret", CharProps { hidden: Some(true), ..Default::default() });
+    let mut doc = Document::new();
+    doc.body = vec![craft_wordmodel::para_block(para)];
+    let saved = export(&doc);
+    assert!(!import(saved.as_bytes()).unwrap().plain_text(craft_wordmodel::StoryRef::Body).contains("Secret"), "{saved}");
+}
