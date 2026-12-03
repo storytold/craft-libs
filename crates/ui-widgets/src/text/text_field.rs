@@ -570,6 +570,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         if cx.part_activated(CLEAR).is_some()
             && let Some(empty) = self.empty.clone()
         {
+            // End the live typing gesture so its old proposal cannot mask the cleared value on the next pass.
+            cx.commit();
             cx.set(empty);
             // The text part showed the old text earlier in this pass: the pass runs again, so the field shows and reports
             // the empty text in the pass that took the click, not one pass later.

@@ -780,8 +780,7 @@ fn an_inline_field_paints_no_box_until_it_holds_focus() {
 }
 
 /// A search field over a kept value empties it on its clear part, as one over the app's own text does: the field's
-/// shown value is the query a panel filters by (PdfCraft's Bookmarks search). WIP: fails on integration/print-4859
-/// (07e4797a), where the kept value keeps the typed text after the click.
+/// shown value is the query a panel filters by (PdfCraft's Bookmarks search). Retyping starts a fresh query.
 #[trial]
 fn a_kept_search_field_empties_on_its_clear_part() {
     let shown = Rc::new(RefCell::new(None::<String>));
@@ -791,7 +790,7 @@ fn a_kept_search_field_empties_on_its_clear_part() {
         let out = TextField::search("Search", Bind::<String>::kept()).show(ui);
         field.set(out.response.id);
         *seen.borrow_mut() = match out.shown {
-            Some(craft_ui::contract::Mixed::Same(text)) => Some(text.as_str().to_owned()),
+            Some(craft_behavior::Mixed::Same(text)) => Some(text.as_str().to_owned()),
             _ => None,
         };
     });
@@ -804,6 +803,9 @@ fn a_kept_search_field_empties_on_its_clear_part() {
     let clear = fixture.part(id.get(), CLEAR).expect("a search field with text shows the clear part");
     fixture.click(&clear);
     fixture.idle(3);
-    assert_eq!(shown.borrow().as_deref().unwrap_or_default(), "", "the clear part empties the kept value");
-    assert_eq!(fixture.tree().value(id.get()).unwrap_or_default(), "", "the field reads empty");
+    assert_eq!(shown.borrow().as_deref(), Some(""), "the clear part empties the kept value");
+    assert_eq!(fixture.tree().value(id.get()), Some(""), "the field reads empty");
+    fixture.type_text("other");
+    fixture.idle(3);
+    assert_eq!(shown.borrow().as_deref(), Some("other"), "retyping starts a new query");
 }
