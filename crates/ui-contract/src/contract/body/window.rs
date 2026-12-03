@@ -419,7 +419,11 @@ impl BodyHooks<'_> {
         let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&ctx, id));
         let overlay = &*overlay;
         let mut limits = Limits::new(overlay, window_min(props, style_min));
-        if !windows::mount_window(&ctx, id) {
+        let spec = match &props.mount {
+            Mount::Viewport { spec, .. } => spec.as_ref(),
+            _ => None,
+        };
+        if !windows::mount_window(&ctx, id, spec) {
             limits = limits.in_room(crate::contract::overlay::layer_room(&ctx));
         }
         let rect = core.rect;
