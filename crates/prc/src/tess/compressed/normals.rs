@@ -72,6 +72,7 @@ pub(super) struct NormalMark {
     records: usize,
     corners: usize,
     undo: usize,
+    vertices: usize,
 }
 
 /// Reads the stored normals one triangle at a time.
@@ -108,7 +109,14 @@ impl<'a> NormalReader<'a> {
     }
 
     pub(super) fn mark(&self) -> NormalMark {
-        NormalMark { bit: self.bit, angle: self.angle, records: self.records.len(), corners: self.corners.len(), undo: self.undo.len() }
+        NormalMark {
+            bit: self.bit,
+            angle: self.angle,
+            records: self.records.len(),
+            corners: self.corners.len(),
+            undo: self.undo.len(),
+            vertices: self.by_vertex.len(),
+        }
     }
 
     /// Returns to `m`, forgetting every vertex and face first read since.
@@ -136,6 +144,7 @@ impl<'a> NormalReader<'a> {
         (self.bit, self.angle) = (m.bit, m.angle);
         self.records.truncate(m.records);
         self.corners.truncate(m.corners);
+        self.by_vertex.truncate(m.vertices);
     }
 
     /// Budget elements (8 bytes each) the reader holds: a record and its vertex entry take 4,

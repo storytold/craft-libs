@@ -339,3 +339,28 @@ fn a_triangle_flat_along_its_face_is_a_sliver() {
     assert_eq!(mesh(&[341, 909]), expected);
     assert_eq!(mesh(&[0, 1023]), expected);
 }
+
+/// A walk rewound past a planar face it started holds the planes and allowance of a fresh walk
+/// before it places anything else, and re-entering the face starts it afresh.
+#[test]
+fn a_rewound_walk_holds_what_a_fresh_walk_holds() {
+    let pts = [0, 0, 0, 80, 0, 0, -40, 80, 0, 0, -80, 0];
+    let mut status = [0; 6];
+    status[0] = 2;
+    let a = face(&pts, &status, &[false; 4], &[], &[0, 1023], &[0; 2]);
+    let normals = a.normals.as_ref().unwrap();
+    let walk = || Walk::new(2, usize::MAX, Some(NormalReader::new(normals)));
+    let fresh = walk();
+    let mut w = walk();
+    let start = w.mark(0);
+    w.step(&a, 2, false).unwrap();
+    assert_ne!(w.planes, fresh.planes, "the first triangle starts the face");
+    w.rewind(start);
+    assert_eq!(w.planes, fresh.planes);
+    assert_eq!(w.held(), fresh.held());
+    w.step(&a, 2, false).unwrap();
+    let mut once = walk();
+    once.step(&a, 2, false).unwrap();
+    assert_eq!(w.planes, once.planes);
+    assert_eq!(w.held(), once.held());
+}

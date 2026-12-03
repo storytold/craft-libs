@@ -99,6 +99,9 @@ impl<'a> Walk<'a> {
         for k in self.log.drain(m.log.min(self.log.len())..) {
             if let Some(n) = self.edges.get_mut(&k) {
                 *n = n.saturating_sub(1);
+                if *n == 0 {
+                    self.edges.remove(&k);
+                }
             }
         }
         self.pos.truncate(m.pos);
