@@ -45,23 +45,27 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
     let clip = DocRect::from_points(point(clip.min), point(clip.max));
     let screen = |p: Point| Pos2::new(p.x as f32, p.y as f32);
     let period = f64::from(pixel) * 2.0;
+    let ppp = f64::from(pixels_per_point);
+    let edges = || quad.iter().copied().zip(quad.iter().copied().cycle().skip(1));
+    let axis_aligned = edges().all(|(a, b)| a.x == b.x || a.y == b.y);
     let mut traversed = 0.0;
-    for (a, b) in quad.iter().copied().zip(quad.iter().copied().cycle().skip(1)) {
+    let mut pixel_phase = 0;
+    for (a, b) in edges() {
         let (a, b) = (point(a), point(b));
+        let level = a.y == b.y;
+        let along = |p: Point| if level { p.x } else { p.y };
+        let at = |p| (along(p) * ppp).round() as i64;
         if let Some((start, end)) = clip_segment(a, b, clip) {
-            if a.x == b.x || a.y == b.y {
+            if a.x == b.x || level {
                 // An antialiased one-pixel line segment can vanish at its ends. Solid quads
                 // placed on device-pixel boundaries keep both the color and the gap exact.
-                let level = a.y == b.y;
-                let along = |p: Point| if level { p.x } else { p.y };
-                let ppp = f64::from(pixels_per_point);
                 let across = if level { a.y } else { a.x };
                 let across = (across * ppp).floor() as f32 * pixel;
-                let at = |p| (along(p) * ppp).round() as i64;
                 let (start, end) = (at(start), at(end));
                 let (lo, hi) = (start.min(end), start.max(end));
                 let reversed = if along(a) > along(b) { 1 } else { 0 };
-                let first = lo + (at(a) - reversed - (traversed * ppp).round() as i64 - lo).rem_euclid(2);
+                let phase = if axis_aligned { pixel_phase } else { (traversed * ppp).round() as i64 };
+                let first = lo + (at(a) - reversed - phase - lo).rem_euclid(2);
                 let dots = (first..hi)
                     .step_by(2)
                     .map(|i| {
@@ -86,7 +90,13 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
                 draw.dashed(&[screen(start), screen(end)], Dashes::even(pixel).phase(offset), StrokeWidth::Hairline, color);
             }
         }
-        traversed += a.distance(b);
+        if axis_aligned {
+            // Count the snapped endpoints of the whole edge, even when it is outside the clip.
+            let length = at(a).abs_diff(at(b));
+            pixel_phase = (pixel_phase + (length % 2) as i64) % 2;
+        } else {
+            traversed += a.distance(b);
+        }
     }
 }
 
@@ -602,6 +612,23 @@ pub(crate) mod tests {
     use craft_ui::testing::{Frames, trial};
     use egui::{RawInput, Shape};
 
+    fn colored_dots<'a>(shapes: impl IntoIterator<Item = &'a Shape>, color: Color32) -> Vec<Rect> {
+        let mut pending: Vec<_> = shapes.into_iter().collect();
+        let mut dots = Vec::new();
+        while let Some(shape) = pending.pop() {
+            match shape {
+                Shape::Vec(children) => pending.extend(children),
+                Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
+                Shape::Mesh(mesh) => {
+                    let quads = mesh.vertices.chunks_exact(4).filter(|quad| quad.iter().all(|v| v.color == color));
+                    dots.extend(quads.map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())));
+                }
+                _ => {}
+            }
+        }
+        dots
+    }
+
     // An original fixture: a single user slice on an unrotated synthetic 2× canvas.
     #[trial]
     fn the_opted_in_slice_border_alternates_device_pixels_at_2x() {
@@ -620,25 +647,43 @@ pub(crate) mod tests {
                     SliceOverlay::new("Slices", &items).color(color).numbers(false).dotted_user_lines(dotted).show_at(ui, rect);
                 });
             });
-            let mut shapes: Vec<_> = output.shapes.iter().map(|entry| &entry.shape).collect();
-            let mut dots = Vec::new();
-            while let Some(shape) = shapes.pop() {
-                match shape {
-                    Shape::Vec(children) => shapes.extend(children),
-                    Shape::PaintChunk(children) => shapes.extend(children.iter().map(|entry| &entry.shape)),
-                    Shape::Mesh(mesh) => {
-                        let quads = mesh.vertices.chunks_exact(4).filter(|quad| quad.iter().all(|v| v.color == color32));
-                        dots.extend(quads.map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())));
-                    }
-                    _ => {}
-                }
-            }
+            let mut dots = colored_dots(output.shapes.iter().map(|entry| &entry.shape), color32);
             dots.retain(|dot| dot.top() == top.y && dot.left() >= top.x && dot.left() < top.x + 20.0);
             dots.sort_by(|a, b| a.left().total_cmp(&b.left()));
             assert_eq!(dots.len(), if dotted { 20 } else { 0 });
             for (index, dot) in dots.into_iter().enumerate() {
                 assert_eq!(dot.left(), top.x + index as f32);
                 assert_eq!(dot.size(), Vec2::splat(0.5));
+            }
+        }
+    }
+
+    #[trial]
+    fn a_subpixel_pan_preserves_axis_aligned_slice_dot_phase_at_2x() {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(2.0);
+        let tokens = tokens(Mode::Light, Contrast::Standard);
+        let color = Color32::from(Srgba::rgb(0.2, 0.4, 0.6));
+        let dot_color = DataColor::new(color);
+        for clip_top in [0.0, 10.0] {
+            // With the second clip the top edge is entirely offscreen but still sets the right edge's phase.
+            let clip = Rect::from_min_max(Pos2::new(0.0, clip_top), Pos2::new(24.0, 24.0));
+            let expected: Vec<_> = (0..10).map(|i| 8.5 + i as f32).filter(|&y| y >= clip_top).collect();
+            for (left, right) in [(0.1, 20.35), (0.13, 20.38)] {
+                // Both pairs of endpoints snap to the same device pixels even though their raw lengths round differently.
+                let quad = [Pos2::new(left, 8.0), Pos2::new(right, 8.0), Pos2::new(right, 18.0), Pos2::new(left, 18.0)];
+                let paint = |draw: &Draw<'_>| dotted_outline(draw, &quad, clip, 2.0, dot_color);
+                let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::OnPanel, paint);
+                let mut right_dots: Vec<_> = colored_dots(&shapes, color)
+                    .into_iter()
+                    .filter(|dot| dot.left() == 20.0 && dot.top() > 8.0 && dot.top() >= clip_top && dot.top() < 18.0)
+                    .map(|dot| {
+                        assert_eq!(dot.size(), Vec2::splat(0.5));
+                        dot.top()
+                    })
+                    .collect();
+                right_dots.sort_by(f32::total_cmp);
+                assert_eq!(right_dots, expected, "left={left}, right={right}, clip top={clip_top}");
             }
         }
     }
