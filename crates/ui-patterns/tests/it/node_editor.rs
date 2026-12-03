@@ -389,6 +389,9 @@ impl NodeEditorText for Host {
     fn search_name(&self) -> String {
         English.search_name()
     }
+    fn close_browser(&self) -> String {
+        English.close_browser()
+    }
     fn entry(&self, title: &str, category: &str) -> String {
         English.entry(title, category)
     }
@@ -519,4 +522,80 @@ fn the_node_browser_closes_when_the_focus_leaves_it_and_a_click_on_an_entry_stil
     h.run();
     assert_eq!(h.state().graph.nodes.last().map(|n| n.1.clone()), Some("Wave".into()));
     assert!(!h.state().editor.wants_escape());
+}
+
+#[trial]
+fn tab_out_of_the_node_browser_closes_it_with_the_pointer_over_it_and_its_close_button_closes_it() {
+    let open = |h: &mut Harness<'static, State>| {
+        focus(h, Part::Canvas);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::A);
+        h.run();
+        h.run();
+        assert!(h.state().editor.wants_escape());
+    };
+    let mut h = harness(two());
+    h.run();
+    open(&mut h);
+    // the pointer rests on an entry while Tab moves the focus: no click, so the browser closes
+    h.get_by_role_and_label(Role::ListBoxOption, "Wave, Sources").hover();
+    h.run();
+    press(&mut h, Key::Tab);
+    assert!(!h.state().editor.wants_escape(), "Tab left the browser");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Wave, Sources").is_none());
+    // the close button closes it and adds nothing
+    open(&mut h);
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    h.run();
+    assert!(!h.state().editor.wants_escape(), "closed");
+    assert_eq!(h.state().graph.nodes.len(), 2);
+}
+
+#[trial]
+fn the_layout_places_a_node_without_a_position_clear_of_the_placed_ones() {
+    use craft_ui::node_editor::layout;
+    // Alpha moved a little right of its column's slot; Beta has no position
+    let mut g = two();
+    g.nodes[0].2 = Some([40.0, 20.0]);
+    let p = layout(&g.nodes(), &g.links());
+    assert_eq!(p[&0], [40.0, 20.0], "the host's position stays");
+    let alpha_bottom = 20.0 + 34.0 + 20.0 * 2.0 + 6.0;
+    assert!(p[&1][1] >= alpha_bottom, "Beta is below Alpha: {p:?}");
+    // a placed node out of the way leaves the slot free
+    g.nodes[0].2 = Some([20.0, 500.0]);
+    assert_eq!(layout(&g.nodes(), &g.links())[&1], [20.0, 20.0]);
+    // so does one in another column
+    g.nodes[0].2 = Some([400.0, 20.0]);
+    assert_eq!(layout(&g.nodes(), &g.links())[&1], [20.0, 20.0]);
+}
+
+#[trial]
+fn a_drag_of_a_node_that_goes_does_not_block_panning() {
+    let mut h = harness(two());
+    h.run();
+    let alpha = h.get_by_role_and_label(Role::Group, &English.node("Alpha", "Toy")).rect().center();
+    h.hover_at(alpha);
+    h.run();
+    h.drag_at(alpha);
+    h.run();
+    h.hover_at(alpha + egui::vec2(40.0, 0.0));
+    h.run();
+    h.run();
+    // the host removes the node mid-drag
+    h.state_mut().graph.nodes.retain(|n| n.0 != 0);
+    h.run();
+    h.drop_at(alpha + egui::vec2(40.0, 0.0));
+    h.run();
+    // a drag on the empty canvas pans
+    let start = h.state().editor.pan;
+    let empty = egui::pos2(800.0, 500.0);
+    h.hover_at(empty);
+    h.run();
+    h.drag_at(empty);
+    h.run();
+    h.hover_at(empty - egui::vec2(60.0, 0.0));
+    h.run();
+    h.drop_at(empty - egui::vec2(60.0, 0.0));
+    h.run();
+    assert!(h.state().editor.pan.x > start.x, "panned: {:?} -> {:?}", start, h.state().editor.pan);
 }

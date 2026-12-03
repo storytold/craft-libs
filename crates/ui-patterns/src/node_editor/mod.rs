@@ -180,6 +180,8 @@ pub trait NodeEditorText {
     fn search_hint(&self) -> String;
     /// The browser's search field's accessible name.
     fn search_name(&self) -> String;
+    /// The accessible name of the button that closes the browser.
+    fn close_browser(&self) -> String;
     /// A browser entry's accessible name, also announced when it is chosen with the arrows.
     fn entry(&self, title: &str, category: &str) -> String;
     /// Shown when no browser entry matches the search.
@@ -257,6 +259,9 @@ impl NodeEditorText for English {
     }
     fn search_name(&self) -> String {
         "Search nodes".into()
+    }
+    fn close_browser(&self) -> String {
+        "Close".into()
     }
     fn entry(&self, title: &str, category: &str) -> String {
         format!("{title}, {category}")
@@ -379,13 +384,37 @@ pub fn layout(nodes: &[NodeInfo], links: &[Link]) -> HashMap<u64, [f32; 2]> {
             break;
         }
     }
+    let x = |c: usize| 20.0 + c as f32 * (NODE_WIDTH + 60.0);
+    // The nodes the host placed, by column: the (top, bottom) of each across it, by top.
+    let mut placed: HashMap<usize, Vec<(f32, f32)>> = HashMap::new();
     let mut rows: HashMap<usize, f32> = HashMap::new();
     let mut out = HashMap::new();
     for (i, n) in nodes.iter().enumerate() {
         let pos = n.pos.unwrap_or_else(|| {
-            let y = rows.entry(column[i]).or_insert(0.0);
-            let p = [20.0 + column[i] as f32 * (NODE_WIDTH + 60.0), 20.0 + *y];
-            *y += node_height(n) + 30.0;
+            let c = column[i];
+            let taken = placed.entry(c).or_insert_with(|| {
+                let mut v: Vec<(f32, f32)> = nodes
+                    .iter()
+                    .filter_map(|m| m.pos.map(|p| (p, m)))
+                    .filter(|(p, _)| p[0] < x(c) + NODE_WIDTH && p[0] + NODE_WIDTH > x(c))
+                    .map(|(p, m)| (p[1], p[1] + node_height(m)))
+                    .collect();
+                v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                v
+            });
+            let h = node_height(n);
+            let y = rows.entry(c).or_insert(20.0);
+            // Go below each placed node this one would overlap; by top, so one pass finds them all.
+            for &(top, bottom) in taken.iter() {
+                if top >= *y + h + 30.0 {
+                    break;
+                }
+                if bottom + 30.0 > *y {
+                    *y = bottom + 30.0;
+                }
+            }
+            let p = [x(c), *y];
+            *y += h + 30.0;
             p
         });
         out.insert(n.id, pos);
@@ -545,6 +574,10 @@ impl NodeEditor {
         // A link being made from a node that has gone is dropped.
         if self.pending.is_some_and(|(p, _)| !nodes.iter().any(|n| n.id == p)) {
             self.pending = None;
+        }
+        // So is a drag of one: its drag-stop would never come, and it would block panning.
+        if self.moving.is_some_and(|(m, _)| !nodes.iter().any(|n| n.id == m)) {
+            self.moving = None;
         }
         let links = graph.links();
         let positions = layout(&nodes, &links);
@@ -916,7 +949,14 @@ impl NodeEditor {
             |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(250.0);
-                    ui.label(egui::RichText::new(text.browser_title()).strong());
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(text.browser_title()).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let r = ui.small_button("×");
+                            set_name(ui, &r, text.close_browser());
+                            close |= r.clicked();
+                        });
+                    });
                     let r = ui.add(egui::TextEdit::singleline(&mut b.query).id(search_id).hint_text(text.search_hint()).desired_width(230.0));
                     set_name(ui, &r, text.search_name());
                     if r.has_focus() {
@@ -958,10 +998,12 @@ impl NodeEditor {
                         }
                     });
                     // The search lost the focus without Enter: a click in the browser (an entry
-                    // adds itself above) keeps it open with the focus back in the search; focus
-                    // anywhere else closes it.
-                    if left && add.is_none() {
-                        if ui.rect_contains_pointer(ui.min_rect()) {
+                    // adds itself above) keeps it open with the focus back in the search; a click
+                    // anywhere else, or the keyboard (Tab) moving the focus, closes it, wherever
+                    // the pointer rests.
+                    if left && add.is_none() && !close {
+                        let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+                        if clicked && ui.rect_contains_pointer(ui.min_rect()) {
                             ui.memory_mut(|m| m.request_focus(search_id));
                         } else {
                             close = true;
