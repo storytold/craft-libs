@@ -168,3 +168,35 @@ fn only_a_polygon_of_two_vertices_closes_into_a_line() {
     assert_eq!(freehand.points().len(), 2);
     assert_eq!(freehand.close(), Some(DraftEvent::Cancelled));
 }
+
+// ⇧ or ⌥ held since a polygon's first press only set the operation: until the key is released and pressed again it
+// neither snaps a vertex nor draws freehand (photocraft#18115).
+#[test]
+fn a_key_held_since_the_first_press_waits_for_a_new_press() {
+    let with = |x: f64, y: f64, mods: Mods| DraftPoint::new(Point::new(x, y), mods, 1.0);
+    let mut shift = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    assert!(matches!(shift.press(with(300.0, 350.0, Mods::SHIFT), true), Some(DraftEvent::Started { intent }) if intent.shift));
+    shift.release(with(300.0, 350.0, Mods::SHIFT));
+    shift.press(with(450.0, 380.0, Mods::SHIFT), true);
+    shift.release(with(450.0, 380.0, Mods::SHIFT));
+    assert_eq!(shift.points().last(), Some(&Point::new(450.0, 380.0)), "held since the first press: no snap");
+    shift.mods_changed(Mods::NONE);
+    shift.mods_changed(Mods::SHIFT);
+    shift.press(with(600.0, 395.0, Mods::SHIFT), true);
+    shift.release(with(600.0, 395.0, Mods::SHIFT));
+    assert_eq!(shift.points().last(), Some(&Point::new(600.0, 380.0)), "pressed again: it snaps");
+
+    let mut alt = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    alt.press(with(100.0, 100.0, Mods::ALT), true);
+    alt.release(with(100.0, 100.0, Mods::ALT));
+    alt.press(with(300.0, 100.0, Mods::ALT), true);
+    alt.drag(with(400.0, 200.0, Mods::ALT));
+    alt.release(with(300.0, 300.0, Mods::ALT));
+    assert_eq!(alt.points(), [Point::new(100.0, 100.0), Point::new(300.0, 300.0)], "held since the first press: a straight segment");
+    // A sample without ⌥ shows the release as well as a modifier call does.
+    alt.hover(with(300.0, 300.0, Mods::NONE));
+    alt.press(with(300.0, 300.0, Mods::ALT), true);
+    alt.drag(with(350.0, 320.0, Mods::ALT));
+    alt.drag(with(400.0, 330.0, Mods::ALT));
+    assert!(alt.points().len() >= 4, "pressed again: the drag draws freehand {:?}", alt.points());
+}

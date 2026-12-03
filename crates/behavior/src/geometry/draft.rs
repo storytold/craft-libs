@@ -35,7 +35,9 @@ pub enum DraftKind {
     /// The Polygonal Lasso: each click adds a vertex, ⇧ (without ⌥) puts it in the nearest of
     /// eight directions from the last vertex, and a drag with ⌥ held draws freehand. A vertex is
     /// set where the button goes up: a drag without ⌥ carries the pressed vertex to the release,
-    /// and after an ⌥ part the release sets the next vertex.
+    /// and after an ⌥ part the release sets the next vertex. ⇧ or ⌥ held at the first press sets
+    /// the operation only: until it is released and pressed again it neither snaps nor draws
+    /// freehand.
     Polygonal,
 }
 
@@ -158,8 +160,11 @@ pub struct OutlineDraft {
     down: bool,
     /// Straight segments are on (Mixed: ⌥ latched; Polygonal: always, except during an ⌥-drag).
     polygonal: bool,
-    /// ⌥ was held at the press that began the outline and has not been released since.
+    /// ⌥ was held at the press that began the outline (as the operation's key) and has not been released since.
     alt_from_press: bool,
+    /// Polygonal: ⇧ was held at the press that began the outline (as the operation's key) and has not been released
+    /// since, so it doesn't snap.
+    shift_from_press: bool,
     /// The document key the outline began under.
     document: Option<u64>,
     /// A ⇧ freehand drag's line: where it began and the unit direction it locked to (the nearest of eight).
@@ -184,6 +189,7 @@ impl OutlineDraft {
             down: false,
             polygonal: false,
             alt_from_press: false,
+            shift_from_press: false,
             document: None,
             lock: None,
             locks_shift_drag: false,
@@ -254,7 +260,8 @@ impl OutlineDraft {
                 DraftKind::Mixed => alt_starts_straight,
                 DraftKind::Polygonal => true,
             };
-            self.alt_from_press = self.kind == DraftKind::Mixed && intent.alt;
+            self.alt_from_press = matches!(self.kind, DraftKind::Mixed | DraftKind::Polygonal) && intent.alt;
+            self.shift_from_press = self.kind == DraftKind::Polygonal && intent.shift;
             self.following = (self.kind == DraftKind::Polygonal).then_some(0);
             return Some(DraftEvent::Started { intent });
         }
@@ -263,6 +270,7 @@ impl OutlineDraft {
         {
             return Some(closed);
         }
+        let at = self.held(at);
         if self.hits_start(at) {
             return self.close();
         }
@@ -293,6 +301,7 @@ impl OutlineDraft {
         if !self.is_open() || !at.at.x.is_finite() || !at.at.y.is_finite() {
             return None;
         }
+        let at = self.held(at);
         let point = if self.kind == DraftKind::Polygonal && !at.mods.alt {
             self.follow(at)
         } else {
@@ -353,6 +362,18 @@ impl OutlineDraft {
         Some(DraftEvent::Changed)
     }
 
+    /// `at` with the Polygonal keys held since the first press taken out: ⇧ or ⌥ that set the operation there neither
+    /// snaps nor draws freehand until it is released (which this sample may show) and pressed again.
+    fn held(&mut self, at: DraftPoint) -> DraftPoint {
+        if self.kind != DraftKind::Polygonal {
+            return at;
+        }
+        self.shift_from_press &= at.mods.shift;
+        self.alt_from_press &= at.mods.alt;
+        let mods = Mods { shift: at.mods.shift && !self.shift_from_press, alt: at.mods.alt && !self.alt_from_press, ..at.mods };
+        DraftPoint { mods, ..at }
+    }
+
     /// Where a new point of `at` goes: with ⇧, on the horizontal, vertical or 45° line through the previous point
     /// ([`polygon_step`]), for a Mixed draft's every point and a Polygonal vertex placed without ⌥; `at` itself
     /// otherwise, and for the first point.
@@ -397,6 +418,7 @@ impl OutlineDraft {
         if !self.is_open() || !at.at.x.is_finite() || !at.at.y.is_finite() {
             return None;
         }
+        let at = self.held(at);
         self.cursor = Some(self.shift_step(at));
         Some(DraftEvent::Changed)
     }
@@ -410,6 +432,7 @@ impl OutlineDraft {
         if !self.is_open() || !self.down {
             return None;
         }
+        let at = self.held(at);
         self.down = false;
         self.lock = None;
         let finite = at.at.x.is_finite() && at.at.y.is_finite();
@@ -426,11 +449,16 @@ impl OutlineDraft {
         self.close()
     }
 
-    /// The held modifiers changed. Mixed only: ⌥ pressed after the press (or pressed again after
+    /// The held modifiers changed. Mixed: ⌥ pressed after the press (or pressed again after
     /// being released, when it was held at the press) turns straight segments on; with the
     /// button down the pointer's position is first added as a vertex. ⌥ released with the button
-    /// up closes the outline; with the button down freehand drawing goes on.
+    /// up closes the outline; with the button down freehand drawing goes on. Polygonal: a release
+    /// of ⇧ or ⌥ held since the first press gives the key its drawing role back; nothing is reported.
     pub fn mods_changed(&mut self, mods: Mods) -> Option<DraftEvent> {
+        if self.kind == DraftKind::Polygonal {
+            self.held(DraftPoint::new(Point::ZERO, mods, 1.0));
+            return None;
+        }
         if self.kind != DraftKind::Mixed || !self.is_open() {
             return None;
         }
@@ -495,6 +523,7 @@ impl OutlineDraft {
         if !self.is_open() || self.down || !at.at.x.is_finite() || !at.at.y.is_finite() {
             return None;
         }
+        let at = self.held(at);
         if !self.hits_start(at) {
             let vertex = self.shift_step(at);
             if self.append(vertex) {
@@ -588,6 +617,7 @@ impl OutlineDraft {
         self.down = false;
         self.polygonal = false;
         self.alt_from_press = false;
+        self.shift_from_press = false;
         self.lock = None;
         self.following = None;
     }
