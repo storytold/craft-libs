@@ -78,3 +78,33 @@ fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
     assert_eq!(state.borrow().0.path_options.unwrap().color, None);
     assert!(fixture.by_label("Rubber Band").is_none());
 }
+
+/// Corrupt stored preview widths must not turn idle popup passes into preference writes.
+#[trial]
+fn star_gear_idle_nan_preview_does_not_emit_edits_but_real_controls_still_do() {
+    let mut value = StarGearOptions::default();
+    let mut style = craft_draw::ui::PathOptionsSettings::default();
+    style.thickness = Some(f32::NAN);
+    value.path_options = Some(style);
+    let state = Rc::new(RefCell::new((value, false, 0usize)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let (value, open, edits) = &mut *state;
+        let out = StarGearPopover::new(Bind::bound(value), Bind::bound(open), 72.0).show(ui);
+        *edits += usize::from(out.edit.is_some());
+    });
+    fixture.room(egui::vec2(900.0, 700.0)).settle().idle(3);
+    assert_eq!(state.borrow().2, 0, "the closed popup does not write an idle NaN");
+    let gear = fixture.by_label("Set additional shape and path options").unwrap();
+    fixture.click(&gear).settle().idle(3);
+    assert_eq!(state.borrow().2, 0, "opening and idling the popup does not write an idle NaN");
+    assert!(state.borrow().0.path_options.unwrap().thickness.unwrap().is_nan());
+    let fixed = fixture.by_label("Fixed Size").unwrap();
+    fixture.click(&fixed).settle();
+    assert!(state.borrow().0.fixed_size);
+    assert!(state.borrow().2 > 0, "a real radio edit is emitted even with a stored NaN");
+    let edits = state.borrow().2;
+    fixture.idle(3);
+    assert_eq!(state.borrow().2, edits, "idle passes after a real edit remain quiet");
+}

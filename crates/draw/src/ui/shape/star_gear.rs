@@ -50,7 +50,7 @@ pub struct StarGearPopover<'a> {
 pub struct StarGearOutput {
     /// The gear's response.
     pub response: Response,
-    /// One whole-value preference edit when a radio or radius changed.
+    /// One whole-value preference edit when a preview, radio or radius control changed.
     pub edit: Option<EditEvent<StarGearOptions>>,
     /// The range alert of a radius typed outside the shared length range.
     pub out_of_range: Option<RangeAlert>,
@@ -88,10 +88,10 @@ impl<'a> StarGearPopover<'a> {
             let event = EditEvent::set(Mixed::Same(was), !was, Arc::from(words.shape_options.as_str()), None);
             let _ = open.reborrow().apply(&event);
         }
-        let (mut now, mut alert, mut pick_color) = (before, None, None);
+        let (mut now, mut alert, mut pick_color, mut changed) = (before, None, None, false);
         let _ = Popover::new(words.shape_options.clone(), open.reborrowed()).opened_by(&gear).show(ui, |ui, _| {
             Text::new(paths.title.clone()).show(ui);
-            pick_color = preview_fields(ui, &paths, &words, &mut now.path_options);
+            (pick_color, changed) = preview_fields(ui, &paths, &words, &mut now.path_options);
             FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 let group = RadioGroup::new(words.shape_options.clone(), Bind::given(before.fixed_size)).show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
@@ -101,6 +101,7 @@ impl<'a> StarGearPopover<'a> {
                 });
                 if let Some(fixed) = group.output.events.value().copied() {
                     now.fixed_size = fixed;
+                    changed = true;
                 }
                 let fixed = now.fixed_size;
                 for (key, caption, radius) in [
@@ -112,6 +113,7 @@ impl<'a> StarGearPopover<'a> {
                         Field::new(caption.clone()).id_salt(key).enabled(fixed).show(ui, |ui, _| cell.show_optional(ui)).inner.unwrap_or_default();
                     if let Some(value) = edits.value().copied() {
                         *radius = value;
+                        changed = true;
                     }
                     if out_of_range.is_some() {
                         alert = out_of_range;
@@ -119,7 +121,8 @@ impl<'a> StarGearPopover<'a> {
                 }
             });
         });
-        let edit = (now != before).then(|| EditEvent::set(Mixed::Same(before), now, Arc::from(words.shape_options.as_str()), None));
+        // Stored NaN values compare unequal to themselves; only control events are preference edits.
+        let edit = changed.then(|| EditEvent::set(Mixed::Same(before), now, Arc::from(words.shape_options.as_str()), None));
         if let Some(event) = &edit {
             let _ = value.reborrow().apply(event);
         }
@@ -128,8 +131,13 @@ impl<'a> StarGearPopover<'a> {
 }
 
 /// Reuses the Pen's preview model and native field/swatch pattern without exposing Pen-only options.
-fn preview_fields(ui: &mut Ui, paths: &PathOptionsWords, words: &ShapeWords, value: &mut Option<PathOptionsSettings>) -> Option<ColorRequest> {
-    let mut pick_color = None;
+fn preview_fields(
+    ui: &mut Ui,
+    paths: &PathOptionsWords,
+    words: &ShapeWords,
+    value: &mut Option<PathOptionsSettings>,
+) -> (Option<ColorRequest>, bool) {
+    let (mut pick_color, mut changed) = (None, false);
     FieldGroup::new(paths.title.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
         let enabled = value.is_some();
         let mut options = value.unwrap_or_default();
@@ -144,6 +152,7 @@ fn preview_fields(ui: &mut Ui, paths: &PathOptionsWords, words: &ShapeWords, val
                 .show(ui);
             if let Some(width) = field.value().copied() {
                 options.thickness = width.map(|value| value as f32);
+                changed = true;
             }
         });
         Field::new(paths.color.clone()).enabled(enabled).show(ui, |ui, _| {
@@ -154,6 +163,7 @@ fn preview_fields(ui: &mut Ui, paths: &PathOptionsWords, words: &ShapeWords, val
                 let clear = IconButton::new(IconId::new("undo")).label(paths.default_color.clone()).enabled(options.color.is_some()).show(ui);
                 if clicked(&clear) {
                     options.color = None;
+                    changed = true;
                 }
             } else {
                 Text::new(paths.default_color.clone()).show(ui);
@@ -165,5 +175,5 @@ fn preview_fields(ui: &mut Ui, paths: &PathOptionsWords, words: &ShapeWords, val
             Text::new(words.star_path_options_unavailable.clone()).show(ui);
         }
     });
-    pick_color
+    (pick_color, changed)
 }
