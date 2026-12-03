@@ -863,7 +863,7 @@ impl StartScreen<'_> {
                 let room = ui.available_rect_before_wrap();
                 let width = room.width().min(column);
                 let at = Rect::from_min_size(pos2(room.center().x - width / 2.0, room.top() + margin), vec2(width, room.height()));
-                ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+                let column = ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
                     let _ = Stack::new().id_salt("start-column").gap(Gap::PageSection).fill_width().show(ui, |ui, _| {
                         column_heading(&page, ui, title.as_ref(), subtitle.as_ref());
                         host_sections(ui, StartPlace::BeforeRecent);
@@ -883,10 +883,13 @@ impl StartScreen<'_> {
                         column_links(&page, ui, links_title.as_ref(), links);
                     });
                 });
+                let column_rect = column.response.rect;
                 // Under a column that fits the view, the margin takes only the room left under it, so the page does not
-                // scroll to show empty room; under a column taller than the view it takes the whole margin.
-                let left = view - (ui.cursor().top() - room.top());
-                ui.add_space(if left >= 0.0 { margin.min(left) } else { margin });
+                // scroll to show empty room; under a column taller than the view it takes the whole margin. The room is
+                // measured from the column's bottom edge: the cursor stands an item gap below it.
+                let left = view - (column_rect.bottom() - room.top());
+                let below = if left >= 0.0 { margin.min(left) } else { margin };
+                ui.expand_to_include_y(column_rect.bottom() + below);
             });
             return StartOutput { response: shown.output, actions: actions.into_inner() };
         }

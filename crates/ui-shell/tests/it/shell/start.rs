@@ -1229,6 +1229,10 @@ fn a_column_page_scrolls_only_when_its_column_overflows() {
     };
     let (moved_by, _) = wheeled(&mut fixture, end + margin / 2.0);
     assert!(moved_by.abs() < 0.5, "a column that fits does not scroll for the margin under it: moved {moved_by}");
+    // A column that ends less than an item gap above the view's bottom still fits. The column's own bottom edge stands a
+    // little under its last link, so the view ends 8 points under the link.
+    let (moved_by, _) = wheeled(&mut fixture, end + 8.0);
+    assert!(moved_by.abs() < 0.5, "a column that ends just above the view's bottom does not scroll: moved {moved_by}");
     let height = end - margin;
     let (moved_by, source) = wheeled(&mut fixture, height);
     assert!(moved_by < -1.0, "a column taller than the view scrolls: moved {moved_by}");
