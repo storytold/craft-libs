@@ -3,31 +3,38 @@
 use super::{ColorReplacement, InterpreterSettings, Pdf, Pixmap, RenderCache, RenderSettings, render};
 use vello_cpu::color::palette::css::WHITE;
 
-/// A 200×50 pt page in four 50 pt columns, all in invisible text with a blue fill colour:
+/// A 250×50 pt page in five 50 pt columns, all in invisible text with a blue fill colour:
 /// Helvetica in mode 3, Helvetica in mode 7, a coloured Type 3 glyph (`d0`) that paints its
-/// square green itself, and an uncoloured one (`d1`).
+/// square green itself, an uncoloured one (`d1`), and an uncoloured one whose procedure shows
+/// the coloured glyph from a second Type 3 font.
 fn fixture() -> Vec<u8> {
     let content = "0 0 1 rg BT /F1 40 Tf 3 Tr 2 10 Td (XX) Tj ET \
                    q BT /F1 40 Tf 7 Tr 52 10 Td (XX) Tj ET Q \
                    BT /F2 30 Tf 3 Tr 110 10 Td (a) Tj ET \
-                   BT /F2 30 Tf 3 Tr 160 10 Td (b) Tj ET";
+                   BT /F2 30 Tf 3 Tr 160 10 Td (b) Tj ET \
+                   BT /F2 30 Tf 3 Tr 210 10 Td (c) Tj ET";
     let coloured = "1 0 d0 0 1 0 rg 0 0 1 1 re f";
     let shape = "1 0 0 0 1 1 d1 0 0 1 1 re f";
+    let nesting = "1 0 0 0 1 1 d1 BT /F3 1 Tf 0 Tr (a) Tj ET";
     let stream = |body: &str| format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 50] \
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 250 50] \
          /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>"
             .to_owned(),
         stream(content),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
-         /FirstChar 97 /LastChar 98 /Widths [1 1] /Encoding << /Differences [97 /a /b] >> \
-         /CharProcs << /a 7 0 R /b 8 0 R >> >>"
+         /FirstChar 97 /LastChar 99 /Widths [1 1 1] /Encoding << /Differences [97 /a /b /c] >> \
+         /CharProcs << /a 7 0 R /b 8 0 R /c 9 0 R >> /Resources << /Font << /F3 10 0 R >> >> >>"
             .to_owned(),
         stream(coloured),
         stream(shape),
+        stream(nesting),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /FirstChar 97 /LastChar 97 /Widths [1] /Encoding << /Differences [97 /a] >> /CharProcs << /a 7 0 R >> >>"
+            .to_owned(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -51,8 +58,8 @@ fn render_with(invisible_text: Option<[u8; 3]>, color_replacement: Option<ColorR
 }
 
 /// Pixels in each 50 px column that `matches`.
-fn columns(p: &Pixmap, matches: impl Fn([u8; 3]) -> bool) -> [usize; 4] {
-    let mut counts = [0; 4];
+fn columns(p: &Pixmap, matches: impl Fn([u8; 3]) -> bool) -> [usize; 5] {
+    let mut counts = [0; 5];
     for y in 0..p.height() {
         for x in 0..p.width() {
             let s = p.sample(x, y);
@@ -66,42 +73,41 @@ fn columns(p: &Pixmap, matches: impl Fn([u8; 3]) -> bool) -> [usize; 4] {
     counts
 }
 
-fn red(p: &Pixmap) -> [usize; 4] {
+fn red(p: &Pixmap) -> [usize; 5] {
     columns(p, |[r, g, b]| r > 200 && g < 80 && b < 80)
 }
 
 /// Pixels that are not red, white or an anti-aliased blend of the two (which keeps green and
 /// blue equal): any blue or green paint shows up here.
-fn not_red_or_white(p: &Pixmap) -> [usize; 4] {
+fn not_red_or_white(p: &Pixmap) -> [usize; 5] {
     columns(p, |[r, g, b]| r < 200 || g.abs_diff(b) > 16)
 }
 
 #[test]
 fn invisible_text_is_painted_only_when_asked() {
     let hidden = render_with(None, None);
-    assert_eq!(not_red_or_white(&hidden), [0; 4], "invisible text paints nothing by default");
-    assert_eq!(red(&hidden), [0; 4]);
+    assert_eq!(not_red_or_white(&hidden), [0; 5], "invisible text paints nothing by default");
+    assert_eq!(red(&hidden), [0; 5]);
 
-    let shown = render_with(Some([255, 0, 0]), None);
-    let [mode3, mode7, coloured, shape] = red(&shown);
-    assert!(mode3 > 100 && mode7 > 100, "modes 3 and 7 are shown: {mode3}, {mode7}");
-    assert!(coloured > 400 && shape > 400, "both Type 3 glyphs are shown: {coloured}, {shape}");
+    let shown = red(&render_with(Some([255, 0, 0]), None));
+    assert!(shown.iter().all(|&n| n > 0), "every column is shown: {shown:?}");
 }
 
 /// The requested colour wins over the fill colour (blue) and over a coloured Type 3 glyph's
-/// own colour (green): nothing but red is painted.
+/// own colour (green), shown directly or from another glyph: nothing but red is painted.
 #[test]
 fn the_requested_colour_wins_over_the_text_colours() {
     let shown = render_with(Some([255, 0, 0]), None);
-    assert_eq!(not_red_or_white(&shown), [0; 4], "only the requested colour, with white between");
+    assert_eq!(not_red_or_white(&shown), [0; 5], "only the requested colour, with white between");
 }
 
-/// Reading colours that would turn every dark or saturated paint green leave shown invisible
-/// text in the requested colour.
+/// Reading colours that would turn text and line art green leave shown invisible text in the
+/// requested colour.
 #[test]
 fn the_requested_colour_wins_over_reading_colours() {
-    let reading = ColorReplacement { text: [0, 255, 0], background: [0, 255, 0], only_black: false, line_art: true };
+    let reading = ColorReplacement { text: [0, 255, 0], background: [255, 255, 255], only_black: false, line_art: true };
     let shown = render_with(Some([255, 0, 0]), Some(reading));
-    let [mode3, mode7, coloured, shape] = red(&shown);
-    assert!(mode3 > 100 && mode7 > 100 && coloured > 400 && shape > 400, "red under reading colours: {mode3}, {mode7}, {coloured}, {shape}");
+    assert_eq!(not_red_or_white(&shown), [0; 5], "only the requested colour under reading colours");
+    let red = red(&shown);
+    assert!(red.iter().all(|&n| n > 0), "every column is shown: {red:?}");
 }

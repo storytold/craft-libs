@@ -39,8 +39,8 @@ pub struct Options {
     /// Paint invisible text (rendering modes 3 and 7, such as an OCR layer) in this opaque sRGB
     /// colour, for a view that shows where it lies; `None` paints none, as the standard says.
     /// The colour wins over the text's own colours and over `color_replacement`; see
-    /// `hayro::RenderSettings::invisible_text` for the full rule. Display only: a print render
-    /// leaves it `None`.
+    /// `hayro::RenderSettings::invisible_text` for the full rule. Display only: a print or plate
+    /// render leaves it `None`, since it paints RGB that is not in the document.
     pub invisible_text: Option<[u8; 3]>,
 }
 
