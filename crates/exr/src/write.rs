@@ -365,6 +365,7 @@ fn write_blocks<W: Write + Seek + ?Sized>(
             };
             if workers > 1 && headers.iter().any(compresses_large_blocks) {
                 return compress_in_parallel(
+                    &AtomicBool::new(false),
                     workers,
                     blocks,
                     |index| headers.get(index.layer).is_some_and(compresses_large_blocks),
@@ -413,8 +414,10 @@ type Compressed = (usize, usize, exr::error::Result<Chunk>);
 /// Every block is compressed on its own, so the chunks and their offsets are the ones a serial
 /// write produces. A block for which `parallel` is false waits until every earlier chunk has been
 /// written, then is filled, compressed and written on this thread before the next block is filled.
-/// After an error the workers drop the blocks still queued instead of compressing them.
+/// After an error the workers drop the blocks still queued instead of compressing them; `cancelled`
+/// is set at that moment, so a caller can also watch it.
 pub(crate) fn compress_in_parallel(
+    cancelled: &AtomicBool,
     workers: usize,
     blocks: impl Iterator<Item = (usize, BlockIndex)>,
     parallel: impl Fn(BlockIndex) -> bool,
@@ -425,10 +428,9 @@ pub(crate) fn compress_in_parallel(
     let (job_sender, jobs) = mpsc::channel::<(usize, UncompressedBlock)>();
     let (done_sender, done) = mpsc::channel::<Compressed>();
     let jobs = Mutex::new(jobs);
-    let cancelled = AtomicBool::new(false);
     thread::scope(|scope| {
         for _ in 0..workers {
-            let (jobs, done_sender, compress, cancelled) = (&jobs, done_sender.clone(), &compress, &cancelled);
+            let (jobs, done_sender, compress) = (&jobs, done_sender.clone(), &compress);
             scope.spawn(move || {
                 // A worker stops when the job sender is dropped, the writer stops listening or the
                 // write was cancelled.

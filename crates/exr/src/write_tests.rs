@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::decode::{self, Compression, Error, Limits, MAX_HEADER_ATTRIBUTES, SampleType, Samples, Window, f16};
 use crate::seek::{Index, Request, read_planes};
@@ -432,24 +432,22 @@ fn compressors_drop_queued_blocks_after_a_callback_or_writer_error() {
 
     for fail_in_fill in [false, true] {
         let compressed = AtomicUsize::new(0);
-        let failed = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(false);
         let released = AtomicBool::new(false);
         let blocks = (0..8).map(|y| (y, BlockIndex { layer: 0, pixel_position: Vec2(0, y), pixel_size: Vec2(1, 1), level: Vec2(0, 0) }));
         let (mut fills, mut writes) = (0, 0);
         let result = std::thread::scope(|scope| {
-            // Frees the compressors a moment after the error, once the writer has had time to react.
+            // Frees the busy compressors once the writer has cancelled the queued blocks. The deadline
+            // only keeps a writer that never cancels from hanging the test; the assertion then fails.
             scope.spawn(|| {
-                // The limit only keeps a broken writer from hanging the test.
-                for _ in 0..10_000 {
-                    if failed.load(Ordering::Acquire) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::yield_now();
                 }
-                std::thread::sleep(Duration::from_millis(300));
                 released.store(true, Ordering::Release);
             });
             compress_in_parallel(
+                &cancelled,
                 2,
                 blocks,
                 |_| true,
@@ -457,16 +455,15 @@ fn compressors_drop_queued_blocks_after_a_callback_or_writer_error() {
                     fills += 1;
                     // Four blocks fill the queue; the fifth is requested after the first chunk is written.
                     if fail_in_fill && fills == 5 {
-                        failed.store(true, Ordering::Release);
                         return Err(ExrError::Aborted);
                     }
                     Ok(UncompressedBlock { index, data: vec![0; 16] })
                 },
                 |block| {
                     compressed.fetch_add(1, Ordering::AcqRel);
-                    // The first block compresses at once, all others wait for the error.
+                    // The first block compresses at once, all others wait until the writer has cancelled.
                     while block.index.pixel_position.1 > 0 && !released.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_millis(1));
+                        std::thread::yield_now();
                     }
                     Ok(Chunk {
                         layer_index: 0,
@@ -478,7 +475,6 @@ fn compressors_drop_queued_blocks_after_a_callback_or_writer_error() {
                     if fail_in_fill {
                         return Ok(());
                     }
-                    failed.store(true, Ordering::Release);
                     Err(ExrError::Aborted)
                 },
             )
