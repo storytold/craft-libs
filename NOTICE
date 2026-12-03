@@ -5,6 +5,9 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+Wingman's GridCraft-derived code and CommanderTurtle artwork are described in
+crates/wingman/NOTICE and redistributed under MIT OR Apache-2.0.
+
 Optional DWG bridge
 
 `craft-dwg` uses `acadrust` 0.6.6 unmodified as a separate dependency for DWG reading and writing.
