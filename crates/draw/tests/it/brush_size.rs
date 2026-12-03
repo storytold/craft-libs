@@ -56,11 +56,8 @@ fn dynamics(held: Mixed<u8>, retained: Option<u8>) -> (Fixture, Rc<RefCell<Dynam
     let host = Rc::new(RefCell::new(DynamicHost { held, retained, read_only: false, open: false, steps: 25.0 }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
-        let controls = [
-            DynamicControl::new(OFF, "Off"),
-            DynamicControl::new(FADE, "Fade").fade(),
-            DynamicControl::new(PRESSURE, "Pen Pressure").curve(),
-        ];
+        let controls =
+            [DynamicControl::new(OFF, "Off"), DynamicControl::new(FADE, "Fade").fade(), DynamicControl::new(PRESSURE, "Pen Pressure").curve()];
         let mut host = shown.borrow_mut();
         let DynamicHost { held, retained, read_only, open, steps } = &mut *host;
         with_env(
