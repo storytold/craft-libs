@@ -603,10 +603,17 @@ pub(crate) fn runs_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// The pointer in `viewport` for a drag that started in another window: the desktop pointer mapped into this
-/// window, when it lies inside. `None` without a session, in the source window, or outside this window.
+/// window, when it lies inside and the source window does not cover it there. The press that started the drag
+/// brought the source to the front, so an ordinary window it covers lies behind it and would take a drop the user
+/// aimed at the source; a palette or an always-on-top window stays above it, and a source the drag moves (a dock
+/// window's title row) covers nothing, as its drop lands in the window under it. `None` without a session, in the
+/// source window, outside this window, or under the source.
 #[doc(hidden)]
 pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
-    runs_elsewhere(ctx, viewport).then(|| WindowHost::of(ctx).pointer_in(viewport)).flatten()
+    let source = source_viewport(ctx).filter(|source| *source != viewport)?;
+    let host = WindowHost::of(ctx);
+    let under_source = host.pointer_in(source).is_some() && !moves(ctx, source) && !windows::stays_above(ctx, viewport);
+    if under_source { None } else { host.pointer_in(viewport) }
 }
 
 /// The pointer of the running session in screen space, whatever its payload: the pointer `dragging_of` pairs with a

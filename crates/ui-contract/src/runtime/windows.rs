@@ -514,6 +514,13 @@ fn opens_over(ctx: &Context, opener: ViewportId) -> bool {
     !covers
 }
 
+/// Whether `viewport`'s window stands above the app's ordinary windows while the app is active: a palette or an
+/// always-on-top window.
+pub(crate) fn stays_above(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| matches!(record.level, Some(WindowLevel::Palette | WindowLevel::AlwaysOnTop)))
+        .unwrap_or(false)
+}
+
 /// Where the layers opened in a palette window show: in popup windows of their own, placed in desktop points.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PopupRoom {
