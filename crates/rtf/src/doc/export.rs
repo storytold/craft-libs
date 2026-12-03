@@ -878,9 +878,10 @@ impl Writer {
 fn level_def(def: LevelDef, l: usize) -> String {
     use craft_wordmodel::section::NumFormat;
     let indent = 720 * (l + 1);
-    // Word's number format codes are the order of `NumFormat::ALL`.
+    // Word's number format codes 0x00 to 0x27 are the order of `NumFormat::ALL`, as the reader takes them;
+    // a format past them has no such code here and is written as decimal.
     let format = def.label.map_or(NumFormat::Decimal, |b| b.format);
-    let code = |f: NumFormat| NumFormat::ALL.iter().position(|x| *x == f).unwrap_or(0);
+    let code = |f: NumFormat| NumFormat::ALL.iter().position(|x| *x == f).filter(|i| *i <= 0x27).unwrap_or(0);
     let (nfc, start, text) = if def.ordered {
         let nfc = match def.label.filter(|b| b.format != NumFormat::Bullet) {
             Some(_) => code(format),
@@ -910,8 +911,15 @@ fn level_def(def: LevelDef, l: usize) -> String {
     // The level text is its length in characters and the text, placeholders as bytes, escaped as RTF.
     let hex = |n: usize| format!("\\'{n:02x}");
     let escaped: String = text.chars().map(|c| if (c as u32) < 9 { hex(c as usize) } else { esc(&c.to_string()) }).collect();
-    // Where in the text each level's number stands, counted from 1.
-    let places: String = text.chars().enumerate().filter(|(_, c)| (*c as u32) < 9).map(|(i, _)| hex(i + 1)).collect();
+    // Where in the text each level's number stands, counted from 1, in UTF-16 units as Word counts them.
+    let mut unit = 0;
+    let mut places = String::new();
+    for c in text.chars() {
+        unit += c.len_utf16();
+        if (c as u32) < 9 {
+            places += &hex(unit);
+        }
+    }
     let leading = [
         ("levelnfc", nfc),
         ("levelnfcn", nfc),
@@ -923,7 +931,7 @@ fn level_def(def: LevelDef, l: usize) -> String {
         ("levelindent", 0),
     ];
     let leading: String = leading.iter().map(|(name, value)| format!("\\{name}{value}")).collect();
-    let (len, tail) = (hex(text.chars().count()), [("fi", -360), ("li", indent as i32), ("lin", indent as i32)]);
+    let (len, tail) = (hex(text.encode_utf16().count()), [("fi", -360), ("li", indent as i32), ("lin", indent as i32)]);
     let tail: String = tail.iter().map(|(name, value)| format!("\\{name}{value}")).collect();
     format!("{{\\listlevel{leading}{{\\leveltext{len}{escaped};}}{{\\levelnumbers{places};}}{tail}}}")
 }
