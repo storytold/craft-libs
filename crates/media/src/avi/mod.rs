@@ -379,6 +379,8 @@ fn header_at<S: ByteSource + ?Sized>(src: &S, at: u64) -> Result<([u8; 4], u64, 
 
 /// 2^32: where a 32-bit size or offset wraps.
 const WRAP: u64 = 1 << 32;
+/// `avih` flag: the index gives the playback order, which may differ from the file order.
+const AVIF_MUSTUSEINDEX: u32 = 0x20;
 /// A wrapped list size is looked for up to this many times 4 GB past its stated end (256 GB).
 const MAX_WRAPS: u64 = 64;
 
@@ -402,18 +404,24 @@ fn chunk_starts<S: ByteSource + ?Sized>(src: &S, at: u64, to: u64) -> bool {
     end == to || (end == to + 1 && size & 1 == 1) || (end < to && id_at(end))
 }
 
-/// The real size of a `RIFF` or `LIST` chunk whose data starts at `data` inside `[.., to)`.
-/// A writer that puts more than 4 GB in one `RIFF AVI ` without OpenDML (Godot's movie maker, for
-/// one) stores the sizes modulo 2^32, so the stated end falls in the middle of frame data: then
-/// the size is the stated one plus the fewest multiples of 2^32 that end where a chunk starts
-/// (the `movi` list's end is the `idx1` after it). A top-level `RIFF` whose stated end is no
-/// chunk and that has room for a wrap runs to the end of the file, where nothing else could be
-/// (some writers also miscount its size by a few bytes). A size whose stated end is a chunk is
-/// kept: files under 4 GB, and OpenDML files whose `RIFF AVIX` extensions follow, read as before.
+/// The real size of the file's first `RIFF` or of a `movi` list whose data starts at `data`
+/// inside `[.., to)`; any other chunk keeps its size (a header list never holds 4 GB, and the
+/// wrapped `movi` header after it must not make it look wrapped). A writer that puts more than
+/// 4 GB in one `RIFF AVI ` without OpenDML (Godot's movie maker, for one) stores the sizes modulo
+/// 2^32, so the stated end falls in the middle of frame data: then the size is the stated one
+/// plus the fewest multiples of 2^32 that end where a chunk starts (the `movi` list's end is the
+/// `idx1` after it). A first `RIFF` whose stated end is no chunk and that has room for a wrap
+/// runs to the end of the file, where nothing else could be (some writers also miscount its size
+/// by a few bytes). A size whose stated end is a chunk is kept: files under 4 GB, and OpenDML
+/// files whose `RIFF AVIX` extensions follow, read as before.
 fn unwrap_size<S: ByteSource + ?Sized>(src: &S, id: &[u8; 4], data: u64, size: u64, to: u64) -> u64 {
     let room = to.saturating_sub(data);
     let end = |size: u64| data + size + (size & 1);
-    if (id != b"RIFF" && id != b"LIST") || room < size.saturating_add(WRAP) || chunk_starts(src, end(size), to) {
+    let first_riff = id == b"RIFF" && data == 8;
+    if room < size.saturating_add(WRAP) || chunk_starts(src, end(size), to) {
+        return size;
+    }
+    if !first_riff && !(id == b"LIST" && read(src, data, 4).is_ok_and(|t| t == b"movi")) {
         return size;
     }
     for real in (1..=MAX_WRAPS).map(|k| size + k * WRAP).take_while(|&real| real <= room) {
@@ -421,7 +429,7 @@ fn unwrap_size<S: ByteSource + ?Sized>(src: &S, id: &[u8; 4], data: u64, size: u
             return real;
         }
     }
-    if id == b"RIFF" && data == 8 { room } else { size }
+    if first_riff { room } else { size }
 }
 
 /// Iterate the chunks of `[from, to)`: (id, size, data offset). Stops at the first unreadable
@@ -499,7 +507,7 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
         IndexSource::OpenDml
     } else if let (false, Some((at, size)), Some(first)) = (opts.ignore_idx1, idx1, movis.first()) {
         clear(&mut streams);
-        read_idx1(src, &mut streams, at, size, (first.0, first.2));
+        read_idx1(src, &mut streams, at, size, (first.0, first.2), header.flags);
         if streams.iter().all(|s| s.chunks.is_empty()) {
             scan_all(src, &mut streams, &movis)
         } else {
@@ -737,8 +745,9 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 /// When the `movi` list (`movi`, its type id, to `movi_end`) reaches more than 4 GB past the
 /// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
 /// wrapped: entries are in file order, so one that drops from the one before is counted on past
-/// the next 4 GB.
-fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, (movi, movi_end): (u64, u64)) {
+/// the next 4 GB. An index in playback order (`AVIF_MUSTUSEINDEX` in `flags`, the main header's)
+/// may step back, so its offsets are taken as written.
+fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, (movi, movi_end): (u64, u64), flags: u32) {
     let Ok(b) = read(src, at, size.min(src.len() / 2)) else { return };
     let entries: Vec<&[u8]> = b.as_chunks::<16>().0.iter().map(|e| e.as_slice()).collect();
     let id_at = |pos: u64| read(src, pos, 4).ok().map(|v| fourcc(&v, 0));
@@ -751,7 +760,7 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
         None => true,
     };
     let base = if relative { movi } else { 0 };
-    let wraps = movi_end - base > WRAP;
+    let wraps = movi_end - base > WRAP && flags & AVIF_MUSTUSEINDEX == 0;
     let (mut high, mut last) = (0u64, 0u32);
     for e in entries {
         let (id, flags, low, len) = (fourcc(e, 0), le32(e, 4), le32(e, 8), le32(e, 12));

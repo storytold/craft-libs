@@ -690,19 +690,22 @@ impl ByteSource for Runs {
 /// `movi` size and the `idx1` offsets wrapped at 2^32, and the `RIFF` size wrapped and a few
 /// bytes short. Every frame is found, also the one past 4 GB, even when frame data at the stated
 /// `movi` end looks like a chunk header, and when JUNK between frames keeps an offset's drop
-/// under 2 GB.
+/// under 2 GB. The header list before `movi` keeps its size although chunks follow 4 GB past its
+/// end. An index in playback order (`AVIF_MUSTUSEINDEX`) is taken as written.
 #[test]
 fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
     for stray in [&[0u8; 0][..], b"ABCD\x20\0\0\0", b"ABCD\xf0\xff\xff\xff"] {
         for mid_off in [3u64 << 30, 1 << 30] {
-            wrapped_riff(stray, mid_off);
+            wrapped_riff(stray, mid_off, 0);
         }
     }
+    wrapped_riff(&[], 3 << 30, AVIF_MUSTUSEINDEX);
 }
 
-fn wrapped_riff(stray: &[u8], mid_off: u64) {
+fn wrapped_riff(stray: &[u8], mid_off: u64, flags: u32) {
     let wrap = 1u64 << 32;
     let mut avih = vec![0u8; 56];
+    avih[12..16].copy_from_slice(&flags.to_le_bytes());
     avih[24..28].copy_from_slice(&1u32.to_le_bytes());
     let mut hdrl = chunk(b"avih", &avih);
     hdrl.extend(strl(true));
@@ -731,12 +734,21 @@ fn wrapped_riff(stray: &[u8], mid_off: u64) {
     head[movi as usize - 4..movi as usize].copy_from_slice(&(movi_size as u32).to_le_bytes());
     // frame data where the wrapped `movi` size ends
     let stray_at = movi + (movi_size as u32) as u64;
-    let src = Runs(vec![(0, head), (stray_at, stray.to_vec()), (movi + mid_off, mid), (movi + late_off, late), (idx1_at, idx1)], len);
+    // chunks 4 GB past the header list's end (where the `movi` header is)
+    let junk = [chunk(b"JUNK", &[]), chunk(b"JUNK", &[])].concat();
+    let src = Runs(
+        vec![(0, head), (stray_at, stray.to_vec()), (movi + mid_off, mid), (movi - 8 + wrap, junk), (movi + late_off, late), (idx1_at, idx1)],
+        len,
+    );
     let f = open(&src).unwrap();
     assert_eq!(f.index, IndexSource::Idx1);
     let chunks = &f.streams[0].chunks;
     assert_eq!(chunks.len(), 3);
-    assert!(chunks[2].offset > wrap);
     assert_eq!(f.read_chunk(&src, 0, 1).unwrap(), [3; 8]);
-    assert_eq!(f.read_chunk(&src, 0, 2).unwrap(), [2; 6]);
+    if flags & AVIF_MUSTUSEINDEX == 0 {
+        assert!(chunks[2].offset > wrap);
+        assert_eq!(f.read_chunk(&src, 0, 2).unwrap(), [2; 6]);
+    } else {
+        assert!(chunks[2].offset < wrap);
+    }
 }
