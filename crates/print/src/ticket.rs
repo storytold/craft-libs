@@ -161,12 +161,43 @@ pub(crate) fn driver_settings_xml(converted: &str, job: &Job) -> Result<String, 
 }
 
 /// The job's options for the printer driver's dialog to open on: its copies and collation from
-/// [`ticket_xml_with`]. The orientation and scaling come from the sheets when the job is printed.
-/// The job's two-sided and grayscale choices are left out: the settings the dialog returns are
-/// kept, and a value of the job's in them would apply as the dialog's own once the job leaves
-/// that choice open.
-pub(crate) fn dialog_xml(job: &Job) -> Result<String, Error> {
-    without_schema_names(&ticket_xml_with(job, false, false, Grey::Monochrome), |name| !matches!(name, "JobCopiesAllDocuments" | "DocumentCollate"))
+/// [`ticket_xml_with`], and its grey (`grey`, [`grey_option`]) when it asks for grayscale, so the
+/// dialog shows the colour the job prints in and the settings it returns hold grey too. The
+/// orientation and scaling come from the sheets when the job is printed. The job's two-sided
+/// choice is left out: the settings the dialog returns are kept, and a value of the job's in them
+/// would apply as the dialog's own once the job leaves that choice open. Grey in them does too,
+/// as a grey the user kept in the dialog; the app shows it in its own control
+/// ([`crate::DriverChoices`]).
+pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
+    without_schema_names(&ticket_xml_with(job, false, false, grey), |name| {
+        !(matches!(name, "JobCopiesAllDocuments" | "DocumentCollate") || (job.grayscale && name == "PageOutputColor"))
+    })
+}
+
+/// With settings chosen in the driver's dialog, a grayscale job is refused when the driver offers
+/// grey (`capabilities_xml`) and `validated`, its ticket after the dialog's settings and the job's
+/// were merged, prints in colour: a vendor's own colour mode in the dialog's settings won over the
+/// job's grey. Pages the caller already made grey ([`Job::grey_pages`]) do not excuse it, as they
+/// do for a driver with no grey option ([`verify_job_options`]), since the driver can print grey
+/// and the app's Grayscale box says it does.
+pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job) -> Result<(), Error> {
+    if !job.grayscale || offered(capabilities_xml).grey != Some(true) {
+        return Ok(());
+    }
+    let document = crate::xml::parse(validated).map_err(spool_error)?;
+    let grey = document
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageOutputColor"))
+        .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))))
+        .is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"));
+    if grey {
+        Ok(())
+    } else {
+        Err(spool_error(
+            "the printer's driver kept the colour chosen in its dialog over this job's grayscale; nothing was sent (choose grey in the printer's Properties, or turn grayscale off)",
+        ))
+    }
 }
 
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
