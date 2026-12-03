@@ -7,7 +7,7 @@ use crate::contract::{Access, Common, Component, Cx, PaintUi, Role};
 use crate::primitives::{PaintShape, ellipse};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::kurbo::Rect as DocRect;
-use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, IconId, Input, Metrics, PaintedCursor};
+use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, IconId, Input, Metrics, OutlineWeight, PaintedCursor, RingTone};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// The side of the box a tool icon is drawn on; an icon's hotspot is in these units.
@@ -44,14 +44,23 @@ pub struct BrushCursorOptions {
     pub painting: PaintingCursor,
     /// Show Only Crosshair While Painting.
     pub show_only_crosshair_while_painting: bool,
-    /// Caps Lock switches to the precise crosshair.
+    /// Caps Lock swaps the precise crosshair and the brush tip.
     pub caps_lock_precise: bool,
+    /// Brush Tip Outline: how thick a circle or an outline is drawn.
+    pub outline_weight: OutlineWeight,
 }
 
 impl BrushCursorOptions {
-    /// Painting cursors `painting`, Caps Lock switching to the crosshair.
+    /// Painting cursors `painting`, Caps Lock swapping the crosshair and the brush tip.
     pub fn new(painting: PaintingCursor) -> Self {
-        BrushCursorOptions { painting, show_only_crosshair_while_painting: false, caps_lock_precise: true }
+        BrushCursorOptions { painting, show_only_crosshair_while_painting: false, caps_lock_precise: true, outline_weight: OutlineWeight::ExtraBold }
+    }
+
+    /// How thick a circle or an outline is drawn. Default [`OutlineWeight::ExtraBold`].
+    #[must_use]
+    pub fn outline_weight(mut self, weight: OutlineWeight) -> Self {
+        self.outline_weight = weight;
+        self
     }
 
     /// Whether a stroke in progress shows only the crosshair.
@@ -61,7 +70,7 @@ impl BrushCursorOptions {
         self
     }
 
-    /// Whether Caps Lock switches to the crosshair.
+    /// Whether Caps Lock swaps the crosshair and the brush tip.
     #[must_use]
     pub fn caps_lock_precise(mut self, on: bool) -> Self {
         self.caps_lock_precise = on;
@@ -73,7 +82,8 @@ impl BrushCursorOptions {
 /// returns from `CanvasTool::cursor` at `CursorPriority::Tool`.
 ///
 /// The rules, in order (Photoshop's Preferences › Cursors):
-/// 1. Caps Lock with [`BrushCursorOptions::caps_lock_precise`]: the crosshair, whatever else is set.
+/// 1. Caps Lock with [`BrushCursorOptions::caps_lock_precise`]: the crosshair, whatever else is set, except under
+///    Precise, where it is the Normal Brush Tip by the rules below.
 /// 2. Standard: the tool's [`icon`](Self::icon), hotspot at its centre. Precise: the crosshair.
 /// 3. While [`painting`](Self::painting) with [`BrushCursorOptions::show_only_crosshair_while_painting`]: the
 ///    crosshair.
@@ -83,13 +93,15 @@ impl BrushCursorOptions {
 ///    the full reach (`full_radius`, the `full` rings), mapped through the [`pose`](Self::pose) and then the view
 ///    (zoom, rotation, flip, pixel aspect). A round tip under an upright pose and an isotropic view is a circle;
 ///    under a skewed pose or a pixel aspect it is an outline ellipse with the mapped axes' lengths; traced rings are
-///    an outline. With [`inner_ring`](Self::inner_ring) a second ring is added.
+///    an outline. With [`inner_ring`](Self::inner_ring) a second ring is added. Either is drawn at
+///    [`BrushCursorOptions::outline_weight`].
 /// 6. An outline whose farthest point is nearer than the hit target (`size.hit.target`, the arm of the crosshair the
 ///    host paints) to the hotspot: the crosshair.
 ///
 /// A [`badge`](Self::badge) rides on whichever pointer rules 1 to 6 give: in the Standard icon's own slot, beside the
 /// crosshair, centred on the hotspot inside a circle or an outline; the hidden pointer of a pixel tip has none. A
-/// circle or an outline draws its centre mark while [`centre`](Self::centre) is on. NaN, infinite, negative and zero
+/// circle or an outline draws its centre mark while [`centre`](Self::centre) is on, in the colours of
+/// [`tone`](Self::tone); the crosshair and the icon keep theirs. NaN, infinite, negative and zero
 /// sizes never panic and never give a non-finite ring (they fall to rule 6).
 #[derive(Clone, Debug)]
 pub struct BrushCursor<'a> {
@@ -100,12 +112,22 @@ pub struct BrushCursor<'a> {
     icon: IconId,
     inner_ring: Option<f64>,
     badge: Option<CursorBadge>,
+    tone: RingTone,
 }
 
 impl<'a> BrushCursor<'a> {
     /// The cursor of `tip`, upright, no centre mark, not painting, the Brush icon for Standard.
     pub fn new(tip: &'a BrushTip) -> Self {
-        BrushCursor { tip, pose: TipPose::upright(), centre: false, painting: false, icon: BRUSH_ICON, inner_ring: None, badge: None }
+        BrushCursor {
+            tip,
+            pose: TipPose::upright(),
+            centre: false,
+            painting: false,
+            icon: BRUSH_ICON,
+            inner_ring: None,
+            badge: None,
+            tone: RingTone::Themed,
+        }
     }
 
     /// The pen's pose this pass ([`TipPose::pen`]); default upright.
@@ -152,6 +174,14 @@ impl<'a> BrushCursor<'a> {
         self
     }
 
+    /// The colours of the circle or the outline: black or white by what lies under the pointer, as the app samples
+    /// it. Default the theme's.
+    #[must_use]
+    pub fn tone(mut self, tone: RingTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
     /// The pointer for this pass, by the rules above. The reach is [`ToolContext::reach`] and Caps Lock is the pass's toggle state.
     pub fn cursor(&self, cx: &ToolContext<'_>, options: &BrushCursorOptions, view: &CanvasView) -> Cursor {
         Cursor::Painted(self.painted(cx.reach(), options, view, cx.caps_lock))
@@ -166,10 +196,13 @@ impl<'a> BrushCursor<'a> {
 
     fn painted(&self, reach: f32, options: &BrushCursorOptions, view: &CanvasView, caps_lock: bool) -> PaintedCursor {
         // Rules 1 and 2.
-        if caps_lock && options.caps_lock_precise {
-            return self.crosshair();
-        }
-        match options.painting {
+        let swap = caps_lock && options.caps_lock_precise;
+        let painting = match options.painting {
+            PaintingCursor::Precise if swap => PaintingCursor::NormalBrushTip,
+            _ if swap => return self.crosshair(),
+            painting => painting,
+        };
+        match painting {
             PaintingCursor::Precise => return self.crosshair(),
             PaintingCursor::Standard => return PaintedCursor::tool(self.icon.clone(), (Vec2::X + Vec2::Y) * (ICON_BOX / 2.0), self.badge),
             PaintingCursor::NormalBrushTip | PaintingCursor::FullSizeBrushTip => {}
@@ -178,7 +211,7 @@ impl<'a> BrushCursor<'a> {
         if self.painting && options.show_only_crosshair_while_painting {
             return self.crosshair();
         }
-        let full = options.painting == PaintingCursor::FullSizeBrushTip;
+        let full = painting == PaintingCursor::FullSizeBrushTip;
         // Rule 5.
         let unit = sanitize(self.tip.diameter) / 2.0;
         let axes_for = |radius: f64| [self.pose.x_axis, self.pose.y_axis].map(|axis| view.map_vec(axis * radius));
@@ -226,10 +259,10 @@ impl<'a> BrushCursor<'a> {
             // A round tip stays a plain circle while the mapped axes are equal and square.
             let anisotropic = (x.length_sq() - y.length_sq()).abs() > ISOTROPY_TOLERANCE || x.dot(y).abs() > ISOTROPY_TOLERANCE;
             if !anisotropic {
-                return PaintedCursor::circle(x.length()).marked(self.centre, self.badge);
+                return PaintedCursor::circle(x.length()).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone);
             }
         }
-        PaintedCursor::outline(rings).marked(self.centre, self.badge)
+        PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone)
     }
 
     /// The aliased tip's cell as a canvas control, for the tool to show beside the hidden pointer; `None` for another

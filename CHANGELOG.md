@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Windowless root
+
+- Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
+  `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
+  and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
 ### craft-usd writer: animation, transforms, references, payloads and variant sets
 
 - `UsdValue` gains `Bool`, `Float`, `Vec3d`, `Quatf` (real part first) and `Matrix4d` (rows), and
