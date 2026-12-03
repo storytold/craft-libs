@@ -547,6 +547,8 @@ const TALL_HEIGHT: f32 = 600.0;
 const SHORT_WIDE: Vec2 = Vec2::new(WIDE, SHORT_HEIGHT);
 /// A window with room for the column of side buttons.
 const TALL_WIDE: Vec2 = Vec2::new(WIDE, TALL_HEIGHT);
+/// The default size of a resizable dialog, inside [`TALL_WIDE`].
+const DIALOG_DEFAULT: Vec2 = Vec2::new(700.0, 400.0);
 /// A window too short for the column of side buttons and for a paragraph's one line beside their row.
 const PARAGRAPH_ROOM: Vec2 = Vec2::new(640.0, SHORT_HEIGHT);
 /// A window too short for the column of side buttons with two footer checkboxes under it.
@@ -1309,13 +1311,13 @@ fn a_sized_dialog_shown_after_the_apps_panels_keeps_its_side_buttons_in_a_column
     let shown = std::rc::Rc::clone(&open);
     let mut fixture = Fixture::new(move |ui| {
         // The app's panels take the whole height first.
-        ui.allocate_space(Vec2::new(ui.available_width(), ui.available_height()));
+        ui.add_space(ui.available_height()); // design: allow[contract/egui-widget](the trial stands in for app panels that took the window's height)
         let mut now = shown.get();
         if now {
             Dialog::new("Options")
                 .opened(Bind::bound(&mut now))
                 .resizable(true)
-                .overlay(|overlay| overlay.size(Vec2::new(700.0, 400.0)))
+                .overlay(|overlay| overlay.size(DIALOG_DEFAULT))
                 .button_place(ButtonPlace::Side)
                 .buttons([
                     FooterButton::new("OK", DialogRole::Accept),

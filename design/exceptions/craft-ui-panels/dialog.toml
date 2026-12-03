@@ -1,1 +1,9 @@
 config_version = 1
+
+[[exception]]
+name = "dialog-trial-full-flow"
+kind = "marker"
+rule = "contract/egui-widget"
+path = "crates/ui-panels/src/dialog/trials.rs"
+reason = "The side-button trial stands in for app panels that took the window's height before the dialog shows."
+count = 1
