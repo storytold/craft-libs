@@ -14,7 +14,7 @@ fn picker(layout: ColorPickerLayout) -> (Fixture, Rc<Cell<PickedColor>>) {
     let shown = Rc::clone(&color);
     let mut fixture = Fixture::new(move |ui| {
         let mut color = shown.get();
-        let models: &[&dyn ColorModel] = &[&HsbModel, &RgbModel];
+        let models: [&dyn ColorModel; 2] = [&HsbModel, &RgbModel];
         let _ = ColorPicker::new("Color", Bind::bound(&mut color)).layout(layout).models(models).mode(Bind::given(AreaMode::Hue)).show(ui);
         shown.set(color);
     });
