@@ -497,10 +497,10 @@ fn cache() -> &'static OracleCache {
 
 /// Find, probe and cache one program. The cache lock is not held while the program runs.
 fn lookup(s: &Search<'_>, version_arg: &str, limits: ProbeLimits) -> Result<Oracle, OracleError> {
-    lookup_with_probe(s, version_arg, limits, |path| {
+    lookup_with_probe(s, version_arg, limits, |path, dir| {
         let mut cmd = command_for_path(path)?;
         cmd.arg(version_arg);
-        if let Some(cwd) = probe_dir(s) {
+        if let Some(cwd) = dir {
             cmd.current_dir(cwd);
         }
         let out = probe(cmd, path, limits)?;
@@ -512,7 +512,7 @@ fn lookup_with_probe(
     s: &Search<'_>,
     version_arg: &str,
     limits: ProbeLimits,
-    mut probe: impl FnMut(&Path) -> Result<Oracle, OracleError>,
+    mut probe: impl FnMut(&Path, Option<&Path>) -> Result<Oracle, OracleError>,
 ) -> Result<Oracle, OracleError> {
     // Checked before the search, so a missing program cannot turn an invalid timeout or version
     // argument into a skip.
@@ -525,13 +525,19 @@ fn lookup_with_probe(
     let mut denied = HashSet::new();
     loop {
         let path = if denied.is_empty() { locate(s)? } else { locate_if(s, |path| !denied.contains(path))? };
-        // Without a usable captured directory the probe inherits one the key cannot record, so its
-        // result is not cached.
-        let result = if probe_dir(s).is_some() {
-            let key = (Key::new(s, version_arg, limits), path.clone());
-            cached_probe(key, || {}, || probe(&path))
-        } else {
-            probe(&path)
+        // The directory is decided once, so the probe runs where the cache key says it ran. Without
+        // a usable captured directory the probe inherits one the key cannot record, so its result
+        // is not cached. A start that fails because the directory stopped being usable meanwhile
+        // falls back to that uncached probe.
+        let result = match probe_dir(s) {
+            Some(dir) => {
+                let key = (Key::new(s, version_arg, limits), path.clone());
+                match cached_probe(key, || {}, || probe(&path, Some(dir))) {
+                    Err(OracleError::Start { .. }) if probe_dir(s).is_none() => probe(&path, None),
+                    result => result,
+                }
+            }
+            None => probe(&path, None),
         };
         match result {
             Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) => {
@@ -545,10 +551,22 @@ fn lookup_with_probe(
     }
 }
 
-/// The captured current directory when it is still a directory the process can reach. Otherwise
-/// the probe inherits the process's current directory.
+/// The captured current directory when it is still a directory the process can enter. Otherwise
+/// the probe inherits the process's current directory. On Unix a child started in `cwd` also needs
+/// search permission on it, checked for the effective user.
 fn probe_dir<'a>(s: &Search<'a>) -> Option<&'a Path> {
-    s.cwd.filter(|cwd| cwd.is_dir())
+    s.cwd.filter(|cwd| cwd.is_dir() && searchable(cwd))
+}
+
+#[cfg(unix)]
+fn searchable(dir: &Path) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    accessat(CWD, dir, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
+}
+
+#[cfg(not(unix))]
+fn searchable(_: &Path) -> bool {
+    true
 }
 
 fn cached_probe(key: CacheKey, ready: impl FnOnce(), probe: impl FnOnce() -> Result<Oracle, OracleError>) -> Result<Oracle, OracleError> {
@@ -872,7 +890,7 @@ mod tests {
         let usable = second.file("tool");
         let path = std::env::join_paths([first.path(), second.path()]).unwrap();
         let input = search("tool", None, Some(&path), &[]);
-        let probe = |path: &Path| {
+        let probe = |path: &Path, _: Option<&Path>| {
             if path == denied {
                 Err(OracleError::Start { path: path.to_owned(), source: io::Error::from(io::ErrorKind::PermissionDenied) })
             } else {
@@ -882,7 +900,7 @@ mod tests {
         assert_eq!(lookup_with_probe(&input, "--version", ProbeLimits::VERSION, probe).unwrap().path(), usable);
         let explicit = search("tool", Some(denied.as_os_str()), None, &[]);
         assert!(matches!(lookup_with_probe(&explicit, "--version", ProbeLimits::VERSION, probe), Err(OracleError::InvalidExplicitPath { .. })));
-        let other = lookup_with_probe(&input, "--other", ProbeLimits::VERSION, |path| {
+        let other = lookup_with_probe(&input, "--other", ProbeLimits::VERSION, |path, _| {
             Err(OracleError::Start { path: path.to_owned(), source: io::Error::other("not a permission denial") })
         });
         assert!(matches!(other, Err(OracleError::Start { path, .. }) if path == denied));
@@ -894,7 +912,7 @@ mod tests {
         let tool = dir.file("tool");
         let path = dir.path().as_os_str().to_owned();
         let probes = AtomicUsize::new(0);
-        let probe = |path: &Path| {
+        let probe = |path: &Path, _: Option<&Path>| {
             probes.fetch_add(1, Ordering::Relaxed);
             Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "v".into() })
         };
@@ -920,6 +938,65 @@ mod tests {
         let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
         let found = lookup(&input, "--version", ProbeLimits::VERSION).unwrap();
         assert_eq!(Path::new(found.version()), work.path().canonicalize().unwrap());
+    }
+
+    #[test]
+    fn the_cached_probe_runs_in_the_directory_its_key_records() {
+        let dir = Scratch::new("probe-dir-once");
+        let tool = dir.file("tool");
+        let path = dir.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(dir.path()), ..search("tool", None, Some(&path), &[]) };
+        let seen = Mutex::new(Vec::new());
+        let found = lookup_with_probe(&input, "--dir-once", ProbeLimits::VERSION, |path, cwd| {
+            seen.lock().unwrap().push(cwd.map(Path::to_path_buf));
+            Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "v".into() })
+        });
+        assert_eq!(found.unwrap().path(), tool);
+        assert_eq!(*seen.lock().unwrap(), vec![Some(dir.path().to_path_buf())]);
+    }
+
+    #[test]
+    fn a_directory_removed_before_the_start_falls_back_uncached() {
+        let bin = Scratch::new("probe-gone-bin");
+        let work = Scratch::new("probe-gone-work");
+        bin.file("tool");
+        let path = bin.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
+        let probe = |path: &Path, cwd: Option<&Path>| match cwd {
+            Some(cwd) => {
+                std::fs::remove_dir(cwd).unwrap();
+                Err(OracleError::Start { path: path.to_owned(), source: io::Error::from(io::ErrorKind::NotFound) })
+            }
+            None => Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "inherited".into() }),
+        };
+        assert_eq!(lookup_with_probe(&input, "--gone", ProbeLimits::VERSION, probe).unwrap().version(), "inherited");
+        std::fs::create_dir(work.path()).unwrap();
+        let again = lookup_with_probe(&input, "--gone", ProbeLimits::VERSION, |path, cwd| {
+            Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: format!("{}", cwd.is_some()) })
+        });
+        assert_eq!(again.unwrap().version(), "true", "the inherited-directory result must not be cached under the captured key");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_captured_directory_without_search_permission_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = Scratch::new("probe-noexec-bin");
+        let work = Scratch::new("probe-noexec-work");
+        let tool = script(bin.path(), "tool", "echo ok");
+        std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::metadata(work.path().join("x")).err().map(|e| e.kind()) != Some(io::ErrorKind::PermissionDenied) {
+            // A privileged user can still enter the directory, so the fixture tests nothing.
+            std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let path = bin.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
+        let found = lookup(&input, "--noexec", ProbeLimits::VERSION);
+        std::fs::set_permissions(work.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.path(), tool);
+        assert_eq!(found.version(), "ok");
     }
 
     /// A new folder under the system temporary folder, removed with its contents on drop.
