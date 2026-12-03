@@ -4,7 +4,7 @@
 use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, GesturePhase, PointerButton, PointerKind, PointerSample};
-use craft_keymap::Mods;
+use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryTool,
@@ -21,7 +21,7 @@ use craft_ui::display::Text;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::commands::{self, CommandGate, CommandSet as _, FirePhase, FireSource};
+use craft_ui::runtime::commands::{self, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
@@ -1686,6 +1686,57 @@ fn space_held_while_the_canvas_is_away_keeps_the_momentary_hand() {
     fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
     assert_ne!(view.get().expect("the canvas ran").center, before, "the press with Space down pans");
     assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+}
+
+/// The fixture's command input with the Hand bound to H alone.
+fn hand_on_h() -> CommandInput {
+    let mut overrides = Overrides::default();
+    overrides.insert(MomentaryCommands::Hand.id(), vec![Chord::new(Mods::NONE, ChordKey::H).to_string()]);
+    CommandInput::new().overrides(Arc::new(overrides))
+}
+
+/// The Hand rebound to another key while Space stays down keeps the Hand: the hold ends with the key that started it,
+/// not with the command's current bindings.
+#[trial]
+fn rebinding_the_hand_while_space_is_down_keeps_the_momentary_hand() {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let (mut fixture, view, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::clone(&shown));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+    shown.set(false);
+    fixture.commands(hand_on_h());
+    fixture.frame(vec![]).frame(vec![]).settle();
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space still down keeps the Hand after the rebind");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_ne!(view.get().expect("the canvas ran").center, before, "the press with Space down pans");
+    assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+}
+
+/// After a rebind, the Hand still ends once the key that started it is up, even while the Hand's new key is down.
+#[trial]
+fn rebinding_the_hand_then_letting_go_of_space_ends_the_momentary_hand() {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let (mut fixture, view, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::clone(&shown));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+    shown.set(false);
+    fixture.frame(vec![key_press(Key::H, Modifiers::NONE)]).settle();
+    fixture.commands(hand_on_h());
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(set.borrow().held(), None, "the Hand ends once Space is up");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_eq!(view.get().expect("the canvas ran").center, before, "the press after Space is up pans nothing");
+    assert!(log.borrow().iter().any(|call| call == "main press"), "the selected tool takes the press: {:?}", log.borrow());
 }
 
 /// An automation press keeps the Hand across passes until an explicit release.

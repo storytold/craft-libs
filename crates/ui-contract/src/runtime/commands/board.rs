@@ -2032,16 +2032,17 @@ pub fn take_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) 
     take(ctx, instance, is_app(scope), S::from_ref)
 }
 
-/// Whether a key holds down a momentary command of set `S` routed to the instance `take_around` takes from for `at`
-/// inside `around`: its press fired there and its release has not. A canvas reads it to end a momentary tool whose
-/// release never reached it (the canvas did not run when the key went up, so the queue dropped the release, or the
-/// instance ended and its hold with it).
+/// The key that holds down `command` of set `S` routed to the instance `take_around` takes from for `at` inside
+/// `around`: its press fired there and its release has not. The latest such press wins; `None` when no key holds it. A
+/// canvas reads it to note the key that started its momentary tool, and to end a tool whose release never reached it
+/// (the canvas did not run when the key went up, so the queue dropped the release, or the instance ended and its hold
+/// with it).
 #[doc(hidden)]
-pub fn holds_down<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) -> bool {
+pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &CommandChain, command: &S) -> Option<craft_keymap::Key> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
     with(ctx, |board| {
         let instance = board.instance_around(at, around, S::SCOPE.name());
-        board.held.iter().any(|held| held.target == instance && S::from_ref(&held.command).is_some())
+        board.held.iter().rev().find(|held| held.target == instance && S::from_ref(&held.command).as_ref() == Some(command)).map(|held| held.key)
     })
 }
 
