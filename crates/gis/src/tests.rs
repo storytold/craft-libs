@@ -199,9 +199,9 @@ fn records_marked_deleted_are_skipped_without_shifting_attributes() {
 #[test]
 fn dbf_text_logical_and_memo_fields() {
     let t = dbf(&[("STREET", b'C', 8), ("OK", b'L', 1), ("NOTE", b'M', 10)], &[&[b"Stra\xdfe", b"T", b"        12"]]);
-    let table = dbf::read(&t).unwrap();
+    let table = dbf::read(&t, usize::MAX).unwrap();
     assert_eq!(table.rows, vec![attrs(&[("STREET", "Straße"), ("OK", "true")])]);
-    assert!(dbf::read(&t[..20]).is_err());
+    assert!(dbf::read(&t[..20], usize::MAX).is_err());
 }
 
 #[test]
@@ -328,4 +328,29 @@ fn json_is_geojson_only_when_its_type_says_so() {
     assert!(sniff_geojson("\u{feff}{\"name\":1,\"type\":\"Point\",\"coordinates\":[1,2]}".as_bytes()));
     assert!(!sniff_geojson(br#"{"type":"settings","a":1}"#));
     assert!(!sniff_geojson(b"[1,2]"));
+}
+
+#[test]
+fn a_table_longer_than_the_shapefile_is_read_only_as_far_as_the_shapes() {
+    let s = shp(1, &[point(E, N)]);
+    let t = dbf(&[("ID", b'N', 4)], &[&[b"   1"], &[b"   2"], &[b"   3"]]);
+    let src = read_shp(&s, Some(&t));
+    assert_eq!(src.features[0].attrs, attrs(&[("ID", "1")]));
+    assert!(src.notes.iter().any(|n| n.contains("3 records for 1 shapes")), "{:?}", src.notes);
+    let table = dbf::read(&t, 1).unwrap();
+    assert_eq!((table.rows.len(), table.records), (1, 3));
+}
+
+#[test]
+fn only_the_root_type_makes_a_file_geojson() {
+    let topo = br#"{"type":"Topology","objects":{"a":{"type":"GeometryCollection","geometries":[{"type":"Polygon","arcs":[[0]]}]}},"arcs":[]}"#;
+    assert!(!sniff_geojson(topo));
+    assert!(read_geojson(topo, Limits::default()).is_err(), "an unknown root type is refused, not read as an empty geometry");
+    assert!(sniff_geojson(br#"{"bbox":[0,0,1,1],"note":"a \"type\": \"x\"","type":"Feature","geometry":null}"#));
+}
+
+#[test]
+fn empty_string_properties_are_left_out_as_in_the_dbf() {
+    let gj = br#"{"type":"Feature","properties":{"name":"","id":7},"geometry":{"type":"Point","coordinates":[1,2]}}"#;
+    assert_eq!(read_geojson(gj, Limits::default()).unwrap().features[0].attrs, attrs(&[("id", "7")]));
 }

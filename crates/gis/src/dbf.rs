@@ -6,13 +6,16 @@ use crate::{Error, Result};
 const MAX_FIELDS: usize = 2048;
 
 /// The records of a table as (field name, value) pairs, empty values left out, and whether each
-/// record is marked deleted.
+/// record is marked deleted. At most the number of rows asked for are read; `records` is how
+/// many the file holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table {
     /// Each record's non-empty fields, in field order. Logical fields read `true` or `false`.
     pub rows: Vec<Vec<(String, String)>>,
     /// Whether each record is marked deleted, one per row.
     pub deleted: Vec<bool>,
+    /// The records the file holds, read or not.
+    pub records: usize,
     /// What was left out: records past the end of the file, fields past the record length.
     pub notes: Vec<String>,
 }
@@ -55,8 +58,10 @@ fn value(kind: u8, raw: &[u8]) -> String {
     }
 }
 
-/// Read a dBASE table. Memo fields (their text is in a `.dbt` file) are left out.
-pub fn read(b: &[u8]) -> Result<Table> {
+/// Read a dBASE table's first `max_rows` records (a shapefile's shape count, so a small table
+/// can't declare more rows than its shapes use). Memo fields (their text is in a `.dbt` file) are
+/// left out.
+pub fn read(b: &[u8], max_rows: usize) -> Result<Table> {
     let bad = || Error::Format("the shapefile's .dbf attribute table is damaged".into());
     let records = u32_at(b, 4).ok_or_else(bad)?;
     let header = u16_at(b, 8).ok_or_else(bad)?;
@@ -81,13 +86,13 @@ pub fn read(b: &[u8]) -> Result<Table> {
         start += len;
         at += 32;
     }
-    let mut table = Table::default();
+    let mut table = Table { records, ..Table::default() };
     let available = (b.len() - header) / width;
     if available < records {
         table.notes.push(format!("GIS: the .dbf attribute table ends after {available} of its {records} records"));
     }
     let mut short = false;
-    for r in 0..records.min(available) {
+    for r in 0..records.min(available).min(max_rows) {
         let row = b.get(header + r * width..header + (r + 1) * width).ok_or_else(bad)?;
         let mut attrs = Vec::new();
         for f in fields.iter().filter(|f| f.kind != b'M' && !f.name.is_empty()) {

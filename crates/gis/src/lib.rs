@@ -116,7 +116,9 @@ pub struct Features {
     /// The features, in file order.
     pub features: Vec<Feature>,
     /// `Some(true)` when the file names a geographic (longitude/latitude) system, `Some(false)`
-    /// when it names a projected one, `None` when it names none.
+    /// when it names another one, `None` when it names none. A `.prj` counts as geographic when
+    /// its WKT is a geographic system; a GeoJSON `crs` only when it names CRS84 or EPSG 4326,
+    /// so other longitude/latitude systems named there read as `Some(false)`.
     pub geographic: Option<bool>,
     /// What was left out or repaired, one sentence each.
     pub notes: Vec<String>,
@@ -151,11 +153,11 @@ pub fn read_shapefile(shp: &[u8], dbf: Option<&[u8]>, prj: Option<&str>, limits:
     let mut src = shp::read(shp, &mut budget)?;
     match dbf {
         Some(bytes) => {
-            let table = dbf::read(bytes)?;
-            if table.rows.len() != src.features.len() {
+            let table = dbf::read(bytes, src.features.len())?;
+            if table.records != src.features.len() {
                 src.notes.push(format!(
                     "GIS: the attribute table has {} records for {} shapes; they were matched in order",
-                    table.rows.len(),
+                    table.records,
                     src.features.len()
                 ));
             }
