@@ -927,6 +927,16 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
 /// PrintTicket provider, on macOS and Linux before `lp` starts. A cancelled job returns an error
 /// and nothing is sent.
 pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
+    send_to_spooler(pdf, job, progress, cancel).inspect_err(log_job_error)
+}
+
+// Log where the application receives the terminal result. The isolated Windows helper runs
+// before the application logger starts. Its parent records the error returned over IPC.
+fn log_job_error(error: &Error) {
+    log::warn!("Print job failed: {error}");
+}
+
+fn send_to_spooler(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         let _ = progress;

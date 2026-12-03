@@ -1200,7 +1200,11 @@ impl HostedPrint {
     /// Answers the held OK: `Ok` closes the dialog, `Err` keeps it open and shows the refusal. Without a held OK it does
     /// nothing.
     pub fn answer_ok(&mut self, answer: Result<(), Label>) {
-        self.held.answer(answer);
+        if self.held.answer(answer)
+            && let Some((reason, _)) = self.held.refusal()
+        {
+            log::warn!("Print dialog refused the request: {}", reason.as_str());
+        }
     }
 
     /// The answer of the dialog as it stands.
