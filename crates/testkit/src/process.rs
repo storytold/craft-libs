@@ -549,13 +549,19 @@ fn reap(child: &mut Child) -> io::Result<ExitStatus> {
 /// Wait for a child whose pipes have closed. Past `deadline` it is killed and reaped, and the
 /// error is `None`; a failed wait kills and reaps it too and returns the error.
 fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitStatus, Option<io::Error>> {
-    wait_for_exit_with_clock(child, deadline, Instant::now)
+    wait_for_exit_with(child, deadline, Instant::now, child_exited)
 }
 
-/// The deadline is checked before each look at the child, and an exit first seen after the
-/// deadline is a timeout. The look does not reap the child, so on a timeout its process group or
-/// job is killed before the child is reaped, and a descendant still in it ends too.
-fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut now: impl FnMut() -> Instant) -> Result<ExitStatus, Option<io::Error>> {
+/// [`wait_for_exit`] with the clock and the look at the child given. The deadline is checked before
+/// each look, and an exit first seen after the deadline is a timeout. The look does not reap the
+/// child where `waitid` works, so on a timeout its process group or job is killed before the child
+/// is reaped, and a descendant still in it ends too.
+fn wait_for_exit_with(
+    child: &mut Child,
+    deadline: Option<Instant>,
+    mut now: impl FnMut() -> Instant,
+    mut child_exited: impl FnMut(&mut Child) -> io::Result<Option<Exited>>,
+) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
         let left = deadline.map(|deadline| deadline.checked_duration_since(now()));
@@ -608,40 +614,17 @@ mod tests {
         Command::new("sh").arg("-c").arg(format!("kill -0 {pid} 2>/dev/null")).status().unwrap().success()
     }
 
-    /// A child of `sh -c 'exit 0'` that has exited and is not reaped yet.
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "openbsd",
-            target_os = "redox",
-            target_os = "cygwin",
-            target_os = "fuchsia",
-            target_os = "espidf",
-            target_os = "horizon",
-            target_os = "vita"
-        ))
-    ))]
-    fn exited_child() -> Child {
-        wait_until_exited(spawn(sh("exit 0")).unwrap())
+    /// A child of `sh -c 'exit 0'`. The clock tests pass [`seen_exited`] as the look at it, so they
+    /// do not depend on `waitid`, which a sandbox may refuse.
+    #[cfg(unix)]
+    fn exiting_child() -> Child {
+        spawn(sh("exit 0")).unwrap()
     }
 
-    /// `child`, once it has exited, not reaped.
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "openbsd",
-            target_os = "redox",
-            target_os = "cygwin",
-            target_os = "fuchsia",
-            target_os = "espidf",
-            target_os = "horizon",
-            target_os = "vita"
-        ))
-    ))]
-    fn wait_until_exited(child: Child) -> Child {
-        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-        waitid(WaitId::Pid(Pid::from_child(&child)), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT).unwrap();
-        child
+    /// A look at the child that reports it exited and not reaped. `reap` waits for the real exit.
+    #[cfg(unix)]
+    fn seen_exited(_: &mut Child) -> io::Result<Option<Exited>> {
+        Ok(Some(Exited::Unreaped))
     }
 
     /// A child that leads its own process group exits after starting a descendant in the group, and
@@ -673,10 +656,11 @@ mod tests {
         let descendant: u32 = line.trim().parse().unwrap();
         // A surviving descendant exits once `stdin` is dropped, on a failed assertion too.
         let (stdin, mut stderr) = (child.stdin.take().unwrap(), child.stderr.take().unwrap());
-        let mut child = wait_until_exited(child);
+        // Standard output reached its end, so the shell has closed it on exit. The look reports
+        // the exit unreaped without `waitid`, which a sandbox may refuse.
         let deadline = Instant::now();
         let mut reads = [deadline, deadline + Duration::from_secs(1)].into_iter();
-        let result = wait_for_exit_with_clock(&mut child, Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)));
+        let result = wait_for_exit_with(&mut child, Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited);
         assert!(matches!(result, Err(None)), "{result:?}");
         drop(stdin);
         let mut rest = Vec::new();
@@ -718,46 +702,24 @@ mod tests {
         assert_eq!(LIVE.counts.lock().unwrap().live, 0, "the reader slot must be given back");
     }
 
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "openbsd",
-            target_os = "redox",
-            target_os = "cygwin",
-            target_os = "fuchsia",
-            target_os = "espidf",
-            target_os = "horizon",
-            target_os = "vita"
-        ))
-    ))]
+    #[cfg(unix)]
     #[test]
     fn an_exit_observed_after_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let observed = deadline + Duration::from_secs(1);
-        let result = wait_for_exit_with_clock(&mut exited_child(), Some(deadline), || observed);
+        let result = wait_for_exit_with(&mut exiting_child(), Some(deadline), || observed, seen_exited);
         assert!(matches!(result, Err(None)), "{result:?}");
-        assert!(wait_for_exit_with_clock(&mut exited_child(), Some(deadline), || deadline).is_ok());
+        assert!(wait_for_exit_with(&mut exiting_child(), Some(deadline), || deadline, seen_exited).is_ok());
     }
 
     /// The clock passes the deadline between the check before the look at the child and the exit
     /// it sees, so the exit is a timeout.
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "openbsd",
-            target_os = "redox",
-            target_os = "cygwin",
-            target_os = "fuchsia",
-            target_os = "espidf",
-            target_os = "horizon",
-            target_os = "vita"
-        ))
-    ))]
+    #[cfg(unix)]
     #[test]
     fn an_exit_seen_after_the_clock_passes_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let mut reads = [deadline, deadline + Duration::from_secs(1)].into_iter();
-        let result = wait_for_exit_with_clock(&mut exited_child(), Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)));
+        let result = wait_for_exit_with(&mut exiting_child(), Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited);
         assert!(matches!(result, Err(None)), "{result:?}");
     }
 
