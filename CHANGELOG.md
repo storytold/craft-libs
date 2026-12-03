@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform file watching
+
+- `watch::FileWatch` hears of changes from the system instead of polling: with the new
+  `watch-events` feature, on by default, its worker watches each watched file's folder through
+  `notify` (ReadDirectoryChangesW, inotify, FSEvents, kqueue) and looks at the files when
+  something there changes, plus every 2 s for network drives and dropped events. A folder it
+  can't watch is polled every 250 ms as before. An app that turns the feature off (no default
+  features on `craft-platform`) polls as before.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs
