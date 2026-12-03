@@ -1798,6 +1798,82 @@ fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
     assert!(shown, "the palette is not hidden beside the floating layer");
 }
 
+/// Whether the palette titled "tool" shows after each frame of `menu` (opened on the frames it is true), with the main
+/// window's inside at the desktop's corner and the palette's window at `palette`.
+fn palette_shown_beside_a_menu_of_the_root(palette: Rect, menu: &[bool]) -> Vec<bool> {
+    let windows = Windows::new();
+    windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
+    let frame = |open: bool| {
+        // The palette's window stays where the user put it, whatever size its empty body asks for.
+        windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if open {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |ui, _| {
+                    ui.label("Item");
+                });
+            }
+        })
+    };
+    let first = frame(false);
+    let (tool, builder) = builder_titled(&first, "tool");
+    let mut shown = builder.visible != Some(false);
+    let mut seen = Vec::new();
+    for out in [first].into_iter().chain(menu.iter().map(|open| frame(*open))) {
+        for (id, command) in out.commands {
+            if let (true, ViewportCommand::Visible(visible)) = (id == tool, command) {
+                shown = visible;
+            }
+        }
+        seen.push(shown);
+    }
+    seen
+}
+
+/// A palette window away from a menu the root window shows stays shown while the menu is open: only a popup over a
+/// palette's window hides it.
+#[trial]
+fn a_palette_away_from_a_menu_of_the_root_stays_shown() {
+    let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+    let seen = palette_shown_beside_a_menu_of_the_root(palette, &[false, false, false, true, true, true, true]);
+    assert!(seen.iter().all(|shown| *shown), "the palette shows in every frame: {seen:?}");
+}
+
+/// A palette window under a menu the root window shows hides while the menu is open and returns once it closes.
+#[trial]
+fn a_palette_under_a_menu_of_the_root_hides_until_it_closes() {
+    let palette = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(300.0, 300.0));
+    let seen = palette_shown_beside_a_menu_of_the_root(palette, &[false, false, false, true, true, true, false, false, false]);
+    assert!(seen[..4].iter().all(|shown| *shown), "the palette shows before the menu opens: {seen:?}");
+    assert!(!seen[6], "the palette hides under the open menu: {seen:?}");
+    assert!(seen[9], "the palette returns once the menu closed: {seen:?}");
+}
+
+/// A menu of the root window closes on a press in a palette window shown beside it.
+#[trial]
+fn a_menu_of_the_root_closes_on_a_press_in_a_palette_beside_it() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
+    let closed = RefCell::new(Vec::new());
+    let frame = |child: Vec<Event>| {
+        windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(true), ..ViewportInfo::default() });
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+        })
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    frame(vec![moved(at)]);
+    assert_eq!(*closed.borrow(), [], "the menu stays open without a press");
+    frame(vec![press(at), release(at)]);
+    frame(vec![]);
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the palette closes the menu");
+}
+
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed
 /// opens hidden and appears in the frames after.
 #[trial]

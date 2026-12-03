@@ -94,9 +94,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if standing.lowered {
         shared(ctx, |shared| shared.lowered = true);
     }
-    // A palette also yields to an app-modal or popup layer of the root window: hidden while one shows.
-    let yields = shared(ctx, |shared| shared.palettes_yield)
-        && PerViewport::<Record>::with(ctx, viewport, |record| record.level == Some(WindowLevel::Palette));
+    // A palette also yields to the root window's layers: hidden while an app-modal layer shows, or while a popup over
+    // its window shows.
+    let yields = yields_to_root_layers(ctx, viewport);
     let hidden = !standing.shown || yields;
     let app = app_id(ctx);
     let opens = viewports::Spec {
@@ -143,6 +143,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record_placement(&ctx, viewport, key, &at_known(&ctx, viewport, viewports::current(&ctx)));
         }
     });
+    // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
+    if yields_to_root_layers(ctx, viewport) != yields {
+        ctx.request_repaint();
+    }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
     // it. The builder's visibility only opens the window: egui sends no change of it once the window is open.
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
@@ -155,6 +159,25 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     } else if !hidden && reveal {
         viewports::set_visible(ctx, viewport, true);
     }
+}
+
+/// Whether `viewport` is a palette window that the root window's layers hide ([`super::PalettesYield::hides`]), by its
+/// outer rect in physical pixels as its last pass saw it. A popup window opened from a palette hides with the palette.
+fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
+    let (palette, opener, facts) =
+        PerViewport::<Record>::with(ctx, viewport, |record| (record.level == Some(WindowLevel::Palette), record.opener, record.facts));
+    if !palette {
+        return false;
+    }
+    if opener.is_some_and(|opener| opener != viewport && yields_to_root_layers(ctx, opener)) {
+        return true;
+    }
+    let at = facts.and_then(|facts| {
+        let rect = facts.outer.or(facts.inner)?;
+        let scale = super::host::scale_of(ctx, &facts).unwrap_or(1.0);
+        Some(Rect::from_min_max(rect.min * scale, rect.max * scale))
+    });
+    shared(ctx, |shared| shared.palettes_yield.hides(at))
 }
 
 /// What a layer shown in a popup window asks for ([`show_popup`]).

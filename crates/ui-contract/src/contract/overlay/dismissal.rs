@@ -37,6 +37,17 @@ pub(super) fn dismissal(
     if dismiss.anchor_gone && !under_modal && layer.overlay.opener.as_ref().is_some_and(|first| !first.active(ctx, None).0.enabled) {
         return Some(CloseReason::AnchorGone);
     }
+    // A popup of the root window that closes on outside presses also closes on a press in another window of the app,
+    // such as a palette window that stays shown beside it.
+    if !under_modal
+        && dismiss.outside != Outside::Keep
+        && layer.overlay.rank == Rank::Popup
+        && pass::current_viewport(ctx) == egui::ViewportId::ROOT
+        && !overlay::opening(ctx, layer.id)
+        && crate::runtime::windows::pressed_elsewhere(ctx, egui::ViewportId::ROOT, overlay::appeared_this_frame(ctx, layer.id))
+    {
+        return Some(CloseReason::Outside);
+    }
     // The input hook recorded the press (and removed a primary one) as the lone point it landed on; the record stands
     // for the layers the pass already had, and presses inside the family and its anchors never get here.
     if under_modal {

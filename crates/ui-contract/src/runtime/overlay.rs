@@ -490,6 +490,16 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
+/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
+/// each popup.
+pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {
+    with_pass(ctx, |pass| {
+        let live = || pass.last.iter().filter(|entry| !entry.exiting);
+        let modal = live().any(|entry| entry.rank.is_modal());
+        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| entry.rect).collect())
+    })
+}
+
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
 pub fn top(ctx: &Context) -> Option<Id> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);

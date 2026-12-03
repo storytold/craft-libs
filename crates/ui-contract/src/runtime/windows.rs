@@ -112,9 +112,9 @@ pub(crate) struct Shared {
     raise: Raise,
     /// The pass time at which the modal's window takes the keyboard from a window it blocks, until then.
     modal_focus: Option<f64>,
-    /// Whether the root window showed an app-modal or popup layer in the last root pass: palette windows are hidden
-    /// meanwhile, and one that opens meanwhile opens hidden.
-    palettes_yield: bool,
+    /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
+    /// ([`PalettesYield::hides`]).
+    palettes_yield: PalettesYield,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
     /// overlapping windows.
     stacking: Vec<ViewportId>,
@@ -140,7 +140,7 @@ pub(crate) struct Record {
     /// The level the window was opened with or last set to; a palette's egui level follows the app's state.
     level: Option<WindowLevel>,
     /// Whether the window is hidden because the app's state hides it (a palette while the main window is minimized or
-    /// the root window shows an app-modal or popup layer).
+    /// the root window shows an app-modal layer or a popup over it).
     hidden: bool,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
@@ -844,14 +844,44 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
     }
 }
 
-/// Records whether the root window shows an app-modal or popup layer: palette windows hide meanwhile, so a click on a
-/// palette cannot bring it over the layer, and the palettes' mounts hide and show them as they do for the app's state
-/// ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end of the root pass, where the
-/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it. A floating
-/// layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so the palettes stay.
+/// The app-modal and popup layers of the root window that palette windows yield to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PalettesYield {
+    /// An app-modal layer shows, or a popup whose place on the desktop is unknown: every palette hides.
+    all: bool,
+    /// The desktop rects, in physical pixels, of the popup layers: a palette whose window overlaps one hides.
+    popups: Vec<Rect>,
+}
+
+impl PalettesYield {
+    /// Whether a palette window at `window` (its outer rect in desktop pixels; `None` while unknown) hides.
+    pub(crate) fn hides(&self, window: Option<Rect>) -> bool {
+        self.all || (!self.popups.is_empty() && window.is_none_or(|window| self.popups.iter().any(|popup| popup.intersects(window))))
+    }
+}
+
+/// Records the root window's app-modal and popup layers: every palette window hides while a modal shows, and a palette
+/// whose window overlaps a popup hides while the popup shows, so a click on a palette cannot bring it over the layer.
+/// A palette away from every popup stays shown while the user opens a menu or a flyout. The palettes' mounts hide and
+/// show them as they do for the app's state ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end
+/// of the root pass, where the layers of the running viewport are the root's. Focus moving between the app's windows
+/// does not touch it. A floating layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so
+/// the palettes stay.
 fn follow_overlays(ctx: &Context) {
-    let shows = overlay::popup_or_modal_open(ctx);
-    if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows) != shows) {
+    let (modal, popups) = overlay::popups_and_modal(ctx);
+    let root = viewports::current(ctx);
+    let origin = root.inner.map(|inner| inner.min.to_vec2());
+    let scale = host::scale_of(ctx, &root).unwrap_or(1.0);
+    let placed = |rect: Rect| {
+        let desktop = rect.translate(origin.filter(|_| rect.is_positive() && rect.is_finite())?);
+        Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
+    };
+    let rects: Option<Vec<Rect>> = popups.into_iter().map(placed).collect();
+    let shows = match rects {
+        Some(popups) if !modal => PalettesYield { all: false, popups },
+        _ => PalettesYield { all: true, popups: Vec::new() },
+    };
+    if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows) {
         ctx.request_repaint();
     }
 }
