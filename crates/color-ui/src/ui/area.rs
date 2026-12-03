@@ -19,7 +19,7 @@ pub(crate) mod stories;
 
 #[cfg(all(test, feature = "screen-testing"))]
 #[path = "area_wheel_tests.rs"]
-mod area_wheel_tests;
+pub(crate) mod area_wheel_tests;
 
 /// Vertices along each side of the area's colour mesh (PhotoCraft's 32).
 const MESH: usize = 32;
