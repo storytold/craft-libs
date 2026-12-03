@@ -1055,6 +1055,15 @@ mod tests {
         style("Child", "Br", None);
         style("Off", "Br", Some(("fo:break-before", "auto")));
         style("After", "Base", Some(("fo:break-after", "page")));
+        // A parent is a common style: an automatic style of the same name is not it.
+        style("P", "Shared", None);
+        style("Shared", "Base", Some(("fo:break-before", "auto")));
+        style("Tmp", "Base", Some(("fo:break-before", "page")));
+        let common = defs.remove("auto:Tmp").unwrap();
+        defs.insert("common:Shared".to_string(), common);
+        // `Br` is the parent of two styles, so it is a common style (a paragraph may still name it).
+        let br = defs.remove("auto:Br").unwrap();
+        defs.insert("common:Br".to_string(), br);
         let para = |name: &str| format!(r#"<text:p text:style-name="{name}">x</text:p>"#);
         assert!(breaks_before(&defs, &para("Br")));
         assert!(breaks_before(&defs, &para("Child")), "found in the style it derives from");
@@ -1063,12 +1072,6 @@ mod tests {
         assert!(!breaks_before(&defs, &para("After")));
         assert!(!breaks_before(&defs, &para("Unknown")));
         assert!(!breaks_before(&defs, "<text:p>x</text:p>"));
-        // A parent is a common style: an automatic style of the same name is not it.
-        style("P", "Shared", None);
-        style("Shared", "Base", Some(("fo:break-before", "auto")));
-        style("Tmp", "Base", Some(("fo:break-before", "page")));
-        let common = defs.remove("auto:Tmp").unwrap();
-        defs.insert("common:Shared".to_string(), common);
-        assert!(breaks_before(&defs, &para("P")), "the parent is the common style");
+        assert!(breaks_before(&defs, &para("P")), "the parent is the common style, not the automatic style of its name");
     }
 }
