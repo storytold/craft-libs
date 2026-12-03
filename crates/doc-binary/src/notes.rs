@@ -69,11 +69,16 @@ pub(crate) enum Mark {
 pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, Mark)> {
     let names = fib.pair(crate::fib::pair::STTBF_BKMK).and_then(|(fc, lcb)| sttb_strings(table, fc, lcb)).unwrap_or_default();
     let starts = fib.pair(crate::fib::pair::PLCF_BKF).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
-    let ends = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 2)).unwrap_or_default();
-    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(names.len()).min(MAX);
+    // The limits are a bare array of CPs, in the order of the ends; each FBKF names the one that ends
+    // its bookmark (`ibkl`, [MS-DOC] 2.9.84), so bookmarks that overlap or nest end where they should.
+    let limits = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 0)).unwrap_or_default();
+    let ibkl = fib.pair(crate::fib::pair::PLCF_BKF).map(|(fc, lcb)| fbkf_ibkl(table, fc, lcb, starts.len().saturating_sub(1))).unwrap_or_default();
+    let n = starts.len().saturating_sub(1).min(names.len()).min(MAX);
     let mut out = Vec::with_capacity(n * 2);
     for i in 0..n {
-        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(i)) else { break };
+        let Some(&a) = starts.get(i) else { break };
+        let limit = ibkl.get(i).map_or(i, |&k| usize::from(k));
+        let Some(&b) = limits.get(limit) else { continue };
         if b < a {
             continue;
         }
@@ -87,6 +92,14 @@ pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, 
     }
     out.sort_by_key(|(cp, m)| (*cp, matches!(m, Mark::End(_))));
     out
+}
+
+/// The `ibkl` of each of the `n` FBKFs of the Plcfbkf at `table[fc..fc+lcb]`: the first two bytes of
+/// each four-byte data element, after the `n + 1` CPs.
+fn fbkf_ibkl(table: &[u8], fc: u32, lcb: u32, n: usize) -> Vec<u16> {
+    let Some(plc) = table.get(fc as usize..(fc as usize).saturating_add(lcb as usize)) else { return Vec::new() };
+    let data = plc.get((n + 1) * 4..).unwrap_or_default();
+    data.chunks_exact(4).take(n).map(|e| u16::from_le_bytes([e[0], e[1]])).collect()
 }
 
 /// Strings of an STTB: extended (fExtend = 0xFFFF, 2-byte length and UTF-16 chars) or not
