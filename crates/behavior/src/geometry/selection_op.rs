@@ -61,12 +61,14 @@ impl SelectionOperation {
     }
 
     /// The badge a selection tool's pointer shows before a press, for the options bar's `bar` and the held `mods`:
-    /// [`resolve`](Self::resolve)'s operation, except that with nothing selected and a bar of `New` the keys add no
-    /// badge, since there is nothing to combine with (the reference application's cursor stays as it is;
-    /// storytold/photocraft#16816). A bar of `Add`, `Subtract` or `Intersect` keeps its badge. The gesture itself
-    /// still uses [`resolve`](Self::resolve), so Shift's square constraint and the press's operation are unchanged.
+    /// [`resolve`](Self::resolve)'s operation while something is selected. With nothing selected there is nothing to
+    /// combine with, so neither the keys nor the bar's `Add`, `Subtract` or `Intersect` add a badge (the reference
+    /// application's cursor stays as it is; storytold/photocraft#16816, #18119). Shift and Alt together over a bar of
+    /// `Subtract` were not measured there and keep [`resolve`](Self::resolve)'s badge. The gesture itself still uses
+    /// [`resolve`](Self::resolve), so Shift's square constraint and the press's operation are unchanged.
     pub fn hover_badge(bar: SelectionOperation, mods: Mods, has_selection: bool) -> Option<CursorBadge> {
-        if !has_selection && bar == SelectionOperation::New {
+        let unmeasured = bar == SelectionOperation::Subtract && mods.shift && mods.alt;
+        if !has_selection && !unmeasured {
             return None;
         }
         Self::resolve(bar, mods, has_selection).badge()

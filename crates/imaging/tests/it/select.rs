@@ -1024,33 +1024,50 @@ fn the_lassos_point_an_arrow_at_where_the_outline_starts() {
     check(lasso_cursor(&mut magnetic, Modifiers::NONE), ToolIcon::MagneticLasso, None, "Magnetic Lasso");
 }
 
-// With nothing selected Shift, Alt and both have nothing to combine with, so the Marquee's and the lassos' pointers stay
-// as they are, without a badge, as in the reference application; an options-bar mode of Add keeps its "+"
-// (photocraft#16816). With a selection, the keys badge them (above).
+/// The operation badge on a selection tool's pointer, if any.
+fn pointer_badge(cursor: Option<craft_behavior::Cursor>) -> Option<craft_behavior::CursorBadge> {
+    use craft_behavior::{Cursor, PaintedCursor};
+    match cursor {
+        Some(Cursor::Painted(PaintedCursor::PointerTool { badge, .. })) => badge,
+        Some(Cursor::Painted(PaintedCursor::Badged { badge, .. })) => Some(badge),
+        _ => None,
+    }
+}
+
+// With nothing selected there is nothing to combine with, so neither Shift, Alt and both nor the options bar's mode
+// buttons badge the Marquee's and the lassos' pointers, as in the reference application (photocraft#16816, #18119).
+// Shift+Alt over Subtract was not measured and keeps its badge. With a selection, keys and buttons badge them (above).
 #[trial]
 fn keys_badge_nothing_while_nothing_is_selected() {
-    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
-    fn badge(cursor: Option<Cursor>) -> Option<CursorBadge> {
-        match cursor {
-            Some(Cursor::Painted(PaintedCursor::PointerTool { badge, .. })) => badge,
-            Some(Cursor::Painted(PaintedCursor::Badged { badge, .. })) => Some(badge),
-            _ => None,
-        }
-    }
     let keys = [Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT];
     let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
     let mut lasso = rig("Lasso", LassoTool::new(), Fake::empty());
     let mut polygon = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     let (mut magnetic, _) = magnetic();
     for mods in keys {
-        assert_eq!(badge(lasso_cursor(&mut marquee, mods)), None, "Marquee with {mods:?}");
-        assert_eq!(badge(lasso_cursor(&mut lasso, mods)), None, "Lasso with {mods:?}");
-        assert_eq!(badge(lasso_cursor(&mut polygon, mods)), None, "Polygonal Lasso with {mods:?}");
-        assert_eq!(badge(lasso_cursor(&mut magnetic, mods)), None, "Magnetic Lasso with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut marquee, mods)), None, "Marquee with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut lasso, mods)), None, "Lasso with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut polygon, mods)), None, "Polygonal Lasso with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut magnetic, mods)), None, "Magnetic Lasso with {mods:?}");
     }
-    marquee.tool_mut().tool().operation(SelectionOperation::Add);
-    assert_eq!(badge(lasso_cursor(&mut marquee, Modifiers::NONE)), Some(CursorBadge::Add), "the options bar's Add keeps its badge");
-    assert_eq!(badge(lasso_cursor(&mut marquee, Modifiers::SHIFT)), Some(CursorBadge::Add), "and Shift over it too");
+}
+
+#[trial]
+fn mode_buttons_badge_nothing_while_nothing_is_selected() {
+    let keys = [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT];
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake::empty());
+    for mode in [SelectionOperation::Add, SelectionOperation::Subtract, SelectionOperation::Intersect] {
+        marquee.tool_mut().tool().operation(mode);
+        lasso.tool_mut().tool().operation(mode);
+        for mods in keys {
+            if mode == SelectionOperation::Subtract && mods.shift && mods.alt {
+                continue;
+            }
+            assert_eq!(pointer_badge(lasso_cursor(&mut marquee, mods)), None, "Marquee, {mode:?} button, {mods:?}");
+            assert_eq!(pointer_badge(lasso_cursor(&mut lasso, mods)), None, "Lasso, {mode:?} button, {mods:?}");
+        }
+    }
 }
 
 #[trial]
