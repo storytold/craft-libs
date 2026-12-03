@@ -587,7 +587,7 @@ mod tests {
             vec![0x8e],
             vec![0xc3, 0xa9],       // Looks like UTF-8.
             vec![0xef, 0xbb, 0xbf], // Looks like a UTF-8 BOM.
-            (0..=0xfe).collect(),  // Maximum Pascal payload, including control bytes.
+            (0..=0xfe).collect(),   // Maximum Pascal payload, including control bytes.
             vec![0xff],
         ];
         for name in names {
