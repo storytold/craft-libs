@@ -278,6 +278,32 @@ fn enter_commits_and_closes_both_picker_forms_at_either_anchor() {
     }
 }
 
+#[trial]
+fn closing_on_enter_keeps_search_activation_and_escape_reversion() {
+    let (mut fixture, host) = opened_rig_with_options(false, false, false, true);
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.settle();
+    fixture.type_text("Soft Round");
+    fixture.idle(3);
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(1), "Enter still activates the result from the search field");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "activating the preset closes the picker");
+
+    let (mut fixture, host) = opened_rig_with_options(true, false, false, true);
+    let size = fixture.by_role(Role::SLIDER).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Size"));
+    let size = size.expect("the Size slider shows").rect;
+    fixture.click_at(size.left_center() + Vec2::new(size.width() * 0.8, 0.0));
+    fixture.idle(3);
+    assert_ne!(host.borrow().values.diameter, OPENED.diameter, "the slider changes Size before Escape");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().values, OPENED, "Escape restores the opening values");
+    assert!(!host.borrow().open);
+}
+
 /// Size and Hardness typed past their ranges keep the closest value and report the range alert once each, with the
 /// picker still open; a typed value in range and a slider press report none.
 #[trial]
