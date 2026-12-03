@@ -8,27 +8,52 @@ use crate::{Budget, Coord, Error, Feature, Features, Polygon, Result, Skipped};
 
 const MAX_DEPTH: usize = 16;
 
-/// Whether the start of `bytes` is a JSON object with a `"type"` member naming a GeoJSON object,
-/// for telling GeoJSON from other `.json` files.
+const TYPES: &[&str] =
+    &["FeatureCollection", "Feature", "Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon", "GeometryCollection"];
+const GEOMETRY_TYPES: [&str; 6] = ["Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"];
+
+/// Whether the start of `bytes` (its first 64 KiB) is a JSON object whose own `"type"` member
+/// names a GeoJSON object, for telling GeoJSON from other `.json` files. A `"type"` inside a
+/// nested object, as in TopoJSON, does not count.
 pub fn sniff(bytes: &[u8]) -> bool {
-    const TYPES: &[&str] =
-        &["FeatureCollection", "Feature", "Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon", "GeometryCollection"];
     let head = &bytes[..bytes.len().min(65_536)];
     let text = String::from_utf8_lossy(head);
     let t = text.trim_start_matches('\u{feff}').trim_start();
     if !t.starts_with('{') {
         return false;
     }
-    let mut rest = t;
-    while let Some(i) = rest.find("\"type\"") {
-        rest = &rest[i + 6..];
-        let Some(v) = rest.trim_start().strip_prefix(':') else { continue };
-        let Some(v) = v.trim_start().strip_prefix('"') else { continue };
-        if TYPES.iter().any(|ty| v.strip_prefix(ty).is_some_and(|r| r.starts_with('"'))) {
-            return true;
+    let mut depth = 0usize;
+    let mut chars = t.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.saturating_sub(1),
+            '"' => {
+                let Some(end) = string_end(t, i) else { return false };
+                if depth == 1 && &t[i..end] == "\"type\"" {
+                    let value = t[end..].trim_start().strip_prefix(':').map(str::trim_start).and_then(|v| v.strip_prefix('"'));
+                    return value.is_some_and(|v| TYPES.iter().any(|ty| v.strip_prefix(ty).is_some_and(|r| r.starts_with('"'))));
+                }
+                while chars.next().is_some_and(|(j, _)| j + 1 < end) {}
+            }
+            _ => {}
         }
     }
     false
+}
+
+/// The byte just past the JSON string that starts with the quote at `start`.
+fn string_end(t: &str, start: usize) -> Option<usize> {
+    let mut escaped = false;
+    for (j, c) in t.get(start + 1..)?.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(start + 1 + j + 1),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn err(msg: impl Into<String>) -> Error {
@@ -50,11 +75,12 @@ pub(crate) fn read(bytes: &[u8], budget: &mut Budget) -> Result<Features> {
             }
         }
         Some("Feature") => r.feature(&root)?,
-        Some(_) => {
+        Some(kind) if GEOMETRY_TYPES.contains(&kind) || kind == "GeometryCollection" => {
             let mut f = Feature::default();
             r.geometry(&root, &mut f, 0)?;
             r.push(f)?;
         }
+        Some(kind) => return Err(err(format!("`{kind}` is not a GeoJSON object type"))),
         None => return Err(err("the document has no `type`")),
     }
     let mut src = r.src;
@@ -62,8 +88,8 @@ pub(crate) fn read(bytes: &[u8], budget: &mut Budget) -> Result<Features> {
     Ok(src)
 }
 
-/// Whether a `crs` member names longitude/latitude (`CRS84`, EPSG 4326) or another system;
-/// `None` without one.
+/// Whether a `crs` member names longitude/latitude (`CRS84`, EPSG 4326): `Some(false)` for any
+/// other name, `None` without one.
 fn crs_geographic(obj: &Map<String, Value>) -> Option<bool> {
     let name = obj.get("crs")?.get("properties")?.get("name")?.as_str()?.trim().to_ascii_uppercase();
     if name.is_empty() {
@@ -75,6 +101,7 @@ fn crs_geographic(obj: &Map<String, Value>) -> Option<bool> {
 fn attr_value(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
+        Value::String(s) if s.is_empty() => None,
         Value::String(s) => Some(s.clone()),
         Value::Bool(b) => Some(b.to_string()),
         Value::Number(n) => Some(n.to_string()),
