@@ -1,9 +1,15 @@
+use std::collections::HashMap;
+
 use super::state::{MARK_CLOSE, MARK_OPEN, MAX_NOTE_BLOCKS};
 use super::styles::{style_fmt, styled};
 use super::{
     Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign, model,
 };
 use crate::date::{date_words as rtf_date, iso_to_dttm};
+use craft_wordmodel::props::{LineSpacing, TextColor, Underline};
+use craft_wordmodel::resolve::{ResolvedChar, ResolvedPara};
+use craft_wordmodel::styles::{Style, StyleKind, StyleSheet};
+use craft_wordmodel::{CharProps, ParaProps};
 
 // ---------------------------------------------------------------------------------------------
 // Export
@@ -68,6 +74,11 @@ pub(super) struct Writer {
     pub(super) sections: Vec<craft_wordmodel::SectionProps>,
     /// The section being written.
     pub(super) sect_i: usize,
+    /// Paragraph style id → the RTF stylesheet number its paragraphs use. Only the styles the
+    /// document defines beyond the defaults get an entry; kinds fall back to their fixed slots.
+    pub(super) para_styles: HashMap<String, u32>,
+    /// The character formatting those styles give their runs, for runs without a direct value.
+    pub(super) style_bases: HashMap<String, Fmt>,
 }
 
 pub(super) fn has_marks(bl: &Blocks, depth: usize) -> bool {
@@ -235,6 +246,68 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
 
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
 
+/// A length in twips, RTF's unit (twentieths of a point).
+fn twips(value: f32) -> i32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    (f64::from(value) * 20.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
+/// The `\sl` words for a line spacing rule: a multiple is `\slmult1`, a fixed height point value
+/// is negative with `\slmult0`, and `\slmult0` alone is "at least".
+fn line_words(line: LineSpacing) -> String {
+    let (value, multiple) = match line {
+        LineSpacing::Multiple(value) => (f64::from(value) * 240.0, 1),
+        LineSpacing::Exactly(value) => (-f64::from(value).abs().max(0.7) * 20.0, 0),
+        LineSpacing::AtLeast(value) => (f64::from(value).abs() * 20.0, 0),
+    };
+    format!("\\sl{}\\slmult{multiple}", value.round() as i32)
+}
+
+/// A paragraph's own spacing and indents.
+fn spacing_words(spacing: &model::Spacing) -> String {
+    let mut out = String::new();
+    for (word, value) in [("sb", spacing.before), ("sa", spacing.after), ("li", spacing.left), ("ri", spacing.right), ("fi", spacing.first)] {
+        if let Some(value) = value {
+            out.push_str(&format!("\\{word}{}", twips(value)));
+        }
+    }
+    if let Some(line) = spacing.line {
+        out.push_str(&line_words(line));
+    }
+    out
+}
+
+/// A style's spacing and indents, resolved through its based-on chain and the document defaults.
+fn resolved_spacing_words(rp: &ResolvedPara) -> String {
+    format!(
+        "\\sb{}\\sa{}\\li{}\\ri{}\\fi{}{}",
+        twips(rp.space_before),
+        twips(rp.space_after),
+        twips(rp.indent_left),
+        twips(rp.indent_right),
+        twips(rp.indent_first),
+        line_words(rp.line_spacing)
+    )
+}
+
+/// The style id a paragraph resolves its look from: its own custom style, else the fixed style
+/// its kind stands for.
+fn para_style_id(p: &Para) -> Option<String> {
+    if let Some(id) = p.extra.as_ref().and_then(|x| x.style.clone()) {
+        return Some(id);
+    }
+    match p.kind {
+        Kind::Heading(n) => Some(format!("Heading{}", n.clamp(1, 6))),
+        Kind::Title => Some("Title".to_string()),
+        Kind::Quote => Some("Quote".to_string()),
+        Kind::Code => Some("Code".to_string()),
+        Kind::Normal => Some("Normal".to_string()),
+        Kind::Rule => None,
+    }
+}
+
 fn style_num(k: Kind) -> Option<u32> {
     match k {
         Kind::Heading(n) => Some(u32::from(n.clamp(1, 6))),
@@ -243,6 +316,213 @@ fn style_num(k: Kind) -> Option<u32> {
         Kind::Code => Some(9),
         _ => None,
     }
+}
+
+/// The document's own paragraph styles as RTF stylesheet entries, when they differ from the
+/// built-in set. The nine fixed slots keep their numbers (Normal, Heading 1-6, Title, Quote,
+/// Code); every other paragraph style follows from 10. Paragraphs of a style written here carry
+/// its number instead of the fixed words their kind would get, so a theme's spacing, indents,
+/// font, size and colour arrive in Word.
+struct ParaStyles {
+    nums: HashMap<String, u32>,
+    bases: HashMap<String, Fmt>,
+    entries: Vec<StyleEntry>,
+    /// The styles differ from the built-in set: the writer writes these entries, not the fixed
+    /// ones.
+    custom: bool,
+}
+
+struct StyleEntry {
+    num: u32,
+    name: String,
+    next_id: Option<String>,
+    next: u32,
+    para: ResolvedPara,
+    chr: ResolvedChar,
+}
+
+impl ParaStyles {
+    fn new(sheet: &StyleSheet) -> Self {
+        if *sheet == StyleSheet::default() {
+            return Self { nums: HashMap::new(), bases: HashMap::new(), entries: Vec::new(), custom: false };
+        }
+        let mut ps = Self { nums: HashMap::new(), bases: HashMap::new(), entries: Vec::new(), custom: true };
+        // The body style is Normal; a theme may call it Body and give no Normal at all.
+        let body = find_para(sheet, "Normal", "Normal", None)
+            .or_else(|| find_para(sheet, "Body", "Body", None))
+            .or_else(|| sheet.styles.iter().find(|s| s.kind == StyleKind::Paragraph && s.default))
+            .or_else(|| {
+                sheet.styles.iter().find(|s| {
+                    s.kind == StyleKind::Paragraph && s.para.outline_level.is_none() && !matches!(s.id.as_str(), "Title" | "Quote" | "Code")
+                })
+            });
+        if let Some(st) = body {
+            ps.add(sheet, 0, st);
+            ps.nums.entry("Normal".to_string()).or_insert(0);
+        }
+        for n in 1..=6u32 {
+            let id = format!("Heading{n}");
+            let name = format!("Heading {n}");
+            if let Some(st) = find_para(sheet, &id, &name, Some(n)) {
+                ps.add(sheet, n, st);
+                ps.nums.entry(id).or_insert(n);
+            }
+        }
+        for (num, id, name) in [(7, "Title", "Title"), (8, "Quote", "Quote"), (9, "Code", "Code")] {
+            if let Some(st) = find_para(sheet, id, name, None) {
+                ps.add(sheet, num, st);
+                ps.nums.entry(id.to_string()).or_insert(num);
+            }
+        }
+        let mut next = 10;
+        for st in &sheet.styles {
+            if st.kind != StyleKind::Paragraph || ps.nums.contains_key(&st.id) {
+                continue;
+            }
+            ps.add(sheet, next, st);
+            next += 1;
+        }
+        for e in &mut ps.entries {
+            if let Some(id) = e.next_id.take() {
+                e.next = ps.nums.get(&id).copied().unwrap_or(0);
+            }
+        }
+        ps
+    }
+
+    fn add(&mut self, sheet: &StyleSheet, num: u32, st: &Style) {
+        let para = sheet.resolve_para(&ParaProps { style: Some(st.id.clone()), ..Default::default() });
+        let chr = sheet.resolve_char(Some(&st.id), &CharProps::default());
+        self.nums.entry(st.id.clone()).or_insert(num);
+        self.bases.insert(st.id.clone(), base_fmt(&chr));
+        self.entries.push(StyleEntry { num, name: st.name.clone(), next_id: st.next.clone(), next: 0, para, chr });
+    }
+
+    /// The `\stylesheet` group, adding the fonts and colours its entries use; `None` for the
+    /// built-in stylesheet.
+    fn rtf(&self, w: &mut Writer) -> Option<String> {
+        if !self.custom {
+            return None;
+        }
+        let mut out = String::from("{\\stylesheet");
+        for num in 0..=9 {
+            match self.entries.iter().find(|e| e.num == num) {
+                Some(e) => out.push_str(&e.rtf(w)),
+                None => out.push_str(&default_style_entry(num)),
+            }
+        }
+        for e in self.entries.iter().filter(|e| e.num >= 10) {
+            out.push_str(&e.rtf(w));
+        }
+        out.push('}');
+        Some(out)
+    }
+}
+
+/// A paragraph style by id, display name, or (for a heading slot) outline level.
+fn find_para<'a>(sheet: &'a StyleSheet, id: &str, name: &str, heading: Option<u32>) -> Option<&'a Style> {
+    sheet.get(id).or_else(|| sheet.styles.iter().find(|s| s.kind == StyleKind::Paragraph && s.name.eq_ignore_ascii_case(name))).or_else(|| {
+        heading
+            .and_then(|n| sheet.styles.iter().find(|s| s.kind == StyleKind::Paragraph && s.para.outline_level == Some((n.saturating_sub(1)) as u8)))
+    })
+}
+
+impl StyleEntry {
+    fn rtf(&self, w: &mut Writer) -> String {
+        let mut out = format!("{{\\s{}\\sbasedon0\\snext{}", self.num, self.next);
+        if let Some(level) = self.para.outline_level.filter(|o| *o < 9) {
+            out.push_str(&format!("\\outlinelevel{level}"));
+        }
+        if self.para.keep_next {
+            out.push_str("\\keepn");
+        }
+        if self.para.keep_lines {
+            out.push_str("\\keep");
+        }
+        if self.para.page_break_before {
+            out.push_str("\\pagebb");
+        }
+        if self.para.bidi {
+            out.push_str("\\rtlpar");
+        }
+        out.push_str(match self.para.align {
+            Align::Left => "\\ql",
+            Align::Center => "\\qc",
+            Align::Right => "\\qr",
+            Align::Justify => "\\qj",
+            Align::Distribute => "\\qd",
+        });
+        out.push_str(&resolved_spacing_words(&self.para));
+        out.push_str(if self.chr.bold { "\\b" } else { "\\b0" });
+        out.push_str(if self.chr.italic { "\\i" } else { "\\i0" });
+        if self.chr.underline != Underline::None {
+            out.push_str("\\ul");
+        }
+        if self.chr.strike {
+            out.push_str("\\strike");
+        }
+        let font = w.t.font(&self.chr.font);
+        let size = (self.chr.size * 2.0).round().clamp(2.0, 3276.0) as i32;
+        out.push_str(&format!("\\f{font}\\fs{size}"));
+        match self.chr.color {
+            TextColor::Rgb(c) => {
+                let i = w.t.color(c);
+                out.push_str(&format!("\\cf{i}"));
+            }
+            TextColor::Auto => out.push_str("\\cf0"),
+        }
+        out.push_str(&format!(" {};}}", style_name(&self.name)));
+        out
+    }
+}
+
+/// A style name as RTF text: a semicolon or brace would end or nest the entry.
+fn style_name(name: &str) -> String {
+    let clean: String = name.chars().filter(|c| !matches!(c, ';' | '{' | '}')).collect();
+    esc(&clean)
+}
+
+/// The character formatting a paragraph style gives its runs, for [`Writer::base`].
+fn base_fmt(chr: &ResolvedChar) -> Fmt {
+    let code = model::is_mono(&chr.font);
+    Fmt {
+        bold: chr.bold,
+        italic: chr.italic,
+        underline: chr.underline != Underline::None,
+        strike: chr.strike,
+        code,
+        color: match chr.color {
+            TextColor::Rgb(c) => Some(c),
+            TextColor::Auto => None,
+        },
+        size: Some(chr.size),
+        font: (!code).then(|| Arc::from(chr.font.as_str())),
+        ..Default::default()
+    }
+}
+
+/// The stylesheet entry of one fixed slot, for a document with no styles of its own.
+fn default_style_entry(num: u32) -> String {
+    match num {
+        0 => "{\\s0\\snext0 Normal;}".to_string(),
+        1..=6 => {
+            let sz = HEAD_SIZES.get(num as usize - 1).copied().unwrap_or(12.0);
+            format!("{{\\s{num}\\sbasedon0\\snext0\\outlinelevel{}\\keepn\\b\\fs{} heading {num};}}", num - 1, (sz * 2.0) as i32)
+        }
+        7 => "{\\s7\\sbasedon0\\snext0\\fs56 Title;}".to_string(),
+        8 => "{\\s8\\sbasedon0\\snext0\\li720\\ri720\\i Quote;}".to_string(),
+        9 => "{\\s9\\sbasedon0\\snext9\\sa0\\fs20 Code;}".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn default_stylesheet() -> String {
+    let mut out = String::from("{\\stylesheet");
+    for num in 0..=9 {
+        out.push_str(&default_style_entry(num));
+    }
+    out.push('}');
+    out
 }
 
 fn rtf_border_style(s: craft_wordmodel::props::BorderStyle) -> &'static str {
@@ -621,7 +901,7 @@ impl Writer {
         } else {
             out.push(' ');
         }
-        self.base = style_fmt(p.kind);
+        self.base = para_style_id(p).and_then(|id| self.style_bases.get(&id).cloned()).unwrap_or_else(|| style_fmt(p.kind));
         self.inlines(&p.inlines, out);
         self.base = Fmt::default();
         // A tracked paragraph mark is the `\par` inside the revision's group.
@@ -636,26 +916,7 @@ impl Writer {
 
     /// Previous direct layout values belong inside oldpprops, after the style defaults.
     fn old_para_ctl(&mut self, p: &Para, intbl: bool) -> String {
-        use craft_wordmodel::props::LineSpacing;
-
         let mut out = self.para_ctl(p, intbl);
-        for (word, value) in
-            [("sb", p.spacing.before), ("sa", p.spacing.after), ("li", p.spacing.left), ("ri", p.spacing.right), ("fi", p.spacing.first)]
-        {
-            if let Some(value) = value {
-                let twips = (f64::from(value) * 20.0).round() as i32;
-                out.push_str(&format!("\\{word}{twips}"));
-            }
-        }
-        if let Some(line) = p.spacing.line {
-            let (value, multiple) = match line {
-                LineSpacing::Multiple(value) => (f64::from(value) * 240.0, 1),
-                LineSpacing::Exactly(value) => (-f64::from(value).abs().max(0.7) * 20.0, 0),
-                LineSpacing::AtLeast(value) => (f64::from(value).abs() * 20.0, 0),
-            };
-            let value = value.round() as i32;
-            out.push_str(&format!("\\sl{value}\\slmult{multiple}"));
-        }
         self.paragraph_borders(p, &mut out);
         out
     }
@@ -678,7 +939,11 @@ impl Writer {
         if intbl {
             out.push_str("\\intbl");
         }
-        if let Some(s) = style_num(p.kind) {
+        // A paragraph style the document defines is written from its own stylesheet entry; its
+        // entry carries the spacing, indents and character formatting, so the kind's fixed words
+        // below must not override them.
+        let styled = self.para_style_num(p);
+        if let Some(s) = styled.or_else(|| style_num(p.kind)) {
             out.push_str(&format!("\\s{s}"));
         }
         if let Kind::Heading(n) = p.kind {
@@ -698,21 +963,30 @@ impl Writer {
         if p.page_break {
             out.push_str("\\pagebb");
         }
-        match p.kind {
-            Kind::Quote => out.push_str("\\li720\\ri720\\i"),
-            Kind::Code => {
-                let f = self.t.font(model::MONO_FONT);
-                out.push_str(&format!("\\sa0\\f{f}\\fs20"));
+        if styled.is_none() {
+            match p.kind {
+                Kind::Quote => out.push_str("\\li720\\ri720\\i"),
+                Kind::Code => {
+                    let f = self.t.font(model::MONO_FONT);
+                    out.push_str(&format!("\\sa0\\f{f}\\fs20"));
+                }
+                Kind::Rule => out.push_str("\\brdrb\\brdrs\\brdrw15\\brsp20"),
+                Kind::Heading(n) => {
+                    let sz = HEAD_SIZES.get(usize::from(n.clamp(1, 6)) - 1).copied().unwrap_or(12.0);
+                    out.push_str(&format!("\\sb240\\sa80\\keepn\\b\\fs{}", (sz * 2.0) as i32));
+                }
+                Kind::Title => out.push_str("\\sa80\\fs56"),
+                Kind::Normal => {}
             }
-            Kind::Rule => out.push_str("\\brdrb\\brdrs\\brdrw15\\brsp20"),
-            Kind::Heading(n) => {
-                let sz = HEAD_SIZES.get(usize::from(n.clamp(1, 6)) - 1).copied().unwrap_or(12.0);
-                out.push_str(&format!("\\sb240\\sa80\\keepn\\b\\fs{}", (sz * 2.0) as i32));
-            }
-            Kind::Title => out.push_str("\\sa80\\fs56"),
-            Kind::Normal => {}
         }
+        out.push_str(&spacing_words(&p.spacing));
         out
+    }
+
+    /// The RTF style number of `p`'s own paragraph style, when the document defines it. A kind
+    /// the flow stands for (a heading, Title, Quote, Code, Normal) uses its slot's style too.
+    fn para_style_num(&self, p: &Para) -> Option<u32> {
+        para_style_id(p).and_then(|id| self.para_styles.get(&id).copied())
     }
 
     fn blocks(&mut self, blocks: &[FBlock], intbl: bool, last_end: &str, out: &mut String, depth: usize) {
@@ -900,9 +1174,21 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // Paragraph formatting beyond the flow's fields (the style id) is needed to write the
+    // document's own stylesheet entries and to point its paragraphs at them.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, paras: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
-    let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
+    let mut w = Writer {
+        marks,
+        t: Tables::new(base_font),
+        lists: Vec::new(),
+        authors: None,
+        base: Fmt::default(),
+        sections: Vec::new(),
+        sect_i: 0,
+        para_styles: HashMap::new(),
+        style_bases: HashMap::new(),
+    };
     let mut body = String::new();
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
     let secs: Vec<craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();
@@ -912,11 +1198,17 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     if secs.len() > 1 {
         w.sections = secs;
     }
+    let styles = ParaStyles::new(&doc.styles);
+    w.para_styles = styles.nums.clone();
+    w.style_bases = styles.bases.clone();
     w.blocks(&flow.blocks, false, "\\par", &mut body, 0);
-    export_with(&flow.meta, &w, &body, &doc.last_section, generator)
+    // After the body, so its fonts and colours keep the numbers they had; the header is written
+    // last anyway.
+    let stylesheet = styles.rtf(&mut w);
+    export_with(&flow.meta, &w, &body, &doc.last_section, generator, stylesheet.as_deref())
 }
 
-fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionProps, generator: &str) -> String {
+fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionProps, generator: &str, stylesheet: Option<&str>) -> String {
     let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\\uc1\n{\\fonttbl");
     for (i, f) in w.t.fonts.items.iter().enumerate() {
         let fam = if model::is_mono(f) { "\\fmodern" } else { "\\fswiss" };
@@ -931,14 +1223,17 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
     if !name.trim().is_empty() {
         out.push_str(&format!("\n{{\\*\\generator {};}}", esc_font(name.trim())));
     }
-    out.push_str("\n{\\stylesheet{\\s0\\snext0 Normal;}");
-    for n in 1..=6u32 {
-        let sz = HEAD_SIZES.get(n as usize - 1).copied().unwrap_or(12.0);
-        out.push_str(&format!("{{\\s{n}\\sbasedon0\\snext0\\outlinelevel{}\\keepn\\b\\fs{} heading {n};}}", n - 1, (sz * 2.0) as i32));
-    }
-    out.push_str(
-        "{\\s7\\sbasedon0\\snext0\\fs56 Title;}{\\s8\\sbasedon0\\snext0\\li720\\ri720\\i Quote;}{\\s9\\sbasedon0\\snext9\\sa0\\fs20 Code;}}\n",
-    );
+    out.push('\n');
+    let builtin;
+    let stylesheet = match stylesheet {
+        Some(s) => s,
+        None => {
+            builtin = default_stylesheet();
+            &builtin
+        }
+    };
+    out.push_str(stylesheet);
+    out.push('\n');
     if !w.lists.is_empty() {
         out.push_str("{\\*\\listtable");
         for (i, kinds) in w.lists.iter().enumerate() {
