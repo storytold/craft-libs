@@ -24,8 +24,10 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// document change or [`reset`](Self::reset) drops it. While an outline is open, hovering near the canvas edge
 /// scrolls the view toward it (`CanvasTool::autoscrolls_on_hover`).
 ///
-/// Click-driven: a plain press inside the selection places a vertex. Only Cmd drags the selection (pixels; module
-/// docs), and not while an outline is open. A Cmd press outside the selection is `ToolAction::Ignored`.
+/// With no outline open, a press inside the selection drags it as the Lasso's does: a plain press whose operation is
+/// New drags the outline (a click without a drag ends as a zero move, which the app takes as Deselect), Cmd the pixels
+/// (module docs). While an outline is open every press goes to the outline. A Cmd press outside the selection is
+/// `ToolAction::Ignored`.
 ///
 /// While a New outline is open the selection it will replace is hidden: [`replaces_selection`](Self::replaces_selection)
 /// is for the selection overlay's `visible`.
@@ -135,8 +137,8 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         cursor(&shown, self.probe, cx)
     }
 
-    /// A secondary press retracts the last vertex (`ToolAction::Done`: no drag follows). Cmd inside the selection with
-    /// no outline open: a pixel drag. Otherwise the click goes to the draft (the first latches the operation); a
+    /// A secondary press retracts the last vertex (`ToolAction::Done`: no drag follows). Inside the selection with no
+    /// outline open: an outline drag (plain, New) or a pixel drag (Cmd). Otherwise the click goes to the draft (the first latches the operation); a
     /// double-click closes, and so does a Cmd-click on an outline of two or more vertices (adding its point first).
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);

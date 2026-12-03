@@ -734,6 +734,36 @@ fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
     assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
 }
 
+// photocraft#18116: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does
+// (a click is a zero move, which the app takes as Deselect) and shows the move cursor; Shift (Add) starts an outline
+// there, and so does any press once an outline is open.
+#[trial]
+fn a_polygonal_lasso_press_inside_the_selection_drags_its_outline() {
+    use craft_behavior::CursorIcon;
+    let mut tool = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    click(&mut tool, (150.0, 150.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "commit 0,0"], "a click inside");
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle, "no outline opened");
+
+    down(&mut tool, (150.0, 150.0), NONE);
+    drag_to(&mut tool, (200.0, 200.0), NONE);
+    up(&mut tool, (200.0, 200.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "update 50,50", "commit 50,50"], "a drag inside");
+
+    hold(&mut tool, Modifiers::SHIFT);
+    click(&mut tool, (150.0, 150.0), Mods::SHIFT);
+    hold(&mut tool, Modifiers::NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 1 }, "Shift inside starts an Add outline");
+    click(&mut tool, (160.0, 160.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 2 }, "an open outline takes a plain press inside");
+    assert!(tool.tool_mut().events().is_empty());
+
+    let mut covered = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(-1e4, -1e4, 1e4, 1e4)));
+    assert_eq!(lasso_cursor(&mut covered, Modifiers::NONE), Some(CursorIcon::Move.into()), "the move cursor over the selection");
+    assert_ne!(lasso_cursor(&mut covered, Modifiers::SHIFT), Some(CursorIcon::Move.into()), "Add draws");
+}
+
 // Enter or a double-click on an outline of two vertices commits the line, which the app turns into an empty
 // selection (photocraft#18113); one vertex and Enter commits nothing.
 #[trial]
