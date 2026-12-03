@@ -11,6 +11,7 @@ mod drawing;
 mod encrypted;
 mod metadata;
 mod section_page_numbers;
+mod table_cells;
 mod word6;
 
 /// Offset in the WordDocument stream where test text pieces are placed (past the FIB).
