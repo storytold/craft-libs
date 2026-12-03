@@ -698,7 +698,7 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
                 session.os,
                 session.dropped_at.filter(|_| session.dropped == Some(frame)),
                 session.local_release.filter(|_| session.viewport == viewport),
-                session.foreign_release.filter(|_| session.viewport != viewport).and_then(|(desktop, _)| desktop),
+                session.foreign_release.filter(|_| session.viewport != viewport).map(|(desktop, _)| desktop),
             )
         })
     })?;
@@ -706,7 +706,7 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
         return at;
     }
     if let Some(desktop) = foreign_release {
-        return WindowHost::of(ctx).desktop_in(viewport, desktop);
+        return desktop.and_then(|desktop| WindowHost::of(ctx).desktop_in(viewport, desktop));
     }
     let own = pointer::frame_raw(ctx).pick_pos;
     if os { dropped_at.or_else(|| os_files_pointer(ctx, pass::current_viewport(ctx), own)) } else { own }

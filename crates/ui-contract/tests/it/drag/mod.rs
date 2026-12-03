@@ -427,6 +427,32 @@ fn a_drop_in_another_window_lands_where_the_button_went_up() {
     assert!((at - went_up).length() < 0.5, "the drop is where the button went up, not where the pointer moved on: {at:?}");
 }
 
+/// A release for another window's target with no place on the desktop gives that window no pointer: its target does
+/// not take the drop at the pointer it sees later.
+#[trial]
+fn a_drop_in_another_window_without_a_desktop_place_has_no_pointer() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let over = Pos2::new(350.0, 135.0);
+    let _ = cross_window_drag(&windows, &seen, over);
+    let other = ViewportId::from_hash_of("other");
+    let frame = |root: Vec<egui::Event>, child: Vec<egui::Event>| {
+        windows.frame(root, child, |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+            });
+        });
+    };
+    // The source window stops reporting where it lies, so the release has no desktop place.
+    windows.root_info(ViewportInfo::default());
+    frame(vec![release(over)], vec![]);
+    for _ in 0..3 {
+        frame(vec![], vec![moved(SLOT.center())]);
+    }
+    assert_eq!(seen.borrow().dropped, Vec::new(), "the other window's target does not take the drop at its own pointer");
+}
+
 /// The chip and the slot, the chip dragged from its centre to `to` over four frames.
 fn drag_chip_to(frames: &mut Frames, to: Pos2, show: &mut impl FnMut(&mut Ui)) {
     let from = CHIP.center();

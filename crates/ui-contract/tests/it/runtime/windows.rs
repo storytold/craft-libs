@@ -90,6 +90,35 @@ fn a_press_is_released_after_an_os_resize_of_an_undecorated_window() {
     }
 }
 
+/// An OS resize of an undecorated window whose pass also carries the platform's own primary release adds no second
+/// release.
+#[trial]
+fn an_os_resize_with_a_native_release_adds_no_release() {
+    let os = Os::Windows;
+    let shell = ShellInfo::default().os(os).caps(Caps::native(os)).window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)));
+    let releases = Cell::new(0);
+    let sized = |width: f32| ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))), ..ViewportInfo::default() };
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            releases.set(ui.ctx().input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }))
+                    .count()
+            }));
+        });
+    };
+    windows.root_info(sized(800.0));
+    frame(vec![]);
+    frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    frame(vec![press(Pos2::new(20.0, 20.0))]);
+    windows.root_info(sized(812.0));
+    frame(vec![release(Pos2::new(20.0, 20.0))]);
+    assert_eq!(releases.get(), 1, "the pass carries the platform's release alone");
+}
+
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so the
 /// first wheel turn found no pointer and scrolled nothing. The pass that receives the wheel gets a move to the system
 /// pointer, mapped into the window, before it; a rerun pass of that frame gets neither again, and the next wheel, with

@@ -391,8 +391,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let primary = egui::PointerButton::Primary;
         record.synthesized_releases.clear();
         // A lost primary release already ends the press.
-        let release =
-            record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || (handed_off && !os_released));
+        let release = record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || handed_off) && !os_released;
         if !lost.is_empty() {
             let at = input
                 .events
