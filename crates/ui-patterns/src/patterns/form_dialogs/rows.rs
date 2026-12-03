@@ -1171,7 +1171,8 @@ impl<'p> Pass<'p> {
         let searchable = row.searchable();
         let default = line.param.default_value().and_then(text_of);
         line.show(ui, |ui| {
-            let mut select = Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries);
+            let mut select =
+                Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries).enter_submits(row.choice_submits_on_enter());
             if searchable {
                 select = select.searchable();
             }

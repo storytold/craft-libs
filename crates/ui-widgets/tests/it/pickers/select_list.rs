@@ -482,3 +482,58 @@ fn a_separator_in_the_list_draws_a_rule_and_the_keys_pass_over_it() {
     fixture.settle();
     assert_eq!(value(&mut fixture), 3, "Down from Two lands on Three");
 }
+
+/// The optional host-submit policy on an otherwise ordinary select, including a disabled first row.
+fn select_with_enter_policy(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let submit = *data.value("enter_submits", false);
+    let entries = [Entry::new(0u8, "Unavailable").enabled(false), Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three")];
+    Select::new("Pick", data.bind("value", 1u8), &entries).enter_submits(submit).show(ui).into()
+}
+
+fn focused_enter_policy(submit: bool) -> Fixture {
+    let mut fixture = Fixture::story(&Story::new("select_enter_policy", select_with_enter_policy));
+    *fixture.data().value("enter_submits", false) = submit;
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the select").node;
+    assert_eq!(fixture.tree().focused_key(), field, "the select owns real focus");
+    fixture
+}
+
+#[trial]
+fn select_enter_policy_is_opt_in() {
+    for submit in [false, true] {
+        let mut fixture = focused_enter_policy(submit);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(list_open(&mut fixture), !submit, "only the opted-in field leaves closed Enter to its host");
+        assert_eq!(value(&mut fixture), 1, "an opening or unhandled Enter changes no value");
+    }
+}
+
+#[trial]
+fn select_enter_policy_preserves_moves_popup_pick_and_cancel() {
+    let mut fixture = focused_enter_policy(true);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 3);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(list_open(&mut fixture), "Space still opens the opted-in field");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Enter in the popup picks and closes it");
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "closed Enter does not reopen the popup");
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(list_open(&mut fixture), "Alt+Down still opens the opted-in field");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 3);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture));
+    assert_eq!(value(&mut fixture), 2, "Escape restores the opening value");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 1, "closed navigation still skips the disabled first row");
+}
