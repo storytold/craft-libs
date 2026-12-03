@@ -165,3 +165,18 @@ fn work_is_fuel_per_call_and_reports_what_it_used() {
     assert!(small > 0, "a call burns fuel");
     assert!(big > small * 50, "fuel grows with the loop: {small} then {big}");
 }
+
+#[test]
+fn a_call_refused_before_it_runs_reports_no_work() {
+    let engine = WasmtimeEngine::system().unwrap();
+    let bytes = loop_package();
+    let module = engine.compile_sync(&bytes, &gate(&bytes), OPTS).unwrap();
+    let mut b = budget();
+    b.work = Some(10_000_000);
+    let mut inst = module.instantiate_sync(no_host(), &b).unwrap();
+    inst.call(Export::Invoke, &[1, 1000, 0, 0, 0], &b).unwrap();
+    assert!(inst.last_call_stats().fuel_used > 0, "control: the first call burned fuel");
+    // Wrong arity is refused before the guest runs. The numbers of the call before must not show.
+    assert!(matches!(inst.call(Export::Invoke, &[1], &b), Err(Trap::BadArity { .. })));
+    assert_eq!(inst.last_call_stats().fuel_used, 0);
+}

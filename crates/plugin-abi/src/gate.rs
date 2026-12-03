@@ -473,6 +473,9 @@ fn allowed_features(manifest: Option<&Manifest>, host: &HostPolicy) -> WasmFeatu
         | WasmFeatures::SATURATING_FLOAT_TO_INT
         | WasmFeatures::SIGN_EXTENSION
         | WasmFeatures::REFERENCE_TYPES
+        // wasmparser asks for this flag to accept `externref`. Struct and array types and the
+        // instructions that use them stay behind `GC`, which is not allowed.
+        | WasmFeatures::GC_TYPES
         | WasmFeatures::MULTI_VALUE
         | WasmFeatures::BULK_MEMORY
         | WasmFeatures::FLOATS;
@@ -483,36 +486,67 @@ fn allowed_features(manifest: Option<&Manifest>, host: &HostPolicy) -> WasmFeatu
     f
 }
 
-/// Validate with the allowed features. On failure, name the rejected feature by re-validating with
-/// each one switched on: a module that then passes uses that feature.
+/// Every feature the gate refuses, as the wasmparser flags that switch it on. `Simd128` also lists
+/// `RELAXED_SIMD`, because relaxed SIMD does not validate without plain SIMD.
+const FORBIDDEN: [(ForbiddenFeature, WasmFeatures); 8] = [
+    (ForbiddenFeature::Simd128, WasmFeatures::SIMD.union(WasmFeatures::RELAXED_SIMD)),
+    (ForbiddenFeature::RelaxedSimd, WasmFeatures::RELAXED_SIMD),
+    (ForbiddenFeature::Threads, WasmFeatures::THREADS),
+    (ForbiddenFeature::Memory64, WasmFeatures::MEMORY64),
+    (ForbiddenFeature::Gc, WasmFeatures::GC.union(WasmFeatures::FUNCTION_REFERENCES)),
+    (ForbiddenFeature::Exceptions, WasmFeatures::EXCEPTIONS),
+    (ForbiddenFeature::TailCall, WasmFeatures::TAIL_CALL),
+    (ForbiddenFeature::MultiMemory, WasmFeatures::MULTI_MEMORY),
+];
+
+/// Validate with the allowed features. On failure, name every refused feature the module uses.
+///
+/// First the module is validated with all refused features switched on. If that fails, the module
+/// is broken for another reason (`InvalidModule`). If it passes, each feature is switched off in
+/// turn, with the rest left on, and the module uses that feature when it then fails. One probe per
+/// feature, so a module that uses two reports both.
 fn check_features(bytes: &[u8], allowed: WasmFeatures, out: &mut Vec<Violation>) {
     let first = match Validator::new_with_features(allowed).validate_all(bytes) {
         Ok(_) => return,
         Err(e) => e,
     };
-    let probes = [
-        // Plain SIMD first. Relaxed SIMD implies SIMD, so its probe would also pass for plain SIMD.
-        (ForbiddenFeature::Simd128, WasmFeatures::SIMD),
-        (ForbiddenFeature::RelaxedSimd, WasmFeatures::SIMD | WasmFeatures::RELAXED_SIMD),
-        (ForbiddenFeature::Threads, WasmFeatures::THREADS),
-        (ForbiddenFeature::Memory64, WasmFeatures::MEMORY64),
-        (ForbiddenFeature::Gc, WasmFeatures::GC | WasmFeatures::FUNCTION_REFERENCES | WasmFeatures::GC_TYPES),
-        (ForbiddenFeature::Exceptions, WasmFeatures::EXCEPTIONS),
-        (ForbiddenFeature::TailCall, WasmFeatures::TAIL_CALL),
-        (ForbiddenFeature::MultiMemory, WasmFeatures::MULTI_MEMORY),
-    ];
+    let everything = FORBIDDEN.iter().fold(allowed, |all, (_, flags)| all | *flags);
+    if Validator::new_with_features(everything).validate_all(bytes).is_err() {
+        out.push(Violation::InvalidModule(first.to_string()));
+        return;
+    }
+    let uses = |flags: WasmFeatures| Validator::new_with_features((everything & !flags) | allowed).validate_all(bytes).is_err();
+    let relaxed = uses(WasmFeatures::RELAXED_SIMD);
     let before = out.len();
-    for (feature, flags) in probes {
-        if feature == ForbiddenFeature::RelaxedSimd && out.contains(&Violation::Feature(ForbiddenFeature::Simd128)) {
-            continue;
-        }
-        if Validator::new_with_features(allowed | flags).validate_all(bytes).is_ok() {
+    for (feature, flags) in FORBIDDEN {
+        let used = match feature {
+            // Relaxed SIMD instructions need plain SIMD enabled, so a module that has only relaxed
+            // ones also fails with plain SIMD off. Name that module by the relaxed feature alone.
+            ForbiddenFeature::Simd128 => !relaxed && uses(flags),
+            ForbiddenFeature::RelaxedSimd => relaxed,
+            _ => uses(flags),
+        };
+        if used {
             out.push(Violation::Feature(feature));
         }
     }
     if out.len() == before {
+        // Valid with everything on and with each feature off, so only a combination of features
+        // needs them. Refuse it under its first error.
         out.push(Violation::InvalidModule(first.to_string()));
     }
+}
+
+/// The checks a legacy-shaped module gets, whether its host accepts the ABI or not: the import
+/// rule (a legacy module has no imports, and `is_accepted` means the same here as on the native
+/// path), the resource caps, and the feature allow list. A legacy module has no manifest to ask for
+/// `simd128`, so it gets the base set.
+fn legacy_common_checks(facts: &Facts, bytes: &[u8], host: &HostPolicy, out: &mut Vec<Violation>) {
+    for (module, name, _) in &facts.imports {
+        out.push(Violation::ExtraImport { module: (*module).to_owned(), name: (*name).to_owned() });
+    }
+    check_resource_caps(facts, true, out);
+    check_features(bytes, allowed_features(None, host), out);
 }
 
 /// Run the gate on a package. Always returns a report. Never panics on hostile input.
@@ -535,7 +569,10 @@ pub fn check_package(bytes: &[u8], host: &HostPolicy) -> PolicyReport {
     match legacy_of(&facts) {
         Ok(Some(abi)) => {
             if !host.legacy.contains(&abi) {
+                // The refusal is one violation. The rules that hold for any module run too, so the
+                // report is complete.
                 report.violations.push(Violation::LegacyNotAllowed(abi));
+                legacy_common_checks(&facts, bytes, host, &mut report.violations);
                 return report;
             }
             // A legacy prefix changes the export names the shim wants, not the resource caps, the
@@ -543,21 +580,15 @@ pub fn check_package(bytes: &[u8], host: &HostPolicy) -> PolicyReport {
             // refuses them, and `is_accepted` means the same on this path as on the native one. A
             // start function runs under the shim's fuel and wall clock.
             report.legacy = Some(abi);
-            for (module, name, _) in &facts.imports {
-                report.violations.push(Violation::ExtraImport { module: (*module).to_owned(), name: (*name).to_owned() });
-            }
-            check_resource_caps(&facts, true, &mut report.violations);
-            // The feature allow list keeps the answer the same on every engine. A legacy module has no
-            // manifest to ask for `simd128`, so it gets the base set.
-            check_features(bytes, allowed_features(None, host), &mut report.violations);
+            legacy_common_checks(&facts, bytes, host, &mut report.violations);
             return report;
         }
         Ok(None) => {}
         Err(()) => {
             report.violations.push(Violation::MixedLegacyPrefixes);
-            // The prefix mix is one violation. The resource caps hold for any module, so the author
-            // hears about a table problem in the same report.
-            check_resource_caps(&facts, true, &mut report.violations);
+            // The prefix mix is one violation. The rules that hold for any module run too, so the
+            // author hears about an import, a table or a feature in the same report.
+            legacy_common_checks(&facts, bytes, host, &mut report.violations);
             return report;
         }
     }
