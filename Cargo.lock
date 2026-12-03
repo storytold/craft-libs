@@ -3918,6 +3918,7 @@ dependencies = [
  "skrifa 0.47.0",
  "tempfile",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "winprint",
  "winsafe",
