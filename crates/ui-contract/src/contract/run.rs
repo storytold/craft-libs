@@ -1849,6 +1849,19 @@ fn measure_step(
     };
     // The row gave the leaf no less than its least, so a leaf whose measure does not follow its room still fits.
     let size = cap.map_or(size, |cap| Vec2::new(size.x.min(cap), size.y));
+    // A leaf that fills the height across its body (a colour cube beside its strip in a row) is flexible there: its
+    // measured height is the ideal it would like, not a need. Taller than a bounded room it takes the room, down to its
+    // least, so it never makes the bodies around it taller than their room; a container's content keeps its need (a
+    // mixer's strips still scroll).
+    let fills_height = t.fills() == Some(craft_behavior::Axis::Y) || begun.common.sizing == Some(super::Sizing::Fill);
+    let placed = shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && t.in_flow();
+    let height_room = (placed && fills_height && !crate::layout::shares_y(&begun.place))
+        .then(|| crate::layout::leaf_fill_room(ui, &begun.place).y)
+        .filter(|room| room.is_finite() && size.y > *room);
+    let size = match height_room {
+        Some(room) => Vec2::new(size.x, room.max(ask(&mut *t, Proposal::Min, None, Vec2::ZERO).0.y)),
+        None => size,
+    };
     let measured = size;
     // A component on a layer or in a window of its own takes no room in the parent's flow: the parent neither sizes it
     // nor counts it among the children that share its room. Its host sizes it in its own `Ui`.
