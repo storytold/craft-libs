@@ -322,22 +322,30 @@ pub(crate) mod tests {
 
     #[test]
     fn rich_black_needs_black_from_the_start_and_a_process_color_under_it() {
-        // 6 × 1 pixels: K with C; K alone; K with Gold only; 94% K (240) with M; 95% K (243)
-        // with a trace of Y; nothing.
+        // 7 × 1 pixels: K with C; K alone; K with Gold only; 94% K (240) with M; 95% K (243)
+        // with a trace of Y; nothing; C, M and Y with no K.
         let p = synthetic(
-            6,
+            7,
             1,
             [70.0, 5.0, 60.0],
-            [vec![128, 0, 0, 0, 0, 0], vec![0, 0, 0, 255, 0, 0], vec![0, 0, 0, 0, 1, 0], vec![255, 255, 255, 240, 243, 0], vec![0, 0, 255, 0, 0, 0]],
+            [
+                vec![128, 0, 0, 0, 0, 0, 200],
+                vec![0, 0, 0, 255, 0, 0, 200],
+                vec![0, 0, 0, 0, 1, 0, 200],
+                vec![255, 255, 255, 240, 243, 0, 0],
+                vec![0, 0, 255, 0, 0, 0, 0],
+            ],
         );
         let rich = p.rich_black(95.0, &[]);
-        assert_eq!(rich.mask, [true, false, false, false, true, false]);
+        assert_eq!(rich.mask, [true, false, false, false, true, false, false]);
         assert_eq!(rich.count, 2);
         assert_eq!(rich.regions(), [Region { x: 0, y: 0, width: 1, height: 1, pixels: 1 }, Region { x: 4, y: 0, width: 1, height: 1, pixels: 1 }]);
         assert_eq!(p.rich_black(90.0, &[]).count, 3, "94% K with M from a 90% start");
         assert_eq!(p.rich_black(95.0, &[true, true, true, false]).count, 0, "Black hidden");
-        assert_eq!(p.rich_black(95.0, &[false, true, true, true]).mask, [false, false, false, false, true, false], "Cyan hidden");
-        assert_eq!(p.rich_black(0.0, &[]).count, 3, "a 0% start still needs some black");
+        assert_eq!(p.rich_black(95.0, &[false, true, true, true]).mask, [false, false, false, false, true, false, false], "Cyan hidden");
+        let from_zero = p.rich_black(0.0, &[]);
+        assert_eq!(from_zero.count, 3, "a 0% start still needs some black");
+        assert_eq!(from_zero.mask.get(6), Some(&false), "C, M and Y with no K is not rich black at 0%");
         assert_eq!(p.rich_black(f32::NAN, &[]).count, 0);
     }
 }
