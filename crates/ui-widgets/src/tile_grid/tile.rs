@@ -193,9 +193,10 @@ impl AroundPicture {
         caption_type: CaptionType,
         regular_card_padding: bool,
         action_place: TileActionPlace,
+        name_lines: u8,
     ) -> AroundPicture {
         let around = |place: CaptionPlace, detail: bool| {
-            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding);
+            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding, name_lines);
             let mut around = sizes.around(place, detail);
             if action_place == TileActionPlace::Band {
                 around.start = sizes.glyph + sizes.column(place);
@@ -231,13 +232,21 @@ impl AroundPicture {
 impl Sizes {
     /// The sizes of a tile with its caption in `place`. A bare tile keeps only the room its selection ring draws in, so
     /// a grid packs bare tiles close.
-    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, caption_type: CaptionType, place: CaptionPlace, regular_card_padding: bool) -> Sizes {
+    fn of(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        place: CaptionPlace,
+        regular_card_padding: bool,
+        plain_lines: u8,
+    ) -> Sizes {
         let (tokens, control) = (cx.tokens, cx.control());
         let line = tokens.typography.get(TypeRole::Caption).line_height;
         let name_lines = match (place, card) {
-            (CaptionPlace::BelowWrapped, _) => 2,
+            (CaptionPlace::BelowWrapped, _) => 2.max(plain_lines),
             (_, true) => text.name_lines(),
-            (_, false) => 1,
+            (_, false) => plain_lines.max(1),
         };
         let name_role = if card { text.name_role() } else { caption_type.role() };
         let name_line = f32::from(name_lines) * tokens.typography.get(name_role).line_height;
@@ -440,6 +449,11 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     regular_card_padding: bool,
+    /// The lines a plain tile's name wraps onto under the picture, centred, before it is cut short: a grid whose names
+    /// run long (a node library) asks for two. One by default; a card's lines come from its `CardText`.
+    #[style_key]
+    #[prop]
+    name_lines: u8,
     /// The card has a line for the detail, whether this tile has one or not: the grid's, applied to its tiles.
     #[prop]
     detail_line: bool,
@@ -575,6 +589,7 @@ impl<'a> Tile<'a> {
             common: Common::new(),
             caption: CaptionPlace::Below,
             regular_card_padding: false,
+            name_lines: 1,
             detail_line: false,
             card: false,
             card_text: CardText::File,
@@ -702,7 +717,7 @@ impl<'a> Tile<'a> {
     /// What a tile adds around its picture: its padding, the caption band under the picture or the column at its
     /// reading start. A tile grid sizes a tile as the picture plus this.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
-        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false).around(place, detail)
+        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false, 1).around(place, detail)
     }
 
     /// What a tile adds around its picture for every caption arrangement.
@@ -713,8 +728,9 @@ impl<'a> Tile<'a> {
         caption_type: CaptionType,
         regular_card_padding: bool,
         action_place: TileActionPlace,
+        name_lines: u8,
     ) -> AroundPicture {
-        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, action_place)
+        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, action_place, name_lines)
     }
 
     /// Whether the caption band holds a detail line.
@@ -932,7 +948,7 @@ impl Component for Tile<'_> {
         let (state, text) = (&colors.state, &colors.text);
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
-        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding);
+        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding, key.name_lines);
         // Band and filled tiles use the collection's selection fill over the whole tile. Otherwise selection and hover
         // are rings around the picture; only a card has a fill of its own.
         let filled = key.picture_edge == PictureEdge::Fill;
