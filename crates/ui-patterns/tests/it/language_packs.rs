@@ -43,6 +43,10 @@ fn index_text_is_shown_without_hidden_characters() {
     // Bidi overrides, a zero-width space, a tag character and a line separator are dropped; letters stay.
     let name = "Kon\u{202E}kani\u{200B}\u{E0041}\u{2028}";
     assert_eq!(shown(name, 40), "Konkani");
+    // Format characters outside the bidi set go too: a hieroglyph joiner, an Arabic number sign.
+    assert_eq!(shown("Kon\u{13430}ka\u{0600}ni", 40), "Konkani");
+    // No room shows nothing, not an ellipsis.
+    assert!(shown("Konkani", 0).is_empty());
     // A cut name is shorter than its source, and says it was cut.
     let long = "a".repeat(100);
     let cut = shown(&long, 10);
@@ -105,11 +109,11 @@ fn the_bar_gets_the_list_then_shows_the_work_running() {
     assert!(fixture.by_label("Get Language Pack").is_none(), "no action while the list is fetched");
     assert!(painted(&fixture).iter().any(|t| t.contains("Getting the list")), "{:?}", painted(&fixture));
 
-    let installing = BarState::Installing { done: 40, total: 100 };
+    let installing = BarState::Installing { done: 29, total: 100 };
     let (fixture, _) = bar_fixture(move || MissingPackBar::new(MESSAGE, BarOffer::Install { size: 100 }).state(installing));
     let all = names(&fixture);
     assert!(!all.iter().any(|n| n.starts_with("Install (")), "no action while it installs: {all:?}");
-    assert!(painted(&fixture).iter().any(|t| t.contains("Installing")), "{:?}", painted(&fixture));
+    assert!(painted(&fixture).iter().any(|t| t.contains("Installing") && t.contains("29")), "the whole percent done: {:?}", painted(&fixture));
 }
 
 #[trial]

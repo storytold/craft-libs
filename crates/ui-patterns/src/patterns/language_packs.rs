@@ -84,24 +84,38 @@ pub fn shown_error(error: &str) -> String {
 }
 
 fn shown_keeping(text: &str, max: usize, lines: bool) -> String {
-    // Line and paragraph separators (U+2028/9) break lines even where `lines` is off, and tag characters
-    // (U+E0000–U+E007F) are invisible text an index could hide words in.
+    // Every format character (Unicode category Cf: bidi controls, joiners, the Arabic number signs, the hieroglyph and
+    // shorthand format controls, tag characters an index could hide words in), and the line and paragraph separators
+    // (U+2028/9), which break lines even where `lines` is off.
     let hidden = |c: char| {
         (c.is_control() && !(lines && matches!(c, '\n' | '\t')))
             || matches!(
                 c,
-                '\u{061C}'
-                    | '\u{00AD}'
+                '\u{00AD}'
+                    | '\u{0600}'..='\u{0605}'
+                    | '\u{061C}'
+                    | '\u{06DD}'
+                    | '\u{070F}'
+                    | '\u{0890}'..='\u{0891}'
+                    | '\u{08E2}'
                     | '\u{180E}'
                     | '\u{200B}'..='\u{200F}'
                     | '\u{2028}'..='\u{202E}'
                     | '\u{2060}'..='\u{206F}'
                     | '\u{FEFF}'
                     | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{110BD}'
+                    | '\u{110CD}'
+                    | '\u{13430}'..='\u{1343F}'
+                    | '\u{1BCA0}'..='\u{1BCA3}'
+                    | '\u{1D173}'..='\u{1D17A}'
                     | '\u{E0000}'..='\u{E007F}'
             )
     };
     let clean: String = text.chars().filter(|c| !hidden(*c)).collect();
+    if max == 0 {
+        return String::new();
+    }
     if clean.chars().count() <= max {
         return clean;
     }
@@ -262,7 +276,8 @@ impl MissingPackBar {
                     let total = total.max(1);
                     let fraction = done.min(total) as f64 / total as f64;
                     Progress::new(fraction as f32).show(ui);
-                    let percent = Env::of(ui).units().percent((fraction * 100.0).floor());
+                    let whole = u128::from(done.min(total)) * 100 / u128::from(total);
+                    let percent = Env::of(ui).units().percent(whole as f64);
                     Text::new(words.installing.fill(&[("percent", &percent)])).show(ui);
                 }
                 BarState::Fetching => {
