@@ -515,6 +515,18 @@ pub fn ppd_text(bytes: &[u8]) -> String {
     }
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn local_ppd(printer: &str) -> Option<String> {
+    use std::io::Read as _;
+    if !is_ppd_keyword(printer) {
+        return None;
+    }
+    const PPD_CAP: u64 = 16 << 20;
+    let mut bytes = Vec::new();
+    std::fs::File::open(format!("/etc/cups/ppd/{printer}.ppd")).ok()?.take(PPD_CAP).read_to_end(&mut bytes).ok()?;
+    Some(ppd_text(&bytes))
+}
+
 /// The driver's job options for a printer (CUPS: its PPD, with the queue's current defaults);
 /// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
 /// when the user asks, not every frame.
@@ -525,13 +537,7 @@ pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
         if !is_ppd_keyword(printer) {
             return Vec::new();
         }
-        const PPD_CAP: u64 = 16 << 20;
-        let ppd = std::fs::File::open(format!("/etc/cups/ppd/{printer}.ppd")).ok().and_then(|f| {
-            use std::io::Read as _;
-            let mut bytes = Vec::new();
-            f.take(PPD_CAP).read_to_end(&mut bytes).ok().map(|_| bytes)
-        });
-        let mut options = ppd.map(|b| parse_ppd(&ppd_text(&b))).unwrap_or_default();
+        let mut options = local_ppd(printer).map(|ppd| parse_ppd(&ppd)).unwrap_or_default();
         let current = queue_defaults(std::process::Command::new("lpoptions").args(["-p", printer, "-l"]), QUEUES_LIMIT);
         apply_queue_defaults(&mut options, &current);
         options
@@ -786,9 +792,18 @@ impl Clock<'static> {
 
 /// Run `command` and collect its standard output, giving it `limit` on `clock`: a command still
 /// running then is killed and reaped, and the error is `TimedOut`. Standard input and error are
-/// not connected. The exit status is not checked, as `Command::output` leaves it to the caller.
+/// not connected. Use `output_within_status` when the result depends on the exit status.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn output_within(command: &mut std::process::Command, limit: std::time::Duration, clock: &Clock<'_>) -> std::io::Result<Vec<u8>> {
+    output_within_status(command, limit, clock).map(|(output, _)| output)
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn output_within_status(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+    clock: &Clock<'_>,
+) -> std::io::Result<(Vec<u8>, std::process::ExitStatus)> {
     use std::io::Read as _;
     use std::process::Stdio;
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
@@ -821,11 +836,11 @@ fn output_within(command: &mut std::process::Command, limit: std::time::Duration
     let deadline = (clock.now)() + limit;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
                 // A moment's grace, so output written just before an exit at the deadline counts.
                 let left = deadline.saturating_duration_since((clock.now)()).max(std::time::Duration::from_millis(100));
                 return match rx.recv_timeout(left) {
-                    Ok(read) => read,
+                    Ok(read) => read.map(|bytes| (bytes, status)),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(timed_out()),
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other("the command's output was lost")),
                 };

@@ -23,6 +23,18 @@ output may have been accepted, ask the operator to check the stack before anothe
 
 - **macOS/Linux:** CUPS `lpstat`, `lpoptions` and `lp`. Jobs stream through stdin. Exact-size
   sheets use `fit-to-page=false`; shrink-to-fit uses IPP `print-scaling=auto-fit`.
+- **CUPS media:** `cups::media_catalog` looks up the selected queue on a worker. It uses
+  dimensions and labels from a local PPD, media choices from `lpoptions`, and IPP
+  media attributes for local queues without a PPD. For a remote queue it can supplement
+  `lpoptions` with the installed `ipptool` client over TLS at the scheduler selected by
+  `lpstat -H`. The catalog uses the credentials libcups can access without interaction.
+  If stock `ipptool` cannot answer an authentication challenge without a terminal, the bounded
+  query leaves the client-visible paper choices available. `cups::media_catalog_at` queries an
+  explicitly selected IPP endpoint.
+  The catalog lists fixed choices in points. When structured IPP media describes several
+  roll widths, each retains its own allowed lengths. A fixed key or `MediaCatalog::custom_media`
+  can be sent as `Job::options`'s `media` value through `lp`. Submitting a media choice
+  from this catalog requires the `lp` transport.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
   the system Print dialog's Paper Feed: Auto Select. Without it CUPS uses the PPD's default
   tray, and a printer whose default tray is empty holds the job while CUPS reports it completed

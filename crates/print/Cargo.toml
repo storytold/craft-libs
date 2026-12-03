@@ -79,6 +79,12 @@ roxmltree = "0.21"
 # Inflating the print-ready PDF's cross-reference and object streams (src/sheets.rs).
 miniz_oxide = "0.9"
 
+[target.'cfg(unix)'.dependencies]
+# Structured CUPS ipptool output, including IPP media collections.
+craft-plist = { workspace = true }
+# A private request file for the optional CUPS ipptool client.
+tempfile = "3"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser's print dialog (src/browser.rs): the PDF as an object URL in a hidden iframe
 # (MIT OR Apache-2.0).
@@ -90,6 +96,7 @@ web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Html
 craft-jpeg = { workspace = true }
 craft-pdf = { workspace = true, features = ["content"] }
 craft-testkit = { workspace = true, features = ["log"] }
+craft-plist = { workspace = true }
 craft-ui = { workspace = true, features = ["suite"] }
 skrifa = { workspace = true }
 tempfile = "3"

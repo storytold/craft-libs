@@ -166,6 +166,62 @@ fn printer_name(name: &str) -> Vec<u8> {
     attr(0x42, "printer-name", name.as_bytes())
 }
 
+#[trial]
+fn printer_media_comes_from_one_driverless_queue() {
+    let mut printer = group(GROUP_PRINTER);
+    for (name, value) in [
+        ("media-supported", "iso_a4_210x297mm"),
+        ("", "na_letter_8.5x11in"),
+        ("", "custom_min_50x75mm"),
+        ("", "custom_max_600x1200mm"),
+        ("", "custom_card_63x90mm"),
+        ("", "vendor_unknown"),
+        ("media-default", "na_letter_8.5x11in"),
+    ] {
+        printer.extend(attr(TAG_KEYWORD, name, value.as_bytes()));
+    }
+    let fake = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0, &[&printer]))]).unwrap();
+    let queue = Destination { name: "Label+Office".into(), is_class: false };
+    let result = ipp::media_catalog_at(fake.endpoint(), &queue);
+    let request = fake.request().unwrap();
+    fake.stop();
+    let catalog = result.unwrap();
+    assert!(request.starts_with(b"POST /printers/Label%2BOffice HTTP/1.1\r\n"));
+    let payload = ipp_body(&request).unwrap();
+    assert_eq!(&payload[2..4], &[0, 0x0B]);
+    assert!(has(payload, &attr(TAG_KEYWORD, "requested-attributes", b"media-supported")));
+    assert!(has(payload, &attr(TAG_KEYWORD, "", b"media-default")));
+    assert_eq!(catalog.default.as_deref(), Some("na_letter_8.5x11in"));
+    assert!(has(payload, &attr(TAG_KEYWORD, "", b"media-size-supported")));
+    let [a4, letter, card] = catalog.sizes.as_slice() else { panic!("expected both standards and the named card") };
+    assert!(a4.width < letter.width && card.width < a4.width);
+    assert!(catalog.custom_media(card.width, card.height).is_some());
+}
+
+#[trial]
+fn driverless_rolls_keep_the_width_and_length_limits_for_each_roll() {
+    let mut printer = group(GROUP_PRINTER);
+    // The old min/max keywords encompass both rolls. The actual supported sizes are disjoint.
+    printer.extend(attr(TAG_KEYWORD, "media-supported", b"custom_min_50x75mm"));
+    printer.extend(attr(TAG_KEYWORD, "", b"custom_max_200x500mm"));
+    for (name, width, lo, hi) in [("media-size-supported", 5_000_i32, 7_500_i32, 12_000_i32), ("", 20_000, 30_000, 50_000)] {
+        printer.extend(attr(0x34, name, &[]));
+        printer.extend(attr(0x4a, "", b"x-dimension"));
+        printer.extend(attr(0x21, "", &width.to_be_bytes()));
+        printer.extend(attr(0x4a, "", b"y-dimension"));
+        printer.extend(attr(0x33, "", &[lo.to_be_bytes(), hi.to_be_bytes()].concat()));
+        printer.extend(attr(0x37, "", &[]));
+    }
+    let fake = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0, &[&printer]))]).unwrap();
+    let catalog = ipp::media_catalog_at(fake.endpoint(), &Destination { name: "Rolls".into(), is_class: false }).unwrap();
+    fake.stop();
+    assert_eq!(catalog.custom_ranges.len(), 2);
+    let pt = |hundredths_mm: i32| (f64::from(hundredths_mm) / 100.0) * 72.0 / 25.4;
+    for (width, length, accepted) in [(5000, 9000, true), (20000, 38000, true), (5000, 38000, false), (10000, 9000, false)] {
+        assert_eq!(catalog.custom_media(pt(width), pt(length)).is_some(), accepted);
+    }
+}
+
 /// One attribute, framed the way the client frames them, so `has` finds it in a request.
 fn attr(tag: u8, name: &str, value: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
