@@ -793,6 +793,7 @@ ppt-binary = ["dep:craft-ppt-binary"]
 pptx = ["dep:craft-pptx"]
 
 prc = ["dep:craft-prc"]
+prc-mesh = ["prc", "craft-prc/mesh"]
 
 prepress = ["dep:craft-prepress"]
 prepress-flatten = ["prepress", "craft-prepress/flatten"]

@@ -126,6 +126,29 @@ fn corners_become_one_vertex_each_and_missing_normals_stay_missing() {
 }
 
 #[test]
+fn a_concave_face_round_trips_with_its_notch_empty() {
+    // An L whose first corner cannot see the inner corner: a fan from it covers the notch.
+    let positions = vec![[2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.0]];
+    let part = Part { corners: (0..6).map(Corner::at).collect(), face_sizes: vec![6], ..Part::default() };
+    let mesh = Mesh { positions, parts: vec![part], ..Mesh::default() };
+    let out = mesh_scene_from(&Scene::from_meshes(vec![mesh], Vec::new()), 1000.0, UpAxis::Z);
+    let model = assemble(&write_prc(&out.scene).unwrap().prc);
+    assert_eq!(model.triangles, 4);
+    let notch = [1.2, 1.2];
+    let mut area = 0.0;
+    for m in &model.meshes {
+        for t in &m.triangles {
+            let [a, b, c] = t.map(|i| m.positions[i as usize]);
+            let side = |p: [f64; 3], q: [f64; 3], r: [f64; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+            let s = [side(a, b, notch), side(b, c, notch), side(c, a, notch)];
+            assert!(!(s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)), "triangle {t:?} covers the notch");
+            area += side(a, b, [c[0], c[1]]).abs() / 2.0;
+        }
+    }
+    assert!((area - 3.0).abs() < 1e-9, "the L's area, not more: {area}");
+}
+
+#[test]
 fn hostile_indices_and_hierarchies_are_dropped_not_followed() {
     let mut mesh = triangle(Some(7));
     // A second triangle over two unused positions and one past the list, last.

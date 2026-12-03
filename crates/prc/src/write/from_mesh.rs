@@ -190,7 +190,7 @@ fn primitive(m: &Mesh, part: &Part, slots: &[Option<TextureRef>], counts: &mut C
     let transform = slot.and_then(|t| t.transform);
     let mut out = ScenePrimitive { material, ..ScenePrimitive::default() };
     let mut ids: HashMap<Corner, u32> = HashMap::new();
-    'tri: for t in part.triangles() {
+    'tri: for t in part.triangles_in(&m.positions) {
         // Checked first, so a dropped triangle leaves no vertex behind.
         if t.iter().any(|c| c.position as usize >= m.positions.len()) {
             counts.bad_triangles = counts.bad_triangles.saturating_add(1);
