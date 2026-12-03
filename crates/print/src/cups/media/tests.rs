@@ -1,4 +1,4 @@
-use super::{MediaCatalog, lpoptions_media, ppd_media, scheduler_server};
+use super::{MediaCatalog, catalog_queue, lpoptions_media, ppd_media, scheduler_server};
 use craft_ui::testing::trial;
 
 #[trial]
@@ -95,4 +95,13 @@ fn legacy_japanese_media_keep_the_driver_keyword_and_physical_size() {
             ("Yonroku-Ban", 127, 188),
         ]
     );
+}
+
+#[trial]
+fn instance_uses_its_base_queue_for_driver_media() {
+    assert_eq!(catalog_queue("Office"), Some("Office"));
+    assert_eq!(catalog_queue("Office/Labels"), Some("Office"));
+    for invalid in ["", "-Office", "Office/", "/Labels", "Office/../Labels", "Office/..", "Office/A/B", "Office/bad name", "Office/bad\\name"] {
+        assert_eq!(catalog_queue(invalid), None, "{invalid:?}");
+    }
 }

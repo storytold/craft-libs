@@ -109,21 +109,34 @@ fn valid_size(width: f64, height: f64) -> bool {
     width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
 }
 
+// CUPS instances are user presets, not IPP destinations. lpoptions takes queue/instance,
+// while the PPD and the IPP printer URI belong to the base queue.
+#[cfg(any(test, unix))]
+fn catalog_queue(printer: &str) -> Option<&str> {
+    let (queue, instance) = printer.split_once('/').map_or((printer, None), |(q, i)| (q, Some(i)));
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.len() <= super::MAX_NAME
+            && !matches!(part, "." | "..")
+            && !part.starts_with('-')
+            && !part.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ' ' | '#'))
+    };
+    (valid(queue) && instance.is_none_or(valid)).then_some(queue)
+}
+
 /// Read one queue's media on Unix using the configured CUPS client tools, local PPD and IPP.
 /// Run on a worker. For a caller-selected IPP endpoint or a CUPS class, use [`media_catalog_at`].
 #[cfg(unix)]
 pub fn media_catalog(printer: &str) -> MediaCatalog {
     use std::process::Command;
 
-    let destination = Destination { name: printer.into(), is_class: false };
-    if printer.contains([' ', '\t', '#']) || destination_path(&destination).is_err() {
-        return MediaCatalog::default();
-    }
+    let Some(queue) = catalog_queue(printer) else { return MediaCatalog::default() };
+    let destination = Destination { name: queue.into(), is_class: false };
     let server = selected_scheduler();
     let mut catalog = server
         .as_ref()
         .filter(|server| system_ppd_directory(server))
-        .and_then(|_| crate::local_ppd(printer))
+        .and_then(|_| crate::local_ppd(queue))
         .map(|ppd| ppd_media(&ppd))
         .unwrap_or_default();
     let needs_ipp = catalog.sizes.is_empty() && catalog.custom_ranges.is_empty();
