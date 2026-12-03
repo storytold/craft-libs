@@ -14,7 +14,7 @@ use craft_keymap::{Chord, Key, Mods};
 use craft_ui::canvas::{CanvasTool, CropApply, CropOverlay, CropOverlayOutput, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::patterns::form_dialogs::{Param, ParamDialog, ParamKind};
-use craft_ui::primitives::Draw;
+use craft_ui::primitives::{Draw, ToolIcon};
 use craft_ui::runtime::env::{Env, Units};
 use craft_ui::runtime::pointer;
 use egui::{Pos2, Rect, Ui};
@@ -271,7 +271,8 @@ impl CropTool {
         let mut overlay = CropOverlay::new(words.frame.clone(), Bind::bound(frame))
             .guide((settings.guide, settings.guide_orientation))
             .guide_show(settings.guide_show)
-            .shield(settings.shield.clone());
+            .shield(settings.shield.clone())
+            .draw_icon(ToolIcon::Crop.icon());
         if let Some(ratio) = ratio {
             overlay = overlay.ratio(ratio);
         }

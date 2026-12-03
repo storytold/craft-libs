@@ -51,6 +51,10 @@ struct Setup {
     view: CanvasView,
     /// The overlay crops one placed picture with this source.
     object: Option<Rect>,
+    /// The tool's icon on the cursor where a press draws a frame.
+    draw_icon: Option<craft_behavior::IconId>,
+    /// The canvas shows its precise cursors (Caps Lock).
+    precise: bool,
     /// The frame cannot be turned.
     upright: bool,
 }
@@ -75,6 +79,8 @@ impl Setup {
             min_side: None,
             view: CanvasView::new(egui::Rect::ZERO, Point::new(200.0, 150.0), 1.0),
             object: None,
+            draw_icon: None,
+            precise: false,
             upright: false,
         }
     }
@@ -139,6 +145,55 @@ fn crop_body_shows_grab_and_grabbing_during_move() {
     rig.release(at + Vec2::new(30.0, 0.0));
 }
 
+/// Where a press draws a frame (the untouched default frame, a dismissed frame's canvas, the outside with
+/// `CropOutside::NewFrame`), the cursor is the crosshair with the tool's icon when the host names one; the precise
+/// cursors give the plain crosshair, and without an icon the system crosshair stays. The resize and grab cursors
+/// keep theirs (photocraft#16823).
+/// A change to a test setup.
+type Tweak = fn(&mut Setup);
+
+#[trial]
+fn where_a_press_draws_a_frame_the_cursor_carries_the_tools_icon() {
+    use craft_behavior::{Cursor, CursorIcon, IconId, PaintedCursor, PointerGlyph};
+    let icon = IconId::new("crop");
+    let with_icon = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Crosshair, icon.clone())));
+    let cursor_at = |setup: Setup, crop: CropBox, x: f64, y: f64| {
+        let mut rig = Rig::new(crop, setup);
+        let at = rig.at(x, y);
+        rig.move_to(at);
+        craft_ui::runtime::cursor::current(&rig.frames.ctx)
+    };
+    let setups = |f: Tweak| {
+        let mut plain = Setup::new();
+        f(&mut plain);
+        let mut iconic = plain.clone();
+        iconic.draw_icon = Some(icon.clone());
+        let mut precise = iconic.clone();
+        precise.precise = true;
+        [plain, iconic, precise]
+    };
+    let cases: [(Tweak, f64, f64); 3] =
+        [(|s| s.default_frame = true, 200.0, 150.0), (|s| s.hidden = true, 200.0, 150.0), (|s| s.outside = CropOutside::NewFrame, 20.0, 20.0)];
+    for (i, (case, x, y)) in cases.into_iter().enumerate() {
+        let [plain, iconic, precise] = setups(case);
+        assert_eq!(
+            cursor_at(plain, CropBox::upright(RECT), x, y),
+            Some(Cursor::System(CursorIcon::Crosshair)),
+            "case {i}: no icon, the system crosshair"
+        );
+        assert_eq!(cursor_at(iconic, CropBox::upright(RECT), x, y), with_icon, "case {i}: the crosshair with the icon");
+        assert_eq!(
+            cursor_at(precise, CropBox::upright(RECT), x, y),
+            Some(Cursor::Painted(PaintedCursor::Crosshair)),
+            "case {i}: precise, the crosshair"
+        );
+    }
+    // A drawn frame's body keeps the grab hand with an icon named.
+    let mut iconic = Setup::new();
+    iconic.draw_icon = Some(icon);
+    assert_eq!(cursor_at(iconic, CropBox::upright(RECT), 200.0, 150.0), Some(Cursor::System(CursorIcon::Grab)), "a drawn frame's body");
+}
+
 impl Rig {
     fn new(crop: CropBox, setup: Setup) -> Self {
         let (crop, setup, seen) = (Rc::new(RefCell::new(crop)), Rc::new(RefCell::new(setup)), Rc::new(RefCell::new(Seen::default())));
@@ -156,7 +211,7 @@ impl Rig {
                 targets.add(SnapTarget::new(Axis::X, y, SnapKind::Guide));
             }
             let snap = Snap::new(Arc::new(targets), SnapOptions::default());
-            let _ = Canvas::new("Document").view(s.view).snap(snap).show(ui, |ui, body| {
+            let _ = Canvas::new("Document").view(s.view).snap(snap).precise_cursors(s.precise).show(ui, |ui, body| {
                 let mut value = c.borrow_mut();
                 let mut overlay = CropOverlay::new("Crop", Bind::bound(&mut *value)).guide_show(s.guide_show).outside(s.outside);
                 if let Some(area) = s.area {
@@ -194,6 +249,9 @@ impl Rig {
                 }
                 if let Some(source) = s.object {
                     overlay = overlay.scope(CropScope::object(source));
+                }
+                if let Some(icon) = s.draw_icon.clone() {
+                    overlay = overlay.draw_icon(icon);
                 }
                 if s.upright {
                     overlay = overlay.upright();
