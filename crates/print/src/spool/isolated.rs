@@ -14,7 +14,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::submission::{Failure, NativeStatus, Outcome};
+use crate::submission::{Failure, NativeStatus, Outcome, Receipt};
 
 #[cfg(windows)]
 const FLAG: &str = "--craft-print-helper";
@@ -100,6 +100,7 @@ enum Event {
     Ready,
     Cancelled,
     Sending,
+    Observed(Receipt),
     Done(Outcome),
 }
 
@@ -126,6 +127,16 @@ impl Submission {
     /// Recover the lifecycle state after poisoning without invoking another driver call.
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn sending(&self) {
+        let mut state = self.state();
+        let previous = std::mem::replace(&mut *state, State::Finished);
+        *state = match previous {
+            State::Running(input) | State::Sending(input) => State::Sending(input),
+            other => other,
+        };
+        self.0.1.notify_all();
     }
 
     /// Only an acknowledgement of the child's token can cancel a running helper. A timeout
@@ -213,6 +224,7 @@ impl Submission {
             .map_err(before_start)?;
         let child = Arc::new(Mutex::new(child));
         let mut granted = false;
+        let mut observed: Option<Receipt> = None;
         let outcome: Result<Option<Outcome>, String> = (|| {
             let (input, output) = {
                 let mut process = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -255,14 +267,16 @@ impl Submission {
                         self.0.1.notify_all();
                         return Ok(Some(Err(Failure::not_submitted(CANCELLED))));
                     }
-                    Event::Sending => {
-                        let mut state = self.state();
-                        let previous = std::mem::replace(&mut *state, State::Finished);
-                        *state = match previous {
-                            State::Running(input) | State::Sending(input) => State::Sending(input),
-                            other => other,
-                        };
-                        self.0.1.notify_all();
+                    Event::Sending => self.sending(),
+                    Event::Observed(receipt) => {
+                        if receipt.job_id.is_some() {
+                            match &mut observed {
+                                Some(previous) if previous.job_id == receipt.job_id => previous.status = receipt.status.or(previous.status),
+                                None => observed = Some(receipt),
+                                _ => {}
+                            }
+                            self.sending();
+                        }
                     }
                     Event::Done(result) => return Ok(Some(result)),
                 }
@@ -276,7 +290,7 @@ impl Submission {
         }
         let status = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).wait();
         let exit = status.as_ref().ok().and_then(|status| NativeStatus::from_exit(*status));
-        match outcome {
+        let result = match outcome {
             Ok(Some(Ok(receipt))) if status.is_ok_and(|status| status.success()) => Ok(receipt),
             Ok(Some(Ok(receipt))) => {
                 Err(Failure::OutcomeUnknown { message: "the print helper failed after its receipt".into(), status: exit, receipt: Some(receipt) })
@@ -286,6 +300,31 @@ impl Submission {
                 let message = outcome.err().unwrap_or_else(|| "the print helper stopped without a receipt".into());
                 Err(if granted { Failure::unknown(message) } else { Failure::not_submitted(message) }.with_status(exit))
             }
+        };
+        retain_observation(result, observed)
+    }
+}
+
+/// A helper can lose its final reply after forwarding a native job ID. That earlier evidence
+/// survives the transport failure and also fills an absent ID in a normal reply.
+fn retain_observation(outcome: Outcome, observed: Option<Receipt>) -> Outcome {
+    let Some(observed) = observed else { return outcome };
+    let add_id = |mut receipt: Receipt| {
+        if receipt.job_id.is_none() {
+            receipt.job_id.clone_from(&observed.job_id);
+        }
+        receipt.status = receipt.status.or(observed.status);
+        receipt
+    };
+    match outcome {
+        Ok(receipt) => Ok(add_id(receipt)),
+        Err(Failure::NotSubmitted { message, status }) => Err(Failure::OutcomeUnknown { message, status, receipt: Some(observed) }),
+        Err(Failure::OutcomeUnknown { message, status, receipt }) => {
+            let receipt = match receipt {
+                Some(receipt) => add_id(receipt),
+                None => observed,
+            };
+            Err(Failure::OutcomeUnknown { message, status, receipt: Some(receipt) })
         }
     }
 }
@@ -343,7 +382,7 @@ pub(crate) fn remove_inputs(directory: &Path) -> Result<(), String> {
 pub(crate) fn helper(
     directory: &Path,
     cancel_request: impl Fn(&crate::Cancel) -> bool + Send + 'static,
-    submit: impl FnOnce(&[u8], &crate::Job, &crate::Cancel) -> Outcome,
+    submit: impl FnOnce(&[u8], &crate::Job, &crate::Cancel, fn(Receipt)) -> Outcome,
 ) -> Result<(), Failure> {
     let mut input = BufReader::new(std::io::stdin());
     emit(&Event::Ready).map_err(Failure::not_submitted)?;
@@ -381,7 +420,9 @@ pub(crate) fn helper(
     let pdf = std::fs::File::open(directory.join("input.pdf")).map_err(before_start)?;
     let pdf = bounded(pdf, MAX_PDF).map_err(Failure::not_submitted)?;
     remove_inputs(directory).map_err(Failure::not_submitted)?;
-    let result = submit(&pdf, &request.job().map_err(Failure::not_submitted)?, &cancel);
+    let result = submit(&pdf, &request.job().map_err(Failure::not_submitted)?, &cancel, |receipt| {
+        let _ = emit(&Event::Observed(receipt));
+    });
     emit(&Event::Done(result)).map_err(Failure::unknown)
 }
 
@@ -396,7 +437,9 @@ pub fn helper_main() -> Option<i32> {
         return None;
     }
     let result = args.next().ok_or_else(|| Failure::not_submitted("print helper directory missing")).and_then(|dir| {
-        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel| crate::submit_cancellable_with_receipt(pdf, job, &mut |_, _| {}, cancel))
+        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel, _observed| {
+            crate::submit_cancellable_with_receipt(pdf, job, &mut |_, _| {}, cancel)
+        })
     });
     if let Err(message) = &result {
         let _ = emit(&Event::Done(Err(message.clone())));

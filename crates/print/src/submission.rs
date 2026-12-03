@@ -12,6 +12,15 @@ pub enum JobId {
     Windows(u32),
 }
 
+impl std::fmt::Display for JobId {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cups(id) => out.write_str(id),
+            Self::Ipp(id) | Self::Windows(id) => write!(out, "{id}"),
+        }
+    }
+}
+
 /// Native diagnostic information from the submission operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
@@ -137,7 +146,10 @@ impl std::fmt::Display for Failure {
             Self::OutcomeUnknown { message, receipt, status } => {
                 out.write_str(message)?;
                 if let Some(receipt) = receipt {
-                    write!(out, " (queue receipt: {})", receipt.message)?;
+                    match &receipt.job_id {
+                        Some(id) => write!(out, " (queue job {id})")?,
+                        None => write!(out, " (queue receipt: {})", receipt.message)?,
+                    }
                 }
                 if let Some(status) = status {
                     write!(out, " ({status})")?;
