@@ -20,7 +20,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, wheel_lines};
+use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
@@ -115,6 +115,13 @@ fn rig_full(
 fn open(fx: &mut Fixture) {
     fx.key(Key::Tab, Modifiers::NONE);
     fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.settle();
+}
+
+fn secondary_click(fx: &mut Fixture, at: egui::Pos2) {
+    fx.frame(vec![moved(at)]);
+    fx.frame(vec![secondary(at, true)]);
+    fx.frame(vec![secondary(at, false)]);
     fx.settle();
 }
 
@@ -1354,6 +1361,50 @@ fn a_star_flips_the_favourite_without_picking_or_closing() {
     let state = state.borrow();
     assert_eq!(state.settings.favorites, ["Hack"], "Hack is starred");
     assert_eq!(state.family, "Inter", "the star picks nothing");
+}
+
+#[trial]
+fn secondary_click_on_a_library_family_records_the_pick_but_its_star_does_not() {
+    let (mut fx, state) = library_rig();
+    fx.key(Key::F10, Modifiers::SHIFT);
+    fx.settle();
+    assert!(present(&fx, "Favorite Inter"), "the keyboard context request leaves the list open");
+    assert_eq!(state.borrow().family, "Inter");
+
+    let star = fx.by_label("Favorite Hack").expect("Hack's star").rect.center();
+    secondary_click(&mut fx, star);
+    assert!(present(&fx, "Favorite Inter"), "the star leaves the list open");
+    assert_eq!(state.borrow().family, "Inter");
+    assert!(state.borrow().settings.favorites.is_empty());
+
+    let family = fx.texts().iter().find(|text| text.text == "Hack").expect("a visible Hack row").rect.center();
+    secondary_click(&mut fx, family);
+    assert_eq!(state.borrow().family, "Hack");
+    assert_eq!(state.borrow().settings.recent, ["Hack"]);
+    assert!(!present(&fx, "Favorite Inter"), "the pick closes the list");
+
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    let banner = fx.by_label("Font preview: Hack").expect("the banner for the selected font").rect;
+    let inter = fx.texts().iter().find(|text| text.text == "Inter" && text.rect.top() >= banner.bottom()).expect("an Inter row").rect.center();
+    secondary_click(&mut fx, inter);
+    assert_eq!(state.borrow().family, "Inter");
+    assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "secondary picks share the newest-first list");
+}
+
+#[trial]
+fn secondary_click_on_a_library_style_commits_the_family_and_style_once() {
+    let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]);
+    let (mut fx, seen) = rig(catalog, Vec::new());
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the family row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let style = fx.texts().iter().find(|text| text.text == "SemiBold").expect("the expanded style").rect.center();
+    secondary_click(&mut fx, style);
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("SemiBold".to_owned()))]);
+    assert!(!present(&fx, "SemiBold"), "the style pick closes the list");
 }
 
 /// The class column is a list of options: a class narrows the list, All Classes brings every family back.

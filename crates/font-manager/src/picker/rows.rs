@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Preview, Selection, SizeHint};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::Catalog;
 use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
@@ -24,6 +24,7 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{FacesCx, IconSpec};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::StageAccess;
+use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
 use super::rank::{FamilyInfos, Language, Listing, host_rows, list, shown_name};
@@ -768,6 +769,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         events
     });
     let mut picked: Option<SlotKey> = None;
+    let secondary = !plain && pointer::press_state(&cx.response.ctx).release == Some(PointerButton::Secondary);
     for event in events.into_iter().flatten() {
         match event {
             CollectionEvent::LeadMoved { key, by } => {
@@ -794,6 +796,16 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 }
             }
             CollectionEvent::Activate(key) => picked = Some(key),
+            // The library uses a secondary click on a font to pick it. The collection also sends context requests
+            // from the keyboard and from row controls, so take only a pointer release on the font row itself.
+            CollectionEvent::ContextMenu(request)
+                if secondary
+                    && request.column.as_ref().is_some_and(|column| column != &STAR)
+                    && request.part.is_none()
+                    && matches!(&request.key, SlotKey::Family { .. } | SlotKey::Style { .. }) =>
+            {
+                picked = Some(request.key);
+            }
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == SIMILAR => {
                 if let (Some(filters), Some(Slot::Family { row, .. })) = (filters.as_mut(), slot_of(&slots, &key)) {
                     filters.similar = Some(row.family.clone());
