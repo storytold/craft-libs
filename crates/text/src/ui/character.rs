@@ -20,14 +20,13 @@ use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
 use craft_ui::choice::Swatch;
-#[cfg(feature = "font-picker")]
 use craft_ui::contract::Bind;
 use craft_ui::contract::{Entry, FieldLayout, GlyphLabel, LabelKind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _};
+use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _};
 use egui::{Response, Ui};
 
 pub(crate) mod format_text;
@@ -47,8 +46,8 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, leading_row_keyed, mark, mixed,
-    number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed, number_change,
+    number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -544,6 +543,20 @@ pub enum Kerning {
     Optical,
     /// A value in thousandths of an em; 0 is none.
     Manual(f32),
+}
+
+/// The leading field has a single named value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AutoLeading;
+
+impl NumberName for AutoLeading {
+    fn id(self) -> u32 {
+        AUTO_ROW
+    }
+
+    fn from_id(id: u32) -> Option<Self> {
+        (id == AUTO_ROW).then_some(Self)
+    }
 }
 
 /// The names a kerning field holds besides a number.
@@ -1067,16 +1080,32 @@ impl<'a> CharacterControls<'a> {
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
-                        edits.extend(leading_row_keyed(
-                            &lengths,
-                            ui,
-                            &words,
-                            side,
-                            values.leading,
-                            values.size,
-                            &leading_presets,
-                            Some(keys::LEADING),
-                        ));
+                        let points = match values.leading {
+                            Some(Leading::Fixed(points)) => Some(points),
+                            Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
+                            None => None,
+                        };
+                        let value = mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))));
+                        let label = words.leading.clone();
+                        let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
+                            NumberField::named(label, Bind::given(value))
+                                .lengths(unit.lengths())
+                                .range(LEADING_RANGE)
+                                .presets(&leading_presets)
+                                .scrub_by_label()
+                                .mixed_word(true)
+                                .sizing(Sizing::FillWidth)
+                                .doc_key(keys::LEADING)
+                                .show(ui)
+                                .edit
+                                .events
+                        });
+                        edits.extend(
+                            field
+                                .inner
+                                .unwrap_or_default()
+                                .map(|value| CharacterChange::Leading(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))),
+                        );
                     }
                     Cell::FontHeight => {
                         let entries = font_height_entries(&words);
