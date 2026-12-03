@@ -208,7 +208,7 @@ pub struct Job {
 
 /// The settings a Windows printer driver's own dialog returned for one printer
 /// ([`driver_settings_dialog`]): its DEVMODE, private part included.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DriverSettings {
     printer: String,
     dev_mode: rgb::DevMode,
@@ -235,6 +235,14 @@ impl Job {
             .find(|(key, _)| key.eq_ignore_ascii_case("print-color-mode"))
             .filter(|(_, value)| value.eq_ignore_ascii_case("color"))
             .map(|_| OutputColor::Color)
+    }
+}
+
+// Vendor settings can contain a Secure Print PIN. A job diagnostic may identify
+// the printer, but must never format the opaque bytes returned by its driver.
+impl std::fmt::Debug for DriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriverSettings").field("printer", &self.printer).finish_non_exhaustive()
     }
 }
 
