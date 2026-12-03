@@ -222,6 +222,8 @@ fn undo_steps_the_dialog_values_and_a_drag_is_one_step() {
     fixture.drag(&slider, vec2(60.0, 0.0)).settle();
     let dragged = radius();
     assert_ne!(dragged, opened, "the drag moved the radius");
+    let tree = fixture.tree();
+    assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON), "the slider handed focus to its number field");
     let check = fixture.by_label("Smooth").expect("the smooth row has a check box");
     fixture.click(&check).settle();
     assert!(smooth());
