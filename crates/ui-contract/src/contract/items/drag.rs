@@ -570,6 +570,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// A free layout's move starting on item `at`. A move carries the selection, so the drag moves the item it started
+    /// on: a plain press outside the selection that the click would have picked picks now, and so does a press a part
+    /// of the item handed on to it (a Dot's body), which left the selection alone. A collection that keeps its
+    /// selection on a drag (`DragSelection::Preserve`) moves only the lead there, so the move carries that item alone.
+    fn take_moved_item(&mut self, comp: &C, cx: &Cx<'_, C>, props: &CollectionProps, at: usize) {
+        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
+        let pick = self.drags.pick.take().and_then(|key| self.index_of(&key));
+        let handed = (self.drags.moving.is_none() && !(mods.shift || mods.cmd) && !self.holds(at)).then_some(at);
+        let Some(at) = pick.or(handed) else { return };
+        if props.drag_selection == DragSelection::Preserve {
+            self.move_lead(at, crate::contract::collection::LeadSource::Pointer);
+        } else {
+            self.click_pick(comp, at, false, false, mods);
+        }
+    }
+
     fn free_move(&mut self, cx: &mut Cx<'_, C>, origin: Pos2, pos: Pos2) {
         let gesture = match self.drags.moving {
             Some(gesture) => gesture,
@@ -819,15 +835,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     && let Some(at) = hit
                 {
                     if free && self.drags.grabbed.is_none() {
-                        // A move carries the selection, so the drag moves the item it started on: a plain press outside
-                        // the selection that the click would have picked picks now, and so does a press a part of the
-                        // item handed on to it (a Dot's body), which left the selection alone.
-                        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
-                        let pick = self.drags.pick.take().and_then(|key| self.index_of(&key));
-                        let handed = (self.drags.moving.is_none() && !(mods.shift || mods.cmd) && !self.holds(at)).then_some(at);
-                        if let Some(at) = pick.or(handed) {
-                            self.click_pick(comp, at, false, false, mods);
-                        }
+                        self.take_moved_item(comp, cx, props, at);
                         self.free_move(cx, origin, layer(pos));
                         if !props.drag_payloads.is_empty()
                             && !rect.contains(layer(pos))

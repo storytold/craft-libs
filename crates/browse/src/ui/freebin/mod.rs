@@ -228,6 +228,13 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
         self
     }
 
+    /// Whether a drag of an unselected card selects it: by default it does, as a click would; under
+    /// `DragSelection::Preserve` the selection stays and the drag moves that card alone.
+    pub fn drag_selection(mut self, selection: craft_ui::contract::DragSelection) -> Self {
+        self.items = self.items.drag_selection(selection);
+        self
+    }
+
     /// The layout of this pass: every card at its stored place, else in the next cell of the flow, shifted by the drag
     /// in progress. Rects count from the screen's left, so a right-to-left view mirrors the positions.
     fn laid_out(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> craft_behavior::FreeLayout {

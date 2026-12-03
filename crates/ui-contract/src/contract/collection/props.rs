@@ -15,8 +15,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DragSelection {
-    /// Keeps the current selection.
+    /// As the layout has it: a flow's row drag keeps the selection; a free layout's move selects the item it starts
+    /// on, as a click would, as a node graph does.
     #[default]
+    ByLayout,
+    /// Keeps the current selection. A free layout's move of an unselected item moves the lead to it and carries it
+    /// alone, as a media bin's freeform cards do.
     Preserve,
     /// Selects an unselected grabbed row with a normal selection event.
     SelectUnselected,
@@ -418,7 +422,7 @@ impl CollectionProps {
         CollectionProps {
             select: SelectMode::None,
             reorder: None,
-            drag_selection: DragSelection::Preserve,
+            drag_selection: DragSelection::ByLayout,
             drag_scope: DragScope::Selection,
             keyboard_lead: None,
             rename: false,

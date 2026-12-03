@@ -36,7 +36,7 @@ use craft_theme::{Srgba, TypeRole};
 use craft_ui::bars::{Bar, BarKind, BreadcrumbBar};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, Entry, ListDrag, NoValue,
+    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, DragSelection, Entry, ListDrag, NoValue,
     OpenChange, Outcome, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
@@ -472,6 +472,8 @@ pub(super) struct ViewIn<'a, K: TextureKey, M: ?Sized> {
     /// The Freeform view's picture side at zoom 1, one size for the whole bin.
     pub card_size: Option<f32>,
     pub placement: FreePlacement,
+    /// Whether a Freeform card drag selects an unselected card.
+    pub drag_selection: DragSelection,
     pub prefix: Option<&'a str>,
     pub item_key: Option<&'a dyn Fn(&K) -> String>,
     pub reveal: Option<K>,
@@ -584,6 +586,7 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     grid: Option<f32>,
     card_size: Option<f32>,
     placement: FreePlacement,
+    drag_selection: DragSelection,
     prefix: Option<Arc<str>>,
     item_key: Option<ItemKeyFn<'a, K>>,
     reveal: Option<K>,
@@ -621,6 +624,7 @@ where
             grid: None,
             card_size: None,
             placement: FreePlacement::View,
+            drag_selection: DragSelection::ByLayout,
             prefix: None,
             item_key: None,
             reveal: None,
@@ -763,6 +767,13 @@ where
         self
     }
 
+    /// Whether a drag of an unselected Freeform card selects it. By default it does, as a click would; under
+    /// `DragSelection::Preserve` the selection stays as it was and the drag moves that card alone.
+    pub fn freeform_drag_selection(mut self, selection: DragSelection) -> Self {
+        self.drag_selection = selection;
+        self
+    }
+
     /// The prefix of every automation key the bin and its parts carry; without one no keys.
     pub fn automation_prefix(mut self, prefix: impl Into<Arc<str>>) -> Self {
         self.prefix = Some(prefix.into());
@@ -864,6 +875,7 @@ where
             grid,
             card_size,
             placement,
+            drag_selection,
             prefix,
             item_key,
             reveal,
@@ -1003,6 +1015,7 @@ where
                         grid,
                         card_size,
                         placement,
+                        drag_selection,
                         prefix: prefix.as_deref(),
                         item_key: item_key.as_deref(),
                         reveal: reveal.clone(),

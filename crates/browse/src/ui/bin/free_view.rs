@@ -45,6 +45,7 @@ where
         grid,
         card_size,
         placement,
+        drag_selection,
         prefix,
         item_key,
         reveal,
@@ -83,6 +84,7 @@ where
         .selection(selection)
         .zoom(state.settings.zoom as f32)
         .placement(placement)
+        .drag_selection(drag_selection)
         .aspect(ASPECT)
         .flow_all(searching)
         .caption(CaptionPlace::BelowInline)
