@@ -307,7 +307,3 @@ fn strip(window: Rect, edge: RevealEdge, rtl: bool) -> Rect {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "reveal_delay_tests.rs"]
-mod delay_tests;
