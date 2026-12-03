@@ -127,7 +127,11 @@ impl Client {
         if Instant::now() >= deadline {
             return Ok(None);
         }
-        match read_json(&mut self.reader, &mut self.partial, deadline) {
+        // A closed pipe must end this wait with `Closed`, not look like a quiet peer.
+        self.reader.get_ref().set_probe(true);
+        let read = read_json(&mut self.reader, &mut self.partial, deadline);
+        self.reader.get_ref().set_probe(false);
+        match read {
             Ok(None) => Err(LinkError::Closed),
             Ok(Some(value)) => {
                 if value.get("event").is_some() {
@@ -170,13 +174,13 @@ pub(crate) struct PipeTransport {
     stream: Stream,
     recv_timeout: std::cell::Cell<Option<Duration>>,
     send_timeout: std::cell::Cell<Option<Duration>>,
-    /// Client side only. A nonblocking pipe read that finds no data and one that finds a closed pipe
+    /// Client side only, and only while a caller turns it on. A nonblocking pipe read that finds no data and one that finds a closed pipe
     /// both come back as `Ok(0)` (`interprocess` turns `ERROR_NO_DATA` and `ERROR_BROKEN_PIPE` into
     /// the same EOF), and `peer_creds` keeps answering after the peer is gone. So while a read has
     /// nothing, the client writes one blank line now and then: a pipe whose peer has closed refuses
     /// the write, and a live peer skips the blank line. The server side does not probe, because
     /// its writer is another thread that could be in the middle of a line.
-    probe: bool,
+    probe: std::cell::Cell<bool>,
     last_probe: std::cell::Cell<Option<Instant>>,
 }
 
@@ -192,21 +196,22 @@ impl PipeTransport {
             stream,
             recv_timeout: std::cell::Cell::new(None),
             send_timeout: std::cell::Cell::new(None),
-            probe: false,
+            probe: std::cell::Cell::new(false),
             last_probe: std::cell::Cell::new(None),
         })
     }
 
-    /// A client's pipe: reads that find nothing check that the peer is still there.
-    pub(crate) fn probing(mut self) -> Self {
-        self.probe = true;
-        self
+    /// Whether reads that find nothing check that the peer is still there. Off unless a caller that
+    /// waits on a text line (`Client::next_event`) turns it on: a probe is a blank line, which a
+    /// binary frame stream (`BulkClient`) must never receive.
+    pub(crate) fn set_probe(&self, on: bool) {
+        self.probe.set(on);
     }
 
     /// True when the peer has closed the pipe. Always false for a transport that does not probe, and
     /// between probes.
     fn peer_is_gone(&mut self) -> bool {
-        if !self.probe || self.last_probe.get().is_some_and(|at| at.elapsed() < PROBE_EVERY) {
+        if !self.probe.get() || self.last_probe.get().is_some_and(|at| at.elapsed() < PROBE_EVERY) {
             return false;
         }
         self.last_probe.set(Some(Instant::now()));
@@ -274,6 +279,17 @@ impl Write for PipeTransport {
 }
 
 impl Transport {
+    /// Turn the liveness probe of a named pipe on or off. Other transports see a closed peer as EOF
+    /// already, so this does nothing for them.
+    pub(crate) fn set_probe(&self, on: bool) {
+        #[cfg(windows)]
+        if let Self::Pipe(pipe) = self {
+            pipe.set_probe(on);
+        }
+        #[cfg(not(windows))]
+        let _ = on;
+    }
+
     pub(crate) fn arm_recv_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         match self {
             Self::Local(stream) => {
@@ -355,7 +371,7 @@ fn open_transport(endpoint: &Endpoint) -> Result<(Transport, bool), LinkError> {
         Endpoint::Pipe { name } => {
             #[cfg(windows)]
             {
-                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name)?)?.probing()), true))
+                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name)?)?), true))
             }
             #[cfg(not(windows))]
             {
