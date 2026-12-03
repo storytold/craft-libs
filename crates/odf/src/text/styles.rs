@@ -280,6 +280,8 @@ struct StyleInfo {
     table_rel_width: Option<f32>,
     /// A table style's own space above and below (`fo:margin-top`, `fo:margin-bottom`), points.
     table_space: [Option<f32>; 2],
+    /// A table style's `fo:margin-left` and `fo:margin-right`, points (negative: past the page's margin).
+    table_margins: [Option<f32>; 2],
     /// A table-row style's `style:table-row-properties`: its height (`style:row-height`, exact)
     /// or least height (`style:min-row-height`), points.
     row_height: Option<(f32, bool)>,
@@ -679,6 +681,11 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
             for (i, k) in ["fo:margin-top", "fo:margin-bottom"].iter().enumerate() {
                 if let (Some(v), Some(slot)) = (get(a, k).and_then(length).filter(|v| v.is_finite()), s.table_space.get_mut(i)) {
                     *slot = Some(v.clamp(0.0, MAX_LEN));
+                }
+            }
+            for (i, k) in ["fo:margin-left", "fo:margin-right"].iter().enumerate() {
+                if let (Some(v), Some(slot)) = (get(a, k).and_then(length).filter(|v| v.is_finite()), s.table_margins.get_mut(i)) {
+                    *slot = Some(v.clamp(-MAX_LEN, MAX_LEN));
                 }
             }
         }
@@ -1502,6 +1509,12 @@ impl Styles {
     pub(super) fn table_space(&self, name: &str) -> [Option<f32>; 2] {
         let chain = self.chain(name);
         [0, 1].map(|i| chain.iter().find_map(|(_, s)| s.table_space.get(i).copied().flatten()))
+    }
+
+    /// A table style's left and right margins (points; each from the nearest style in the chain giving it).
+    pub(super) fn table_margins(&self, name: &str) -> [Option<f32>; 2] {
+        let chain = self.chain(name);
+        [0, 1].map(|i| chain.iter().find_map(|(_, s)| s.table_margins.get(i).copied().flatten()))
     }
 
     /// A table-row style's height (points) and whether it is exact, whole chain.

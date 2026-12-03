@@ -248,3 +248,33 @@ fn a_shared_edge_keeps_the_line_with_a_width_over_a_width_0_one() {
     assert!(out.contains(r#"fo:border-left="2pt solid #ff0000""#), "the left cell's right line: {out}");
     assert!(out.contains(r#"fo:border-bottom="1.5pt solid #00ff00""#), "the lower cell's top line: {out}");
 }
+
+/// A one-row table whose style states `props`, as the first block of a document.
+fn table_with(props: &str) -> Document {
+    let auto = format!(r#"<style:style style:name="Grid" style:family="table"><style:table-properties {props}/></style:style>"#);
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text><table:table table:style-name="Grid"><table:table-column table:number-columns-repeated="2"/><table:table-row><table:table-cell><text:p>left</text:p></table:table-cell><table:table-cell><text:p>right</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    import(&package(&content, None)).unwrap()
+}
+
+fn indent_of(d: &Document) -> Option<f32> {
+    d.body.iter().find_map(|b| b.as_table()).and_then(|t| t.props.indent)
+}
+
+#[test]
+fn a_table_that_stands_off_the_left_margin_keeps_where_it_stands() {
+    // Past the margin, and in from it: aligned left, offset by its own margin.
+    for (props, side) in
+        [(r#"style:width="10cm" fo:margin-left="-1cm""#, -1.0_f32), (r#"style:width="10cm" table:align="left" fo:margin-left="1.5cm""#, 1.5)]
+    {
+        let doc = table_with(props);
+        let want = side * 72.0 / 2.54;
+        let read = indent_of(&doc).unwrap_or_else(|| panic!("{props}: the table's offset is lost"));
+        assert!((read - want).abs() < 0.1, "{props}: read {read}");
+        // Saved from the model alone, and read again.
+        let back = import(&crate::text::tests::export_model(&doc).unwrap()).unwrap();
+        let again = indent_of(&back).unwrap_or_else(|| panic!("{props}: the offset is lost on save"));
+        assert!((again - want).abs() < 0.1, "{props}: saved as {again}");
+    }
+}

@@ -908,6 +908,7 @@ impl<'a> Builder<'a> {
             tb.props.fixed |= x.fixed;
             let space = |v: Option<f32>| v.filter(|v| v.is_finite() && *v > 0.0).map(|v| v.min(1584.0));
             (tb.props.space_before, tb.props.space_after) = (space(x.space[0]), space(x.space[1]));
+            tb.props.indent = x.indent.filter(|v| v.is_finite()).map(|v| v.clamp(-1584.0, 1584.0));
         }
         for (ri, r) in rows {
             let mut row = craft_wordmodel::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
