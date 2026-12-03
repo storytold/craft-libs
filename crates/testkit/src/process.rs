@@ -6,11 +6,14 @@
 //! reaped before the error returns, and `run` waits up to 2 seconds for the pipe readers to finish.
 //!
 //! On Unix the child leads its own process group, and the whole group is killed, so a process it
-//! started that still holds the output pipes ends too. A successful run waits for the child alone
-//! and leaves the other members of its group running. On Windows the child and its descendants run
+//! started that still holds the output pipes ends too. On Windows the child and its descendants run
 //! in a Job Object: a failed run terminates the job, and every run closes it when `run` returns,
-//! which ends any process still in it. A successful run waits for the child alone, not for every
-//! process in the job.
+//! which ends any process still in it.
+//!
+//! A successful run waits for the child to exit and for the end of both output streams. It does not
+//! wait for the child's descendants to exit, and on Unix it leaves the other members of the child's
+//! group running. A descendant that keeps standard output or standard error open holds the run until
+//! it closes the stream, so with `timeout: None` such a descendant can block `run` indefinitely.
 
 use std::fmt;
 use std::io::{self, Read};
