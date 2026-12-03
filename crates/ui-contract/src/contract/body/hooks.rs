@@ -1905,14 +1905,13 @@ impl BodyHooks<'_> {
         }
         self.extent = Some(extent);
         // A measuring run whose content leaves another view than the one it laid the content out for runs again there.
-        let leaves = (overflow_inset(scroll, extent, at.size(), bar), view_within(scroll, extent, at, self.strip));
-        if !run.real && leaves != laid_for {
-            self.view_moves = Some((extent.x, extent.y));
-        }
         // Content laid out beside the vertical bar's lane that overflows by less than a view may fit at the full width.
-        let shown = laid_for.1.height();
-        if !run.real && leaves == laid_for && laid_for.0.x > 0.0 && extent.y - shown < shown {
-            self.lane_overflows = Some((extent.x, extent.y));
+        // Each measuring sweep sets both, so the last of the sweeps that settle a label column decides them.
+        if !run.real {
+            let leaves = (overflow_inset(scroll, extent, at.size(), bar), view_within(scroll, extent, at, self.strip));
+            let shown = laid_for.1.height();
+            self.view_moves = (leaves != laid_for).then_some((extent.x, extent.y));
+            self.lane_overflows = (leaves == laid_for && laid_for.0.x > 0.0 && extent.y - shown < shown).then_some((extent.x, extent.y));
         }
         // Along an axis it scrolls the body took what the view shows; along the other it took its content.
         *bars = overflow_inset(scroll, extent, at.size(), bar);
