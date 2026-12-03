@@ -256,6 +256,7 @@ impl<'a> Type3<'a> {
         glyph_transform: Affine,
         paint: &Paint<'a>,
         device: &mut impl Device<'a>,
+        as_shape: bool,
     ) -> Option<()> {
         // PdfCraft patch: a glyph procedure may show text in this same font (through
         // inherited resources), recursing until the stack overflowed.
@@ -316,8 +317,8 @@ impl<'a> Type3<'a> {
             glyph.parent_resources.clone(),
         );
 
-        if is_shape_glyph {
-            let mut device = Type3ShapeGlyphDevice::new(device, paint.clone());
+        if is_shape_glyph || as_shape {
+            let mut device = Type3ShapeGlyphDevice::new(device, paint.clone(), as_shape);
             interpret(iter, &resources, &mut context, &mut device);
         } else {
             interpret(iter, &resources, &mut context, device);
@@ -336,13 +337,17 @@ impl CacheKey for Type3<'_> {
 struct Type3ShapeGlyphDevice<'a, 'b, T: Device<'a>> {
     inner: &'b mut T,
     paint: Paint<'a>,
+    /// PdfCraft patch: glyphs the procedure shows take `paint` too
+    /// (`Type3Glyph::interpret_as_shape`).
+    glyphs_too: bool,
 }
 
 impl<'a, 'b, T: Device<'a>> Type3ShapeGlyphDevice<'a, 'b, T> {
-    pub(crate) fn new(device: &'b mut T, paint: Paint<'a>) -> Self {
+    pub(crate) fn new(device: &'b mut T, paint: Paint<'a>, glyphs_too: bool) -> Self {
         Self {
             inner: device,
             paint,
+            glyphs_too,
         }
     }
 }
@@ -378,6 +383,7 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
         p: &Paint<'a>,
         draw_mode: &GlyphDrawMode,
     ) {
+        let p = if self.glyphs_too { &self.paint } else { p };
         self.inner
             .draw_glyph(g, transform, glyph_transform, p, draw_mode);
     }

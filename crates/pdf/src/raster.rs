@@ -36,11 +36,25 @@ pub struct Options {
     /// omitted while preserving what already fitted, and `Diagnostics::content_truncated` is set
     /// alongside `InterpreterWarning::ContentTruncated`. `None` keeps up to `2^31` values.
     pub max_coverage: Option<usize>,
+    /// Paint invisible text (rendering modes 3 and 7, such as an OCR layer) in this opaque sRGB
+    /// colour, for a view that shows where it lies; `None` paints none, as the standard says.
+    /// The colour wins over the text's own colours and over `color_replacement`; see
+    /// `hayro::RenderSettings::invisible_text` for the full rule. Display only: a print render
+    /// leaves it `None`.
+    pub invisible_text: Option<[u8; 3]>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { scale: [1.0, 1.0], size: None, offset: [0.0, 0.0], background: [0; 4], color_replacement: None, max_coverage: None }
+        Self {
+            scale: [1.0, 1.0],
+            size: None,
+            offset: [0.0, 0.0],
+            background: [0; 4],
+            color_replacement: None,
+            max_coverage: None,
+            invisible_text: None,
+        }
     }
 }
 
@@ -149,6 +163,7 @@ pub fn render_into<'a>(
     let rs = hayro::RenderSettings {
         color_replacement: options.color_replacement,
         max_coverage: options.max_coverage,
+        invisible_text: options.invisible_text,
         x_scale: options.scale[0],
         y_scale: options.scale[1],
         width: Some(width as u16),

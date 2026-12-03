@@ -243,7 +243,24 @@ impl<'a> Type3Glyph<'a> {
     ) {
         crate::context::drawing_within(&self.forms_drawing, || {
             self.font
-                .render_glyph(self, transform, glyph_transform, paint, device)
+                .render_glyph(self, transform, glyph_transform, paint, device, false)
+        });
+    }
+
+    /// PdfCraft patch: draw the glyph as if its procedure began with `d1`, whatever it says:
+    /// every path, stencil mask and nested glyph it paints takes `paint`, its own colour
+    /// operators are ignored, and its sampled images are left out. For a renderer that paints
+    /// a glyph in one requested colour.
+    pub fn interpret_as_shape(
+        &self,
+        device: &mut impl Device<'a>,
+        transform: Affine,
+        glyph_transform: Affine,
+        paint: &Paint<'a>,
+    ) {
+        crate::context::drawing_within(&self.forms_drawing, || {
+            self.font
+                .render_glyph(self, transform, glyph_transform, paint, device, true)
         });
     }
 

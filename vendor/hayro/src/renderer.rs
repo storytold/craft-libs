@@ -865,6 +865,8 @@ pub(crate) struct Renderer {
     pub(crate) outline_cache: Rc<std::cell::RefCell<HashMap<u128, Rc<BezPath>>>>,
     pub(crate) cur_mask: Option<Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// PdfCraft patch: the colour invisible text is shown in (`RenderSettings::invisible_text`).
+    pub(crate) invisible_text: Option<[u8; 3]>,
     pub(crate) scaler: Scaler,
     /// PdfCraft patch: low-detail preview render (see `InterpreterSettings::preview`).
     pub(crate) preview: bool,
@@ -1011,6 +1013,7 @@ impl Renderer {
             outline_cache: cache.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            invisible_text: None,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview,
             image_transparency_stack: Vec::new(),
@@ -1118,6 +1121,7 @@ impl Renderer {
                 outline_cache: self.outline_cache.clone(),
                 cur_mask: None,
                 in_type3_glyph: false,
+                invisible_text: None,
                 scaler: self.scaler,
                 preview: self.preview,
                 image_transparency_stack: Vec::new(),
@@ -1672,6 +1676,7 @@ impl Renderer {
             tiling_cells: TilingCells::default(),
             outline_cache: self.outline_cache.clone(),
             in_type3_glyph: false,
+            invisible_text: None,
             scaler: self.scaler,
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -1738,6 +1743,7 @@ impl Renderer {
             outline_cache: self.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            invisible_text: self.invisible_text,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -2218,6 +2224,29 @@ impl Renderer {
                 self.in_type3_glyph = false;
             }
         }
+    }
+
+    /// PdfCraft patch: fills invisible text in the requested colour, which nothing remaps.
+    fn show_invisible<'a>(
+        &mut self,
+        glyph: &Glyph<'a>,
+        transform: Affine,
+        glyph_transform: Affine,
+        [r, g, b]: [u8; 3],
+    ) {
+        let paint = Paint::Color(Color::from_rgba(
+            hayro_interpret::color::AlphaColor::from_rgba8(r, g, b, 255),
+        ));
+        let replacement = self.color_replacement.take();
+        match glyph {
+            Glyph::Outline(_) => self.fill_glyph(glyph, transform, glyph_transform, &paint),
+            Glyph::Type3(s) => {
+                let in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
+                s.interpret_as_shape(self, transform, glyph_transform, &paint);
+                self.in_type3_glyph = in_type3_glyph;
+            }
+        }
+        self.color_replacement = replacement;
     }
 
     fn stroke_glyph<'a>(
@@ -2799,6 +2828,10 @@ impl<'a> Device<'a> for Renderer {
             }
             GlyphDrawMode::Invisible | GlyphDrawMode::Clip => {
                 // PdfCraft patch: neither mode paints; clipping was installed by the interpreter.
+                // Only a render that shows invisible text paints them.
+                if let Some(rgb) = self.invisible_text {
+                    self.show_invisible(glyph, transform, glyph_transform, rgb);
+                }
             }
         }
     }
@@ -2911,6 +2944,7 @@ fn soft_mask_renderer(settings: &RenderSettings, width: u16, height: u16, previe
         tiling_cells: TilingCells::default(),
         outline_cache: Rc::new(std::cell::RefCell::new(HashMap::new())),
         in_type3_glyph: false,
+        invisible_text: None,
         scaler: Scaler::new(ResamplingFunction::CatmullRom),
         preview,
         image_transparency_stack: Vec::new(),
