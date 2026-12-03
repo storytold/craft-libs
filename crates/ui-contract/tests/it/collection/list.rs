@@ -571,6 +571,51 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
 }
 
+/// A list that names Delete, the rename key and Enter as its hover keys takes them over its rows while another list
+/// has the focus; one that names Delete only leaves the rename key and Enter to the focused list.
+#[trial]
+fn a_hovered_list_takes_the_item_keys_it_names_while_another_list_has_focus() {
+    use craft_ui::contract::HoverKeys;
+    for named in [HoverKeys::ALL, HoverKeys::DELETE] {
+        let words = Words::flat(&labels());
+        let (hovered, focused) = (Seen::default(), Seen::default());
+        let selection = RefCell::new(Selection::<usize>::default());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut held = selection.borrow().clone();
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = List::new(SelectMode::Single).hover_keys(named).selection(Bind::bound(&mut held));
+                hovered.take(list.id_salt("hovered").show_items(ui, &words, &mut |_, _| Row::new()));
+            });
+            *selection.borrow_mut() = held;
+            in_region(ui, Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW), |ui| {
+                focused.take(List::new(SelectMode::Single).id_salt("focused").show_items(ui, &words, &mut |_, _| Row::new()));
+            });
+        };
+        frames.idle(2, &mut show);
+        let row = hovered.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+        pointer::click(&mut frames, row, &mut show);
+        assert_eq!(selection.borrow().items, vec![1], "the press picks the row");
+        // A press on the other list's row gives it the focus and a lead of its own.
+        pointer::click(&mut frames, focused.rect.get().left_top() + Vec2::new(20.0, ROW_H * 0.5), &mut show);
+        frames.frame(vec![pointer::moved(row)], &mut show);
+        frames.idle(1, &mut show);
+        hovered.events.borrow_mut().clear();
+        focused.events.borrow_mut().clear();
+        for key in [Key::Delete, Key::Enter, Key::F2] {
+            press(&mut frames, key, Modifiers::NONE, &mut show);
+        }
+        let events = hovered.events.borrow();
+        let deleted = events.iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1]));
+        let activated = events.iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
+        let renamed = events.iter().any(|event| matches!(event, CollectionEvent::Rename(_)));
+        assert!(deleted, "{named:?}: Delete over the list deletes its pick");
+        assert_eq!((activated, renamed), (named.activate, named.rename), "{named:?}: Enter and F2 over the list act on its lead only where named");
+        let focused_activated = focused.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(_)));
+        assert_eq!(focused_activated, !named.activate, "{named:?}: an Enter the hovered list does not name stays the focused list's");
+    }
+}
+
 /// A press the focused list takes as a move or a stacking move is gone from egui's input, where the app reads its
 /// own shortcuts: one press, one action. A chord the list does not take still reaches the app.
 #[trial]

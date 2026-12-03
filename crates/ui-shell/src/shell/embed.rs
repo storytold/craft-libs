@@ -48,8 +48,11 @@ pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) 
 /// takes the close where the platform has one. eframe runs `logic` while the window is minimized or hidden too, so
 /// the close path runs there and nowhere else.
 pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
-    if windows::root_close_requested(ctx) && close_requested() == CloseDecision::Hold {
-        windows::hold_close(ctx);
+    if windows::root_close_requested(ctx) {
+        match close_requested() {
+            CloseDecision::Hold => windows::hold_close(ctx),
+            _ => windows::let_close(ctx),
+        }
     }
     windows::logic(ctx);
 }

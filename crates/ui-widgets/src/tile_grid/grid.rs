@@ -18,8 +18,8 @@ use super::{CaptionPlace, CaptionType, CardText, PictureEdge, Tile, TileActionPl
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
-    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowHeight, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply,
-    SweepStep, ToggleColumn, section_part,
+    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply, SweepStep,
+    ToggleColumn, section_part,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowTest, ThumbSize, ToggleState};
@@ -233,21 +233,17 @@ struct GridSizes {
 }
 
 impl GridSizes {
-    fn of(
-        cx: &StyleCx<'_>,
-        card: bool,
-        text: CardText,
-        caption_type: CaptionType,
-        rows: RowHeight,
-        regular_card_padding: bool,
-        action_place: TileActionPlace,
-    ) -> GridSizes {
-        let spacing =
-            ArrangeSpacing::new(if card { cx.tokens.space.gap.section } else { cx.tokens.space.gap.stack }, cx.tokens.space.gap.inline, rows.of(cx));
+    fn of<K: Clone + Eq + Hash + Send + Sync + 'static>(cx: &StyleCx<'_>, grid: &TileGrid<'_, K>) -> GridSizes {
+        let card = grid.card;
+        let spacing = ArrangeSpacing::new(
+            if card { cx.tokens.space.gap.section } else { cx.tokens.space.gap.stack },
+            cx.tokens.space.gap.inline,
+            grid.items.row_height.of(cx),
+        );
         GridSizes {
             card: cx.tokens.size.thumb.card,
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(cx, card, text, caption_type, regular_card_padding, action_place),
+            around: Tile::around(cx, card, grid.card_text, grid.caption_type, grid.regular_card_padding, grid.action_place, grid.name_lines),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
@@ -363,6 +359,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Framed cards use the theme's regular padding around their picture and caption.
     #[prop(flag)]
     regular_card_padding: bool,
+    /// The lines each plain tile's name wraps onto under its picture ([`Tile::name_lines`]); one by default.
+    #[prop]
+    name_lines: u8,
     /// How the edge of every picture shows when the tiles are not cards: open, or framed as slides or pages.
     #[prop]
     picture_edge: PictureEdge,
@@ -520,6 +519,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             card_text: CardText::File,
             caption_type: CaptionType::Small,
             regular_card_padding: false,
+            name_lines: 1,
             picture_edge: PictureEdge::Open,
             groups: &[],
             collapsible: false,
@@ -542,6 +542,29 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             events: Vec::new(),
         }
         .label(label)
+    }
+
+    /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
+    /// pictures at, so a thumbnail is made at the size the cells show it.
+    pub fn cell_picture_side(&self, ui: &Ui) -> f32 {
+        let style = self.sizes_in(ui);
+        self.picture_side(&style, None, style.around.get(self.caption, self.detail_line))
+    }
+
+    /// The width the grid takes to show one column of its cards at their size, from its style in the env of `ui`: the
+    /// least width of a pane that holds the grid, under which its cards shrink.
+    pub fn column_width(&self, ui: &Ui) -> f32 {
+        let style = self.sizes_in(ui);
+        let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
+        let around = style.around.get(self.caption, self.detail_line);
+        style.card(self.picture_side(&style, None, around), aspect, around).x + 2.0 * style.spacing(self.caption).inset
+    }
+
+    /// The grid's sizes in the env of `ui`.
+    fn sizes_in(&self, ui: &Ui) -> GridSizes {
+        let env = crate::runtime::env::Env::of(ui);
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        GridSizes::of(&cx, self)
     }
 
     /// The size of the tiles: a factor the host holds, or one the grid steps itself through a binding.
@@ -645,8 +668,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// A card is the picture plus what the tile adds around it in every tiling.
     fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let width = room.x.max(1.0);
-        let style =
-            GridSizes::of(cx, self.card, self.card_text, self.caption_type, self.items.row_height, self.regular_card_padding, self.action_place);
+        let style = GridSizes::of(cx, self);
         let ruled = self.group_heads == GroupHeads::Rule;
         let mut spacing = style.spacing(self.caption).ruled(ruled);
         let around = style.around.get(self.caption, self.detail_line);
@@ -1304,6 +1326,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             self.picture_edge,
             self.action_place,
             self.checks,
+            self.name_lines,
         )
             .hash(&mut hasher);
         hasher.finish()
@@ -1316,8 +1339,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         if self.content_cells && rows == 0 {
             return 0.0;
         }
-        let style =
-            GridSizes::of(cx, self.card, self.card_text, self.caption_type, self.items.row_height, self.regular_card_padding, self.action_place);
+        let style = GridSizes::of(cx, self);
         let around = style.around.get(self.caption, self.detail_line);
         let aspect = self.picture_aspect(item, around);
         let card = style.card(self.picture_side(&style, item, around), aspect, around).x;
@@ -1350,6 +1372,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             .caption_type(self.caption_type)
             .detail_line(self.detail_line)
             .picture_edge(self.picture_edge)
+            .name_lines(self.name_lines)
             .action_place(self.action_place)
             .renaming(row.renaming)
             .selected(row.selected);
