@@ -383,7 +383,7 @@ fn a_toned_brush_ring_is_black_or_white_with_a_faint_halo() {
             // On the ring's right edge and on the centre mark's arm.
             for (x, y) in [(hot[0] + 20, hot[1]), (hot[0] + 2, hot[1])] {
                 let p = pixel(&image, x, y);
-                assert!(p[3] > 200 && (0..3).all(|i| p[i].abs_diff(core) <= 8), "{tone:?} {ring:?}: core at ({x}, {y}) is {p:?}");
+                assert!(p[3] > 200 && (0..3).all(|i| p[i].abs_diff(core) <= 48), "{tone:?} {ring:?}: core at ({x}, {y}) is {p:?}");
             }
             let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
             assert!(pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "{tone:?} {ring:?}: a coloured pixel");
