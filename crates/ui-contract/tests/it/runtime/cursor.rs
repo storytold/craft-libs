@@ -1,7 +1,7 @@
 //! The cursor service's images (8.5): a painted pointer reaches the window as its cursor image where the window takes
 //! one at its size, and is painted at the pointer otherwise.
 
-use craft_behavior::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, OutlineWeight, PaintedCursor, PointerGlyph};
+use craft_behavior::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 use craft_host::target::{Backend, Caps, Os, Runtime, ShellInfo};
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, ModeChoice, Rgba, Size, TextSize, ThemeDef, format, resolve};
 use craft_ui::runtime::cursor;
@@ -374,6 +374,42 @@ fn the_cursor_image_draws_the_pointer_around_its_centre_pixel() {
         }
         assert_eq!(alpha(&image, hot[0], hot[1]), 0, "{scale}: the hotspot shows what is under it");
         assert_eq!(alpha(&image, 0, 0), 0, "{scale}: the corners are clear");
+    }
+}
+
+/// A brush ring toned by its backdrop is a black core in a faint light halo (Dark) or a white core in a faint dark halo
+/// (Light), circle, outline and centre mark alike, whatever the theme's cursor colour; each look is its own image.
+#[trial]
+fn a_toned_brush_ring_is_black_or_white_with_a_faint_halo() {
+    let mut frames = frames(linux(), 1.0);
+    frames.root(RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark));
+    let square = |r: f32| vec![Pos2::new(-r, -r), Pos2::new(r, -r), Pos2::new(r, r), Pos2::new(-r, r)];
+    for ring in [PaintedCursor::circle(20.0).marked(true, None), PaintedCursor::outline(vec![square(20.0)]).marked(true, None)] {
+        let mut images = Vec::new();
+        for (tone, core) in [(RingTone::Dark, 0u8), (RingTone::Light, 255u8)] {
+            let image = painted(&mut frames, ring.clone().toned(tone)).image.unwrap();
+            let hot = image.hotspot.map(i32::from);
+            // On the ring's right edge and on the centre mark's arm.
+            for (x, y) in [(hot[0] + 20, hot[1]), (hot[0] + 2, hot[1])] {
+                let p = pixel(&image, x, y);
+                assert!(p[3] > 200 && (0..3).all(|i| p[i].abs_diff(core) <= 48), "{tone:?} {ring:?}: core at ({x}, {y}) is {p:?}");
+            }
+            let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
+            assert!(pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "{tone:?} {ring:?}: a coloured pixel");
+            let halo = pixels().filter(|p| p[0].abs_diff(core) > 128).collect::<Vec<_>>();
+            assert!(!halo.is_empty() && halo.iter().all(|p| p[3] < 128), "{tone:?} {ring:?}: the opposite colour only as a faint halo");
+            images.push(image);
+        }
+        assert!(!Arc::ptr_eq(&images[0].rgba, &images[1].rgba), "{ring:?}: each tone draws its own image");
+    }
+    // A badge on a toned ring keeps the theme's cursor colour.
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let ink = resolve(&tinted_theme(false), appearance, None).tokens.color(ColorToken::OverlayCursor);
+    for tone in [RingTone::Dark, RingTone::Light] {
+        let image = painted(&mut frames, PaintedCursor::circle(20.0).marked(true, Some(CursorBadge::Add)).toned(tone)).image.unwrap();
+        let drawn_in_ink = image.rgba.chunks(4).any(|p| p[3] == 255 && (0..3).all(|i| p[i].abs_diff(ink.0[i]) <= 2));
+        assert!(drawn_in_ink, "{tone:?}: the badge is drawn in overlay.cursor");
     }
 }
 
