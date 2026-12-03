@@ -1,4 +1,4 @@
-use super::{MediaCatalog, catalog_queue, lpoptions_media, ppd_media, scheduler_server};
+use super::{MediaCatalog, catalog_queue, lpoptions_media, parse_ppd_media, scheduler_server};
 use craft_ui::testing::trial;
 
 #[trial]
@@ -13,7 +13,7 @@ fn lpstat_authority_preserves_the_port_on_ipv6_schedulers() {
 
 #[trial]
 fn ppd_media_preserves_the_driver_keys_dimensions_and_labels() {
-    let catalog = ppd_media(
+    let catalog = parse_ppd_media(
         r#"
 *DefaultPageSize: VendorCard
 *PageSize VendorCard/Carte photo: "driver code"
@@ -58,7 +58,7 @@ fn lpoptions_only_keeps_page_choices_with_reliable_sizes() {
 
 #[trial]
 fn choices_from_the_same_queue_survive_partial_media_listings() {
-    let mut catalog = ppd_media("*PaperDimension Letter/Office stock: \"610 790\"");
+    let mut catalog = parse_ppd_media("*PaperDimension Letter/Office stock: \"610 790\"");
     let default = lpoptions_media("PageSize: Letter *Custom.144x216", &mut catalog);
     catalog.set_default(default);
     let [letter, card] = catalog.sizes.as_slice() else { panic!("both driver and user forms should be listed") };

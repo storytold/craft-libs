@@ -137,7 +137,7 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
         .as_ref()
         .filter(|server| system_ppd_directory(server))
         .and_then(|_| crate::local_ppd(queue))
-        .map(|ppd| ppd_media(&ppd))
+        .map(|ppd| parse_ppd_media(&ppd))
         .unwrap_or_default();
     let needs_ipp = catalog.sizes.is_empty() && catalog.custom_ranges.is_empty();
     let mut command = Command::new("lpoptions");
@@ -204,7 +204,6 @@ fn system_ppd_directory(server: &Server) -> bool {
     }
 }
 
-#[cfg(any(test, unix))]
 fn media_entry<'a>(line: &'a str, keyword: &str) -> Option<(&'a str, &'a str, &'a str)> {
     let rest = line.strip_prefix('*')?.strip_prefix(keyword)?;
     let (head, value) = rest.strip_prefix(char::is_whitespace)?.split_once(':')?;
@@ -212,8 +211,8 @@ fn media_entry<'a>(line: &'a str, keyword: &str) -> Option<(&'a str, &'a str, &'
     media_keyword(key).then_some((key, label, value.trim()))
 }
 
-#[cfg(any(test, unix))]
-fn ppd_media(ppd: &str) -> MediaCatalog {
+/// Read named forms, the default paper, and custom media ranges from a supplied CUPS PPD.
+pub fn parse_ppd_media(ppd: &str) -> MediaCatalog {
     let mut catalog = MediaCatalog::default();
     let mut labels = Vec::new();
     let mut default = None;
