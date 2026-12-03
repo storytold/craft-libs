@@ -180,6 +180,8 @@ fn a_key_held_since_the_first_press_waits_for_a_new_press() {
     shift.press(with(450.0, 380.0, Mods::SHIFT), true);
     shift.release(with(450.0, 380.0, Mods::SHIFT));
     assert_eq!(shift.points().last(), Some(&Point::new(450.0, 380.0)), "held since the first press: no snap");
+    shift.hover(with(600.0, 395.0, Mods::SHIFT));
+    assert_eq!(shift.rubber_band().map(|[_, end]| end), Some(Point::new(600.0, 395.0)), "nor does the rubber band");
     shift.mods_changed(Mods::NONE);
     shift.mods_changed(Mods::SHIFT);
     shift.press(with(600.0, 395.0, Mods::SHIFT), true);
