@@ -313,7 +313,7 @@ pub fn ffmpeg_supports_format(ff: &Oracle, format_name: &str, limits: ProbeLimit
     }
     let mut cmd = ff.checked_command().map_err(|source| OracleError::Start { path: ff.path().to_path_buf(), source })?;
     cmd.args(["-hide_banner", "-formats"]);
-    let out = probe(cmd, ff.path(), limits)?;
+    let out = probe(cmd, ff.path(), limits, cfg!(windows))?;
     if !out.status.success() {
         return Err(OracleError::Failed { path: ff.path().to_path_buf(), status: out.status });
     }
@@ -526,7 +526,7 @@ fn lookup(s: &Search<'_>, version_arg: &str, limits: ProbeLimits) -> Result<Orac
     lookup_with_probe(s, version_arg, limits, |path| {
         let mut cmd = Command::new(path);
         cmd.arg(version_arg);
-        let out = probe(cmd, path, limits)?;
+        let out = probe(cmd, path, limits, s.windows)?;
         let version = version_line(&out.stdout, &out.stderr);
         if !out.status.success() && version.is_empty() {
             return Err(OracleError::Failed { path: path.to_owned(), status: out.status });
@@ -551,7 +551,9 @@ fn lookup_with_probe(
         let path = if denied.is_empty() { locate(s)? } else { locate_if(s, |path| !denied.contains(path))? };
         let key = (Key::new(s, version_arg, limits), path.clone());
         match cached_probe(key, || {}, || probe(&path)) {
-            Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) => {
+            // A candidate that fails the check again when it starts is treated as one that failed
+            // it during the search.
+            Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) || candidate_rejected(&source) => {
                 if let Some(explicit) = s.explicit.filter(|value| !value.is_empty()) {
                     return Err(OracleError::InvalidExplicitPath { variable: s.explicit_label.to_owned(), path: PathBuf::from(explicit) });
                 }
@@ -763,10 +765,36 @@ fn version_line(stdout: &[u8], stderr: &[u8]) -> String {
     stdout.lines().chain(stderr.lines()).map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_owned()
 }
 
-/// Run `cmd` through the crate's process runner under `limits`, with errors that name `path`.
-fn probe(cmd: Command, path: &Path, limits: ProbeLimits) -> Result<Output, OracleError> {
+/// Run `cmd` through the crate's process runner under `limits`, with errors that name `path`. With
+/// `windows` set, `path` passes the Windows candidate check again after the runner's wait for reader
+/// slots and right before the start, so an entry with `.exe` appended that appeared during the
+/// wait fails the run with [`io::ErrorKind::InvalidInput`] and is not started in its place.
+fn probe(cmd: Command, path: &Path, limits: ProbeLimits, windows: bool) -> Result<Output, OracleError> {
     let run_limits = RunLimits { max_output_bytes: limits.max_output_bytes, timeout: Some(limits.timeout) };
-    process::run(cmd, run_limits, &mut Observed::default()).map_err(|e| probe_error(path, e))
+    let check = || {
+        if windows && !startable(path, true) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected));
+        }
+        Ok(())
+    };
+    process::run_checked(cmd, run_limits, &mut Observed::default(), check).map_err(|e| probe_error(path, e))
+}
+
+/// The error inside a [`probe`] start failure when the path failed the Windows candidate check.
+#[derive(Debug)]
+struct CandidateRejected;
+
+impl fmt::Display for CandidateRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the path no longer passes the Windows candidate check")
+    }
+}
+
+impl std::error::Error for CandidateRejected {}
+
+/// Whether a start failure is a [`probe`]'s rejection of its candidate, not the OS refusing it.
+fn candidate_rejected(source: &io::Error) -> bool {
+    source.get_ref().is_some_and(|inner| inner.is::<CandidateRejected>())
 }
 
 fn probe_error(path: &Path, e: RunError) -> OracleError {
@@ -1388,6 +1416,44 @@ mod tests {
         std::fs::create_dir(a.path().join("tool.cmd.exe")).unwrap();
         s.explicit = Some(cmd.as_os_str());
         assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })), "tool.cmd beside a tool.cmd.exe folder was accepted");
+    }
+
+    /// A probe checks its candidate again right before the start, after any wait for reader slots,
+    /// and refuses one that an `.exe` sibling now shadows without starting either file.
+    #[test]
+    fn a_probe_rejects_a_candidate_shadowed_when_it_starts() {
+        let d = Scratch::new("probe-shadow");
+        let cmd = d.file("tool.cmd");
+        d.file("tool.cmd.exe");
+        let got = probe(Command::new(&cmd), &cmd, ProbeLimits::VERSION, true);
+        assert!(matches!(got, Err(OracleError::Start { ref source, .. }) if candidate_rejected(source)), "{got:?}");
+    }
+
+    /// A candidate the probe rejects when it starts is an invalid explicit path, and on the search
+    /// path it is skipped like one that failed the check during the search.
+    #[test]
+    fn a_candidate_rejected_at_the_start_is_handled_like_one_rejected_in_the_search() {
+        let a = Scratch::new("start-reject-a");
+        let b = Scratch::new("start-reject-b");
+        let first = a.file("tool.exe");
+        let second = b.file("tool.exe");
+        let rejected =
+            |path: &Path| OracleError::Start { path: path.to_owned(), source: io::Error::new(io::ErrorKind::InvalidInput, CandidateRejected) };
+        let mut s = search("tool", Some(first.as_os_str()), None, &[]);
+        s.windows = true;
+        let got = lookup_with_probe(&s, "--version", ProbeLimits::VERSION, |path| Err(rejected(path)));
+        assert!(matches!(got, Err(OracleError::InvalidExplicitPath { .. })), "{got:?}");
+        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
+        s.explicit = None;
+        s.path_list = Some(&path);
+        let got = lookup_with_probe(&s, "--version", ProbeLimits::VERSION, |path| {
+            if path == first {
+                Err(rejected(path))
+            } else {
+                Ok(Oracle { program: "tool".to_owned(), path: path.to_owned(), version: "tool 1".to_owned() })
+            }
+        });
+        assert_eq!(got.unwrap().path(), second);
     }
 
     #[cfg(windows)]

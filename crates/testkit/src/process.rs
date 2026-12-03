@@ -256,11 +256,19 @@ type ReaderRefused = (io::Error, Option<Box<dyn Send>>);
 /// Before starting, it reserves two reader slots, waiting up to the timeout for active runs.
 /// Readers left after cleanup that prevent a reservation cause [`RunError::Read`].
 /// A slot wait that times out causes [`RunError::Timeout`]. Neither error starts the program.
+#[cfg(test)]
 pub(crate) fn run(cmd: Command, limits: RunLimits, seen: &mut Observed) -> Result<Output, RunError> {
-    run_in(cmd, limits, seen, &LIVE_READERS, MAX_LIVE_READERS, || {})
+    run_checked(cmd, limits, seen, || Ok(()))
 }
 
-/// [`run`] with the reader pool, its limit and a notification before each slot wait given.
+/// Runs `cmd` as `run` does, with `check` called after the reader slots are reserved and right
+/// before the program starts. An error from `check` is returned as [`RunError::Start`] and the
+/// program does not start.
+pub(crate) fn run_checked(cmd: Command, limits: RunLimits, seen: &mut Observed, check: impl FnOnce() -> io::Result<()>) -> Result<Output, RunError> {
+    run_in(cmd, limits, seen, &LIVE_READERS, MAX_LIVE_READERS, || {}, check)
+}
+
+/// [`run_checked`] with the reader pool, its limit and a notification before each slot wait given.
 fn run_in(
     mut cmd: Command,
     limits: RunLimits,
@@ -268,12 +276,14 @@ fn run_in(
     readers: &'static ReaderSlots,
     max: usize,
     waiting: impl FnMut(),
+    check: impl FnOnce() -> io::Result<()>,
 ) -> Result<Output, RunError> {
     let checked = match limits.timeout {
         Some(timeout) => Some((timeout, Instant::now().checked_add(timeout).ok_or(RunError::InvalidTimeout(timeout))?)),
         None => None,
     };
     let (_readers, [stdout_slot, stderr_slot]) = readers.reserve(max, checked, waiting, Instant::now)?;
+    check().map_err(RunError::Start)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -675,7 +685,13 @@ mod tests {
         // the exit unreaped without `waitid`, which a sandbox may refuse.
         let deadline = Instant::now();
         let mut reads = [deadline, deadline + Duration::from_secs(1)].into_iter();
-        let result = wait_for_exit_with(&mut child, Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited, std::thread::sleep);
+        let result = wait_for_exit_with(
+            &mut child,
+            Some(deadline),
+            || reads.next().unwrap_or(deadline + Duration::from_secs(1)),
+            seen_exited,
+            std::thread::sleep,
+        );
         assert!(matches!(result, Err(None)), "{result:?}");
         drop(stdin);
         let mut rest = Vec::new();
@@ -734,8 +750,13 @@ mod tests {
     fn an_exit_seen_after_the_clock_passes_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let mut reads = [deadline, deadline + Duration::from_secs(1)].into_iter();
-        let result =
-            wait_for_exit_with(&mut exiting_child(), Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited, std::thread::sleep);
+        let result = wait_for_exit_with(
+            &mut exiting_child(),
+            Some(deadline),
+            || reads.next().unwrap_or(deadline + Duration::from_secs(1)),
+            seen_exited,
+            std::thread::sleep,
+        );
         assert!(matches!(result, Err(None)), "{result:?}");
     }
 
@@ -822,9 +843,17 @@ mod tests {
             cmd.arg("--help");
             let mut seen = Observed::default();
             let limits = RunLimits { max_output_bytes: usize::MAX, timeout: None };
-            let result = run_in(cmd, limits, &mut seen, &LIVE, 3, || {
-                events.send(None).unwrap();
-            });
+            let result = run_in(
+                cmd,
+                limits,
+                &mut seen,
+                &LIVE,
+                3,
+                || {
+                    events.send(None).unwrap();
+                },
+                || Ok(()),
+            );
             events.send(Some((result, seen))).unwrap();
         });
         assert!(observed.recv().unwrap().is_none(), "the run must wait before starting its program");
@@ -842,6 +871,41 @@ mod tests {
         assert!(ReaderSlot::take(&LIVE, 3).is_some(), "completed readers must release their slots");
     }
 
+    /// The start check runs after the slot wait. A change made while the run waits, standing in for
+    /// a file that appears beside the program, makes the check fail, and the program does not start.
+    #[test]
+    fn the_start_check_runs_after_the_slot_wait() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        static LIVE: ReaderSlots = ReaderSlots::new();
+        let held = LIVE.reserve(2, None, || {}, Instant::now).unwrap();
+        let changed = Arc::new(AtomicBool::new(false));
+        let (events, observed) = mpsc::channel();
+        let worker = {
+            let changed = Arc::clone(&changed);
+            std::thread::spawn(move || {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.arg("--help");
+                let mut seen = Observed::default();
+                let limits = RunLimits { max_output_bytes: usize::MAX, timeout: None };
+                let check = || if changed.load(Ordering::SeqCst) { Err(io::Error::from(io::ErrorKind::InvalidInput)) } else { Ok(()) };
+                let result = run_in(cmd, limits, &mut seen, &LIVE, 2, || events.send(None).unwrap(), check);
+                events.send(Some((result, seen))).unwrap();
+            })
+        };
+        assert!(observed.recv().unwrap().is_none(), "the run must wait for its slots");
+        changed.store(true, Ordering::SeqCst);
+        drop(held);
+        let (result, seen) = loop {
+            if let Some(finished) = observed.recv().unwrap() {
+                break finished;
+            }
+        };
+        worker.join().unwrap();
+        assert!(matches!(result, Err(RunError::Start(ref e)) if e.kind() == io::ErrorKind::InvalidInput), "{result:?}");
+        assert!(seen.pid.is_none(), "a failed start check must not start the program");
+    }
+
     #[test]
     fn a_waiting_run_is_refused_when_live_readers_remain_after_cleanup() {
         static LIVE: ReaderSlots = ReaderSlots::new();
@@ -849,9 +913,17 @@ mod tests {
         let (events, observed) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let mut seen = Observed::default();
-            let result = run_in(Command::new(""), RunLimits { max_output_bytes: 10, timeout: None }, &mut seen, &LIVE, 2, || {
-                events.send(None).unwrap();
-            });
+            let result = run_in(
+                Command::new(""),
+                RunLimits { max_output_bytes: 10, timeout: None },
+                &mut seen,
+                &LIVE,
+                2,
+                || {
+                    events.send(None).unwrap();
+                },
+                || Ok(()),
+            );
             events.send(Some((result, seen))).unwrap();
         });
         assert!(observed.recv().unwrap().is_none(), "active readers must make the run wait");
@@ -877,7 +949,7 @@ mod tests {
         let timeout = Duration::from_millis(1);
         let limits = RunLimits { max_output_bytes: 10, timeout: Some(timeout) };
         let mut waits = 0;
-        let result = run_in(Command::new(""), limits, &mut seen, &LIVE, 2, || waits += 1);
+        let result = run_in(Command::new(""), limits, &mut seen, &LIVE, 2, || waits += 1, || Ok(()));
         assert!(matches!(result, Err(RunError::Timeout(t)) if t == timeout), "{result:?}");
         assert!(waits > 0, "the run must have waited for a slot");
         assert!(seen.pid.is_none(), "a slot timeout must not start a child");
@@ -914,9 +986,10 @@ mod tests {
             reads_after += 1;
             if reads_after == 1 { until - Duration::from_nanos(1) } else { until + Duration::from_secs(1) }
         };
-        let got = LIVE.reserve(2, Some((timeout, until)), || {
+        let notify = || {
             let _ = wait_started.send(());
-        }, clock);
+        };
+        let got = LIVE.reserve(2, Some((timeout, until)), notify, clock);
         assert!(matches!(got, Err(RunError::Timeout(t)) if t == timeout), "{:?}", got.map(drop));
         releaser.join().unwrap();
         let now = Instant::now();
@@ -928,7 +1001,7 @@ mod tests {
         static LIVE: ReaderSlots = ReaderSlots::new();
         let _slot = ReaderSlot::take(&LIVE, 2).unwrap();
         let mut seen = Observed::default();
-        let result = run_in(Command::new(""), LIMITS, &mut seen, &LIVE, 2, || {});
+        let result = run_in(Command::new(""), LIMITS, &mut seen, &LIVE, 2, || {}, || Ok(()));
         assert!(matches!(result, Err(RunError::Read(_))), "{result:?}");
         assert!(seen.pid.is_none(), "a refused run must not start a child");
         assert_eq!(LIVE.counts.lock().unwrap().live, 1, "a refused pair must not reserve one slot");
