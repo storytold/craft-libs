@@ -401,7 +401,7 @@ impl Walker<'_> {
             return Ok(());
         }
         if !CONTAINERS.contains(&name) {
-            return self.element(name, e);
+            return self.shape(name, e);
         }
         if name == b"svg"
             && self.stack.len() == 1
@@ -440,6 +440,12 @@ impl Walker<'_> {
             }
             return Ok(());
         }
+        self.shape(name, e)
+    }
+    /// The geometry of a shown element that is neither skipped nor a container. [`Self::start`]
+    /// calls this after its own checks, so a shape written with an end tag is matched against the
+    /// sheets once, as a self-closing one is.
+    fn shape(&mut self, name: &[u8], e: &BytesStart<'_>) -> Result<(), Error> {
         let p = |x, y| Point::new(num(e, x, 0.), num(e, y, 0.));
         let primitive = match name {
             b"use" => {
@@ -653,6 +659,18 @@ mod tests {
         let rules = vec![".a.b"; 20_000].join(",");
         let svg = format!("<svg><style>{rules}{{display:none}}</style>{}</svg>", r#"<circle class="a" r="1"/>"#.repeat(2_000));
         assert!(import(&svg).is_err());
+    }
+
+    #[test]
+    fn a_shape_with_an_end_tag_costs_the_matching_work_of_a_self_closing_one() {
+        // Each circle is checked against every rule, about three units of work per rule, so this
+        // many use about three quarters of the budget: within it once, past it if counted twice.
+        let rules = vec![".a.b"; simple_css::MAX_CSS_SELECTORS].join(",");
+        let n = simple_css::MAX_CSS_WORK / (3 * simple_css::MAX_CSS_SELECTORS) * 3 / 4;
+        let svg = |circle: &str| format!("<svg><style>{rules}{{display:none}}</style>{}</svg>", circle.repeat(n));
+        let closed = import(&svg(r#"<circle class="a" r="1"/>"#)).unwrap();
+        let open = import(&svg(r#"<circle class="a" r="1"></circle>"#)).unwrap();
+        assert_eq!(open.shapes.len(), closed.shapes.len());
     }
 
     #[test]
