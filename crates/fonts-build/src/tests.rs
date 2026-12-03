@@ -206,6 +206,7 @@ fn a_verified_cut_skips_the_subsetter_and_rebuilds_stale_output() {
     };
     let run = |key| crate::embed::write_cut(&out, key, cut).unwrap();
     let digest = run(Some("first"));
+    assert_eq!(digest, crate::sha256::hex(b"cut font"));
     assert_eq!(run(Some("first")), digest);
     assert_eq!(calls.get(), 1, "the second call should reuse the cut");
 

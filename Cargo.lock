@@ -2855,6 +2855,7 @@ version = "0.1.0"
 dependencies = [
  "craft-font-subset",
  "craft-fonts-build-consumer",
+ "sha2 0.11.1",
 ]
 
 [[package]]
