@@ -165,6 +165,37 @@ fn printer_name(name: &str) -> Vec<u8> {
     attr(0x42, "printer-name", name.as_bytes())
 }
 
+#[trial]
+fn printer_media_comes_from_one_driverless_queue() {
+    let mut printer = group(GROUP_PRINTER);
+    for (name, value) in [
+        ("media-supported", "iso_a4_210x297mm"),
+        ("", "na_letter_8.5x11in"),
+        ("", "custom_min_50x75mm"),
+        ("", "custom_max_600x1200mm"),
+        ("", "custom_card_63x90mm"),
+        ("", "vendor_unknown"),
+        ("media-default", "na_letter_8.5x11in"),
+    ] {
+        printer.extend(attr(TAG_KEYWORD, name, value.as_bytes()));
+    }
+    let fake = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0, &[&printer]))]).unwrap();
+    let queue = Destination { name: "Label+Office".into(), is_class: false };
+    let result = ipp::media_catalog_at(fake.endpoint(), &queue);
+    let request = fake.request().unwrap();
+    fake.stop();
+    let catalog = result.unwrap();
+    assert!(request.starts_with(b"POST /printers/Label%2BOffice HTTP/1.1\r\n"));
+    let payload = ipp_body(&request).unwrap();
+    assert_eq!(&payload[2..4], &[0, 0x0B]);
+    assert!(has(payload, &attr(TAG_KEYWORD, "requested-attributes", b"media-supported")));
+    assert!(has(payload, &attr(TAG_KEYWORD, "", b"media-default")));
+    assert_eq!(catalog.default.as_deref(), Some("na_letter_8.5x11in"));
+    let [a4, letter, card] = catalog.sizes.as_slice() else { panic!("expected both standards and the named card") };
+    assert!(a4.width < letter.width && card.width < a4.width);
+    assert!(catalog.custom.unwrap().lp_media(card.width, card.height).is_some());
+}
+
 /// One attribute, framed the way the client frames them, so `has` finds it in a request.
 fn attr(tag: u8, name: &str, value: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
