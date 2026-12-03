@@ -31,6 +31,8 @@ struct Scene {
     area: Rect,
     /// The bar's rect.
     rect: Rect,
+    /// How many times the host's leading action was selected.
+    leading_actions: usize,
 }
 
 /// A scene with the frame at its start and no place.
@@ -41,6 +43,7 @@ fn scene() -> Rc<RefCell<Scene>> {
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
     }))
 }
 
@@ -91,6 +94,7 @@ fn fixture_inner(scene: &Rc<RefCell<Scene>>, fixed: bool, configure: impl for<'a
                 let _ = Button::new("Done").show(ui);
             });
             scene.rect = shown.output.rect;
+            scene.leading_actions += usize::from(shown.output.leading_action);
             shown.output
         });
     });
@@ -320,6 +324,23 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let arrange = fixture.by_label("Arrange").expect("the submenu row");
     fixture.click(&arrange).settle();
     assert!(fixture.by_label("Cut").is_some(), "the submenu opens");
+}
+
+#[trial]
+fn a_leading_more_action_precedes_the_bar_actions_and_reports_the_pick() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| bar.leading_more_action("More Properties"));
+    fixture.settle();
+    let more = fixture.by_label("More options").expect("the bar has its More button");
+    fixture.click(&more).settle();
+
+    let rows = ["More Properties", "Hide bar", "Reset bar position", "Pin bar position"]
+        .map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the More menu lists {name}")));
+    assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()));
+    assert_eq!(seen(&scene).leading_actions, 0);
+    fixture.click(&rows[0]).settle();
+    assert_eq!(seen(&scene).leading_actions, 1);
+    assert!(fixture.by_label("More Properties").is_none(), "the menu has closed");
 }
 
 /// Beside the anchor near the canvas's right edge the bar flips to the anchor's other side, and a moved bar whose
