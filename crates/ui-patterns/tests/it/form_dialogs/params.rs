@@ -332,9 +332,8 @@ fn a_choice_caption_icon_leaves_room_before_its_named_control() {
     let plain = rows(vec![style.clone()], &values);
     let decorated = rows(vec![style.caption_icon(IconId::new("text_warp"))], &values);
 
-    let caption_left = |fixture: &Fixture| {
-        fixture.texts().iter().find(|text| text.text.trim_end_matches(':') == "Style").expect("the visible caption").rect.left()
-    };
+    let caption_left =
+        |fixture: &Fixture| fixture.texts().iter().find(|text| text.text.trim_end_matches(':') == "Style").expect("the visible caption").rect.left();
     assert!(caption_left(&decorated) > caption_left(&plain), "the icon occupies space before the caption");
     let choices = decorated.by_role(Role::COMBO_BOX);
     assert_eq!(choices.len(), 1);
