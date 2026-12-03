@@ -263,13 +263,10 @@ fn blank_lines_do_not_keep_a_quiet_connection_open() {
             closed = true;
             break;
         }
-        match conn.read(&mut buf) {
-            Ok(0) => {
-                closed = true;
-                break;
-            }
-            // The auth reply, or nothing yet.
-            Ok(_) | Err(_) => {}
+        // The auth reply, or nothing yet, is fine; end of stream means the server closed it.
+        if matches!(conn.read(&mut buf), Ok(0)) {
+            closed = true;
+            break;
         }
     }
     assert!(closed, "blank lines kept an idle connection open for {:?}", start.elapsed());
