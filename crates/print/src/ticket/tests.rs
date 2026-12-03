@@ -427,24 +427,26 @@ fn a_grayscale_jobs_driver_dialog_opens_on_grey() {
     }
 }
 
-/// storytold/pdfcraft#8986: with the dialog's settings, a driver that offers grey and returns a
-/// grayscale job's ticket in colour is refused, even for pages already made grey, which a driver
-/// with no grey option still prints.
+/// A driver that drops a supported grayscale choice may print a job whose pages are already gray.
+/// Keep that state distinct from a driver that actually accepted monochrome.
 #[trial]
-fn a_colour_the_dialogs_settings_kept_over_a_grayscale_job_is_refused() {
+fn a_driver_that_keeps_color_can_only_print_grayscale_when_the_pages_are_gray() {
     let gray = Job { grayscale: true, grey_pages: true, ..Job::default() };
+    let unprepared = Job { grey_pages: false, ..gray.clone() };
     let asked = ticket_xml(&gray, false);
     let color = asked.replace("psk:Monochrome", "psk:Color");
     let dropped = without(&asked, "PageOutputColor");
     let offers_grey = capabilities_xml(true, COLOR, COLLATE);
-    assert!(verify_chosen_grey(&asked, &offers_grey, &gray).is_ok());
-    assert!(verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray).is_ok());
+    assert!(!verify_chosen_grey(&asked, &offers_grey, &gray).unwrap());
+    assert!(!verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray).unwrap());
     for xml in [&color, &dropped] {
-        let refused = verify_chosen_grey(xml, &offers_grey, &gray);
+        assert!(verify_chosen_grey(xml, &offers_grey, &gray).unwrap());
+        let refused = verify_chosen_grey(xml, &offers_grey, &unprepared);
         assert!(matches!(&refused, Err(Error::Spool(m)) if m.contains("nothing was sent")), "{refused:?}");
-        assert!(verify_job_options(xml, &gray, 3, offered(&offers_grey)).is_ok(), "the job check alone lets grey pages through");
-        assert!(verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray).is_ok(), "no grey to ask the driver for");
-        assert!(verify_chosen_grey(xml, &offers_grey, &Job::default()).is_ok(), "a colour job leaves colour to the dialog");
+        assert!(verify_job_options(xml, &gray, 3, offered(&offers_grey)).is_ok());
+        assert!(verify_job_options(xml, &unprepared, 3, offered(&offers_grey)).is_err());
+        assert!(!verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray).unwrap());
+        assert!(!verify_chosen_grey(xml, &offers_grey, &Job::default()).unwrap());
     }
 }
 
