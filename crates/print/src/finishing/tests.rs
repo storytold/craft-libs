@@ -2,6 +2,7 @@ use super::print_schema::{self, Chosen};
 use super::*;
 use crate::Job;
 use crate::ticket::{NS_PSF, NS_PSK};
+use craft_ui::testing::trial;
 
 fn job(finishing: Finishing) -> Job {
     Job { finishing, ..Job::default() }
@@ -19,7 +20,7 @@ fn bin(name: &str) -> Finishing {
     Finishing { output_bin: Some(name.into()), ..Finishing::default() }
 }
 
-#[test]
+#[trial]
 fn staples_and_punches_have_their_registry_values() {
     let staples = [
         (Staple::TopLeft, 20),
@@ -48,7 +49,7 @@ fn staples_and_punches_have_their_registry_values() {
     }
 }
 
-#[test]
+#[trial]
 fn lp_carries_the_finishing_as_ipp_options() {
     let f =
         Finishing { staple: Some(Staple::TopLeft), punch: Some(Punch { edge: Edge::Left, holes: Some(3) }), output_bin: Some("face-down".into()) };
@@ -60,7 +61,7 @@ fn lp_carries_the_finishing_as_ipp_options() {
     assert!(!plain.iter().any(|a| a.starts_with("finishings=") || a.starts_with("output-bin=")), "{plain:?}");
 }
 
-#[test]
+#[trial]
 fn a_hole_count_or_bin_name_that_cannot_be_sent_refuses_the_job() {
     for holes in [0, 1, 5, 255] {
         assert!(punch(Edge::Left, Some(holes)).check().is_err(), "{holes} holes");
@@ -77,7 +78,7 @@ fn a_hole_count_or_bin_name_that_cannot_be_sent_refuses_the_job() {
     assert_eq!(bin("Stacker_1.upper-face").check(), Ok(()));
 }
 
-#[test]
+#[trial]
 fn lp_is_not_started_for_a_finishing_it_cannot_send() {
     // A spooler that doesn't exist: the job must be refused before it is asked for.
     let lp = std::process::Command::new("craft-print-test-no-such-spooler");
@@ -108,7 +109,7 @@ fn ipp_attributes(request: &[u8]) -> Vec<(u8, String, Vec<u8>)> {
     out
 }
 
-#[test]
+#[trial]
 fn an_ipp_job_carries_finishings_as_a_set_of_enums_and_the_output_bin() {
     let f = Finishing { staple: Some(Staple::DualLeft), punch: Some(Punch { edge: Edge::Left, holes: None }), output_bin: Some("stacker-1".into()) };
     let attributes = ipp_attributes(&crate::cups::print_job_request("Office", b"%PDF", &job(f)));
@@ -120,7 +121,7 @@ fn an_ipp_job_carries_finishings_as_a_set_of_enums_and_the_output_bin() {
     assert!(!plain.iter().any(|(_, name, _)| name == "finishings" || name == "output-bin"), "{plain:?}");
 }
 
-#[test]
+#[trial]
 fn an_ipp_job_with_a_finishing_it_cannot_send_is_refused_before_connecting() {
     let error = crate::cups::print_job_at(&[], b"%PDF", &job(punch(Edge::Top, Some(7)))).unwrap_err();
     assert!(error.to_string().contains("7 holes"), "{error}");
@@ -145,7 +146,7 @@ fn chosen(f: &Finishing, caps: &str) -> Result<Vec<(&'static str, String, String
     print_schema::chosen(f, caps, "Office").map(|c| c.into_iter().map(|c| (c.feature, c.namespace, c.option)).collect())
 }
 
-#[test]
+#[trial]
 fn a_staple_goes_in_the_feature_the_driver_lists_it_in() {
     let job_wide = capabilities(&[("JobStapleAllDocuments", &[(NS_PSK, "None"), (NS_PSK, "StapleTopLeft")])]);
     assert_eq!(chosen(&staple(Staple::TopLeft), &job_wide).unwrap(), [("JobStapleAllDocuments", NS_PSK.into(), "StapleTopLeft".into())]);
@@ -155,7 +156,7 @@ fn a_staple_goes_in_the_feature_the_driver_lists_it_in() {
     assert_eq!(chosen(&punch(Edge::Top, None), &punches).unwrap(), [("DocumentHolePunch", NS_PSK.into(), "TopEdge".into())]);
 }
 
-#[test]
+#[trial]
 fn what_the_driver_does_not_list_refuses_the_job() {
     let caps = capabilities(&[("JobStapleAllDocuments", &[(NS_PSK, "StapleTopLeft")]), ("JobHolePunch", &[(NS_PSK, "LeftEdge")])]);
     let refused = [staple(Staple::BottomRight), punch(Edge::Right, None), punch(Edge::Left, Some(2)), bin("Tray1")];
@@ -169,14 +170,14 @@ fn what_the_driver_does_not_list_refuses_the_job() {
     assert_eq!(chosen(&Finishing::default(), "not even XML").unwrap(), []);
 }
 
-#[test]
+#[trial]
 fn an_output_bin_is_the_drivers_own_option_matched_without_case() {
     let caps = capabilities(&[("JobOutputBin", &[(VENDOR, "Upper"), (VENDOR, "Stacker1")]), ("PageOutputBin", &[(NS_PSK, "AutoSelect")])]);
     assert_eq!(chosen(&bin("stacker1"), &caps).unwrap(), [("JobOutputBin", VENDOR.into(), "Stacker1".into())]);
     assert_eq!(chosen(&bin("autoselect"), &caps).unwrap(), [("PageOutputBin", NS_PSK.into(), "AutoSelect".into())]);
 }
 
-#[test]
+#[trial]
 fn the_validated_ticket_must_keep_every_chosen_option() {
     let f = Finishing { staple: Some(Staple::DualTop), punch: Some(Punch { edge: Edge::Left, holes: None }), output_bin: Some("upper".into()) };
     let caps = capabilities(&[
@@ -198,7 +199,7 @@ fn the_validated_ticket_must_keep_every_chosen_option() {
     assert!(print_schema::verify(&elsewhere, &picked).is_err());
 }
 
-#[test]
+#[trial]
 fn the_job_finishing_replaces_the_driver_dialogs_and_leaves_it_otherwise() {
     let dialog = format!(
         r#"<psf:PrintTicket xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" version="1">
@@ -219,7 +220,7 @@ fn the_job_finishing_replaces_the_driver_dialogs_and_leaves_it_otherwise() {
     }
 }
 
-#[test]
+#[trial]
 fn the_windows_preview_names_the_finishing() {
     let f = Finishing { staple: Some(Staple::TopLeft), punch: Some(Punch { edge: Edge::Left, holes: Some(2) }), output_bin: Some("upper".into()) };
     let preview = crate::windows_preview(&job(f), None);

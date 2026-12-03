@@ -9,7 +9,7 @@ use crate::Error;
 #[cfg(any(test, windows))]
 pub(crate) mod print_schema;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Where the staples go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,15 +37,20 @@ pub enum Staple {
 /// A sheet edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
+    /// The left edge.
     Left,
+    /// The top edge.
     Top,
+    /// The right edge.
     Right,
+    /// The bottom edge.
     Bottom,
 }
 
 /// Holes punched along one edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Punch {
+    /// The edge the holes run along.
     pub edge: Edge,
     /// 2, 3 or 4 holes; `None` leaves the count to the printer. CUPS only: a Windows job that
     /// names a count is refused, since the Print Schema has none. On CUPS `None` asks for two.
@@ -56,7 +61,9 @@ pub struct Punch {
 /// choice to the printer's own settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Finishing {
+    /// Where the staples go, if anywhere.
     pub staple: Option<Staple>,
+    /// Holes to punch, if any.
     pub punch: Option<Punch>,
     /// The output bin, by name: an IPP `output-bin` keyword on CUPS (`face-down`, `stacker-1`),
     /// and on Windows the name of one of the driver's output bins, matched without case.
