@@ -549,10 +549,10 @@ fn reap(child: &mut Child) -> io::Result<ExitStatus> {
 /// Wait for a child whose pipes have closed. Past `deadline` it is killed and reaped, and the
 /// error is `None`; a failed wait kills and reaps it too and returns the error.
 fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitStatus, Option<io::Error>> {
-    wait_for_exit_with(child, deadline, Instant::now, child_exited)
+    wait_for_exit_with(child, deadline, Instant::now, child_exited, std::thread::sleep)
 }
 
-/// [`wait_for_exit`] with the clock and the look at the child given. The deadline is checked before
+/// [`wait_for_exit`] with the clock, the look at the child and the pause between looks given. The deadline is checked before
 /// each look, and an exit first seen after the deadline is a timeout. The look does not reap the
 /// child where `waitid` works, so on a timeout its process group or job is killed before the child
 /// is reaped, and a descendant still in it ends too.
@@ -561,11 +561,11 @@ fn wait_for_exit_with(
     deadline: Option<Instant>,
     mut now: impl FnMut() -> Instant,
     mut child_exited: impl FnMut(&mut Child) -> io::Result<Option<Exited>>,
+    mut sleep: impl FnMut(Duration),
 ) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
-        let left = deadline.map(|deadline| deadline.checked_duration_since(now()));
-        if left == Some(None) {
+        if deadline.is_some_and(|deadline| deadline.checked_duration_since(now()).is_none()) {
             kill_and_reap(child);
             return Err(None);
         }
@@ -588,7 +588,13 @@ fn wait_for_exit_with(
                 return Err(Some(e));
             }
         }
-        std::thread::sleep(left.flatten().map_or(pause, |left| left.min(pause)));
+        // The time left is read again after the look, so a deadline that passed during it ends the
+        // wait without a sleep.
+        match deadline.map(|deadline| deadline.checked_duration_since(now())) {
+            Some(None) => continue,
+            Some(Some(left)) => sleep(left.min(pause)),
+            None => sleep(pause),
+        }
         pause = (pause * 2).min(Duration::from_millis(50));
     }
 }
@@ -660,7 +666,7 @@ mod tests {
         // the exit unreaped without `waitid`, which a sandbox may refuse.
         let deadline = Instant::now();
         let mut reads = [deadline, deadline + Duration::from_secs(1)].into_iter();
-        let result = wait_for_exit_with(&mut child, Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited);
+        let result = wait_for_exit_with(&mut child, Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited, std::thread::sleep);
         assert!(matches!(result, Err(None)), "{result:?}");
         drop(stdin);
         let mut rest = Vec::new();
@@ -707,9 +713,9 @@ mod tests {
     fn an_exit_observed_after_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let observed = deadline + Duration::from_secs(1);
-        let result = wait_for_exit_with(&mut exiting_child(), Some(deadline), || observed, seen_exited);
+        let result = wait_for_exit_with(&mut exiting_child(), Some(deadline), || observed, seen_exited, std::thread::sleep);
         assert!(matches!(result, Err(None)), "{result:?}");
-        assert!(wait_for_exit_with(&mut exiting_child(), Some(deadline), || deadline, seen_exited).is_ok());
+        assert!(wait_for_exit_with(&mut exiting_child(), Some(deadline), || deadline, seen_exited, std::thread::sleep).is_ok());
     }
 
     /// The clock passes the deadline between the check before the look at the child and the exit
@@ -719,8 +725,29 @@ mod tests {
     fn an_exit_seen_after_the_clock_passes_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let mut reads = [deadline, deadline + Duration::from_secs(1)].into_iter();
-        let result = wait_for_exit_with(&mut exiting_child(), Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited);
+        let result =
+            wait_for_exit_with(&mut exiting_child(), Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)), seen_exited, std::thread::sleep);
         assert!(matches!(result, Err(None)), "{result:?}");
+    }
+
+    /// The deadline passes during a look that finds the child still running, so the wait ends
+    /// without sleeping first.
+    #[cfg(unix)]
+    #[test]
+    fn a_deadline_that_passes_during_a_look_is_not_slept_past() {
+        let deadline = Instant::now() + Duration::from_secs(3600);
+        let mut reads = [deadline - Duration::from_secs(3600)].into_iter();
+        let mut slept = Vec::new();
+        let mut child = spawn(sh("exec sleep 1000")).unwrap();
+        let result = wait_for_exit_with(
+            &mut child,
+            Some(deadline),
+            || reads.next().unwrap_or(deadline + Duration::from_secs(1)),
+            |_| Ok(None),
+            |pause| slept.push(pause),
+        );
+        assert!(matches!(result, Err(None)), "{result:?}");
+        assert!(slept.is_empty(), "the wait slept {slept:?} after its deadline");
     }
 
     #[test]
