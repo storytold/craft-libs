@@ -4,6 +4,7 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_theme::{ColorModel, HsbModel, LabModel, RgbModel, Srgba};
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
+use craft_ui::runtime::env::{WheelScope, with_env};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::value_drag::PointPicker;
@@ -45,8 +46,14 @@ fn the_wheel_does_not_edit_the_full_color_picker_area_or_strip() {
         let shown = Rc::clone(&picked);
         let mut fixture = Fixture::new(move |ui| {
             let mut color = shown.get();
-            let _ =
-                ColorPicker::new("Color", Bind::bound(&mut color)).layout(ColorPickerLayout::Full).models(models).mode(Bind::given(mode)).show(ui);
+            // Give wheel-capable controls the same unfocused route as in the positive control.
+            let _ = with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Free),
+                |ui| {
+                    ColorPicker::new("Color", Bind::bound(&mut color)).layout(ColorPickerLayout::Full).models(models).mode(Bind::given(mode)).show(ui)
+                },
+            );
             shown.set(color);
         });
         fixture.room(vec2(900.0, 700.0)).settle();
@@ -80,7 +87,11 @@ fn the_default_point_picker_still_steps_both_axes_with_the_wheel() {
     let shown = Rc::clone(&point);
     let mut fixture = Fixture::new(move |ui| {
         let mut value = shown.get();
-        PointPicker::new(Bind::bound(&mut value), 0.0..=100.0, 0.0..=100.0).label("Point").show(ui);
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| PointPicker::new(Bind::bound(&mut value), 0.0..=100.0, 0.0..=100.0).label("Point").show(ui),
+        );
         shown.set(value);
     });
     fixture.room(vec2(420.0, 280.0)).settle();
