@@ -80,8 +80,10 @@ their buffers across frames; hostile parameters and inconsistent signals stay bo
 split SDR and stops for any split. With `--features gpu`, `src/gpu_tests.rs` compares every GPU
 trace image with the `paint` image within one code value on two frames with out-of-range samples
 (clamped and unclamped, BT.709 and BT.601, SDR levels and PQ levels). A second test compares the
-waveform and parade from larger `Rgba8Unorm` textures that need decimation. The GPU tests need a
-graphics adapter.
+waveform and parade from larger `Rgba8Unorm` textures that need decimation (`Sampling::Decimate`).
+A third test uploads a 960-column signal, wider than the 480-column display limit, and checks that
+every scope keeps the CPU image's size and pixels (`Sampling::AsIs`). The GPU tests need a graphics
+adapter.
 
 ## Speed
 

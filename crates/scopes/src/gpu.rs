@@ -18,6 +18,21 @@ pub struct ScopeSettings {
     pub gain: f32,
     /// Plot SDR code values on the PQ levels axis. The vectorscopes always use the input signal.
     pub sdr_to_pq: bool,
+    /// How [`GpuScopes::render`] picks input texels: decimated for a display texture, as is for
+    /// an uploaded signal.
+    pub sampling: Sampling,
+}
+
+/// How [`GpuScopes::render`] picks input texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sampling {
+    /// Nearest-sample decimation to at most [`MAX_W`] × [`MAX_H`] samples, like
+    /// [`Signal::from_rgba8`](crate::Signal::from_rgba8). For a display texture of any size.
+    Decimate,
+    /// Read every texel. For a [`SignalTexture`] view, which holds an already sampled
+    /// [`Signal`](crate::Signal) of up to [`MAX_SIGNAL_W`](crate::MAX_SIGNAL_W) ×
+    /// [`MAX_SIGNAL_H`](crate::MAX_SIGNAL_H) samples, so the image has the CPU painter's size.
+    AsIs,
 }
 
 /// Premultiplied display-encoded RGBA8. The caller can keep the UI registration while its size is unchanged.
@@ -120,8 +135,14 @@ impl GpuScopes {
     /// `TextureSampleType::Float { filterable: false }`. The binding accepts both filterable and
     /// unfilterable floats. Use an `Rgba8Unorm` view for display code values or a
     /// [`SignalTexture`] view for floating-point code values. `input_size` must fit in the
-    /// view's first mip level. Use the device that created this renderer and its queue, and
-    /// pass `None` or the output from an earlier render on that device.
+    /// view's first mip level.
+    ///
+    /// `settings.sampling` is [`Sampling::Decimate`] for a display texture and [`Sampling::AsIs`]
+    /// for a [`SignalTexture`] view. With `AsIs` the caller passes the size of a [`Signal`](crate::Signal)
+    /// (at most [`MAX_SIGNAL_W`](crate::MAX_SIGNAL_W) × [`MAX_SIGNAL_H`](crate::MAX_SIGNAL_H)).
+    ///
+    /// Use the device that created this renderer and its queue, and pass `None` or the output
+    /// from an earlier render on that device.
     ///
     /// Returns `false` if the input size is zero or exceeds the backing texture, if a waveform
     /// or parade needs more than 256 rows, or if the checked device limits reject the output.
@@ -144,7 +165,10 @@ impl GpuScopes {
         if w == 0 || h == 0 || w > input.texture().width() || h > input.texture().height() {
             return false;
         }
-        let step = (w.div_ceil(MAX_W as u32), h.div_ceil(MAX_H as u32));
+        let step = match settings.sampling {
+            Sampling::Decimate => (w.div_ceil(MAX_W as u32), h.div_ceil(MAX_H as u32)),
+            Sampling::AsIs => (1, 1),
+        };
         let (sw, sh) = (w.div_ceil(step.0), h.div_ceil(step.1));
         let p = settings.params;
         // IDs select the corresponding signal/paint branches in scopes.wgsl.

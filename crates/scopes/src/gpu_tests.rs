@@ -1,4 +1,4 @@
-use crate::gpu::{GpuScopes, ScopeSettings, ScopeTexture, SignalTexture};
+use crate::gpu::{GpuScopes, Sampling, ScopeSettings, ScopeTexture, SignalTexture};
 use crate::{self as sc, Matrix, ParadeType, Params, ScopeKind, Signal, WaveformType};
 
 /// A device on the default native adapter, or None (the test is then skipped) without one.
@@ -148,7 +148,8 @@ fn live_scope_textures_match_the_cpu_traces_when_frames_and_settings_change() {
                 .unwrap();
         let params =
             Params { matrix: if shifted { Matrix::Bt601 } else { Matrix::Bt709 }, clamp: !shifted, rows: 96, vector_size: 129, ..Params::default() };
-        let settings = ScopeSettings { kind: ScopeKind::Waveform, params, gain: if shifted { 0.55 } else { 1.0 }, sdr_to_pq: shifted };
+        let settings =
+            ScopeSettings { kind: ScopeKind::Waveform, params, gain: if shifted { 0.55 } else { 1.0 }, sdr_to_pq: shifted, sampling: Sampling::AsIs };
         let cases = WaveformType::ALL
             .map(|waveform| ScopeSettings { params: Params { waveform, ..params }, ..settings })
             .into_iter()
@@ -199,12 +200,42 @@ fn waveform_and_parade_sample_decimated_rgba8_display_textures() {
         let view = texture.create_view(&Default::default());
         let signal = Signal::from_rgba8(w as usize, h as usize, &frame);
         for kind in [ScopeKind::Waveform, ScopeKind::Parade] {
-            let settings = ScopeSettings { kind, params, gain: 1.0, sdr_to_pq: false };
+            let settings = ScopeSettings { kind, params, gain: 1.0, sdr_to_pq: false, sampling: Sampling::Decimate };
             assert!(stage.render(&device, &queue, &view, (w, h), settings, &mut output));
             let out = output.as_ref().unwrap();
             let width = if kind == ScopeKind::Parade { 4 * signal.w + 3 * (signal.w / 24).max(2) } else { signal.w };
             assert_eq!((out.texture.width() as usize, out.texture.height() as usize), (width, params.rows), "{w}×{h} {kind:?}");
             assert_matches_cpu(&pixels(&device, &queue, out), &signal, settings);
         }
+    }
+}
+
+#[test]
+fn uploaded_signals_wider_than_the_display_limit_keep_their_columns() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut stage = GpuScopes::new(&device).expect("compute capable adapter");
+    let mut upload = SignalTexture::default();
+    let mut output = None;
+    let colors = [[0.17, 0.71, 0.24], [0.04, 0.12, 0.81], [1.08, 0.58, 0.02], [0.52, 0.34, 0.64]];
+    // 960 columns is twice the display limit; a signal can hold up to 1920 columns.
+    let signal = Signal::from_fn(960, 40, |x, y| colors[(x / 5 + y / 7) % 4]);
+    assert!(signal.w > sc::MAX_W);
+    let view = upload.upload(&device, &queue, &signal).unwrap();
+    let params = Params { rows: 96, parade: ParadeType::RgbWhite, ..Params::default() };
+    for kind in [ScopeKind::Waveform, ScopeKind::Parade, ScopeKind::Histogram, ScopeKind::VectorscopeYuv, ScopeKind::VectorscopeHls] {
+        let settings = ScopeSettings { kind, params, gain: 1.0, sdr_to_pq: false, sampling: Sampling::AsIs };
+        assert!(stage.render(&device, &queue, view, (960, 40), settings, &mut output));
+        let out = output.as_ref().unwrap();
+        match kind {
+            ScopeKind::Waveform => assert_eq!((out.texture.width() as usize, out.texture.height() as usize), (signal.w, params.rows)),
+            ScopeKind::Parade => {
+                let width = 4 * signal.w + 3 * (signal.w / 24).max(2);
+                assert_eq!((out.texture.width() as usize, out.texture.height() as usize), (width, params.rows));
+            }
+            _ => {}
+        }
+        assert_matches_cpu(&pixels(&device, &queue, out), &signal, settings);
     }
 }
