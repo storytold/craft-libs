@@ -112,8 +112,10 @@ yellow and black plates rather than onto spot plates of their own; a name that w
 ink already in the space keeps its own plate. A spot colorant whose `/Colorants` entry is a
 Separation space for the same colorant takes that space's look in `ColorSpace::report_spots`
 and its alternate in `ColorSpace::spot_alternate`, instead of one computed through the
-DeviceN tint transform with the other colorants at 0. Tests in `crates/pdf/tests/plates.rs`
-and `crates/prepress/tests/flatten_pdf.rs` cover both.
+DeviceN tint transform with the other colorants at 0. Names are matched by their bytes, not by
+the text shown for them, and one colour space read builds at most 256 `/Colorants` entries,
+nested spaces included; past that a colorant keeps the tint transform. Tests in
+`crates/pdf/tests/plates.rs` and `crates/prepress/tests/flatten_pdf.rs` cover both.
 
 The output-intent conversion of patch 36 goes through a `color::CmykConversion` trait, so
 that callers can convert with their own color management. `CmykSimulation::new` keeps
