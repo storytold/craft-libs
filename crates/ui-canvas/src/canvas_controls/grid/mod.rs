@@ -200,11 +200,7 @@ impl CanvasGrid {
         if let Some(texture) = key.dash_texture {
             let (major, minor) = ink.colors(&key.look);
             let dash_major = self.line == GridLine::PixelDashes;
-            let leading = if dash_major {
-                None
-            } else {
-                key.bounds.zip(key.leading_edge_color).map(|(page, color)| (page.abs().origin(), color.0))
-            };
+            let leading = if dash_major { None } else { key.bounds.zip(key.leading_edge_color).map(|(page, color)| (page.abs().origin(), color.0)) };
             return mesh_shapes(pixel_lines(&lines, major, minor, dash_major, key.pixels_per_point, texture, leading));
         }
         let stroke = match self.line {
@@ -310,9 +306,7 @@ fn dash_texture(ctx: &egui::Context) -> TextureId {
         wrap_mode: TextureWrapMode::Repeat,
         mipmap_mode: None,
     };
-    TextureCache::texture_with(ctx, "craft-ui-grid-pixel-dash", options, || {
-        ColorImage::new([2, 1], vec![Color32::WHITE, Color32::TRANSPARENT])
-    })
+    TextureCache::texture_with(ctx, "craft-ui-grid-pixel-dash", options, || ColorImage::new([2, 1], vec![Color32::WHITE, Color32::TRANSPARENT]))
 }
 
 fn mesh_shapes(mesh: Option<Mesh>) -> Vec<Shape> {
@@ -340,7 +334,13 @@ fn device_geometry(extent: Rect, view: &CanvasView, scale: f32) -> Option<(Scree
 
 /// One textured quad per line, even when a line contains thousands of dashes.
 fn pixel_lines(
-    lines: &GridLines, major: Color32, minor: Color32, dash_major: bool, scale: f32, texture: TextureId, leading: Option<(Point, Color32)>,
+    lines: &GridLines,
+    major: Color32,
+    minor: Color32,
+    dash_major: bool,
+    scale: f32,
+    texture: TextureId,
+    leading: Option<(Point, Color32)>,
 ) -> Option<Mesh> {
     let view = lines.view.as_ref()?;
     let extent = lines.extent?;
@@ -551,8 +551,7 @@ mod tests {
             }
 
             let dots = pixel_crossings(&grid, Color32::BLACK, 1.0).expect("visible grid");
-            let positions: Vec<_> =
-                dots.vertices.chunks_exact(4).map(|quad| (edge(quad, 1.0, false, false), edge(quad, 1.0, true, false))).collect();
+            let positions: Vec<_> = dots.vertices.chunks_exact(4).map(|quad| (edge(quad, 1.0, false, false), edge(quad, 1.0, true, false))).collect();
             assert_eq!(positions, [(0.0, 0.0), (0.0, 6.0), (6.0, 0.0)]);
         }
     }
@@ -573,8 +572,7 @@ mod tests {
         for (extent, origin, expected) in cases {
             let grid = GridLines::document(&view, extent, Vec2::new(16.0, 16.0), origin, 2, GridCrowding::Hide);
             let base = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, false, scale, texture, None).expect("visible grid");
-            let tinted =
-                pixel_lines(&grid, Color32::BLACK, Color32::GRAY, false, scale, texture, Some((page.origin(), ink))).expect("visible grid");
+            let tinted = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, false, scale, texture, Some((page.origin(), ink))).expect("visible grid");
             assert_eq!(tinted.indices.len(), base.indices.len(), "the ink must not add grid lines");
             let quads: Vec<_> = tinted.vertices.chunks_exact(4).collect();
             let first_edge = quads.len() - expected;
