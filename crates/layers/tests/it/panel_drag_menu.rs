@@ -6,7 +6,7 @@ use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
-use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersPanel, MaskMove};
+use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, ListDrag, Tracked};
@@ -303,4 +303,47 @@ fn alt_click_on_the_line_between_two_sibling_layers_clips_the_upper_one() {
     assert_eq!(alt_click(&mut fixture, clipped), [(2, true)], "Clipped is released");
     let group = line(&fixture, "Group 1");
     assert_eq!(alt_click(&mut fixture, group), [], "the line into an open group");
+}
+
+/// Footer drops retain the button release's modifiers through deferred delivery, rather than
+/// the modifiers at drag start or the keys held after release.
+#[trial]
+fn footer_mask_drops_keep_release_modifiers_when_keys_change_before_delivery() {
+    // Hosts that synthesize a legacy two-argument event retain a plain, unmodified drop.
+    assert!(matches!(LayersEvent::<u32>::footer_drop(LayersFooterButton::Delete, Vec::new()),
+        LayersEvent::FooterDrop { mods, .. } if mods == craft_keymap::Mods::NONE));
+    for (pressed, released, after) in [
+        (Modifiers::NONE, Modifiers::ALT, Modifiers::NONE),
+        (Modifiers::ALT, Modifiers::NONE, Modifiers::ALT),
+        (Modifiers::NONE, Modifiers::SHIFT, Modifiers::NONE),
+    ] {
+        let (mut fixture, seen, _) = rig();
+        let from = mask_thumb(&fixture, MASKED);
+        let to = node(&fixture, "Delete Layer").center();
+        fixture.hold(pressed).drag_hold_at(from, to - from);
+        seen.borrow_mut().clear();
+        fixture.hold(released).frame(vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: released,
+        }]);
+        fixture.hold(after).frame(vec![egui::Event::ModifiersChanged(after)]).idle(3);
+        let drops: Vec<_> = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::FooterDrop { button, rows, mods, .. } => Some((button, rows, mods)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drops,
+            vec![(
+                LayersFooterButton::Delete,
+                vec![LayerRowKey::Mask(MASKED, LayerPart::LayerMask)],
+                craft_keymap::Mods { alt: released.alt, shift: released.shift, ..craft_keymap::Mods::NONE }
+            )]
+        );
+    }
 }

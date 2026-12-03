@@ -126,6 +126,8 @@ pub enum LayersEvent<K> {
         button: LayersFooterButton,
         /// What was dropped: layer rows, effects or filter rows, or one [`LayerRowKey::Mask`].
         rows: Vec<LayerRowKey<K>>,
+        /// The modifiers held at release, even if the keys changed before delivery.
+        mods: Mods,
     },
     /// Alt-click on the line between two sibling layers (Photoshop): clip the upper layer to the one below, or release
     /// it when it is clipped already.
@@ -203,9 +205,14 @@ impl<K> LayersEvent<K> {
         Self::FxOpen { layer, open, all }
     }
 
-    /// `rows` dropped on footer `button`.
+    /// `rows` dropped on footer `button` with no modifiers, preserving legacy callers.
     pub fn footer_drop(button: LayersFooterButton, rows: Vec<LayerRowKey<K>>) -> Self {
-        Self::FooterDrop { button, rows }
+        Self::footer_drop_with_mods(button, rows, Mods::NONE)
+    }
+
+    /// `rows` dropped on footer `button`, with the modifiers held at release.
+    pub fn footer_drop_with_mods(button: LayersFooterButton, rows: Vec<LayerRowKey<K>>, mods: Mods) -> Self {
+        Self::FooterDrop { button, rows, mods }
     }
 
     /// A pick of the host's `command` in the row menu opened at `target`.
