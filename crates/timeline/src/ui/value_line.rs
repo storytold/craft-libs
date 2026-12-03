@@ -200,7 +200,7 @@ fn key_index(owner: LineOwner, n: usize) -> u64 {
 ///   deleted key is one `Set` whose `before` is the inverse edit.
 /// - A click with no drag changes nothing, except a primary click on the line while `adding`, which adds a key.
 /// - The phases come from the host's press, one per pass; a second pass in a frame gets no new input, so it reports no
-///   new press or release and a repeated drag position proposes the same edit again.
+///   new press or release, and a drag reports an `Update` only when its edit changes: a resting drag reports nothing.
 pub struct ValueLine<'a> {
     owner: LineOwner,
     info: ValueLineInfo<'a>,
@@ -490,6 +490,11 @@ impl<'a> ValueLine<'a> {
         match phase {
             PressPhase::Drag { pos, .. } => {
                 let now = self.edit_at(drag.grab, pos, axis);
+                // A drag at rest proposes the edit it already reached: the host is told an edit only when it changes,
+                // so a still drag doesn't redraw the host (or ask for another pass) every frame.
+                if now == drag.now {
+                    return None;
+                }
                 if let Some(held) = cx.press_slot::<LineDrag>().as_mut() {
                     held.now = now.clone();
                 }

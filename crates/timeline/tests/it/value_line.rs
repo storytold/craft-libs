@@ -207,6 +207,38 @@ fn secondary_click(fixture: &mut Fixture, at: Pos2) {
     fixture.frame(Vec::new());
 }
 
+/// The line's updates since the last clear.
+fn updates(seen: &Seen) -> usize {
+    line_events(seen).iter().filter(|(_, event)| matches!(event, EditEvent::Update { .. })).count()
+}
+
+/// Regression: a held level or key drag reported an update in every frame it rested, so a host that redraws on each
+/// update ran every frame of a still drag twice. It reports an update when it changes, and again once the pointer moves
+/// on; the release commits it.
+#[trial]
+fn a_resting_line_or_key_drag_reports_no_new_update_until_it_moves() {
+    let (mut fixture, _, seen) = panel();
+    let place = Place::of(&fixture);
+    // Across, so the key moves in time, and a little up, so the level moves without reaching the band's top.
+    let by = vec2(12.0, -2.0);
+    // The level between the keys, then the key at 3 s.
+    for from in [place.at(4.0), place.at(3.0)] {
+        seen.borrow_mut().edits.clear();
+        fixture.drag_hold_at(from, by);
+        fixture.frame(vec![pointer::moved(from + by * 1.5)]);
+        assert!(updates(&seen.borrow()) > 0, "premise: the drag runs");
+        seen.borrow_mut().edits.clear();
+        for _ in 0..4 {
+            fixture.frame(vec![pointer::moved(from + by * 1.5)]);
+        }
+        assert_eq!(updates(&seen.borrow()), 0, "a resting drag reports no update");
+        fixture.frame(vec![pointer::moved(from + by * 2.0)]);
+        assert!(updates(&seen.borrow()) > 0, "the drag reports again once the pointer moves on");
+        fixture.release_at(from + by * 2.0);
+        assert!(committed(&seen.borrow()).is_some(), "the release commits the drag");
+    }
+}
+
 /// Regression: a track's line spanned its whole lane, name band too, so the level a clip's line drew under the clip's
 /// name stood higher on the track's line (production drew both under the name). The same level stands at one height.
 #[trial]
