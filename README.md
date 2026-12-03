@@ -102,6 +102,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   black and white levels and as-shot white balance. The complete derivation record (plan, sources
   log, scripts, verification) is in `crates/crw/clean-room/`. Colour stays in each app.
 - [`craft-csv`](crates/csv/README.md): delimited text (CSV, TSV) and SYLK: encoding detection (UTF-8, UTF-16, Windows-1252 or Windows-1256), delimiter sniffing, a record parser with a cap on fields per record, field quoting for writers, and a SYLK (`.slk`) reader with R1C1 formulas rewritten to A1.
+- [`craft-conic`](crates/conic/README.md): exact plane conics: line, circle and ellipse intersections with ellipses and elliptical arcs, and the closest point on an ellipse or elliptical arc, from implicit conics and their pencils, exact at survey coordinates. No dependencies.
 - [`craft-dds`](crates/dds/README.md): DirectDraw Surface (DDS) textures, read and written: the
   top mip level of uncompressed, BC1 to BC3 (DXT1/3/5) and BC4/BC5 (grayscale data and normal
   maps) textures, legacy and DX10 headers, and our own block encoder with optional mip chains. No dependencies (rayon behind `parallel`), so an
