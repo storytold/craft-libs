@@ -105,6 +105,15 @@ pub enum Scaling {
     ShrinkToFit,
 }
 
+/// An explicit colour choice for one job. Leave it unset to keep the queue or driver choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputColor {
+    /// Ask the driver to print in colour.
+    Color,
+    /// Ask the driver to print in monochrome.
+    Monochrome,
+}
+
 /// The settings of one print job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
@@ -128,12 +137,13 @@ pub struct Job {
     /// The job's name in the print queue.
     pub title: String,
     /// The printer driver's own job options (a PPD keyword and the chosen value), such as the
-    /// paper tray or paper type; see [`printer_options`]. CUPS only.
+    /// paper tray or paper type; see [`printer_options`]. CUPS only except for the shared colour
+    /// setting, which is also read by the Windows driver path. See [`Job::set_output_color`].
     pub options: Vec<(String, String)>,
     /// The settings chosen in the Windows printer driver's own dialog ([`driver_settings_dialog`]),
     /// for this job only: media type, print quality and the driver's other options. The job's
     /// own copies, collation, paper, orientation and scaling win over them, and so do `duplex`
-    /// when it is `Some` and `grayscale` when it is on; the dialog's pages per sheet, binding and
+    /// when it is set and the job's explicit colour setting; the dialog's pages per sheet, binding and
     /// poster features are removed from them. A job printed on a printer of another name than the
     /// one they were chosen for prints without them. Windows only; CUPS ignores them.
     pub driver_settings: Option<DriverSettings>,
@@ -145,6 +155,30 @@ pub struct Job {
 pub struct DriverSettings {
     printer: String,
     dev_mode: rgb::DevMode,
+}
+
+impl Job {
+    /// Set a job's colour request without changing its driver settings or paper options.
+    pub fn set_output_color(&mut self, choice: Option<OutputColor>) {
+        self.options.retain(|(key, _)| !key.eq_ignore_ascii_case("print-color-mode"));
+        self.grayscale = choice == Some(OutputColor::Monochrome);
+        if choice == Some(OutputColor::Color) {
+            self.options.push(("print-color-mode".to_owned(), "color".to_owned()));
+        }
+    }
+
+    /// The job's explicit colour request. The existing `grayscale` flag remains authoritative.
+    pub fn output_color(&self) -> Option<OutputColor> {
+        if self.grayscale {
+            return Some(OutputColor::Monochrome);
+        }
+        self.options
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case("print-color-mode"))
+            .filter(|(_, value)| value.eq_ignore_ascii_case("color"))
+            .map(|_| OutputColor::Color)
+    }
 }
 
 impl DriverSettings {
@@ -1082,10 +1116,11 @@ fn windows_preview(job: &Job, default: Option<&str>) -> Vec<String> {
         ),
         format!(
             "color={}",
-            match (job.grayscale, chosen) {
-                (true, _) => "monochrome",
-                (false, true) => "(driver settings or driver default)",
-                (false, false) => "(driver default)",
+            match (job.output_color(), chosen) {
+                (Some(OutputColor::Monochrome), _) => "monochrome",
+                (Some(OutputColor::Color), _) => "color",
+                (None, true) => "(driver settings or driver default)",
+                (None, false) => "(driver default)",
             }
         ),
     ];

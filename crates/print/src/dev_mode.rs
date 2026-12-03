@@ -2,6 +2,8 @@
 //! two-sided. Plain bytes (DEVMODEW's documented layout), so they are read and corrected on every
 //! platform and in tests; the driver's private part, after the public fields, is never touched.
 
+#[cfg(any(test, windows))]
+use crate::OutputColor;
 use crate::{Duplex, rgb};
 
 /// `dmFields`, the bits that say which public fields hold a value.
@@ -52,19 +54,23 @@ pub(crate) fn duplex(dev_mode: &rgb::DevMode) -> Option<Duplex> {
     }
 }
 
-/// The settings with their public colour set to monochrome, everything else, the driver's
+/// The settings with their public colour overridden, everything else, the driver's
 /// private part included, as it was. A driver that converts its DEVMODE to a PrintTicket reads
 /// the public colour, so a colour mode chosen in its dialog cannot come back as the job's colour
 /// over a grayscale the job asks for. The settings as they are when they are too short to hold
 /// the colour field (no driver writes such settings).
 #[cfg(any(test, windows))]
-pub(crate) fn monochrome(dev_mode: &rgb::DevMode) -> rgb::DevMode {
+pub(crate) fn with_color(dev_mode: &rgb::DevMode, color: OutputColor) -> rgb::DevMode {
     let mut bytes = dev_mode.as_bytes().to_vec();
     if bytes.len() < COLOR_AT + 2 {
         return dev_mode.clone();
     }
     let flags = (fields(&bytes) | DM_COLOR).to_le_bytes();
     bytes[FIELDS_AT..FIELDS_AT + 4].copy_from_slice(&flags);
-    bytes[COLOR_AT..COLOR_AT + 2].copy_from_slice(&DMCOLOR_MONOCHROME.to_le_bytes());
+    let value = match color {
+        OutputColor::Color => DMCOLOR_COLOR,
+        OutputColor::Monochrome => DMCOLOR_MONOCHROME,
+    };
+    bytes[COLOR_AT..COLOR_AT + 2].copy_from_slice(&value.to_le_bytes());
     rgb::DevMode::from_bytes(bytes).unwrap_or_else(|_| dev_mode.clone())
 }
