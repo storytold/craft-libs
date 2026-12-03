@@ -19,7 +19,8 @@ use crate::{
     check_font_index_url, cleaned_name, file_name, message_type,
 };
 
-/// A file the host passes in, not yet copied into the app's memory: check its size first.
+/// A file the host passes in, not yet copied into the app's memory: [`FileData::bytes`] measures
+/// and copies it.
 pub enum FileData {
     /// `bytes`: an `ArrayBuffer` or `Uint8Array`, viewed in place.
     Bytes(js_sys::Uint8Array),
@@ -29,13 +30,102 @@ pub enum FileData {
 
 impl FileData {
     /// The file's length in bytes, from the data itself (a host's `size` field is not trusted):
-    /// [`byte_count`] for bytes, the `Blob`'s own size for a file.
+    /// [`byte_count`] for bytes, the `Blob`'s own size for a file, read by `Blob.prototype`'s
+    /// getter. Infinite when it can't be read, so every size limit refuses it.
     pub fn size(&self) -> f64 {
         match self {
             Self::Bytes(array) => byte_count(array),
-            Self::Blob(blob) => blob.size(),
+            Self::Blob(blob) => blob_size(blob),
         }
     }
+
+    /// The bytes, copied into the app's memory: at most `limit` of them, else
+    /// [`BytesRefused::TooLarge`] before anything is copied. A `Blob` is
+    /// [`BytesRefused::NotBytes`]: it is read in slices, not copied whole. See [`copy_bytes`].
+    pub fn bytes(&self, limit: usize) -> Result<Vec<u8>, BytesRefused> {
+        match self {
+            Self::Bytes(array) => copy_bytes(array, limit),
+            Self::Blob(_) => Err(BytesRefused::NotBytes),
+        }
+    }
+}
+
+/// Why bytes a host passed in weren't copied into the app.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BytesRefused {
+    /// More than the app's limit: `size` bytes, as the page counts them.
+    TooLarge { size: f64 },
+    /// Not readable as bytes: not a typed array, or its buffer was detached (transferred away).
+    Unreadable,
+    /// The app's memory can't hold `size` bytes.
+    NoMemory { size: usize },
+    /// A `File` or `Blob`, for the app to read in slices.
+    NotBytes,
+}
+
+/// Copies bytes a host passed in (a `Uint8Array`, as [`Message::Open`] and
+/// [`Message::AttachPdf`] carry them) into the app's memory, with every failure an error rather
+/// than a throw or an abort, which would end the app's message handler midway:
+///
+/// - the length is read once, by [`byte_count`], and more than `limit` is refused uncopied;
+/// - the memory is reserved without aborting ([`BytesRefused::NoMemory`]);
+/// - the bytes come through a view of exactly that length, built on the array's own buffer and
+///   offset (read by the typed arrays' own getters, not the page's object) by this module's own
+///   `Uint8Array` constructor, so a host's subclass or a property the page defined plays no part,
+///   and a buffer that grew since is copied only up to the length measured;
+/// - a view that can't be built, as for a detached buffer, is [`BytesRefused::Unreadable`].
+///
+/// A view the page's own `byteLength` reads as empty (on a resizable buffer that shrank past it,
+/// say) copies as empty.
+pub fn copy_bytes(bytes: &js_sys::Uint8Array, limit: usize) -> Result<Vec<u8>, BytesRefused> {
+    let size = byte_count(bytes);
+    if !size.is_finite() {
+        return Err(BytesRefused::Unreadable);
+    }
+    if size > limit as f64 {
+        return Err(BytesRefused::TooLarge { size });
+    }
+    copied(size as usize, |into| copy_view(bytes, into))
+}
+
+/// `len` bytes, reserved without aborting and filled by `copy`, which is called even for none (so
+/// a detached view is still found unreadable).
+fn copied(len: usize, copy: impl FnOnce(&mut [u8]) -> Result<(), BytesRefused>) -> Result<Vec<u8>, BytesRefused> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| BytesRefused::NoMemory { size: len })?;
+    bytes.resize(len, 0);
+    copy(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Fills `into` from `array`'s bytes through a view of exactly `into`'s length on its buffer.
+fn copy_view(array: &js_sys::Uint8Array, into: &mut [u8]) -> Result<(), BytesRefused> {
+    let buffer = typed_array_field(array, "buffer").ok_or(BytesRefused::Unreadable)?;
+    let offset = typed_array_field(array, "byteOffset").ok_or(BytesRefused::Unreadable)?;
+    let args = js_sys::Array::of3(&buffer, &offset, &JsValue::from_f64(into.len() as f64));
+    let view: js_sys::Uint8Array = js_sys::Reflect::construct(&js_sys::Uint8Array::new_with_length(0).constructor(), &args)
+        .ok()
+        .and_then(|view| view.dyn_into().ok())
+        .ok_or(BytesRefused::Unreadable)?;
+    if view.length() as usize != into.len() {
+        return Err(BytesRefused::Unreadable);
+    }
+    view.copy_to(into);
+    Ok(())
+}
+
+/// A `Blob`'s size, read by `Blob.prototype`'s getter (a `File`'s too), so an object the page
+/// made to pass as one, or a `size` it defined, is not what is read. Infinite when it throws.
+fn blob_size(blob: &web_sys::Blob) -> f64 {
+    let Ok(fresh) = web_sys::Blob::new() else { return f64::INFINITY };
+    let descriptor = js_sys::Object::get_own_property_descriptor(&js_sys::Object::get_prototype_of(&fresh), &JsValue::from_str("size"));
+    js_sys::Reflect::get(&descriptor, &JsValue::from_str("get"))
+        .ok()
+        .and_then(|getter| getter.dyn_into::<js_sys::Function>().ok())
+        .and_then(|getter| getter.call0(blob).ok())
+        .and_then(|size| size.as_f64())
+        .filter(|size| *size >= 0.0)
+        .unwrap_or(f64::INFINITY)
 }
 
 /// A font index a host gives, checked for shape only, its `bytes` still a view: the bridge copies
@@ -103,8 +193,8 @@ pub enum Message {
     /// sent no name or one that cleans to nothing.
     Open { name: Option<String>, data: FileData },
     /// Attach one PDF page to the current drawing without opening another document.
-    /// Bytes stay a view until the app checks their length with [`byte_count`] (not the view's
-    /// own `length` or `byte_length`, which wrap past 4 GiB). Page numbers start at one.
+    /// Bytes stay a view until the app copies them with [`copy_bytes`], which checks their length
+    /// first. Page numbers start at one.
     AttachPdf { name: String, bytes: js_sys::Uint8Array, page: u32, insertion: [f64; 3], width: f64, height: f64 },
     /// Font indexes the host supplies (RFC-0034), each checked for shape only and its bytes still a
     /// view ([`FontIndexView::copy`] copies them): the app checks the indexes' contents itself and
@@ -645,6 +735,78 @@ mod tests {
         js_sys::Reflect::define_property(&array, &JsValue::from_str("byteLength"), &shadow.unchecked_into()).unwrap();
         assert_eq!(js_sys::Reflect::get(&array, &JsValue::from_str("byteLength")).unwrap().as_f64(), Some(2.0), "the shadow is in place");
         assert_eq!(FileData::Bytes(array).size(), 3.0);
+    }
+
+    /// A buffer of `len` bytes counting up from 0.
+    fn counting(len: u8) -> js_sys::ArrayBuffer {
+        let buffer = buffer(len.into());
+        js_sys::Uint8Array::new(&buffer).copy_from(&(0..len).collect::<Vec<_>>());
+        buffer
+    }
+
+    fn define(object: &JsValue, field: &str, value: JsValue) {
+        let descriptor: js_sys::Object = obj(&[("value", value)]).unchecked_into();
+        js_sys::Reflect::define_property(object.unchecked_ref::<js_sys::Object>(), &JsValue::from_str(field), &descriptor).unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    fn bytes_are_copied_from_the_view_alone() {
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&counting(10), 2, 5);
+        assert_eq!(copy_bytes(&view, 5), Ok(vec![2, 3, 4, 5, 6]), "the view's own offset and length, not the buffer's");
+        assert_eq!(copy_bytes(&js_sys::Uint8Array::new(&buffer(0)), 0), Ok(Vec::new()));
+    }
+
+    #[wasm_bindgen_test]
+    fn bytes_over_the_limit_are_refused_before_they_are_copied() {
+        let view = js_sys::Uint8Array::new(&counting(5));
+        assert_eq!(copy_bytes(&view, 4), Err(BytesRefused::TooLarge { size: 5.0 }));
+        assert_eq!(FileData::Bytes(view).bytes(5).map(|bytes| bytes.len()), Ok(5));
+    }
+
+    #[wasm_bindgen_test]
+    fn fields_the_page_defined_on_its_array_play_no_part() {
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&counting(8), 4, 3);
+        define(&view, "byteLength", 8.into());
+        define(&view, "byteOffset", 0.into());
+        define(&view, "buffer", buffer(8).into());
+        define(&view, "subarray", js_sys::Function::new_no_args("throw new Error('subarray')").into());
+        define(&view, "constructor", js_sys::Function::new_no_args("throw new Error('constructor')").into());
+        assert_eq!(copy_bytes(&view, 3), Ok(vec![4, 5, 6]));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_detached_view_is_unreadable_not_empty() {
+        let buffer = counting(4);
+        let view = js_sys::Uint8Array::new(&buffer);
+        let transfer: js_sys::Function = js_sys::Reflect::get(&buffer, &JsValue::from_str("transfer")).unwrap().unchecked_into();
+        transfer.call0(&buffer).expect("ArrayBuffer.prototype.transfer");
+        assert_eq!(byte_count(&view), 0.0, "a detached view measures as empty");
+        assert_eq!(copy_bytes(&view, 4), Err(BytesRefused::Unreadable));
+    }
+
+    #[wasm_bindgen_test]
+    fn what_isnt_a_typed_array_is_unreadable() {
+        let fake: js_sys::Uint8Array = obj(&[("byteLength", 3.into())]).unchecked_into();
+        assert_eq!(copy_bytes(&fake, 3), Err(BytesRefused::Unreadable));
+        let posing: js_sys::Uint8Array =
+            js_sys::Object::create(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0))).unchecked_into();
+        assert_eq!(copy_bytes(&posing, 3), Err(BytesRefused::Unreadable), "an object with Uint8Array's prototype");
+    }
+
+    #[wasm_bindgen_test]
+    fn bytes_the_memory_cant_hold_are_refused_uncopied() {
+        let refused = copied(usize::MAX, |_: &mut [u8]| panic!("copied with no room"));
+        assert_eq!(refused, Err(BytesRefused::NoMemory { size: usize::MAX }));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_blob_is_measured_by_its_own_getter_and_never_copied() {
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&js_sys::Uint8Array::new(&counting(3)))).unwrap();
+        define(&blob, "size", 1.into());
+        assert_eq!(FileData::Blob(blob.clone()).size(), 3.0, "not the size the page defined");
+        assert_eq!(FileData::Blob(blob).bytes(10), Err(BytesRefused::NotBytes));
+        let posing: web_sys::Blob = js_sys::Object::create(&js_sys::Object::get_prototype_of(&web_sys::Blob::new().unwrap())).unchecked_into();
+        assert_eq!(FileData::Blob(posing).size(), f64::INFINITY, "an object with Blob's prototype doesn't throw");
     }
 
     fn buffer(len: u32) -> js_sys::ArrayBuffer {

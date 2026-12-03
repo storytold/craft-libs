@@ -51,7 +51,7 @@ if let Some(host) = craft_web_host::web::Host::connect("pdfcraft", &canvas) {
     host.listen(move |message| match message {
         craft_web_host::web::Message::Open { name, data } => {
             // name: Option<String>, None when the host sent no usable name.
-            // Check data.size() against the app's limit before copying it in.
+            // data.bytes(limit): measured and copied, or why not (over the limit, unreadable, no memory, a Blob).
         }
         craft_web_host::web::Message::Saved { id } => { /* clear dirty for that save */ }
         _ => {}
