@@ -2,6 +2,7 @@
 
 use craft_behavior::PixelSize;
 use craft_behavior::geometry::Constraint;
+use craft_host::{AppInfo, Host};
 use craft_ui::bars::{Bar, BarKind, ConstraintFields};
 use craft_ui::contract::{Bind, Entry, Role, ShowContainer as _};
 use craft_ui::runtime::env::UnitKind;
@@ -9,30 +10,52 @@ use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ROOM: Vec2 = Vec2::new(900.0, 80.0);
 const DOCUMENT: PixelSize = PixelSize::new(1000, 500);
 
 fn rig(start: Constraint, units: Option<UnitKind>, enabled: bool) -> (Fixture, Rc<Cell<Constraint>>) {
-    rig_at(start, units, enabled, 100.0, None)
+    let (fixture, state, _) = rig_with_picks(start, units, enabled);
+    (fixture, state)
 }
 
+/// The last unit the cells reported as picked.
+type Picked = Rc<Cell<Option<UnitKind>>>;
+
+/// Like [`rig`], also keeping the last unit the cells reported as picked.
+fn rig_with_picks(start: Constraint, units: Option<UnitKind>, enabled: bool) -> (Fixture, Rc<Cell<Constraint>>, Picked) {
+    rig_full(start, units, enabled, 100.0, None)
+}
+
+/// Like [`rig`], at `dpi` and, when given, under the `locale`'s number format.
 fn rig_at(start: Constraint, units: Option<UnitKind>, enabled: bool, dpi: f64, locale: Option<&str>) -> (Fixture, Rc<Cell<Constraint>>) {
+    let (fixture, state, _) = rig_full(start, units, enabled, dpi, locale);
+    (fixture, state)
+}
+
+fn rig_full(start: Constraint, units: Option<UnitKind>, enabled: bool, dpi: f64, locale: Option<&str>) -> (Fixture, Rc<Cell<Constraint>>, Picked) {
     let state = Rc::new(Cell::new(start));
-    let seen = state.clone();
+    let picked = Rc::new(Cell::new(None));
+    let (seen, picks) = (state.clone(), picked.clone());
     let mut fixture = Fixture::new(move |ui| {
-        let list = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches"), Entry::new(UnitKind::Centimetres, "Centimetres")];
+        let list = [
+            Entry::new(UnitKind::Pixels, "Pixels"),
+            Entry::new(UnitKind::Inches, "Inches"),
+            Entry::new(UnitKind::Centimetres, "Centimetres"),
+            Entry::new(UnitKind::Percent, "Percent"),
+        ];
         let mut value = seen.get();
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let fields = ConstraintFields::new(Bind::bound(&mut value)).enabled(enabled);
             let fields = if let Some(unit) = units { fields.size_units(unit, &list, dpi, DOCUMENT) } else { fields };
-            fields.show(ui);
+            if let Some(unit) = fields.show(ui).unit_picked {
+                picks.set(Some(unit));
+            }
         });
         seen.set(value);
     });
     if let Some(tag) = locale {
-        use craft_host::{AppInfo, Host};
-        use std::sync::Arc;
         let catalogs = if tag == "en" { Vec::new() } else { vec![(tag.to_owned(), String::new(), String::new())] };
         let (i18n, problems) = craft_i18n::I18n::from_owned(catalogs, &[tag]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -40,7 +63,7 @@ fn rig_at(start: Constraint, units: Option<UnitKind>, enabled: bool, dpi: f64, l
         fixture.host(Arc::new(Host::builder(AppInfo { id: "constraint-test", name: "Constraint test", version: "0" }).i18n(Arc::new(i18n)).build()));
     }
     fixture.room(ROOM).settle();
-    (fixture, state)
+    (fixture, state, picked)
 }
 
 /// The Width field, then the Height field.
@@ -162,6 +185,48 @@ fn fixed_size_secondary_click_keeps_the_units_menu() {
     for label in ["Pixels", "Inches", "Centimetres"] {
         assert!(fixture.by_label(label).is_some(), "unit menu retains {label}");
     }
+}
+
+/// Fixed Ratio sides take up to 999.999 and keep 3 decimals: the value the field shows is the value the binding holds.
+/// Typed under an English locale, so "." is the decimal symbol whatever the machine's settings.
+#[trial]
+fn typed_ratios_clamp_to_999_999_and_keep_three_decimals() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &["en"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build());
+    let typed = |text: &str| {
+        let (mut fixture, state) = rig(Constraint::Ratio(1.0, 1.0), None, true);
+        fixture.host(host.clone()).settle();
+        let (w, _) = fields(&fixture);
+        type_into(&mut fixture, &w, text);
+        match state.get() {
+            Constraint::Ratio(w, _) => w,
+            other => panic!("still Fixed Ratio, got {other:?}"),
+        }
+    };
+    assert_eq!(typed("2000"), 999.999, "above the range clamps to its top");
+    assert_eq!(typed("999.5"), 999.5, "a value inside the range is kept");
+    assert_eq!(typed("1.23456"), 1.235, "more than 3 decimals round to 3");
+    assert_eq!(typed("0"), 0.001, "the bottom of the range");
+}
+
+/// A unit named in the typed text becomes the size unit when the menu lists it; a bare number, the field's own unit
+/// and a unit the menu lacks leave it.
+#[trial]
+fn a_typed_unit_the_menu_lists_is_reported_as_picked() {
+    let picked = |unit: UnitKind, text: &str| {
+        let (mut fixture, _, picked) = rig_with_picks(Constraint::Size(640.0, 480.0), Some(unit), true);
+        let (w, _) = fields(&fixture);
+        type_into(&mut fixture, &w, text);
+        picked.get()
+    };
+    assert_eq!(picked(UnitKind::Pixels, "3in"), Some(UnitKind::Inches));
+    assert_eq!(picked(UnitKind::Pixels, "50%"), Some(UnitKind::Percent));
+    assert_eq!(picked(UnitKind::Inches, "250px"), Some(UnitKind::Pixels));
+    assert_eq!(picked(UnitKind::Inches, "3"), None, "a bare number keeps the unit");
+    assert_eq!(picked(UnitKind::Inches, "4in"), None, "the field's own unit is no pick");
+    assert_eq!(picked(UnitKind::Pixels, "30mm"), None, "a unit the menu lacks is no pick");
 }
 
 /// With its own Height unit, a unit picked on Width changes Width alone: Height keeps showing and reading its unit,

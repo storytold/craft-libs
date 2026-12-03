@@ -73,7 +73,8 @@ pub struct ConstraintFieldsOutput {
     /// caption. The binding holds the new value when it writes through; a given one applies it. It is a tool setting,
     /// not a document edit: no undo step.
     pub changed: bool,
-    /// A unit picked from a Fixed Size field's units menu, Width's or Height's; the host stores it with its settings.
+    /// A unit picked from a Fixed Size field's units menu, Width's or Height's, or named by the text typed into the
+    /// field ("3 in") when the menu lists it; the host stores it with its settings.
     pub unit_picked: Option<UnitKind>,
     /// A unit picked from the Width field's units menu.
     pub width_unit_picked: Option<UnitKind>,
@@ -95,9 +96,11 @@ impl Outcome for ConstraintFieldsOutput {
 /// - Cells, in the bar's reading order: "Style:" with a `Select` of Normal, Fixed Ratio and Fixed Size; "Width:"
 ///   with a number field; a swap icon button; "Height:" with a number field. Each caption scrubs its field.
 /// - Normal ([`Constraint::Free`]): Width, swap and Height are greyed and show 1 and 1. Fixed Ratio
-///   ([`Constraint::Ratio`]): plain numbers in [`RATIO_RANGE`](Self::RATIO_RANGE). Fixed Size ([`Constraint::Size`],
+///   ([`Constraint::Ratio`]): plain numbers in [`RATIO_RANGE`](Self::RATIO_RANGE), kept to 3 decimals
+///   ([`ratio`](Self::ratio)). Fixed Size ([`Constraint::Size`],
 ///   pixels): lengths in the [size unit](Self::size_units) (pixels by default), typed text may carry another
-///   unit's spelling (`2in`), a secondary click opens the units menu, values stay in 1..=[`SIZE_MAX`](Self::SIZE_MAX)
+///   unit's spelling (`2in`), which becomes the size unit when the units menu lists it, a secondary click opens the
+///   units menu, values stay in 1..=[`SIZE_MAX`](Self::SIZE_MAX)
 ///   pixels, and leaving a field that shows a rounded value is no change.
 /// - Picking a style resets the numbers (Fixed Ratio 1 : 1, Fixed Size 64 × 64 px). The swap button exchanges Width
 ///   and Height.
@@ -115,13 +118,20 @@ pub struct ConstraintFields<'a> {
 
 impl<'a> ConstraintFields<'a> {
     /// The range of the Fixed Ratio fields.
-    pub const RATIO_RANGE: RangeInclusive<f64> = 0.001..=999.0;
+    pub const RATIO_RANGE: RangeInclusive<f64> = 0.001..=999.999;
     /// The largest Fixed Size side in pixels.
     pub const SIZE_MAX: f64 = 300_000.0;
     /// The ratio a switch to Fixed Ratio starts with.
     pub const RATIO_START: (f64, f64) = (1.0, 1.0);
     /// The size in pixels a switch to Fixed Size starts with.
     pub const SIZE_START: (f64, f64) = (64.0, 64.0);
+
+    /// A Fixed Ratio side as the fields keep it: rounded to 3 decimals and clamped to
+    /// [`RATIO_RANGE`](Self::RATIO_RANGE) (the reference application stores thousandths). A host that sets a ratio
+    /// from elsewhere (automation, saved settings) passes it through here so the drag uses what the field shows.
+    pub fn ratio(value: f64) -> f64 {
+        ((value * 1000.0).round() / 1000.0).clamp(*Self::RATIO_RANGE.start(), *Self::RATIO_RANGE.end())
+    }
 
     /// The cells over the host's `constraint`.
     pub fn new(constraint: Bind<'a, Constraint>) -> Self {
@@ -308,13 +318,16 @@ impl Cells<'_> {
             edited = out.value().copied().flatten();
             if let Some(s) = units {
                 let unit = s.unit_of(cell.first);
+                // Text that names a unit of the menu ("3 in", "50%") switches the field to it, as a pick does.
+                let typed = out.typed_unit.filter(|typed| *typed != unit && s.units.iter().any(|entry| entry.value() == Some(typed)));
+                *unit_picked = unit_picked.or(typed);
                 let entries: Vec<Entry<UnitKind>> = s.units.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect();
                 let menu = Menu::context(cell.caption.clone(), &out.response).values().pick(ui, &entries);
                 *unit_picked = unit_picked.or(menu.picked);
             }
         });
         let edited = edited?;
-        let Some(c) = conversion else { return Some(edited) };
+        let Some(c) = conversion else { return Some(ConstraintFields::ratio(edited)) };
         // Compare the same fixed-precision formatting NumberCodec uses before trimming/localizing it.
         // A half-unit tolerance can lose exact pixels at a binary floating-point rounding midpoint.
         let places = c.decimals();
