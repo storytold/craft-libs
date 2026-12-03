@@ -21,8 +21,8 @@ use crate::style::{ComponentStyle, StyleColor, StyleCx};
 use craft_behavior::geometry::{BoxPart, CropBox, CropGuide, GuideShow, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PaintedCursor, PartKey,
-    PointerButton, PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CanvasView, Cursor, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, IconId, Intent, Metrics, NavShape,
+    PaintedCursor, PartKey, PointerButton, PointerGlyph, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -200,6 +200,10 @@ pub struct CropOverlay<'a> {
     /// What the crop is bounded by: the document, or one placed picture's source.
     #[prop]
     scope: CropScope,
+    /// The tool's icon on the cursor where a press draws a new frame: the crosshair with the icon below and right of
+    /// it. Without it, or with the canvas's precise cursors (Caps Lock), the plain crosshair.
+    #[prop]
+    draw_icon: Option<IconId>,
     report: Report,
 }
 
@@ -260,6 +264,7 @@ impl<'a> CropOverlay<'a> {
             area: None,
             min_side: MIN_SIDE,
             scope: CropScope::default(),
+            draw_icon: None,
             report: Report::default(),
         }
         .label(label)
@@ -288,6 +293,15 @@ impl<'a> CropOverlay<'a> {
         match self.scope {
             CropScope::Object { source } => Some(source),
             _ => self.bounds,
+        }
+    }
+
+    /// The cursor where a press draws a new frame ([`draw_icon`](Self::draw_icon)).
+    fn draw_cursor(&self, space: &CanvasSpace) -> Cursor {
+        match &self.draw_icon {
+            Some(_) if space.precise() => PaintedCursor::Crosshair.into(),
+            Some(icon) => PaintedCursor::pointer_tool(PointerGlyph::Crosshair, icon.clone()).into(),
+            None => CursorIcon::Crosshair.into(),
         }
     }
 
@@ -646,7 +660,7 @@ impl Component for CropOverlay<'_> {
             cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Rect(rect))
                 .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                 .priority(HitPriority::BODY)
-                .cursor(CursorIcon::Crosshair)
+                .cursor(self.draw_cursor(&space))
                 .pointer_only("the options bar's size fields set the frame while it is hidden");
             return;
         }
@@ -657,7 +671,7 @@ impl Component for CropOverlay<'_> {
         let (lu, lv) = ((q[1] - q[0]).length(), (q[3] - q[0]).length());
         // A small frame keeps a movable middle: the reach inside is at most a quarter of the shortest side.
         let reach = cx.style.reach.min(lu.min(lv) / 4.0);
-        let body = if self.default_frame { CursorIcon::Crosshair } else { CursorIcon::Grab };
+        let body = if self.default_frame { self.draw_cursor(&space) } else { CursorIcon::Grab.into() };
         cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Polygon(q.to_vec()))
             .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
@@ -720,7 +734,7 @@ impl Component for CropOverlay<'_> {
                 cx.part(OUTSIDE, HitShape::Rect(rect))
                     .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(outside)
-                    .cursor(CursorIcon::Crosshair)
+                    .cursor(self.draw_cursor(&space))
                     .pointer_only("the options bar's size fields set the frame");
             }
         }
