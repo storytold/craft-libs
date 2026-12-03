@@ -14,6 +14,13 @@ opens Windows printer preferences, takes a Windows driver's own settings for one
 submits jobs with copies, collation, duplex and color.
 `command_preview` returns diagnostics without creating files or starting a process.
 
+For **manual two-sided printing**, `manual_duplex::plan` splits already-imposed sides into
+one-sided passes. It preserves a blank final back when needed, reverses back order for the
+reloaded stack, and flags backs that need a half-turn. The caller assembles each pass PDF,
+submits it one-sided, and asks the operator to reload. Track spooler replies with
+`manual_duplex::Phase`: a known early back-pass failure offers the backs again. If any
+output may have been accepted, ask the operator to check the stack before another job.
+
 - **macOS/Linux:** CUPS `lpstat`, `lpoptions` and `lp`. Jobs stream through stdin. Exact-size
   sheets use `fit-to-page=false`; shrink-to-fit uses IPP `print-scaling=auto-fit`.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,

@@ -20,6 +20,8 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+/// Plan the two passes of manual two-sided printing and handle spooler replies.
+pub mod manual_duplex;
 pub mod spool;
 pub mod submission;
 
