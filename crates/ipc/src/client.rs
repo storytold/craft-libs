@@ -127,11 +127,7 @@ impl Client {
         if Instant::now() >= deadline {
             return Ok(None);
         }
-        // A closed pipe must end this wait with `Closed`, not look like a quiet peer.
-        self.reader.get_ref().set_probe(true);
-        let read = read_json(&mut self.reader, &mut self.partial, deadline);
-        self.reader.get_ref().set_probe(false);
-        match read {
+        match read_json(&mut self.reader, &mut self.partial, deadline) {
             Ok(None) => Err(LinkError::Closed),
             Ok(Some(value)) => {
                 if value.get("event").is_some() {
@@ -174,52 +170,13 @@ pub(crate) struct PipeTransport {
     stream: Stream,
     recv_timeout: std::cell::Cell<Option<Duration>>,
     send_timeout: std::cell::Cell<Option<Duration>>,
-    /// Client side only, and only while a caller turns it on. A nonblocking pipe read that finds no data and one that finds a closed pipe
-    /// both come back as `Ok(0)` (`interprocess` turns `ERROR_NO_DATA` and `ERROR_BROKEN_PIPE` into
-    /// the same EOF), and `peer_creds` keeps answering after the peer is gone. So while a read has
-    /// nothing, the client writes one blank line now and then: a pipe whose peer has closed refuses
-    /// the write, and a live peer skips the blank line. The server side does not probe, because
-    /// its writer is another thread that could be in the middle of a line.
-    probe: std::cell::Cell<bool>,
-    last_probe: std::cell::Cell<Option<Instant>>,
 }
-
-/// The least time between two liveness probes of one pipe.
-#[cfg(windows)]
-const PROBE_EVERY: Duration = Duration::from_millis(100);
 
 #[cfg(windows)]
 impl PipeTransport {
     pub(crate) fn new(stream: Stream) -> std::io::Result<Self> {
         stream.set_nonblocking(true)?;
-        Ok(Self {
-            stream,
-            recv_timeout: std::cell::Cell::new(None),
-            send_timeout: std::cell::Cell::new(None),
-            probe: std::cell::Cell::new(false),
-            last_probe: std::cell::Cell::new(None),
-        })
-    }
-
-    /// Whether reads that find nothing check that the peer is still there. Off unless a caller that
-    /// waits on a text line (`Client::next_event`) turns it on: a probe is a blank line, which a
-    /// binary frame stream (`BulkClient`) must never receive.
-    pub(crate) fn set_probe(&self, on: bool) {
-        self.probe.set(on);
-    }
-
-    /// True when the peer has closed the pipe. Always false for a transport that does not probe, and
-    /// between probes.
-    fn peer_is_gone(&mut self) -> bool {
-        if !self.probe.get() || self.last_probe.get().is_some_and(|at| at.elapsed() < PROBE_EVERY) {
-            return false;
-        }
-        self.last_probe.set(Some(Instant::now()));
-        match self.stream.write(b"\n") {
-            Ok(_) => false,
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => false,
-            Err(_) => true,
-        }
+        Ok(Self { stream, recv_timeout: std::cell::Cell::new(None), send_timeout: std::cell::Cell::new(None) })
     }
 
     pub(crate) fn set_timeouts(&self, recv: Duration, send: Duration) {
@@ -246,22 +203,12 @@ impl PipeTransport {
 #[cfg(windows)]
 impl Read for PipeTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let timeout = self.recv_timeout.get();
-        let start = Instant::now();
-        loop {
-            match self.stream.read(buf) {
-                // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe to EOF, and
-                // converts a closed pipe to EOF too. No data yet is the usual case: wait, and now and
-                // then check that the peer is still there.
-                Ok(0) if !buf.is_empty() && self.stream.peer_creds().is_ok() && !self.peer_is_gone() => {
-                    if timeout.is_some_and(|limit| start.elapsed() >= limit) {
-                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "named pipe I/O timed out"));
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                result => return result,
-            }
-        }
+        Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
+            // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
+            // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
+            Ok(0) if !buf.is_empty() && self.stream.peer_creds().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
+            result => result,
+        })
     }
 }
 
@@ -279,17 +226,6 @@ impl Write for PipeTransport {
 }
 
 impl Transport {
-    /// Turn the liveness probe of a named pipe on or off. Other transports see a closed peer as EOF
-    /// already, so this does nothing for them.
-    pub(crate) fn set_probe(&self, on: bool) {
-        #[cfg(windows)]
-        if let Self::Pipe(pipe) = self {
-            pipe.set_probe(on);
-        }
-        #[cfg(not(windows))]
-        let _ = on;
-    }
-
     pub(crate) fn arm_recv_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         match self {
             Self::Local(stream) => {

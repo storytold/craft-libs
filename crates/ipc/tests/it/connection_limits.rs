@@ -245,35 +245,6 @@ fn idle_connections_are_closed_but_subscribers_stay() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A blank line is not traffic. A client that polls a named pipe sends one now and then to learn
-/// whether the server is still there, and that must not keep a quiet connection from its idle close.
-#[test]
-fn blank_lines_do_not_keep_a_quiet_connection_open() {
-    use std::io::Read as _;
-    let limits = Limits { idle: Duration::from_millis(900), ..Limits::default() };
-    let (server, socket, token, dir) = boot_with("blank", limits);
-    let mut conn = UnixStream::connect(&socket).unwrap();
-    conn.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-    conn.write_all(auth_line(&token).as_bytes()).unwrap();
-    let start = std::time::Instant::now();
-    let mut closed = false;
-    let mut buf = [0u8; 256];
-    while start.elapsed() < Duration::from_secs(5) {
-        if conn.write_all(b"\n").is_err() {
-            closed = true;
-            break;
-        }
-        // The auth reply, or nothing yet, is fine; end of stream means the server closed it.
-        if matches!(conn.read(&mut buf), Ok(0)) {
-            closed = true;
-            break;
-        }
-    }
-    assert!(closed, "blank lines kept an idle connection open for {:?}", start.elapsed());
-    drop(server);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 /// a request split at several points, with a pause longer than the 250 ms read poll, is served.
 #[test]
 fn a_line_split_across_the_250ms_read_poll_is_kept() {
