@@ -939,8 +939,14 @@ fn a_picture_in_a_header_is_in_the_package_once_when_the_master_pages_are_writte
         ("Pictures/emblem.png", png.as_slice()),
     ]);
     let saved = export(&import(&bytes).unwrap()).unwrap();
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(saved.as_slice())).unwrap();
     let pictures: Vec<String> =
         (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).filter(|n| n.starts_with("Pictures/")).collect();
     assert_eq!(pictures, ["Pictures/emblem.png"], "a copy of the header's picture is in the package");
+    // The picture is the same bytes, and the saved header still names it.
+    let mut kept = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("Pictures/emblem.png").unwrap(), &mut kept).unwrap();
+    assert_eq!(kept, png, "the picture's bytes changed");
+    let header = crate::text::tests::entry(&saved, "styles.xml");
+    assert!(header.contains(r#"xlink:href="Pictures/emblem.png""#), "the saved header names no picture: {header}");
 }
