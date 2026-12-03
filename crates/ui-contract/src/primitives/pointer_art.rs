@@ -82,6 +82,13 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             tip_marks(&pen, *centre || marks_only, *badge, edge, ink);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
+        PaintedCursor::FourDots => {
+            for axis in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                let centre = axis * PaintedCursor::CENTRE_ARM;
+                pen.disc(centre, pen.thin, pen.halo);
+                pen.disc(centre, pen.thin * 0.5, pen.fill);
+            }
+        }
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
