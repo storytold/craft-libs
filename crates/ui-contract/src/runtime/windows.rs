@@ -822,7 +822,17 @@ fn follow_activity(ctx: &Context) {
     let unfocused = focus.iter().all(|focus| *focus == Some(false));
     let focused: Vec<ViewportId> = windows.iter().zip(&focus).filter(|(_, focus)| **focus == Some(true)).map(|(viewport, _)| *viewport).collect();
     let modal = overlay::app_modal_viewport(ctx);
-    let minimized = viewports::current(ctx).minimized;
+    // A windowless root is never minimized: the app is minimized when every document window is.
+    let minimized = if root::windowless(ctx) {
+        let documents: Vec<bool> = windows
+            .iter()
+            .filter(|viewport| is_document(ctx, **viewport))
+            .map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.minimized)))
+            .collect();
+        !documents.is_empty() && documents.iter().all(|minimized| *minimized)
+    } else {
+        viewports::current(ctx).minimized
+    };
     let now = pass::now(ctx);
     // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
     // its other popups stay open and its palettes keep their level.

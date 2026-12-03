@@ -49,8 +49,9 @@ pub(crate) struct Spec<'a> {
     pub x11_type: X11WindowType,
 }
 
-/// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call.
-pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, mut body: impl FnMut(&mut Ui) -> T) -> T {
+/// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call; `None`
+/// when the window could not be opened.
+pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, mut body: impl FnMut(&mut Ui) -> T) -> Option<T> {
     let mut builder =
         ViewportBuilder::default().with_title(spec.title).with_resizable(spec.resizable).with_taskbar(spec.taskbar).with_window_level(spec.level);
     if spec.x11_type != X11WindowType::Normal {
@@ -88,7 +89,8 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if let Some(pos) = spec.pos {
         builder = builder.with_position(pos);
     }
-    ctx.show_viewport_immediate(id, builder, |ui, _| body(ui))
+    // A window or surface that fails to attach never runs the body: None, not a panic.
+    ctx.try_show_viewport_immediate(id, builder, |ui, _| body(ui))
 }
 
 /// Shows or hides the window of viewport `id`.

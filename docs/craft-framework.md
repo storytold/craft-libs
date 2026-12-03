@@ -184,7 +184,7 @@ A native app that has one window per document runs eframe's windowless root (`Ro
 | Close decision | `CloseDecision::Hold` brings the document window that has the focus forward. An app that holds a close while it asks keeps its document windows open; it ends by closing them. |
 | Root output | eframe drops a windowless root's platform output and every root viewport command but `Close` and `CancelClose`. The runtime sends them to the child that has the focus, else the one focused last, else the first document: window actions (`act` and `WindowHost::act` on `ViewportId::ROOT`, `Focus`, raise, `RequestPaste`, show or hide, paint while hidden), and a copy or open-URL asked in a root pass (held, sent in the next pass of that window). IME and cursor are not routed: they belong to the pointer and focus of one window, and the root has neither. |
 | Placement | The root has no window to place: the `main` placement entry is not written for it. The app places its first document window itself. |
-| Failed open | `Context::try_show_viewport_immediate` and `App::on_viewport_open_failed` report a document window that could not be attached; the runtime's own mounts still use `show_viewport_immediate`. |
+| Failed open | A window that could not be attached is not shown: the runtime uses `try_show_viewport_immediate`, skips the body, logs it and asks its container to close. `App::on_viewport_open_failed` is not forwarded yet. |
 
 What an app must not do with the root:
 
