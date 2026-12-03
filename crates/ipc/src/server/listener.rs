@@ -356,24 +356,15 @@ fn connection(
             }
             Incoming::Line(bytes) => bytes,
         };
+        last_input = Instant::now();
         let req = match wire::parse_request(&line) {
-            // A blank line is not activity: a client's liveness probe is one, and a quiet
-            // connection must still reach the idle close. Blank lines can arrive faster than the
-            // read poll, so the idle limit is checked here too.
-            Ok(None) => {
-                if last_input.elapsed() >= hub.limits.idle && !events::is_subscribed(&sub) {
-                    let _ = write_value(&writer, &wire::reply_err_text(&Value::Null, "idle connection closed"));
-                    break;
-                }
-                continue;
-            }
+            Ok(None) => continue,
             Ok(Some(req)) => req,
             Err(text) => {
                 let _ = write_value(&writer, &wire::reply_err_text(&Value::Null, &text));
                 break;
             }
         };
-        last_input = Instant::now();
         let outcome = dispatch::dispatch(&hub, conn_id, &sub, first, &req);
         first = false;
         match outcome {
