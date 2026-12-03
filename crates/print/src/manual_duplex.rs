@@ -138,8 +138,9 @@ impl Phase {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn plans_follow_physical_sheet_order_and_flip_only_backs() {
         assert_eq!(plan(0, Flip::LongEdge, false), Err(PlanError::NoSides));
         assert_eq!(plan(usize::MAX, Flip::LongEdge, false), Err(PlanError::Allocation));
@@ -160,7 +161,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
+    #[trial]
     fn backs_can_retry_only_after_a_known_early_failure() {
         let mut job = Phase::Fronts;
         assert!(!job.begin_backs());

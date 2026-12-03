@@ -468,7 +468,7 @@ pub fn helper_main() -> Option<i32> {
         let progress = args.next().as_deref() == Some(std::ffi::OsStr::new("--sheet-progress"));
         helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel, observe| {
             let mut report: fn(usize, usize) = if progress { report_sheets } else { |_, _| {} };
-            crate::windows::submit_observing(pdf, job, &mut report, cancel, observe)
+            crate::windows::submit_observing(pdf, job, None, &mut report, cancel, observe)
         })
     });
     if let Err(message) = &result {

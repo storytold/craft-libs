@@ -23,7 +23,7 @@ use winprint::ticket::{
 use crate::sheets::{self, Fit, SAME};
 use crate::submission::{Failure, JobId, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
-use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, dev_mode, rgb};
+use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, WindowsPaperChoice, WindowsPaperForm, dev_mode, rgb};
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -81,6 +81,32 @@ pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {
 /// The papers of the queue `name`'s driver ([`ticket::paper_catalog`]); none when no queue has
 /// that name or its PrintCapabilities can't be read.
 pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {
+    let media = media_options_named(name);
+    ticket::paper_catalog(media.iter().map(media_offer))
+}
+
+pub(crate) fn paper_choices_named(printer: &str) -> Vec<WindowsPaperChoice> {
+    let media = media_options_named(printer);
+    let mut papers: Vec<WindowsPaperChoice> = Vec::new();
+    for option in &media {
+        let Some(paper) = media_offer(option).paper() else { continue };
+        let form = paper_identity(option)
+            .filter(|identity| media.iter().filter(|option| paper_identity(option).as_ref() == Some(identity)).count() == 1)
+            .map(|(namespace, name)| WindowsPaperForm {
+                printer: printer.into(),
+                namespace: namespace.into(),
+                name: name.into(),
+                display_name: option.display_name().map(str::to_string),
+                size: media_micrometres(option),
+            });
+        if form.is_some() || !papers.iter().any(|entry| entry.form.is_none() && ticket::same_display_paper(&entry.paper, &paper)) {
+            papers.push(WindowsPaperChoice { paper, form });
+        }
+    }
+    papers
+}
+
+fn media_options_named(name: &str) -> Vec<PageMediaSize> {
     let Ok(devices) = PrinterDevice::all() else { return Vec::new() };
     let Some(device) = devices.iter().find(|d| d.name() == name) else { return Vec::new() };
     let xml = {
@@ -91,13 +117,47 @@ pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {
         return Vec::new();
     };
     let capabilities = PrintCapabilities { document };
-    let medias: Vec<PageMediaSize> = capabilities.page_media_sizes().collect();
-    ticket::paper_catalog(medias.iter().map(|m| ticket::MediaOffer {
-        width: m.size().width_in_micron(),
-        height: m.size().height_in_micron(),
-        display_name: m.display_name(),
-        standard_name: m.as_predefined_name().map(|n| format!("{n:?}")),
-    }))
+    capabilities.page_media_sizes().collect()
+}
+
+fn media_micrometres(media: &PageMediaSize) -> (u32, u32) {
+    let size = media.size();
+    (size.width_in_micron(), size.height_in_micron())
+}
+
+fn media_offer(m: &PageMediaSize) -> ticket::MediaOffer<'_> {
+    let (width, height) = media_micrometres(m);
+    ticket::MediaOffer { width, height, display_name: m.display_name(), standard_name: m.as_predefined_name().map(|n| format!("{n:?}")) }
+}
+
+fn paper_identity(media: &PageMediaSize) -> Option<(&str, &str)> {
+    let name = media.option().name.as_ref()?;
+    Some((name.namespace_ref()?, &name.local_name))
+}
+
+fn resolve_paper_form<'a>(
+    medias: &'a [PageMediaSize],
+    form: &WindowsPaperForm,
+    printer: &str,
+    sheet: (f64, f64),
+    scaling: Scaling,
+) -> Result<&'a PageMediaSize, Error> {
+    if form.printer() != printer {
+        return Err(spool_error("the selected paper form belongs to another printer; choose a form from this printer"));
+    }
+    let mut matches = medias.iter().filter(|media| paper_identity(media) == Some((form.namespace.as_str(), form.name.as_str())));
+    let media = matches
+        .next()
+        .filter(|media| media_micrometres(media) == form.size && media.display_name() == form.display_name.as_deref() && matches.next().is_none())
+        .ok_or_else(|| spool_error("the printer no longer offers the selected paper form; refresh the printer's papers and choose again"))?;
+    if scaling == Scaling::Exact {
+        let distance = |points, micrometres| ticket::micrometres(points).is_some_and(|side| side.abs_diff(micrometres) <= ticket::PAPER_TOLERANCE);
+        let (width, height) = form.size;
+        if !(distance(sheet.0, width) && distance(sheet.1, height) || distance(sheet.0, height) && distance(sheet.1, width)) {
+            return Err(spool_error("the selected paper form does not match the document's sheet size; choose matching paper or fit the sheets"));
+        }
+    }
+    Ok(media)
 }
 
 /// The most dots per inch a page is drawn at for a driver that renders XPS itself (`Some(true)`),
@@ -279,7 +339,13 @@ fn retry_monochrome(device: &PrinterDevice, validated: &PrintTicket) -> Option<P
     (converted.as_slice() == expected.as_bytes()).then_some(retry)
 }
 
-fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape: bool) -> Result<(PrintTicket, (u32, u32), bool), Error> {
+fn driver_ticket(
+    device: &PrinterDevice,
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    sheet: (f64, f64),
+    landscape: bool,
+) -> Result<(PrintTicket, (u32, u32), bool), Error> {
     let chosen = chosen_settings(device, job)?;
     let chosen_xml = chosen.as_ref().map(|chosen| chosen.get_xml().to_vec());
     let capabilities_xml = {
@@ -292,19 +358,21 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
     let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&capabilities_xml).map_err(spool_error)? };
     let capabilities_xml = std::str::from_utf8(&capabilities_xml).map_err(spool_error)?;
     let medias: Vec<PageMediaSize> = capabilities.page_media_sizes().collect();
-    let papers: Vec<Paper<'_>> = medias
-        .iter()
-        .map(|m| Paper {
-            width: m.size().width_in_micron(),
-            height: m.size().height_in_micron(),
-            name: m.display_name(),
-            keyword: m.option().name.as_ref().is_some_and(|n| n.namespace_ref() == Some(NS_PSK)),
-        })
-        .collect();
-    let media = ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i));
+    let media = if let Some(form) = form {
+        Some(resolve_paper_form(&medias, form, device.name(), sheet, job.scaling)?)
+    } else {
+        let papers: Vec<Paper<'_>> = medias
+            .iter()
+            .map(|m| {
+                let (width, height) = media_micrometres(m);
+                Paper { width, height, name: m.display_name(), keyword: paper_identity(m).is_some_and(|(namespace, _)| namespace == NS_PSK) }
+            })
+            .collect();
+        ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i))
+    };
     let wanted = match (media, job.scaling) {
         (Some(m), _) => {
-            let size = (m.size().width_in_micron(), m.size().height_in_micron());
+            let size = media_micrometres(m);
             // INV-6: a driver that keeps one side of the paper metric in its DEVMODE extension
             // (storytold/craft-libs#7230) reports a zero side; the wanted size then is the sheet
             // the job asked for, not the zero record, which would poison the cross-check and hand
@@ -374,6 +442,9 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
         }
     }
     let xml = std::str::from_utf8(validated.get_xml()).map_err(spool_error)?;
+    if let Some(form) = form {
+        ticket::verify_paper_form(xml, &form.namespace, &form.name)?;
+    }
     let paper = ticket::verify_ticket(xml, wanted, landscape)?;
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
     let neutral_content_only = if let Some(chosen_xml) = &chosen_xml {
@@ -422,11 +493,24 @@ fn job_with_queue_default<'a>(device: &PrinterDevice, job: &'a Job) -> std::borr
 /// temporary folder (an unpredictable name, only this user's) for as long as the spooler takes
 /// it, and the folder is removed however the job ended. Windows answers once the job is in the
 /// queue: a paused queue or an offline printer keeps the job there, as with any program.
-pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Outcome {
-    submit_observing(pdf, job, progress, cancel, |_| {})
+pub(crate) fn submit_with_progress(
+    pdf: &[u8],
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: &Cancel,
+) -> Outcome {
+    submit_observing(pdf, job, form, progress, cancel, |_| {})
 }
 
-pub(crate) fn submit_observing(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel, observe: fn(Receipt)) -> Outcome {
+pub(crate) fn submit_observing(
+    pdf: &[u8],
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: &Cancel,
+    observe: fn(Receipt),
+) -> Outcome {
     let read = sheets::read(pdf)?;
     read.check_print_annotations()?;
     let count = read.sheets.len();
@@ -456,7 +540,7 @@ pub(crate) fn submit_observing(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(u
             (Cow::Owned(_), None) => (pdf, job, read),
             _ => (grey_pdf.as_ref(), grey_job.as_ref(), grey_sheets.as_ref().unwrap_or(read)),
         };
-        let (mut ticket, mut paper, mut neutral_content_only) = driver_ticket(&device, job, first, landscape)?;
+        let (mut ticket, mut paper, mut neutral_content_only) = driver_ticket(&device, job, form, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
         let mut keep_one_job = false;
@@ -473,7 +557,7 @@ pub(crate) fn submit_observing(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(u
             keep_one_job = ordered && offered.software_copies;
             if keep_one_job || (ordered && offered.collate == Some(false)) {
                 let single = Job { copies: 1, ..job.clone() };
-                (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, first, landscape)?;
+                (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, form, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 // Two-sided as the driver will print it, the queue's default included.
@@ -668,7 +752,7 @@ pub(crate) mod tests {
         if let Ok(requested) = std::env::var("CRAFT_PRINT_TEST_DUPLEX") {
             assert_eq!(requested, format!("{expected:?}"), "the test queue must expose the requested preference");
         }
-        let (ticket, _, _) = driver_ticket(&device, &resolved, (612.0, 792.0), false).unwrap();
+        let (ticket, _, _) = driver_ticket(&device, &resolved, None, (612.0, 792.0), false).unwrap();
         let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
         ticket::verify_job_options(xml, &resolved, 1, driver_offers(&device)).unwrap();
         eprintln!("queue={name}, DEVMODE={declared:?}, automatic duplex={supported:?}, validated binding={expected:?}");
@@ -687,7 +771,7 @@ pub(crate) mod tests {
             let sheet = if landscape { (792.0, 612.0) } else { (612.0, 792.0) };
             for duplex in [None, Some(crate::Duplex::Off), Some(crate::Duplex::LongEdge), Some(crate::Duplex::ShortEdge)] {
                 let job = Job { duplex, printer: Some(name.clone()), ..Job::default() };
-                let (ticket, _, _) = driver_ticket(&device, &job, sheet, landscape).unwrap();
+                let (ticket, _, _) = driver_ticket(&device, &job, None, sheet, landscape).unwrap();
                 let bytes = ticket.to_dev_mode(&device).unwrap();
                 let back = PrintTicket::from_dev_mode(&device, &bytes).unwrap();
                 for ticket in [&ticket, &back] {

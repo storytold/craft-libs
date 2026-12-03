@@ -40,26 +40,36 @@ pub(crate) struct MediaOffer<'a> {
     pub(crate) standard_name: Option<String>,
 }
 
-/// The papers of a driver's media options, in the driver's order and in points to 0.01. An option
-/// under 1 inch or over 200 inches on a side (or with a side the driver doesn't give) isn't a
-/// paper a user picks. The name is the driver's display name, else the standard name, else the
-/// size; the same name and size, to a tenth of a point, is listed once.
+#[cfg(any(windows, test))]
+impl MediaOffer<'_> {
+    /// Convert a complete 1–200 inch size to points. Prefer the driver's name over a size label.
+    pub(crate) fn paper(self) -> Option<crate::PrinterPaper> {
+        let width = f64::from(self.width) * 72.0 / 25_400.0;
+        let height = f64::from(self.height) * 72.0 / 25_400.0;
+        if !(72.0..=14_400.0).contains(&width) || !(72.0..=14_400.0).contains(&height) {
+            return None;
+        }
+        let name = self.display_name.map(str::to_string).or(self.standard_name).unwrap_or_else(|| format!("{width:.1} x {height:.1} pt"));
+        let (width, height) = ((width * 100.0).round() / 100.0, (height * 100.0).round() / 100.0);
+        Some(crate::PrinterPaper { name, width, height })
+    }
+}
+
+/// The legacy dimensions-only catalog lists a repeated label and geometry once.
 #[cfg(any(windows, test))]
 pub(crate) fn paper_catalog<'a>(offers: impl IntoIterator<Item = MediaOffer<'a>>) -> Vec<crate::PrinterPaper> {
     let mut papers: Vec<crate::PrinterPaper> = Vec::new();
-    for offer in offers {
-        let width = f64::from(offer.width) * 72.0 / 25_400.0;
-        let height = f64::from(offer.height) * 72.0 / 25_400.0;
-        if !(72.0..=14_400.0).contains(&width) || !(72.0..=14_400.0).contains(&height) {
-            continue;
-        }
-        let name = offer.display_name.map(str::to_string).or(offer.standard_name).unwrap_or_else(|| format!("{width:.1} x {height:.1} pt"));
-        let (width, height) = ((width * 100.0).round() / 100.0, (height * 100.0).round() / 100.0);
-        if !papers.iter().any(|p| p.name == name && (p.width - width).abs() < 0.1 && (p.height - height).abs() < 0.1) {
-            papers.push(crate::PrinterPaper { name, width, height });
+    for paper in offers.into_iter().filter_map(MediaOffer::paper) {
+        if !papers.iter().any(|p| same_display_paper(p, &paper)) {
+            papers.push(paper);
         }
     }
     papers
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn same_display_paper(a: &crate::PrinterPaper, b: &crate::PrinterPaper) -> bool {
+    a.name == b.name && (a.width - b.width).abs() < 0.1 && (a.height - b.height).abs() < 0.1
 }
 
 /// The PrintTicket the job asks for: the job's options, the orientation, and no scaling (the
@@ -686,6 +696,29 @@ type Expanded = (Option<String>, String);
 fn expanded(node: roxmltree::Node<'_, '_>, value: &str) -> Expanded {
     let (prefix, local) = value.split_once(':').map_or((None, value), |(p, n)| (Some(p), n));
     (node.lookup_namespace_uri(prefix).map(str::to_string), local.to_string())
+}
+
+/// A driver may accept a ticket while replacing its media option by another of the same size.
+/// Compare expanded names so a change of prefix alone does not count as a replacement.
+#[cfg(any(windows, test))]
+pub(crate) fn verify_paper_form(xml: &str, namespace: &str, name: &str) -> Result<(), Error> {
+    let document = crate::xml::parse(xml).map_err(spool_error)?;
+    let mut options = document
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name((NS_PSF, "Feature")) && named(*node, "PageMediaSize"))
+        .flat_map(|feature| feature.children().filter(|node| node.has_tag_name((NS_PSF, "Option"))));
+    let kept = options.next().is_some_and(|node| {
+        node.attribute("name").is_some_and(|value| {
+            let (selected_namespace, selected_name) = expanded(node, value);
+            selected_namespace.as_deref() == Some(namespace) && selected_name == name
+        })
+    }) && options.next().is_none();
+    if kept {
+        Ok(())
+    } else {
+        Err(spool_error("the printer's driver replaced the selected paper form; nothing was sent (refresh the printer's papers and choose again)"))
+    }
 }
 
 /// The option of a feature: its name, when it has one, and the value of each scored property

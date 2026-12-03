@@ -70,6 +70,22 @@ fn repeated_copies_need_a_known_effective_default_for_duplex_capable_drivers() {
     assert_eq!(one_job_sides(&ticket(""), false), Some(false));
 }
 
+#[trial]
+fn validating_a_named_form_rejects_another_option_of_the_same_size() {
+    let standard = brother("vendor").replace("psk:NorthAmericaLetter", "vendor:LeftFeed");
+    let right = standard.replace("vendor:LeftFeed", "vendor:RightFeed");
+    let other_namespace = standard.replace(BROTHER, OTHER);
+    let ambiguous = standard.replace("</psf:Option></psf:Feature>", "</psf:Option><psf:Option name=\"vendor:RightFeed\"/></psf:Feature>");
+    let same_form = brother("newprefix").replace("psk:NorthAmericaLetter", "newprefix:LeftFeed");
+    for equivalent_geometry in [&same_form, &right, &other_namespace] {
+        assert_eq!(verify_ticket(equivalent_geometry, Some((215_900, 279_400)), false), Ok((215_900, 279_400)));
+    }
+    assert!(verify_paper_form(&same_form, BROTHER, "LeftFeed").is_ok());
+    for changed in [&right, &other_namespace, &ambiguous] {
+        assert!(verify_paper_form(changed, BROTHER, "LeftFeed").is_err());
+    }
+}
+
 /// A ticket that names [`BROTHER`] with the prefix `a` and [`OTHER`] with `b` in its root, uses
 /// each in a `name`, and ends with `extra`.
 fn two_namespaces(a: &str, b: &str, extra: &str) -> String {
