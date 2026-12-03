@@ -13,8 +13,8 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, MarkerLook, StyleCx};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_until_changed, step_value};
 use craft_behavior::{
-    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, Sense, ValueDrag, Wheel, decimals_for_step,
-    wheel_step,
+    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PointerButton, Sense, ValueDrag, Wheel,
+    decimals_for_step, wheel_step,
 };
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::ops::RangeInclusive;
@@ -120,6 +120,9 @@ pub struct PointPicker<'a> {
     /// The width over the height of the image the well shows; the plot is the image fitted in the well.
     #[prop(quantity = "aspect ratio")]
     aspect: Option<f32>,
+    /// Hide the marker while this picker's well or thumb owns a held primary press.
+    #[prop]
+    hide_marker_while_pressed: bool,
     /// Paints the image under the point; without one the well shows a checkerboard.
     #[prop(func = "FnOnce(&ContentPainterCx, Rect)")]
     backdrop: Option<Backdrop<'a>>,
@@ -168,6 +171,7 @@ impl<'a> PointPicker<'a> {
             step: None,
             steps: None,
             aspect: None,
+            hide_marker_while_pressed: false,
             backdrop: None,
             same: None,
             mark: PointMark::Cross,
@@ -458,7 +462,12 @@ impl Component for PointPicker<'_> {
             Some(Backdrop(paint)) => paint(&painter, plot),
             None => painter.checker(plot.intersect(inside)),
         }
-        if let Some(value) = cx.value() {
+        let hide_marker = self.hide_marker_while_pressed
+            && [THUMB, Self::WELL].into_iter().any(|part| {
+                let phase = &cx.part(part).press.phase;
+                phase.button_down() && phase.start().is_some_and(|press| press.button == PointerButton::Primary)
+            });
+        if let Some(value) = cx.value().filter(|_| !hide_marker) {
             let (center, arm) = (self.position(self.placed(value), plot), cx.style.thumb / 2.0);
             match self.mark {
                 PointMark::Cross => {
