@@ -216,10 +216,11 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason
             .show(ui);
         edit = field.edit.events.map(|typed| typed.unwrap_or(value));
         alert = field.out_of_range;
-        if whole && alert.as_ref().is_some_and(|alert| alert.typed.fract() != 0.0) {
-            if let Some(alert) = alert.as_mut() {
-                alert.kept = value;
-            }
+        if whole
+            && let Some(alert) = alert.as_mut()
+            && alert.typed.fract() != 0.0
+        {
+            alert.kept = value;
         }
     });
     (edit, alert)
