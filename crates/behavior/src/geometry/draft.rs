@@ -139,7 +139,8 @@ pub enum DraftEvent {
 ///   (a click count of 2);
 /// - [`retract`](Self::retract) on Backspace or Delete with no modifier, and on a secondary click
 ///   for [`DraftKind::Polygonal`], only while [`takes_retract`](Self::takes_retract) (the tool
-///   keeps those keys from Edit › Clear then);
+///   keeps those keys from Edit › Clear then); the Lasso calls
+///   [`retract_clicked`](Self::retract_clicked), which keeps the freehand part;
 /// - [`cancel`](Self::cancel) on Esc, a tool change or the window losing focus.
 ///
 /// Every input is in document units; the close radii are screen points ([`DraftReach`]) over the
@@ -154,6 +155,9 @@ pub struct OutlineDraft {
     points: Vec<Point>,
     /// Indices into `points` whose incoming segment is straight.
     straight: Vec<usize>,
+    /// Indices into `points` placed by a click in straight-segment mode or where ⌥ went down with the button held:
+    /// the corners [`retract_clicked`](Self::retract_clicked) removes.
+    clicked: Vec<usize>,
     /// The pointer's last sample: the rubber band's free end.
     cursor: Option<Point>,
     /// The primary button is down.
@@ -185,6 +189,7 @@ impl OutlineDraft {
             reach,
             points: Vec::new(),
             straight: Vec::new(),
+            clicked: Vec::new(),
             cursor: None,
             down: false,
             polygonal: false,
@@ -283,6 +288,7 @@ impl OutlineDraft {
         self.following = None;
         if self.append(vertex) {
             self.straight.push(self.points.len() - 1);
+            self.clicked.push(self.points.len() - 1);
             self.following = (self.kind == DraftKind::Polygonal).then(|| self.points.len() - 1);
         }
         Some(DraftEvent::Changed)
@@ -397,6 +403,7 @@ impl OutlineDraft {
             let vertex = self.shift_step(at);
             if self.append(vertex) {
                 self.straight.push(self.points.len() - 1);
+                self.clicked.push(self.points.len() - 1);
                 self.following = Some(self.points.len() - 1);
             }
             return vertex;
@@ -405,6 +412,7 @@ impl OutlineDraft {
         let vertex = self.shift_step(at);
         if self.points.last() == Some(&vertex) {
             self.straight.retain(|&i| i < index);
+            self.clicked.retain(|&i| i < index);
             self.following = None;
         } else {
             self.points.push(vertex);
@@ -474,8 +482,9 @@ impl OutlineDraft {
             && now
             && self.down
             && let Some(cursor) = self.cursor
+            && self.append(cursor)
         {
-            self.append(cursor);
+            self.clicked.push(self.points.len() - 1);
         }
         self.polygonal = now;
         (was != now).then_some(DraftEvent::Changed)
@@ -495,6 +504,23 @@ impl OutlineDraft {
         self.points.pop();
         let len = self.points.len();
         self.straight.retain(|&i| i < len);
+        self.clicked.retain(|&i| i < len);
+        Some(DraftEvent::Changed)
+    }
+
+    /// The Lasso's retract: as [`retract`](Self::retract), except that a [`DraftKind::Mixed`] outline loses only its
+    /// clicked corners, newest first. The last one goes with the freehand points drawn after it; once none is left,
+    /// the freehand part and the start point stay and the call changes nothing (`None`), as in the reference
+    /// application. An outline begun in straight-segment mode (⌥ with nothing selected) has no freehand part, so its
+    /// start point still cancels. The other kinds retract as [`retract`](Self::retract) does.
+    pub fn retract_clicked(&mut self) -> Option<DraftEvent> {
+        if self.kind != DraftKind::Mixed || !self.takes_retract() || self.points.len() <= 1 {
+            return self.retract();
+        }
+        let corner = self.clicked.last().copied().filter(|&i| i > 0 && i < self.points.len())?;
+        self.points.truncate(corner);
+        self.straight.retain(|&i| i < corner);
+        self.clicked.retain(|&i| i < corner);
         Some(DraftEvent::Changed)
     }
 
@@ -507,6 +533,7 @@ impl OutlineDraft {
         }
         let points = std::mem::take(&mut self.points);
         let straight = std::mem::take(&mut self.straight);
+        self.clicked.clear();
         self.reset();
         Some(match points.len() {
             3.. => DraftEvent::Closed { points, straight },
@@ -528,6 +555,7 @@ impl OutlineDraft {
             let vertex = self.shift_step(at);
             if self.append(vertex) {
                 self.straight.push(self.points.len() - 1);
+                self.clicked.push(self.points.len() - 1);
             }
         }
         self.close()
@@ -613,6 +641,7 @@ impl OutlineDraft {
     fn reset(&mut self) {
         self.points.clear();
         self.straight.clear();
+        self.clicked.clear();
         self.cursor = None;
         self.down = false;
         self.polygonal = false;
