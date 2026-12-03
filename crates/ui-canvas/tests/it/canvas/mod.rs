@@ -4,11 +4,17 @@ pub(crate) mod crop;
 
 pub(crate) mod editor;
 
+pub(crate) mod focus_on_show;
+
+pub(crate) mod list_reveal;
+
 pub(crate) mod modal_wheel;
 
 pub(crate) mod navigate;
 
 pub(crate) mod navigator;
+
+pub(crate) mod node_graph;
 
 pub(crate) mod opacity_keys;
 
@@ -35,3 +41,7 @@ pub(crate) mod tool_keys;
 pub(crate) mod tool_story;
 
 pub(crate) mod tools;
+
+pub(crate) mod wheel_turn;
+
+pub(crate) mod zoom_scheme;

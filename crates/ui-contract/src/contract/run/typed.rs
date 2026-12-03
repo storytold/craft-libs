@@ -131,13 +131,20 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
 
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
-        // The sizing stays with the component: the layout hooks after step 1 read it through `Component::fills`.
-        self.comp.get().common_mut(Internal::new()).sizing = common.sizing;
+        // The sizing and the fill weight stay with the component: the layout hooks after step 1 read them
+        // (`Component::fills`, `layout::body::weight_of`).
+        let kept = self.comp.get().common_mut(Internal::new());
+        kept.sizing = common.sizing;
+        kept.fill_weight = common.fill_weight;
         common
     }
 
     fn variants(&self, asked: Option<Variant>, env: &Env) -> (Variant, Variant) {
         steps::variants::<C>(asked, env)
+    }
+
+    fn command_enabled(&self, command: &ResolvedCommand) -> bool {
+        self.comp.get_ref().command_enabled(command)
     }
 
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView> {
@@ -286,7 +293,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn keys(&self) -> focus::KeyUse {
-        self.comp.keys()
+        self.hooks.keys(self.comp, self.comp.keys())
     }
 
     fn sense(&self) -> Sense {
@@ -600,6 +607,13 @@ pub(crate) fn show_container<C: Container, R>(
     Inner { output, inner, settle }
 }
 
+/// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the
+/// `Auto` ordinals do not advance.
+pub(crate) fn next_id<C: Component>(comp: &C, ui: &Ui) -> Id {
+    let facts = TypeFacts::of::<C>();
+    steps::id(ui, &comp.common(Internal::new()).id, false, false, facts.style_key, facts.name)
+}
+
 /// A layer-like container that shows nothing this pass runs no pipeline: it takes its id as step 3 would, without
 /// registering it, and returns its output's unshown form. Its shown life ends at once: the first pass it shows
 /// nothing forgets its layer and drops its shown and press entries, so a reopen is a first pass. `None` when it
@@ -716,7 +730,7 @@ pub(crate) fn paint_face<C: Show>(
     let ctx = ui.ctx().clone();
     let common = std::mem::take(face.common_mut(Internal::new()));
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
-    let step1 = steps::env(&ctx, env, &common, steps::variants::<C>(common.variant, env));
+    let step1 = steps::env(&ctx, env, &common, steps::variants::<C>(common.variant, env), |command| face.command_enabled(command));
     let scx = steps::style_cx(&ctx, env, &step1);
     let scx = source.ink.map_or(scx, |ink| scx.hosted(ink, source.muted));
     let style = steps::style::<C>(&ctx, &scx, face.style_key());
@@ -787,11 +801,12 @@ pub(crate) fn paint_face<C: Show>(
     face.access(&mut access, &cx);
     // A face that names itself (a `Kbd` by its chord spoken) names its part's sub-node so, as it would its own node;
     // a face that declares no text is named by its label, the full text when elided.
-    let name = access
-        .name
-        .own_text()
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| cx.core.paint.borrow().elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()));
+    let label = || crate::runtime::access::Name::Text(cx.core.paint.borrow().elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()));
+    let name = match access.name {
+        crate::runtime::access::Name::FromLabel => label(),
+        crate::runtime::access::Name::Text(text) if text.is_empty() => label(),
+        name => name,
+    };
     let record = FaceRecord {
         part,
         name,
@@ -829,7 +844,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hov
     let ctx = ui.ctx();
     let mut common = std::mem::take(item.common_mut(Internal::new()));
     let tooltip = common.tooltip.take();
-    let step1 = steps::env(ctx, env, &common, steps::variants::<C>(common.variant, env));
+    let step1 = steps::env(ctx, env, &common, steps::variants::<C>(common.variant, env), |command| item.command_enabled(command));
     let style = steps::style::<C>(ctx, &steps::style_cx(ctx, env, &step1), item.style_key());
     let (shown, mixed) = steps::peek_value(&mut item, ctx, id, step1.command.as_deref());
     if let Some(key) = item.bind().and_then(|bind| bind.key(id)) {
@@ -912,6 +927,7 @@ pub(crate) fn member_show<C: Show>(
         sense,
         inactive: false,
         held: false,
+        body: false,
     };
     let part_state = steps::part_state(&result, enabled || faded, None);
     // A peek that opens no lifetime stage and is dropped without a write-back, as a face's.

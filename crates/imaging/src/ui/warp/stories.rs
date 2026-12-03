@@ -60,15 +60,15 @@ fn lines_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(ui, mesh, |ui, rect, mesh| WarpGrid::new("Warp", mesh_at.bind(mesh), picture()).lines_only().show_at(ui, rect))
 }
 
-/// The app's style list: None, four presets, Custom and Cylinder.
+/// The app's style list: None, four presets, Custom and Cylinder. Over type: no None and no Cylinder, Custom greyed.
 fn styles() -> Vec<WarpStyleEntry> {
     vec![
-        WarpStyleEntry::new("none", "None"),
+        WarpStyleEntry::new("none", "None").over_type(false),
         WarpStyleEntry::new("arc", "Arc").preset(true),
         WarpStyleEntry::new("bulge", "Bulge").preset(true),
         WarpStyleEntry::new("flag", "Flag").preset(true),
         WarpStyleEntry::new("wave", "Wave").preset(true),
-        WarpStyleEntry::new("custom", "Custom").over_type(false),
+        WarpStyleEntry::new("custom", "Custom").greyed_over_type(true),
         WarpStyleEntry::new("cylinder", "Cylinder").over_type(false).splits(false),
     ]
 }
