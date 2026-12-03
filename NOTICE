@@ -625,3 +625,7 @@ crates/raster3d/tests/it/reference/pdfcraft.rs are adapted from:
   Version 2.0, at your option.
   https://github.com/storytold/pdfcraft
   Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors.
+
+The script-based detector in crates/proof/src/language_detection.rs was adapted from WordCraft.
+Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option.
