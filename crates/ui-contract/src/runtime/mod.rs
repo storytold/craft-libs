@@ -42,7 +42,7 @@ pub mod windows;
 pub mod words;
 
 pub use ::egui::RecordShift;
-pub use install::{InstallError, InstallSpec, install};
+pub use install::{InstallError, InstallSpec, LinkOpener, install};
 #[doc(hidden)]
 pub use replay::journal;
 pub use shift::{Clip, Shift};

@@ -1,6 +1,6 @@
 //! `runtime::install`: adds the runtime plugin once and sets the egui options the runtime owns.
 
-use crate::runtime::egui::{clipboard, input, plugin};
+use crate::runtime::egui::{clipboard, input, output, plugin};
 use crate::runtime::env::{self, SystemReader, system};
 use crate::runtime::pen::PenSource;
 use crate::runtime::{commands, frame, pen, windows};
@@ -13,6 +13,9 @@ use craft_window::system::WindowSystem;
 use egui::Context;
 
 use std::sync::{Arc, Mutex};
+
+/// Opens one URL with the system's handler; an error says why it could not.
+pub type LinkOpener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// What `install` takes.
 #[non_exhaustive]
@@ -49,6 +52,10 @@ pub struct InstallSpec {
     /// Where the context's background work (document faces, texture loads) runs while no host is installed; none
     /// runs it on `craft_host::default_jobs()`. A host's jobs come first.
     pub jobs: Option<Arc<dyn Jobs>>,
+    /// Where a native build opens the URLs a pass asks for (`Cx::open_url`, egui's `OpenUrl`); none leaves them in the
+    /// output for the integration, which opens nothing when eframe is built without its `links` feature. The browser
+    /// build leaves them to the integration either way.
+    pub links: Option<LinkOpener>,
 }
 
 /// The modifiers the mouse wheel zooms and scrolls sideways with.
@@ -91,7 +98,15 @@ impl InstallSpec {
             stories: false,
             clipboard: None,
             jobs: None,
+            links: None,
         }
+    }
+
+    /// Opens the URLs a pass asks for with `opener` on a native build, for example
+    /// `craft_platform::open::open_external`. Only `http`, `https`, `mailto` and `file` URLs reach it.
+    pub fn open_links(mut self, opener: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        self.links = Some(Arc::new(opener));
+        self
     }
 
     /// Runs the context's background work on `jobs` while no host is installed.
@@ -224,6 +239,7 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     pen::install(ctx, spec.pen);
     env::install_jobs(ctx, spec.jobs);
     clipboard::install(ctx, spec.clipboard);
+    output::install_links(ctx, spec.links);
     windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
     frame::set_frame_layers(ctx, spec.frame_layers);
     frame::seed_hooked_passes(ctx);
