@@ -183,6 +183,9 @@ pub(crate) struct SlotRec {
     scopes: usize,
     /// The innermost scope open at the reservation: the filling run's stops and outermost scopes go under it.
     scope: Option<Id>,
+    /// The reservation's place in the order of the pass's reservations (`State::reserved`), so a run's transcript takes
+    /// only the slots reserved in the run, not one reserved before it at the place the run starts. 0 in a transcript.
+    serial: u64,
 }
 
 #[derive(Default)]
@@ -190,6 +193,8 @@ pub(crate) struct State {
     pub(crate) stops: Vec<StopRec>,
     /// The places reserved in `stops` and `scope_order` for runs later in the pass (`reserve_slot`), until filled.
     pub(super) slots: Vec<SlotRec>,
+    /// How many reservations were made so far (`reserve_slot`, and each slot a replay reserves again).
+    reserved: u64,
     /// The Tab settings of this pass (`BeginIn::tab_all_controls`, `BeginIn::dialog_tab`), kept for the moves the end
     /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
     pub(crate) tab_all_controls: bool,
@@ -356,7 +361,8 @@ pub fn reserve_slot(ctx: &Context, id: Id) {
         state.slots.retain(|slot| slot.id != id);
         let (at, scopes) = (state.stops.len(), state.scope_order.len());
         let scope = state.open.last().map(|(id, _)| *id);
-        state.slots.push(SlotRec { id, at, scopes, scope });
+        let serial = state.reserve();
+        state.slots.push(SlotRec { id, at, scopes, scope, serial });
     });
 }
 
@@ -376,6 +382,12 @@ pub fn fill_slot<R>(ctx: &Context, id: Id, run: impl FnOnce() -> R) -> R {
 }
 
 impl State {
+    /// The serial of a new reservation.
+    fn reserve(&mut self) -> u64 {
+        self.reserved += 1;
+        self.reserved
+    }
+
     /// Moves the stops registered since `from.0` and the scopes since `from.1` into the slot `id`, and takes the slot.
     /// Every other slot past the place moves along, and so does one reserved later at the same place: two slots
     /// reserved one after the other with nothing between them are filled in the order they were reserved.
@@ -544,6 +556,8 @@ pub(crate) struct Mark {
     stops: usize,
     scopes: usize,
     row_sets: usize,
+    /// The serial of the last reservation before the run: the run's reservations come after it.
+    reserved: u64,
     /// The innermost open scope.
     outer: Option<Id>,
 }
@@ -630,6 +644,7 @@ pub(crate) fn mark(ctx: &Context) -> Mark {
         stops: state.stops.len(),
         scopes: state.scope_order.len(),
         row_sets: state.row_sets.len(),
+        reserved: state.reserved,
         outer: state.open.last().map(|(id, _)| *id),
     })
 }
@@ -651,8 +666,8 @@ pub(crate) fn transcript(ctx: &Context, mark: Mark) -> Transcript {
         let slots = state
             .slots
             .iter()
-            .filter(|slot| slot.at >= mark.stops && slot.scopes >= mark.scopes)
-            .map(|slot| SlotRec { at: slot.at - mark.stops, scopes: slot.scopes - mark.scopes, ..slot.clone() })
+            .filter(|slot| slot.serial > mark.reserved && slot.at >= mark.stops && slot.scopes >= mark.scopes)
+            .map(|slot| SlotRec { at: slot.at - mark.stops, scopes: slot.scopes - mark.scopes, serial: 0, ..slot.clone() })
             .collect();
         Transcript { stops, scopes, groups, row_sets, slots, outer: mark.outer }
     })
@@ -669,7 +684,8 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
         let (stops, scopes) = (state.stops.len(), state.scope_order.len());
         for slot in placed.slots {
             state.slots.retain(|known| known.id != slot.id);
-            state.slots.push(SlotRec { at: stops + slot.at, scopes: scopes + slot.scopes, ..slot });
+            let serial = state.reserve();
+            state.slots.push(SlotRec { at: stops + slot.at, scopes: scopes + slot.scopes, serial, ..slot });
         }
         for (id, mut scope) in placed.scopes {
             // A replayed scope keeps the opener the last pass held: an overlay's scope, the one kind that notes an opener,
