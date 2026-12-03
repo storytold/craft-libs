@@ -41,7 +41,8 @@ pub struct FlyoutButtonStyle {
     /// The ring the button shows while it has keyboard focus: a face paints none.
     #[style(focus)]
     focus: FocusLook,
-    /// The side of the corner mark, which is also its inset from the face's corner.
+    /// The side of the corner square a press opens the flyout from: the painted triangle's side with its inset on
+    /// either side.
     mark: f32,
     /// The button's glyph role, which its face shows the icon in.
     glyphs: GlyphRole,
@@ -288,7 +289,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         FlyoutButtonStyle {
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
-            mark: cx.tokens.space.gap.tight,
+            mark: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight * 2.0,
             glyphs: cx.glyph_role(),
         }
     }
@@ -326,12 +327,13 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             });
         }
         if self.has_flyout() {
-            let side = cx.style.mark;
-            let inner = rect.shrink(side);
+            // The corner square holds the painted triangle and its inset, which shrinks before the triangle does.
+            let third = (rect.width().min(rect.height()) / 3.0).max(0.0);
+            let side = cx.style.mark.min(third);
             let mark = if cx.flow.is_rtl() {
-                Rect::from_min_size(egui::pos2(inner.left(), inner.bottom() - side), Vec2::splat(side))
+                Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - side), Vec2::splat(side))
             } else {
-                Rect::from_min_size(inner.max - Vec2::splat(side), Vec2::splat(side))
+                Rect::from_min_size(rect.max - Vec2::splat(side), Vec2::splat(side))
             };
             cx.part(MARK, mark)
                 .sense(Sense::CLICK)

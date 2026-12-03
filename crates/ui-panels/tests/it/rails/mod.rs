@@ -203,6 +203,44 @@ fn a_tool_groups_button_is_one_node_that_reports_and_opens_the_flyout() {
     assert_eq!(named(&fixture).len(), 1, "the open flyout leaves one node named after the tool");
 }
 
+/// A tool group's corner triangle is drawn with sides of at least 4 points in every density, and the corner a press
+/// opens the flyout from holds the whole triangle.
+#[trial]
+fn a_tool_groups_corner_triangle_is_large_enough_to_see_and_press() {
+    for density in [craft_theme::Size::Compact, craft_theme::Size::Comfortable] {
+        let owner = Rc::new(Cell::new(None));
+        let seen = owner.clone();
+        let all = tools(&[UNDO, REDO]);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = FlyoutButton::new(&all, &UNDO).show(ui);
+            seen.set(Some(out.response.id));
+        });
+        fixture.density(density).settle();
+        let button = fixture.by_label("Undo").expect("the rail button").rect;
+        let shapes = fixture.frame_shapes();
+        // Antialiasing moves the opaque vertices inward and the transparent fringe outward by the same amount, so the
+        // triangle's own outline lies halfway between the two.
+        let triangles: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => {
+                    let opaque =
+                        Rect::from_points(&mesh.vertices.iter().filter(|vertex| vertex.color.a() > 0).map(|vertex| vertex.pos).collect::<Vec<_>>());
+                    let fringe = mesh.calc_bounds();
+                    Some(Rect::from_min_max(opaque.min.lerp(fringe.min, 0.5), opaque.max.lerp(fringe.max, 0.5)))
+                }
+                _ => None,
+            })
+            .filter(|bounds| button.contains_rect(*bounds) && bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x)
+            .collect();
+        let [triangle] = triangles[..] else { panic!("{density:?}: one corner triangle, not {triangles:?}") };
+        assert!(triangle.width() >= 3.9 && triangle.height() >= 3.9, "{density:?}: the triangle {triangle:?} is too small to see");
+        let mark = fixture.part_rect(owner.get().expect("the flyout button shows"), PartKey::new("mark")).expect("the corner mark");
+        assert!(mark.expand(0.5).contains_rect(triangle), "{density:?}: the press area {mark:?} does not hold the triangle {triangle:?}");
+        assert!(!mark.contains(button.center()), "{density:?}: the press area {mark:?} covers the middle of the button {button:?}");
+    }
+}
+
 /// A rail button tells assistive technology which tool is the current one: the current tool's button is pressed and
 /// every other tool's button is not, as it paints.
 #[trial]
