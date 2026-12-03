@@ -555,7 +555,7 @@ impl SheetState<'_> {
 }
 
 /// RK number ([MS-XLS] 2.5.217): a 30-bit integer or the top of an IEEE double, maybe ×100.
-fn rk(v: u32) -> Value {
+pub(crate) fn rk(v: u32) -> Value {
     let n = if v & 2 != 0 { f64::from((v as i32) >> 2) } else { f64::from_bits(u64::from(v & !3) << 32) };
     Value::number(if v & 1 != 0 { n / 100.0 } else { n })
 }
@@ -896,6 +896,12 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             r => r?,
         },
         0x009D => st.filtered = true,
+        // AutoFilter: a column's criteria. A record that cannot be read leaves that column unfiltered.
+        0x009E => {
+            if let Ok(Some(f)) = crate::filter::column(&mut c) {
+                st.sheet.filter_columns.push(f);
+            }
+        }
         0x01B0 => match cond::condfmt(&mut c) {
             Ok(cf) => st.cf = Some(cf),
             Err(_) => {
