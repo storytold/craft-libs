@@ -704,7 +704,10 @@ struct ColumnView<'v, 's, P> {
 fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut ColumnView<'_, '_, P>, ui: &mut Ui) -> Drawn<P> {
     let mark = view.pass.mark();
     let cell = view.at.cell;
-    view.pass.report.column_ran = true;
+    // A run of the replay audit stands in for a replay, which leaves the stepped heights as they are.
+    if !crate::runtime::in_audit_run(ui.ctx()) {
+        view.pass.report.column_ran = true;
+    }
     view.pass.column(ui, &view.name, view.column, view.at.clone());
     // The column takes no room in flow; the run covers its cell, so the pointer over it runs it again.
     ui.expand_to_include_rect(cell);

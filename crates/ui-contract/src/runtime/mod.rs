@@ -46,3 +46,18 @@ pub use install::{InstallError, InstallSpec, install};
 #[doc(hidden)]
 pub use replay::journal;
 pub use shift::{Clip, Shift};
+
+/// Whether the running code is a run of the replay audit (`CRAFT_UI_AUDIT_REPLAY=1`, test builds only): a run of a view
+/// that would replay, which state kept across passes treats as that replay. `false` outside test builds.
+#[doc(hidden)]
+pub fn in_audit_run(ctx: &::egui::Context) -> bool {
+    #[cfg(feature = "testing")]
+    {
+        replay::in_audit_run(ctx)
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        let _ = ctx;
+        false
+    }
+}

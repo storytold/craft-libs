@@ -7,7 +7,7 @@ use craft_ui::docking::{DockConfig, DockGrid, DockPanels, GroupAt, PanelSpec, Pa
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, audit_replays, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -171,6 +171,19 @@ fn a_floating_rail_at_rest_is_measured_again_only_when_its_version_changes() {
     state.measures.set(0);
     fixture.idle(3);
     assert_eq!(state.measures.get(), 0, "and the window at rest keeps the new height");
+}
+
+/// The replay audit runs a column that would replay; that run stands in for the replay, so the window at rest still
+/// keeps its rail's height and does not measure the rail again.
+#[trial]
+fn a_floating_rail_at_rest_keeps_its_height_while_the_replay_audit_runs_its_column() {
+    let (mut fixture, state) = counted(Some(0));
+    audit_replays(fixture.ctx(), true);
+    fixture.idle(3);
+    state.measures.set(0);
+    fixture.idle(3);
+    audit_replays(fixture.ctx(), false);
+    assert_eq!(state.measures.get(), 0, "an audit run of the column keeps the rail's height");
 }
 
 /// Input that reaches the window runs its column, and what the run shows can change without a new version (state the
