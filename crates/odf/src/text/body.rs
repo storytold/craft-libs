@@ -1460,6 +1460,7 @@ impl Body<'_> {
             widths: Vec::new(),
             shares: Vec::new(),
             room,
+            reach,
             contained,
             column_backgrounds: Vec::new(),
             extra,

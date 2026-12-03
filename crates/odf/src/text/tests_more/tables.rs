@@ -278,3 +278,15 @@ fn a_table_that_stands_off_the_left_margin_keeps_where_it_stands() {
         assert!((again - want).abs() < 0.1, "{props}: saved as {again}");
     }
 }
+
+#[test]
+fn a_table_with_margins_and_wide_columns_still_ends_at_the_right_margin() {
+    let auto = r#"<style:style style:name="Grid" style:family="table"><style:table-properties fo:margin-left="12pt" fo:margin-right="12pt"/></style:style><style:style style:name="Wide" style:family="table-column"><style:table-column-properties style:column-width="400pt"/></style:style>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text><table:table table:style-name="Grid"><table:table-column table:style-name="Wide" table:number-columns-repeated="2"/><table:table-row><table:table-cell><text:p>left</text:p></table:table-cell><table:table-cell><text:p>right</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let doc = import(&package(&content, None)).unwrap();
+    let table = doc.body.iter().find_map(|b| b.as_table()).expect("a table");
+    let end = table.props.indent.unwrap_or(0.0) + table.grid.iter().sum::<f32>();
+    assert!(end <= doc.last_section.text_width() + 0.5, "the table ends at {end} pt, past the text area");
+}
