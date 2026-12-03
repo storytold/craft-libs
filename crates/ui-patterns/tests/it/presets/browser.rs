@@ -77,15 +77,14 @@ fn list_style_changes_row_size_and_text_only_does_not_paint_thumbnails() {
     let style = Rc::new(Cell::new(PresetListStyle::Zoom));
     let style_in_view = Rc::clone(&style);
     let paints = Arc::new(AtomicUsize::new(0));
-    let paints_in_view = Arc::clone(&paints);
+    let counted = Arc::clone(&paints);
+    let thumbnail = FacePaint::new(17, move |_, _| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
     let rows = PresetSource::new(
-        (),
-        PresetFns::new(move |_, _| {
-            let paints = Arc::clone(&paints_in_view);
-            let thumbnail = FacePaint::new(17, move |_, _| {
-                paints.fetch_add(1, Ordering::Relaxed);
-            });
-            vec![PresetRow::item(ALPHA, "Alpha", 0).preview_face(ThumbAspect::SQUARE, thumbnail), PresetRow::item(2, "Beta", 0)]
+        thumbnail,
+        PresetFns::new(|thumbnail, _| {
+            vec![PresetRow::item(ALPHA, "Alpha", 0).preview_face(ThumbAspect::SQUARE, thumbnail.clone()), PresetRow::item(2, "Beta", 0)]
         }),
     );
     let mut state = PresetState::<u32>::new();
