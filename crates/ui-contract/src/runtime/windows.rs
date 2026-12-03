@@ -542,6 +542,18 @@ pub(crate) fn next_tool_window(owner: ViewportId, current: ViewportId, tools: &[
     }
 }
 
+/// The window Ctrl+F6 focuses from `current`: [`next_tool_window`], or `None` when a modal blocks that window. The
+/// owner is not among `tools`, so a tool window that holds a modal over it is skipped while the owner stays blocked.
+pub(crate) fn tool_window_focus_target(
+    owner: ViewportId,
+    current: ViewportId,
+    tools: &[ViewportId],
+    forward: bool,
+    blocked: impl Fn(ViewportId) -> bool,
+) -> Option<ViewportId> {
+    next_tool_window(owner, current, tools, forward).filter(|viewport| !blocked(*viewport))
+}
+
 pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: bool) {
     if overlay::modal_viewport(ctx, current).is_some() {
         return;
@@ -554,7 +566,8 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
     let (owner, tools) = tool_window_targets(current, &windows, |tool| {
         PerViewport::<Record>::with(ctx, tool, |record| record.hidden) || overlay::modal_viewport(ctx, tool).is_some()
     });
-    if let Some(viewport) = next_tool_window(owner, current, &tools, forward) {
+    let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
+    if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {
         PerViewport::<Record>::with(ctx, viewport, |record| record.announce_focus = true);
         act(ctx, viewport, WindowAction::Focus);
     }

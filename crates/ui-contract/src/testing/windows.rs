@@ -127,6 +127,23 @@ fn tool_window_focus_cycles_in_both_directions_and_returns_to_the_owner() {
 
 #[cfg(feature = "suite")]
 #[crate::testing::trial]
+fn tool_window_focus_leaves_an_owner_that_a_tool_windows_modal_blocks() {
+    use egui::ViewportId;
+
+    let owner = ViewportId::ROOT;
+    let first = ViewportId::from_hash_of("first tool");
+    use crate::runtime::windows::tool_window_focus_target as target;
+    // The tool window holding the modal is not a target, and its modal blocks the owner: focus stays where it is.
+    let blocked = |viewport| viewport == owner;
+    assert_eq!(target(owner, first, &[first], true, blocked), None);
+    assert_eq!(target(owner, first, &[first], false, blocked), None);
+    // A target that is not blocked still takes focus.
+    assert_eq!(target(owner, owner, &[first], true, blocked), Some(first));
+    assert_eq!(target(owner, first, &[first], true, |_| false), Some(owner));
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn nested_tool_windows_cycle_with_their_owning_document() {
     use egui::ViewportId;
 
