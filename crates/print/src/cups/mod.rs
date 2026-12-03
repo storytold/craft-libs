@@ -851,6 +851,8 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
     }
     if job.grayscale {
         r.attribute(TAG_KEYWORD, "print-color-mode", b"monochrome");
+    } else if job.output_color() == Some(crate::OutputColor::Color) {
+        r.attribute(TAG_KEYWORD, "print-color-mode", b"color");
     }
     // PWG 5100.13 §6.2.5: `none` keeps every sheet at its size, `auto-fit` shrinks only
     // oversized ones — the same choices `lp`'s fit-to-page and print-scaling options make.

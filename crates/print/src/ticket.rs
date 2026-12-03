@@ -3,7 +3,7 @@
 //! `windows.rs`.
 
 use crate::Error;
-use crate::{Duplex, Job};
+use crate::{Duplex, Job, OutputColor};
 
 pub(crate) const NS_PSF: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
 pub(crate) const NS_PSK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
@@ -89,12 +89,15 @@ pub(crate) fn ticket_xml_with(job: &Job, landscape: bool, document_only: bool, g
         }
     };
     let collate = if job.collate { "Collated" } else { "Uncollated" };
-    // Only grayscale is asked for. Without it the ticket says nothing about colour, so a black and
-    // white chosen in the driver's own preferences (Properties…) still applies (storytold/pdfcraft#2422).
-    let color = match (job.grayscale, grey) {
-        (false, _) => "",
-        (true, Grey::Monochrome) => "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Monochrome\"/></psf:Feature>",
-        (true, Grey::Grayscale) => "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Grayscale\"/></psf:Feature>",
+    let color = match (job.output_color(), grey) {
+        (None, _) => "",
+        (Some(OutputColor::Color), _) => "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Color\"/></psf:Feature>",
+        (Some(OutputColor::Monochrome), Grey::Monochrome) => {
+            "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Monochrome\"/></psf:Feature>"
+        }
+        (Some(OutputColor::Monochrome), Grey::Grayscale) => {
+            "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Grayscale\"/></psf:Feature>"
+        }
     };
     let copies = job.copies.clamp(1, 999);
     format!(
@@ -110,7 +113,7 @@ pub(crate) fn ticket_xml_with(job: &Job, landscape: bool, document_only: bool, g
 
 /// Whether the job's own ticket decides the Print Schema feature or parameter `name`, so the
 /// driver dialog's value for it is left out ([`driver_settings_xml`]): copies, collation, paper,
-/// orientation and scaling always; two-sided when the job sets it; color when it asks for grayscale.
+/// orientation and scaling always; two-sided and colour when the job sets them.
 /// Pages per sheet, binding (booklets included) and posters are left out too: they change the
 /// size and the number of the sheets, which the job's own size and its copies rely on. The
 /// parameters of these features start with their feature's name. Only the ticket's features are
@@ -124,7 +127,7 @@ fn job_decides(name: &str, job: &Job) -> bool {
         .iter()
         .any(|feature| name.starts_with(feature))
         || (job.duplex.is_some() && matches!(name, "JobDuplexAllDocumentsContiguously" | "DocumentDuplex"))
-        || (job.grayscale && name == "PageOutputColor")
+        || (job.output_color().is_some() && name == "PageOutputColor")
 }
 
 /// `xml` without the Print Schema features and parameter initializers directly under its root
@@ -170,7 +173,7 @@ pub(crate) fn driver_settings_xml(converted: &str, job: &Job) -> Result<String, 
 /// ([`crate::DriverChoices`]).
 pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
     without_schema_names(&ticket_xml_with(job, false, false, grey), |name| {
-        !(matches!(name, "JobCopiesAllDocuments" | "DocumentCollate") || (job.grayscale && name == "PageOutputColor"))
+        !(matches!(name, "JobCopiesAllDocuments" | "DocumentCollate") || (job.output_color().is_some() && name == "PageOutputColor"))
     })
 }
 
@@ -593,6 +596,9 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
         && !option("PageOutputColor").is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"))
     {
         return Err(refused("grayscale"));
+    }
+    if job.output_color() == Some(OutputColor::Color) && !option("PageOutputColor").is_some_and(|n| named(n, "Color")) {
+        return Err(refused("colour setting"));
     }
     Ok(())
 }

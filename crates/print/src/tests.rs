@@ -518,11 +518,32 @@ fn the_driver_dialog_returns_its_colour_and_two_sided_choice() {
 fn a_grayscale_jobs_dialog_settings_are_made_monochrome_and_nothing_else() {
     for color in [Some(2), None] {
         let chosen = dialog_settings(color, Some(2));
-        let grey = crate::dev_mode::monochrome(&chosen);
+        let grey = crate::dev_mode::with_color(&chosen, crate::OutputColor::Monochrome);
         assert_eq!(crate::dev_mode::grey(&grey), Some(true));
         assert_eq!(crate::dev_mode::duplex(&grey), Some(Duplex::LongEdge));
         assert_eq!(grey.as_bytes().len(), chosen.as_bytes().len());
         let changed: Vec<usize> = (0..chosen.as_bytes().len()).filter(|&i| grey.as_bytes()[i] != chosen.as_bytes()[i]).collect();
         assert!(changed.iter().all(|i| (72..76).contains(i) || (92..94).contains(i)), "only dmFields and dmColor change: {changed:?}");
     }
+}
+
+#[trial]
+fn explicit_color_replaces_grayscale_without_touching_private_settings() {
+    let chosen = dialog_settings(Some(1), Some(2));
+    let color = crate::dev_mode::with_color(&chosen, crate::OutputColor::Color);
+    assert_eq!(crate::dev_mode::grey(&color), Some(false));
+    assert_eq!(crate::dev_mode::duplex(&color), Some(Duplex::LongEdge));
+    let changed: Vec<usize> = (0..chosen.as_bytes().len()).filter(|&i| color.as_bytes()[i] != chosen.as_bytes()[i]).collect();
+    assert!(changed.iter().all(|i| (92..94).contains(i)), "only dmColor changes: {changed:?}");
+
+    let mut job = Job { options: vec![("media".to_string(), "Letter".to_string())], ..Job::default() };
+    job.set_output_color(Some(crate::OutputColor::Monochrome));
+    assert!(lp_args(&job).contains(&"print-color-mode=monochrome".into()));
+    job.set_output_color(Some(crate::OutputColor::Color));
+    assert!(!job.grayscale);
+    assert!(lp_args(&job).contains(&"print-color-mode=color".into()));
+    assert!(!lp_args(&job).contains(&"print-color-mode=monochrome".into()));
+    job.set_output_color(None);
+    assert_eq!(job.options, [("media".to_string(), "Letter".to_string())]);
+    assert_eq!(job.output_color(), None);
 }
