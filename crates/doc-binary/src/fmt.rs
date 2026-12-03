@@ -470,6 +470,22 @@ pub(crate) fn stylesheet(raw: &[crate::stsh::RawStyle], fonts: &[String], standa
             apply_chain(&mut chr, &s.chpx, fonts);
             apply_chain_para(&mut para, &s.papx);
         }
+        // A paragraph style's list: `sprmPIlfo` and `sprmPIlvl` among its sprms and its bases', the last one saying.
+        if kind == StyleKind::Paragraph {
+            let (mut ilfo, mut ilvl) = (0i32, 0u8);
+            for s in style_chain(raw, istd).into_iter().filter_map(|i| raw.get(i)) {
+                for prl in sprm::iter(&s.papx) {
+                    match (prl.op, prl.operand) {
+                        (crate::P_ILFO, [b0, b1, ..]) => ilfo = i32::from(i16::from_le_bytes([*b0, *b1])),
+                        (crate::P_ILVL, [level, ..]) => ilvl = (*level).min(8),
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(num) = crate::num_of(ilfo) {
+                para.numbering = Some(craft_wordmodel::props::NumRef { num, level: ilvl });
+            }
+        }
         if para.outline_level.is_none() && kind == StyleKind::Paragraph {
             let h = heading_level(&st.name);
             if h > 0 {

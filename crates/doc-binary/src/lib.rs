@@ -164,8 +164,8 @@ const C_PIC_LOCATION: u16 = 0x6A03;
 /// text stream holds the placeholder U+0028 at its position.
 const C_SYMBOL: u16 = 0x6A09;
 /// `sprmPIlvl` / `sprmPIlfo`: the paragraph's list level and list.
-const P_ILVL: u16 = 0x260A;
-const P_ILFO: u16 = 0x460B;
+pub(crate) const P_ILVL: u16 = 0x260A;
+pub(crate) const P_ILFO: u16 = 0x460B;
 
 /// Errors from reading a Word 97-2003 binary file.
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
@@ -998,7 +998,7 @@ fn symbol_operand(chpx: &[u8]) -> Option<(u16, u16)> {
 /// is the negation of one and keeps the paragraph's own indents, which we do by leaving the
 /// level's indents out of the paragraph (they never enter `ParaProps` anyway). 0 and 0xF801
 /// mean "not in a list".
-fn num_of(ilfo: i32) -> Option<u32> {
+pub(crate) fn num_of(ilfo: i32) -> Option<u32> {
     match ilfo {
         0x0001..=0x07FE | -0x07FE..=-1 => Some(ilfo.unsigned_abs()),
         _ => None,
