@@ -234,20 +234,40 @@ fn opened_file(data: &JsValue) -> Option<FileData> {
     match (missing(&bytes), missing(&file)) {
         (true, false) => {
             let blob = file.dyn_into::<web_sys::Blob>().ok()?;
-            within_file_limit(blob.size()).then_some(FileData::Blob(blob))
+            let size = native_file_size(builtin_prototype("Blob")?, "size", &blob)?;
+            within_file_limit(size).then_some(FileData::Blob(blob))
         }
         (false, true) => match bytes.dyn_into::<js_sys::Uint8Array>() {
-            // Read binary lengths as JS numbers. The typed bindings narrow them to `u32`.
-            Ok(view) => within_file_limit(field(&view, "length")?.as_f64()?).then_some(FileData::Bytes(view)),
+            Ok(view) => {
+                // The byteLength getter lives on the shared typed-array prototype.
+                let array_prototype = builtin_prototype("Uint8Array")?;
+                let prototype = js_sys::Reflect::get_prototype_of(&array_prototype).ok()?;
+                let size = native_file_size(prototype, "byteLength", &view)?;
+                within_file_limit(size).then_some(FileData::Bytes(view))
+            }
             Err(bytes) => {
-                if !within_file_limit(field(&bytes, "byteLength")?.as_f64()?) {
+                let buffer = bytes.dyn_ref::<js_sys::ArrayBuffer>()?;
+                let size = native_file_size(builtin_prototype("ArrayBuffer")?, "byteLength", buffer)?;
+                if !within_file_limit(size) {
                     return None;
                 }
-                Some(FileData::Bytes(BufferView::view_buffer(bytes.dyn_ref()?).ok()?.into()))
+                Some(FileData::Bytes(BufferView::view_buffer(buffer).ok()?.into()))
             }
         },
         _ => None,
     }
+}
+
+fn builtin_prototype(constructor: &str) -> Option<js_sys::Object> {
+    let constructor = field(&js_sys::global(), constructor)?;
+    field(&constructor, "prototype")?.dyn_into().ok()
+}
+
+fn native_file_size(prototype: js_sys::Object, property: &str, receiver: &JsValue) -> Option<f64> {
+    // Invoke the built-in getter with the binary data as its receiver and retain the full JS number.
+    let descriptor = js_sys::Reflect::get_own_property_descriptor(&prototype, &JsValue::from_str(property)).ok()?;
+    let getter = field(&descriptor, "get")?.dyn_into::<js_sys::Function>().ok()?;
+    getter.call0(receiver).ok()?.as_f64()
 }
 
 fn within_file_limit(size: f64) -> bool {
@@ -331,12 +351,35 @@ mod tests {
         array.set_index(0, b'z');
         assert_eq!(bytes.get_index(0), b'z', "the bridge should only create a view");
 
+        let view = array.subarray(1, 3);
+        let Some(ProviderMessage::Opened { data: FileData::Bytes(bytes), .. }) = opened(view.clone().into())? else {
+            return Err("a Uint8Array should be accepted".into());
+        };
+        assert!(js_sys::Object::is(bytes.as_ref(), view.as_ref()), "the bridge should retain the supplied view");
+
         let oversized = js_sys::ArrayBuffer::new((MAX_FILE_BYTES + 1) as u32);
         assert!(opened(oversized.into())?.is_none(), "the host cannot understate the binary payload length");
         let detached = js_sys::ArrayBuffer::new(1);
         detached.transfer()?;
         assert!(opened(detached.into())?.is_none(), "a detached ArrayBuffer is rejected without an exception");
         assert!(opened("abc".into())?.is_none(), "text is not coerced into file data");
+        Ok(())
+    }
+
+    #[wasm_bindgen_test]
+    fn opened_blob_stays_in_the_browser() -> Result<(), JsValue> {
+        let bytes = js_sys::Uint8Array::from(&b"abc"[..]);
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&bytes))?;
+        let message = obj(&[
+            ("connectionId", "session-1".into()),
+            ("id", "request-1".into()),
+            ("name", "project.craft".into()),
+            ("file", blob.clone().into()),
+        ])?;
+        let Some(ProviderMessage::Opened { data: FileData::Blob(received), .. }) = read(Kind::Opened, &message) else {
+            return Err("a bounded Blob should be accepted".into());
+        };
+        assert_eq!(received, blob, "the bridge should retain the supplied Blob");
         Ok(())
     }
 
