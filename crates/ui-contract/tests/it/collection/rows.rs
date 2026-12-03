@@ -706,6 +706,50 @@ fn rows_in_view_stay_when_a_row_above_them_changes_height() {
     assert_eq!(next, idle, "an idle frame after it runs no extra pass");
 }
 
+/// Rows whose keys are a list the trial edits.
+struct Keys(RefCell<Vec<usize>>);
+
+impl craft_behavior::DisplayOrder<usize> for Keys {
+    fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        self.0.borrow()[at]
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        self.0.borrow().iter().position(|held| held == key)
+    }
+}
+
+impl ItemSource<usize> for Keys {}
+
+/// A list at its top shows a row inserted before its first row (`ScrollAnchor::Start`): the scroll anchor, which names
+/// the first row in view, does not push the new row out above the view. Scrolled down, the rows in view stay put
+/// (`rows_in_view_stay_when_a_row_above_them_changes_height`).
+#[trial]
+fn a_list_at_its_top_shows_a_row_inserted_before_its_first() {
+    let (log, source) = (Log::new(), Keys(RefCell::new((1..=60).collect())));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list");
+            log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    let view = Rect::from_min_size(ORIGIN, VIEW);
+    let top = log.rect(1);
+    assert!(view.contains_rect(top), "the first row shows: {top:?} in {view:?}");
+    source.0.borrow_mut().insert(0, 0);
+    log.rects.borrow_mut().clear();
+    frames.idle(3, &mut show);
+    let inserted = log.rect(0);
+    assert!((inserted.min.y - top.min.y).abs() <= SAME, "the inserted row takes the top: {inserted:?}, the first row was at {top:?}");
+    assert!(log.rect(1).min.y > inserted.min.y, "the old first row follows it");
+}
+
 /// A field hosted in a row asks its scroll owner, the collection, to reveal row 25, out of view: the collection takes
 /// the reveal in its next pass against that pass's rows, shows the row and scrolls once. Guards the reveal being
 /// taken and dropped for want of a view.

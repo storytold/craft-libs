@@ -84,6 +84,8 @@ impl View {
 pub(crate) struct Anchor {
     pub(crate) child: Id,
     pub(crate) at: Vec2,
+    /// Named as the first child at or after the view's start ([`follow`]), not as a row a zoom or a reveal holds.
+    pub(crate) edge: bool,
 }
 
 /// Where the children of a scroll area started in the real run that laid its content out, from the view's start.
@@ -992,7 +994,12 @@ pub(crate) fn follow(
     if let Some(named) = anchor.as_mut() {
         named.at -= moved;
         let shows = |at: f32, extent: f32, view: f32| at < view && at + extent.max(0.0) >= 0.0;
+        // A view at its start whose anchor only names its first child stays at its start: content that arrives before
+        // that child shows, as in a view never scrolled (a list at its top shows a row inserted above its first one, as
+        // `ScrollAnchor::Start` says). A row a zoom or a reveal holds keeps its place at any offset.
+        let holds_start = named.edge && (!axes.0 || back.x <= ANCHOR_SLACK) && (!axes.1 || back.y <= ANCHOR_SLACK);
         if let Some((at, extent)) = placed.anchor
+            && !holds_start
             && (!axes.0 || shows(named.at.x, extent.x, view.x))
             && (!axes.1 || shows(named.at.y, extent.y, view.y))
         {
@@ -1003,6 +1010,6 @@ pub(crate) fn follow(
             }
         }
     }
-    *anchor = placed.first.map(|(child, at)| Anchor { child, at });
+    *anchor = placed.first.map(|(child, at)| Anchor { child, at, edge: true });
     None
 }
