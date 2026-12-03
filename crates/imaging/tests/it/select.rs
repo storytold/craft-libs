@@ -657,14 +657,15 @@ fn the_lasso_reports_the_operation_its_outline_latched() {
 
 // ---- the Polygonal Lasso ----
 
-// Shift turns a segment to 45 degree steps from the last vertex, not for the first vertex and not with Alt.
+// Shift puts a segment on the axis or the 45 degree line from the last vertex, not for the first vertex and not with
+// Alt.
 #[trial]
 fn polygon_shift_constrains_to_45_degrees() {
     let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     focus(&mut rig);
     hold(&mut rig, Modifiers::SHIFT);
     click(&mut rig, (50.0, 50.0), Mods::SHIFT);
-    // 11 degrees from the last vertex rounds to 0, keeping the distance.
+    // 11 degrees from the last vertex goes onto the axis, keeping the pointer's x.
     click(&mut rig, (150.0, 70.0), Mods::SHIFT);
     hold(&mut rig, Modifiers::SHIFT | Modifiers::ALT);
     click(&mut rig, (140.0, 170.0), Mods { shift: true, alt: true, ..NONE });
@@ -673,10 +674,9 @@ fn polygon_shift_constrains_to_45_degrees() {
     let events = rig.tool_mut().events();
     let [SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation, .. }] = events.as_slice() else { panic!("one commit: {events:?}") };
     assert_eq!(*operation, SelectionOperation::Add);
-    let turned = Point::new(50.0 + 100.0_f64.hypot(20.0), 50.0);
     assert_eq!(points.len(), 3);
     assert_eq!(points[0], Point::new(50.0, 50.0), "the first vertex is never turned");
-    assert!((points[1] - turned).hypot() < 1e-9, "{:?}", points[1]);
+    assert_eq!(points[1], Point::new(150.0, 50.0));
     assert_eq!(points[2], Point::new(140.0, 170.0), "Shift with Alt keeps the point");
 }
 

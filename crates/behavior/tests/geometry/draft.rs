@@ -59,12 +59,10 @@ fn shift_steps_keep_the_shorter_diagonal_offset() {
     };
     // Near the diagonal: both offsets become the shorter one (7), not the 45° turn of the whole length.
     assert_eq!(click(shift(10.0, 7.0)), Point::new(7.0, 7.0));
-    // Near an axis: the segment keeps its length.
-    let along = click(shift(27.0, 9.0));
-    assert!((along.x - (7.0 + 404f64.sqrt())).abs() < 1e-9 && along.y == 7.0, "{along:?}");
+    // Near an axis: the vertex keeps the pointer's coordinate along it, not the segment's length.
+    assert_eq!(click(shift(27.0, 9.0)), Point::new(27.0, 7.0));
     // The signs of the offset are kept.
-    let back = click(shift(along.x - 9.0, 1.0));
-    assert!((back.x - (along.x - 6.0)).abs() < 1e-9 && back.y == 1.0, "{back:?}");
+    assert_eq!(click(shift(18.0, 1.0)), Point::new(21.0, 1.0));
 }
 
 // A ⇧ freehand drag locks the nearest of eight directions once it has travelled a few screen points and stays on that
