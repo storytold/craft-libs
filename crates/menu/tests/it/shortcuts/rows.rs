@@ -152,6 +152,78 @@ fn area_tabs_are_named_show() {
     assert_eq!(rig.names_with(Role::TAB_LIST, ""), ["Show:"]);
 }
 
+/// With `keep_empty_areas`, Show lists an app's own entry even when it holds no catalog entry, and its table says that
+/// category has no commands yet. Without it the entry is left out, and the dialog opens on the entry that has rows.
+#[trial]
+fn keep_empty_areas_lists_the_apps_empty_category_and_says_so() {
+    let tune = |keep: bool| {
+        move |options: &mut craft_menu::shortcuts::Options| {
+            options.area_tabs = true;
+            options.own_areas = true;
+            options.areas = vec![Area::new("taskspaces", "Taskspaces", |_| false), Area::new("tools", "Tools", is_tool)];
+            options.keep_empty_areas = keep;
+        }
+    };
+
+    let rig = Rig::tuned(Platform::Mac, tune(true));
+    assert_eq!(rig.names_with(Role::TAB, ""), ["Taskspaces", "Tools"], "the empty category stays in Show");
+    assert_eq!(area(&rig), "taskspaces", "and the dialog opens on the first of them");
+    assert!(rig.names_with(Role::ROW, "").is_empty(), "its table has no rows");
+    assert!(
+        rig.has("No commands in this category yet"),
+        "the empty table says the category has no commands yet; labels {:?}",
+        rig.names_with(Role::LABEL, "")
+    );
+
+    let rig = Rig::tuned(Platform::Mac, tune(false));
+    assert_eq!(rig.names_with(Role::TAB, ""), ["Tools"], "by default an empty category is left out");
+    assert_eq!(area(&rig), "tools", "so the dialog opens on the entry that has rows");
+    assert!(!rig.has("No commands in this category yet"), "and nothing says so for a listed category");
+}
+
+/// A search that finds nothing in a category that has commands still says there are no matching commands, not that the
+/// category is empty.
+#[trial]
+fn a_search_that_finds_nothing_still_says_no_matching_commands() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.own_areas = true;
+        options.areas = vec![Area::new("taskspaces", "Taskspaces", |_| false), Area::new("tools", "Tools", is_tool)];
+        options.keep_empty_areas = true;
+    });
+    rig.click("Tools");
+    assert_eq!(area(&rig), "tools", "the search runs in the category the user chose");
+    let field = rig.find("Search:");
+    rig.fixture.click(&field);
+    rig.fixture.type_text("elliptical");
+    rig.fixture.idle(2);
+    assert!(rig.names_with(Role::ROW, "").iter().any(|row| row.contains("Elliptical Marquee")), "its row shows");
+    rig.fixture.type_text(" nothing matches this");
+    rig.fixture.idle(2);
+    assert!(rig.names_with(Role::ROW, "").is_empty(), "the search leaves no row");
+    assert!(rig.has("No matching commands"), "the list says the search found nothing");
+    assert!(!rig.has("No commands in this category yet"), "not that the category is empty");
+}
+
+/// `area_label` names the Show dropdown and, with tabs, the tab strip; unset, both keep the framework word.
+#[trial]
+fn area_label_names_the_show_dropdown_and_the_tabs() {
+    let rig = Rig::tuned(Platform::Mac, |options| options.area_label = Some("Shortcuts For:".to_owned()));
+    let boxes = rig.names_with(Role::COMBO_BOX, "");
+    assert!(boxes.iter().any(|name| name.contains("Shortcuts For")), "the dropdown reads the app's label: {boxes:?}");
+    assert!(!boxes.iter().any(|name| name.contains("Show")), "and not the framework word: {boxes:?}");
+
+    let rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_label = Some("Shortcuts For:".to_owned());
+        options.area_tabs = true;
+    });
+    assert_eq!(rig.names_with(Role::TAB_LIST, ""), ["Shortcuts For:"], "the tabs carry it too");
+
+    let rig = Rig::tuned(Platform::Mac, |_| {});
+    let boxes = rig.names_with(Role::COMBO_BOX, "");
+    assert!(boxes.iter().any(|name| name.contains("Show")), "unset: the framework word: {boxes:?}");
+}
+
 /// A dialog opened with a command selected, with Show listing only the app's entries, opens on the entry that lists it.
 #[trial]
 fn own_areas_open_on_the_selected_commands_entry() {

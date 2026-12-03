@@ -348,8 +348,14 @@ pub struct Options {
     pub sort_by_label: bool,
     /// false: Show as tabs instead of a dropdown.
     pub area_tabs: bool,
+    /// The label of the Show dropdown, or of the tab strip of [`area_tabs`](Self::area_tabs), already translated.
+    /// `None`: the dialog's own "Show:".
+    pub area_label: Option<String>,
     /// The app's own Show entries.
     pub areas: Vec<Area>,
+    /// false: an app's own [`areas`](Self::areas) entry that lists no catalog entry is left out of Show. true: it
+    /// stays in Show, and the table says that category has no commands yet.
+    pub keep_empty_areas: bool,
     /// false: Show lists All Commands, each menu, Tools, each panel and Other before the app's own
     /// [`areas`](Self::areas); true: it lists only the app's own entries (and Fixed Keys), and the
     /// dialog opens on the first of them.
@@ -398,7 +404,9 @@ impl Default for Options {
             enter_is_ok: false,
             sort_by_label: false,
             area_tabs: false,
+            area_label: None,
             areas: Vec::new(),
+            keep_empty_areas: false,
             own_areas: false,
             visible: None,
             keyboard: false,
