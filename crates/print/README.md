@@ -85,7 +85,7 @@ submits jobs with copies, collation, duplex and color.
   otherwise `DocumentDuplex` when that feature offers that exact binding. Discovery and selection
   resolve option names against their in-scope namespaces, including the default namespace. Validation accepts either
   scope and rejects missing, changed or conflicting bindings before submission.
-  `duplex: None` leaves duplex out of the ticket. Driver-specific defaults remain in Windows printer
+  When the driver exposes no usable duplex default, the ticket leaves it unspecified. Driver-specific defaults remain in Windows printer
   preferences (`rundll32 printui.dll`, the one process this crate starts, and only when asked).
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
