@@ -267,3 +267,33 @@ fn decoded_budget_and_invalid_inputs_are_enforced() {
     assert!(matches!(write_usdc(&bad_target), Err(SceneError::Invalid(_))));
     assert_eq!(MAX_DEPTH, 128);
 }
+
+#[test]
+fn a_samples_only_string_is_charged_for_both_copies() {
+    // The first sample is held twice: as the sample and as the stand-in value.
+    let big = "x".repeat(600_000);
+    let text = format!("#usda 1.0\ndef \"W\"\n{{\n    string s.timeSamples = {{\n        1: \"{big}\",\n    }}\n}}\n");
+    let mut budget = Budget::with_limit(1 << 20);
+    assert!(matches!(read_layer_with_budget(text.as_bytes(), &mut budget), Err(SceneError::TooLarge(_))));
+    let mut budget = Budget::with_limit(4 << 20);
+    let layer = read_layer_with_budget(text.as_bytes(), &mut budget).unwrap();
+    let w = layer.prims.iter().find(|p| p.path == "/W").unwrap();
+    assert_eq!(w.props.get("s").unwrap().samples.len(), 1);
+}
+
+#[test]
+fn each_time_sample_is_charged_at_its_in_memory_size() {
+    let n = 1000;
+    let samples = (0..n).map(|i| (f64::from(i), UsdValue::Double(f64::from(i)))).collect();
+    let mut root = UsdPrim::new("W", "Xform");
+    root.attrs.push(UsdAttr::new("d", "double", None).with_samples(samples));
+    let layer = UsdLayer::new(root);
+    let pair = std::mem::size_of::<(f64, Val)>();
+    for (label, bytes) in [("usda", write_usda(&layer).into_bytes()), ("usdc", write_usdc(&layer).unwrap())] {
+        let limit = 1 << 30;
+        let mut budget = Budget::with_limit(limit);
+        let back = read_layer_with_budget(&bytes, &mut budget).unwrap();
+        assert_eq!(back.prims.iter().find(|p| p.path == "/W").unwrap().props.get("d").unwrap().samples.len(), n as usize, "{label}");
+        assert!(limit - budget.0 >= n as usize * pair, "{label}: charged {} for {n} samples of {pair} bytes", limit - budget.0);
+    }
+}

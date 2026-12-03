@@ -23,7 +23,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Fix: reading a `.usdc` layer with a reference or payload to another layer's default prim no
   longer fails with "path index out of range" (that empty path has an index the path table does
   not store).
-- Readers keep every time sample: `Prop::samples` holds `(time code, value)` in file order.
+- Readers keep the time samples: `Prop::samples` holds `(time code, value)` in file order.
+  Value-block samples (`None`) are dropped.
   `Prop::value` is unchanged (the default, else the first sample).
 - Source-compatible for code that builds these types with their constructors; code that matches
   `UsdValue` exhaustively or builds `UsdPrim`, `UsdAttr`, `UsdLayer` or `Prop` by struct

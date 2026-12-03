@@ -87,8 +87,8 @@ pub struct Prop {
     pub interpolation: Option<String>,
     /// The first connection source (`name.connect`): an attribute path.
     pub connect: Option<String>,
-    /// Every time sample `(time code, value)` in file order; `value` holds the default, else
-    /// the first sample.
+    /// The time samples `(time code, value)` in file order, without value blocks (`None`);
+    /// `value` holds the default, else the first sample.
     pub samples: Vec<(f64, Val)>,
 }
 

@@ -79,6 +79,34 @@ impl Lexer<'_> {
         Ok(body)
     }
 
+    /// The body of a `@@@asset@@@` after its opening `@@@`: `\@@@` stands for `@@@`, and in a
+    /// run of more than three `@` the closing `@@@` is the last three (so `@@@a@@@@` is `a@`).
+    fn triple_asset(&mut self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        loop {
+            match self.at(0) {
+                0 if self.pos >= self.s.len() => return Err(self.err("unterminated string, asset path or path")),
+                b'\\' if self.at(1) == b'@' && self.at(2) == b'@' && self.at(3) == b'@' => {
+                    out.extend_from_slice(b"@@@");
+                    self.pos += 4;
+                }
+                b'@' if self.at(1) == b'@' && self.at(2) == b'@' => {
+                    let mut run = 3;
+                    while self.at(run) == b'@' {
+                        run += 1;
+                    }
+                    out.resize(out.len() + run - 3, b'@');
+                    self.pos += run;
+                    return Ok(out);
+                }
+                c => {
+                    out.push(c);
+                    self.pos += 1;
+                }
+            }
+        }
+    }
+
     fn string(&mut self, quote: u8) -> Result<String> {
         if self.at(0) == quote && self.at(1) == quote {
             self.pos += 2;
@@ -124,7 +152,7 @@ impl Lexer<'_> {
             }
             b'@' if self.at(1) == b'@' && self.at(2) == b'@' => {
                 self.pos += 3;
-                Tok::Asset(text(self.delimited(b"@@@")?))
+                Tok::Asset(text(&self.triple_asset()?))
             }
             b'@' => {
                 self.pos += 1;
@@ -517,12 +545,15 @@ impl Parser<'_, '_> {
                         continue;
                     }
                     if out.is_empty() {
+                        // The copies in `acc` are held beside the sample itself.
+                        let text = one.strs.iter().chain(&one.paths).map(|x| x.len() + 24).sum::<usize>();
+                        self.budget.take(text)?;
                         acc.nums.clone_from(&one.nums);
                         acc.strs.clone_from(&one.strs);
                         acc.paths.clone_from(&one.paths);
                         self.budget.take(8 * acc.nums.len())?;
                     }
-                    self.budget.take(16)?;
+                    self.budget.take(std::mem::size_of::<(f64, Val)>())?;
                     if let Some(v) = one.into_val() {
                         out.push((t, v));
                     }

@@ -60,9 +60,7 @@ fn usda_value(s: &mut String, v: &UsdValue) {
         UsdValue::Double(d) => {
             let _ = write!(s, "{d}");
         }
-        UsdValue::Asset(a) => {
-            let _ = write!(s, "@{a}@");
-        }
+        UsdValue::Asset(a) => s.push_str(&asset_text(a)),
         UsdValue::Target(p) => {
             let _ = write!(s, "<{p}>");
         }
@@ -109,11 +107,16 @@ fn specifier_word(s: Specifier) -> &'static str {
     }
 }
 
+/// `@asset@`, or `@@@asset@@@` (with `@@@` escaped as `\@@@`) when the asset contains `@`.
+fn asset_text(asset: &str) -> String {
+    if asset.contains('@') { format!("@@@{}@@@", asset.replace("@@@", "\\@@@")) } else { format!("@{asset}@") }
+}
+
 /// `@asset@` or `@asset@</Prim>`.
 fn arc_text(a: &UsdArc) -> String {
     match &a.prim {
-        Some(p) => format!("@{}@<{p}>", a.asset),
-        None => format!("@{}@", a.asset),
+        Some(p) => format!("{}<{p}>", asset_text(&a.asset)),
+        None => asset_text(&a.asset),
     }
 }
 
@@ -132,7 +135,8 @@ fn usda_attr(s: &mut String, a: &UsdAttr, pad: &str) {
     } else {
         format!("{}{} {}", if a.uniform { "uniform " } else { "" }, a.type_name, a.name)
     };
-    let has_default = a.connect.is_some() || a.value.is_some() || a.samples.is_empty();
+    // A samples-only attribute still gets a declaration (with no default) for its metadata.
+    let has_default = a.connect.is_some() || a.value.is_some() || a.samples.is_empty() || a.interpolation.is_some();
     if has_default {
         s.push_str(pad);
         s.push_str(&decl);
@@ -1077,5 +1081,49 @@ mod tests {
         assert!(back.prims.iter().any(|p| p.path == "/World/Set"));
         assert!(back.warnings.iter().any(|w| w.contains("payloads")), "{:?}", back.warnings);
         assert!(back.warnings.iter().any(|w| w.contains("variant")), "{:?}", back.warnings);
+    }
+
+    #[test]
+    fn asset_paths_with_at_signs_read_back() {
+        // The forms another USD writer uses: `@@@...@@@`, `\@@@` inside, a trailing `@` before the closing `@@@`.
+        let assets = ["models/a@b.usda", "x@@@y", "a@", "plain"];
+        let mut root = UsdPrim::new("World", "Xform");
+        let mut set = UsdPrim::new("Set", "Xform");
+        set.references = vec![UsdArc { asset: "m@x.usda".into(), prim: Some("/R".into()) }];
+        for (i, a) in assets.iter().enumerate() {
+            set.attrs.push(UsdAttr::new(&format!("a{i}"), "asset", Some(UsdValue::Asset((*a).into()))));
+        }
+        set.children.push(UsdPrim::new("After", "Xform"));
+        root.children.push(set);
+        let text = usda(&UsdLayer::new(root));
+        for want in ["@@@m@x.usda@@@</R>", "@@@models/a@b.usda@@@", "@@@x\\@@@y@@@", "@@@a@@@@", "@plain@"] {
+            assert!(text.contains(want), "missing {want:?} in\n{text}");
+        }
+        let back = read_layer(text.as_bytes()).unwrap();
+        let set = back.prims.iter().find(|p| p.path == "/World/Set").unwrap();
+        for (i, a) in assets.iter().enumerate() {
+            assert_eq!(set.props.get(&format!("a{i}")).unwrap().value, Some(Val::Tok(vec![(*a).into()])), "{a}");
+        }
+        assert!(back.prims.iter().any(|p| p.path == "/World/Set/After"));
+    }
+
+    #[test]
+    fn a_samples_only_attribute_keeps_its_interpolation() {
+        let mut root = UsdPrim::new("World", "Xform");
+        root.attrs.push(
+            UsdAttr::new("primvars:c", "float3[]", None)
+                .with_interpolation("vertex")
+                .with_samples(vec![(1.0, UsdValue::Vec3fs(vec![[1.0, 2.0, 3.0]]))]),
+        );
+        let layer = UsdLayer::new(root);
+        let text = usda(&layer);
+        assert!(text.contains("float3[] primvars:c (\n"), "a declaration without a default carries the metadata:\n{text}");
+        assert!(!text.contains("primvars:c ="), "no default is authored:\n{text}");
+        for bytes in [text.as_bytes(), &usdc(&layer).unwrap()] {
+            let back = read_layer(bytes).unwrap();
+            let prop = back.prims.iter().find(|p| p.path == "/World").unwrap().props.get("primvars:c").unwrap().clone();
+            assert_eq!(prop.interpolation.as_deref(), Some("vertex"));
+            assert_eq!(prop.samples, vec![(1.0, Val::Num(vec![1.0, 2.0, 3.0]))]);
+        }
     }
 }

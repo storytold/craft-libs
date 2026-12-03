@@ -606,7 +606,7 @@ impl<'a> Crate<'a> {
         if n != times.len() {
             return Err(SceneError::Malformed(format!("{} sample times for {n} values", times.len())));
         }
-        budget.take(n.saturating_mul(16))?;
+        budget.take(n.saturating_mul(std::mem::size_of::<(f64, Val)>()))?;
         let mut out = Vec::with_capacity(n);
         for t in times {
             if let Some(v) = self.value_at_depth(c.u64()?, budget, 1)? {
