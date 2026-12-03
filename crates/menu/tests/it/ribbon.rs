@@ -1028,6 +1028,56 @@ fn ribbon_context_menu_stays_open_across_memo_view_replays() {
     assert!(picked.get(), "clicking the menu item after replayed frames must still succeed");
 }
 
+/// When a `MemoView` hosting a ribbon with an open context menu is absent for one frame while another `MemoView`
+/// keeps memo room open, showing the ribbon again must clear the stale menu without replaying its open overlay.
+#[trial]
+fn ribbon_context_menu_closes_after_absent_memo_view_frame() {
+    let ctx_slot = Rc::new(RefCell::new(None));
+    let capture = ctx_slot.clone();
+    let show_ribbon = Rc::new(Cell::new(true));
+    let show_flag = show_ribbon.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        *capture.borrow_mut() = Some(ui.ctx().clone());
+        // Keep a second MemoView shown every frame so `absent_past_room` retains the absent ribbon entry.
+        let _ = MemoView::new("keeper", MemoRibbon, show_memo_ribbon).show(ui);
+        if show_flag.get() {
+            let mut out = Vec::new();
+            let _ = MemoView::new("ribbon_with_menu", MemoRibbonWithMenu { picked: Outbox::new(&mut out) }, show_memo_ribbon_with_menu).show(ui);
+        }
+    });
+    fixture.room(vec2(600.0, 500.0));
+    fixture.settle();
+
+    let paste = fixture.by_label("Paste").expect("the control");
+    right_click(&mut fixture, paste.rect.center());
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click opens the ribbon's context menu");
+
+    // Settle into MemoView replay while the menu is open.
+    fixture.frame(vec![Event::PointerMoved(Pos2::new(10.0, 480.0))]).advance(2.0).settle();
+    fixture.idle(2);
+    let ctx = ctx_slot.borrow().clone().expect("egui context");
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbonWithMenu")).map(|(_, _, run)| run).collect();
+    assert_eq!(runs, vec![MemoRun::Replayed], "precondition: settled ribbon with open menu replays: {runs:?}");
+    assert!(fixture.by_label(MENU_ROW).is_some(), "precondition: menu is open before absence");
+
+    // Hide the ribbon MemoView for one frame while the keeper MemoView stays shown.
+    show_ribbon.set(false);
+    fixture.idle(1);
+    assert!(fixture.by_label(MENU_ROW).is_none(), "menu disappears while the ribbon is absent");
+
+    // Re-show the ribbon MemoView: the stale menu overlay must not replay or paint.
+    show_ribbon.set(true);
+    fixture.frame(Vec::new());
+    let return_runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbonWithMenu")).map(|(_, _, run)| run).collect();
+    assert_eq!(return_runs, vec![MemoRun::Ran], "absent view with an open menu must re-run rather than replay stale overlay");
+    assert!(fixture.by_label(MENU_ROW).is_none(), "stale context menu must remain closed immediately after returning");
+
+    fixture.idle(2);
+    assert!(fixture.by_label(MENU_ROW).is_none(), "stale context menu must stay closed across subsequent frames");
+}
+
 /// Under `RibbonBody::Card`, right-clicking both the outer padding margin and the empty row background opens the
 /// context menu with no command, anchored at the same outer region rect.
 #[trial]
