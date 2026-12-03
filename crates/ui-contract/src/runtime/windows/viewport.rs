@@ -149,6 +149,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         log::warn!("window {:?} could not be opened", open.title);
         shared(ctx, |shared| {
             shared.shown.retain(|shown| *shown != viewport);
+            // A windowless root ends with its last document window: a first one that never opened counts as shown.
+            shared.had_documents = true;
             if !shared.close_requests.contains(&open.id) {
                 shared.close_requests.push(open.id);
             }
