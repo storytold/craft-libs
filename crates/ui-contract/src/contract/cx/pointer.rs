@@ -106,8 +106,9 @@ pub trait Pointer {
     /// that requires one waits for it so the target at that position can take the drop.
     fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop>;
     /// How the drag of this component's payload ended, in the pass the release is reported: the operation (`None` when no
-    /// target took the drop), the release point in this component's layer space and the payload. `None` while dragging
-    /// and when the drag was cancelled.
+    /// target took the drop), the release point in this component's layer space and the payload. The end of the last
+    /// drag is still reported in the frame after it, even when a new drag started in that frame. Returns `None` when
+    /// there is no reported end or when the drag was canceled.
     fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>>;
     /// The visible range the scroll part `key` moved to this pass (thumb or end drag, page press, or an AccessKit click
     /// on the track, which pages toward the track's centre).
