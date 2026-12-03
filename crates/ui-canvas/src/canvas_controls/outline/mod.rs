@@ -156,7 +156,7 @@ const MITER_LIMIT: f32 = 4.0;
 
 /// The points of a run of [`path_runs`] (or any closed outline of document geometry) to stroke, and whether to stroke
 /// them as a closed line (`Shape::closed_line`) or an open one (`Shape::line`). A closed run with a corner whose miter
-/// would pass [`MITER_LIMIT`] comes back open: egui joins every corner of a closed line with a miter of unbounded
+/// would pass 4 line widths (SVG's default `stroke-miterlimit`) comes back open: egui joins every corner of a closed line with a miter of unbounded
 /// length, so a corner that turns back nearly on itself draws a spike far outside the run, and an open line cuts such
 /// corners off. The open line starts and ends at the middle of the closing edge (or of the first edge after it with
 /// any length), so every corner keeps its join and the two ends meet square on a straight edge. Other runs come back
