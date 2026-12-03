@@ -376,9 +376,14 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
         let pointer = o.trail.last().copied();
         o.trail = o.path.last().copied().into_iter().collect();
         // The live segment runs from the earlier point to the pointer again; it fastens only when
-        // the pointer moves on, so Backspace can keep removing points.
+        // the pointer moves on, so Backspace can keep removing points. In straight-segment mode it
+        // stays a straight line.
         if let Some(p) = pointer {
-            self.follow(p, self.settings.search(None), 0.0, false);
+            if o.straight {
+                o.live = o.path.last().map_or_else(Vec::new, |&last| vec![last, p]);
+            } else {
+                self.follow(p, self.settings.search(None), 0.0, false);
+            }
         }
     }
 
