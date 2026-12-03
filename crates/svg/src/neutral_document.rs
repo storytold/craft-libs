@@ -622,6 +622,9 @@ mod tests {
             assert_eq!(radii(&d), [1.], "{unusable}");
             assert_eq!(d.skipped.get(&Skipped::Style), Some(&1), "{unusable}");
         }
+        // An at-rule that ends at a semicolon, with no block after it, is left out too.
+        let d = import(r#"<svg><style>@import "x.css";</style><circle r="1"/></svg>"#).unwrap();
+        assert_eq!(d.skipped.get(&Skipped::Style), Some(&1));
     }
 
     #[test]

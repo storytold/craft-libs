@@ -191,7 +191,15 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
     }
     let css = strip_comments(css);
     let mut rest = css.as_str();
-    while let Some(open) = rest.find('{') {
+    loop {
+        let Some(open) = rest.find('{') else {
+            // Text after the last block holds no rule the subset reads: an at-rule that ends at a
+            // semicolon (`@import "x.css";`) or a selector without a block.
+            if !rest.trim().is_empty() {
+                sheet.skipped = sheet.skipped.saturating_add(1);
+            }
+            break;
+        };
         let sel = rest[..open].trim();
         if sel.starts_with('@') {
             // Skip the whole at-rule block, matching nested braces by depth.
