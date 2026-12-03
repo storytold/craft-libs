@@ -601,6 +601,44 @@ fn a_straighten_line_fits_when_armed_turns_in_place_when_held_and_always_spends_
 /// A Straighten line drawn inside a frame levels the frame on the line as drawn: its ends snap as points, never by the
 /// offset that would snap the frame if the press moved it. Moved by the line's (277, 30), the frame's left edge would
 /// land 3 units from the guide at x = 300.
+/// A turned frame pending when its document turns upright (its mode changes, same document) levels: the next pass
+/// shows it upright as one box step, and a commit before that pass crops the upright frame too.
+#[trial]
+fn a_turned_frame_levels_when_its_document_turns_upright() {
+    let fall = 200.0 * 10f64.to_radians().tan();
+    let turned = || {
+        let mut rig = Rig::new(classic());
+        rig.drag((100.0, 80.0), (300.0, 220.0));
+        rig.fixture.hold(Modifiers::COMMAND);
+        rig.run();
+        rig.drag_with((100.0, 150.0), (300.0, 150.0 + fall), Modifiers::COMMAND);
+        let frame = rig.frame().expect("a frame");
+        assert!(frame.angle.abs() > 1.0, "the frame turned: {}", frame.angle);
+        let upright = rig.host.borrow().document.upright(true);
+        rig.host.borrow_mut().document = upright;
+        (rig, frame)
+    };
+
+    // A commit before the next pass.
+    let (rig, frame) = turned();
+    {
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *host;
+        let Some(CropEvent::Apply(commit)) = tool.apply(settings, document, &units()) else { panic!("the frame applies") };
+        assert_eq!(commit.frame, CropBox::upright(frame.rect), "the commit is upright");
+    }
+
+    // The next pass levels the frame as one box step.
+    let (mut rig, frame) = turned();
+    rig.host.borrow_mut().events.clear();
+    rig.run();
+    assert_eq!(rig.frame(), Some(CropBox::upright(frame.rect)));
+    let mut host = rig.host.borrow_mut();
+    assert!(host.events.iter().any(|event| matches!(event, CropEvent::Frame(_))), "the host mirrors the step");
+    assert!(host.tool.undo(), "levelling is a box step");
+    assert_eq!(host.tool.frame(), Some(frame));
+}
+
 #[trial]
 fn a_straighten_line_inside_the_frame_snaps_its_ends_as_points_not_as_a_frame_move() {
     use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
