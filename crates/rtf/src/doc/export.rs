@@ -698,6 +698,10 @@ impl Writer {
         if p.page_break {
             out.push_str("\\pagebb");
         }
+        if let Some(c) = p.extra.as_ref().and_then(|x| x.shading) {
+            let index = self.t.color(c);
+            out += &format!("\\cbpat{index}");
+        }
         match p.kind {
             Kind::Quote => out.push_str("\\li720\\ri720\\i"),
             Kind::Code => {
@@ -900,7 +904,8 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // Paragraph formatting beyond the flow's own fields (shading).
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, paras: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();

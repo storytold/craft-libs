@@ -244,6 +244,8 @@ pub(super) struct St {
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
     pub(super) slmult: Option<bool>,
+    /// `\cbpat`: the background colour of the paragraph.
+    pub(super) shading: Option<Rgb>,
     pub(super) li: Option<i32>,
     pub(super) ri: Option<i32>,
     pub(super) fi: Option<i32>,
@@ -278,6 +280,7 @@ impl Default for St {
             sa: None,
             sl: None,
             slmult: None,
+            shading: None,
             li: None,
             ri: None,
             fi: None,
