@@ -361,9 +361,21 @@ mod tests {
                 .ok_or("the first page should have been replaced")?;
         assert!(!result.every_sheet);
         let flat = Document::open(Arc::new(result.pdf)).map_err(|error| error.to_string())?;
-        let first = flat.get(pages[0].object);
+        // Full serialization can renumber objects. Follow the saved page tree.
+        let catalog = flat.get(flat.root().ok_or("missing saved catalog")?);
+        let saved_tree = catalog.as_dict().and_then(|dict| dict.get(b"Pages")).ok_or("missing saved page tree")?;
+        let saved_tree = flat.resolve(saved_tree);
+        let kids = saved_tree
+            .as_dict()
+            .and_then(|dict| dict.get(b"Kids"))
+            .and_then(Object::as_array)
+            .ok_or("missing saved pages")?;
+        let [first, second] = kids.as_slice() else {
+            return Err("expected two saved pages".to_owned());
+        };
+        let first = flat.resolve(first);
         let first = first.as_dict().ok_or("missing first page")?;
-        let second = flat.get(pages[1].object);
+        let second = flat.resolve(second);
         let second = second.as_dict().ok_or("missing second page")?;
         assert_eq!(first.get(b"MediaBox"), second.get(b"MediaBox"));
         assert_eq!(first.get(b"Rotate"), second.get(b"Rotate"));
