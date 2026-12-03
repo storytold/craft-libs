@@ -60,9 +60,7 @@ fn ipp_records(server: &super::Server, dest: &super::Destination, path: &str) ->
 
     match server {
         Server::Unix(_) => binary_database(&printer_attributes(server, path, &["media-col-database"]).ok()?),
-        Server::Tcp(addr) if addr.ip().is_loopback() => {
-            binary_database(&printer_attributes(server, path, &["media-col-database"]).ok()?)
-        }
+        Server::Tcp(addr) if addr.ip().is_loopback() => binary_database(&printer_attributes(server, path, &["media-col-database"]).ok()?),
         _ => {
             let request = "{\n OPERATION Get-Printer-Attributes\n GROUP operation-attributes-tag\n ATTR charset attributes-charset utf-8\n ATTR language attributes-natural-language en\n ATTR uri printer-uri $uri\n ATTR name requesting-user-name $user\n ATTR keyword requested-attributes media-col-database\n STATUS successful-ok\n}\n";
             let (output, status) = super::tool::query(std::path::Path::new("ipptool"), server, dest, request)?;
