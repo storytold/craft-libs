@@ -133,9 +133,10 @@ impl WindowSystem for SystemWindows {
         {
             // Physical pixels whatever this thread's DPI awareness.
             let at = winsafe::GetPhysicalCursorPos().ok()?;
-            let dpi = winsafe::HWND::WindowFromPhysicalPoint(at)?.GetDpiForWindow();
-            // 0 is an invalid window; 96 DPI is a scale of 1.
-            let scale = (dpi > 0).then(|| dpi as f32 / 96.0)?;
+            let dpi = craft_win32::dpi(&winsafe::HWND::WindowFromPhysicalPoint(at)?)?;
+            // 96 DPI is a scale of 1. `dpi` asks for `GetDpiForWindow` first and falls back to the system DPI, so
+            // this runs on Windows 7 as well as on a per-monitor-aware Windows 8.1 and later.
+            let scale = dpi as f32 / 96.0;
             Some([at.x as f32 / scale, at.y as f32 / scale])
         }
         #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
