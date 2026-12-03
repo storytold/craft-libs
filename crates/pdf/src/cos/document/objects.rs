@@ -42,14 +42,17 @@ impl Document {
     /// `stream_limit` (at most the editing limit).
     ///
     /// The original bytes, cross-reference data, revisions and authentication are shared, so no
-    /// reparse happens. The object caches, object notes and `/JBIG2Globals` cache are the view's
-    /// own: reading through it neither fills nor resets the editor's.
+    /// reparse happens. The object caches, object notes, `/JBIG2Globals` cache and the record of
+    /// objects a file search did not find are the view's own: reading through it neither fills nor
+    /// resets the editor's, and an object the view's tighter limit can't find stays findable by the
+    /// editor.
     pub fn inspection_view(&self, stream_limit: usize) -> Self {
         let mut view = self.clone();
         view.cache = Arc::default();
         view.objstms = Arc::default();
         view.object_notes = Arc::default();
         view.jbig2_globals = Arc::default();
+        view.unfound = Arc::default();
         view.stream_limit = stream_limit.min(crate::cos::object::MAX_DECODED);
         view
     }
