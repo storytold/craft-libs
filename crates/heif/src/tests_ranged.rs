@@ -135,3 +135,30 @@ fn a_corrupted_file_reads_the_same_in_ranges() {
         }
     }
 }
+
+fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&(8 + body.len() as u32).to_be_bytes(), kind.as_slice(), body].concat()
+}
+
+/// A `meta` box over the census caps (240 KiB of `ipma`, quadratic for heic-rs to parse): the
+/// whole-file calls refuse it before heic-rs parses it, and so does the ranged read, with the same
+/// errors. A valid file is parsed, so the count below does see parses.
+#[test]
+fn a_meta_over_the_census_caps_is_never_parsed() {
+    let opens = || crate::ranged::CONTEXT_OPENS.with(|n| n.get());
+    let ipma = [&[0u8, 0, 0, 0][..], &[0u8; 6 * 40_000]].concat();
+    let iprp = bx(b"iprp", &[bx(b"ipco", b""), bx(b"ipma", &ipma)].concat());
+    let hostile = [bx(b"ftyp", b"heic\0\0\0\0mif1heic"), bx(b"meta", &[&[0u8, 0, 0, 0][..], &iprp].concat())].concat();
+    assert!(crate::census::cap(&hostile).is_err());
+    let before = opens();
+    let (r, _) = ranged(&hostile, 1);
+    assert_eq!(opens(), before, "heic-rs parsed a `meta` over the caps");
+    let Ranged::Read { info, thumbnail } = r.thumbnail else { panic!("read whole: {:?}", r.thumbnail) };
+    assert!(matches!(info, Err(crate::Error::Limit(_))), "{info:?}");
+    assert_eq!(info, probe(&hostile));
+    assert_eq!(thumbnail, decode_thumbnail(&hostile, 1, &Options::default()));
+
+    let valid = build(&Spec { thumbnail: Some(&warm), ..Spec::new(64, 64, &grey) });
+    ranged(&valid, 1);
+    assert!(opens() > before);
+}

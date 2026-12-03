@@ -39,7 +39,7 @@ mod vui;
 mod ycc;
 
 #[cfg(feature = "decode")]
-pub use ranged::{HEAD, MAX_READ_BYTES, MAX_READS, MAX_SPARSE_FILE, Ranged, ThumbnailRead, read_thumbnail};
+pub use ranged::{HEAD, MAX_META_BYTES, MAX_READ_BYTES, MAX_READS, MAX_SPARSE_FILE, Ranged, ThumbnailRead, read_thumbnail};
 #[cfg(feature = "decode")]
 use std::borrow::Cow;
 

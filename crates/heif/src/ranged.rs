@@ -21,7 +21,8 @@
 //! the items it is built from. The primary image's coded pictures are never read.
 //!
 //! Bytes, reads and the buffer are bounded ([`MAX_READ_BYTES`], [`MAX_READS`],
-//! [`MAX_SPARSE_FILE`]), and every item walk is held to the decoder's own visit and depth limits.
+//! [`MAX_SPARSE_FILE`], [`MAX_META_BYTES`]); `meta` passes the census caps the whole-file paths apply
+//! before heic-rs parses it, and every item walk is held to the decoder's own visit and depth limits.
 //! A file that needs more is reported as [`Ranged::WholeFile`]: read it whole and call
 //! [`crate::decode_thumbnail`].
 
@@ -44,6 +45,9 @@ pub const MAX_READS: u32 = 64;
 /// The most item extents one plan names (the decoder's own per-item visit limit): past it the file
 /// is read whole, so a hostile `iloc` costs a bounded walk.
 const MAX_PLANNED: usize = MAX_ITEM_VISITS;
+/// The largest `meta` box read. A real one is a few kilobytes (its `iloc` and `ipma` are capped at
+/// 64 KiB each by the census); this is a sixteenth of [`MAX_READ_BYTES`].
+pub const MAX_META_BYTES: u64 = MAX_READ_BYTES / 16;
 /// The largest file given a buffer of its length (its untouched pages are never written, but the
 /// allocation must succeed).
 pub const MAX_SPARSE_FILE: u64 = 1 << 30;
@@ -100,25 +104,61 @@ fn read(r: &mut Reader<'_>, min_edge: u32, options: &Options) -> io::Result<Rang
     if meta_end == u64::MAX {
         return Ok(Ranged::WholeFile("the `meta` box runs to the end of the file"));
     }
+    if meta_end.saturating_sub(meta_start) > MAX_META_BYTES {
+        return Ok(Ranged::WholeFile("the `meta` box is larger than a ranged read takes"));
+    }
     let mut s = Sparse { buf: vec![0u8; len], loaded: Loaded::default() };
     s.put(0, &head);
     if !s.load(r, &[(meta_start, meta_end)])? {
         return Ok(over_budget());
     }
-    // Round 3: the descriptors the selection and `probe` read. A container heic-rs refuses plans
-    // nothing more; the decoder then reports what it reports on the whole file.
-    let descriptors = guarded(|| Ok(Context::open(&s.buf).map_or(Some(Vec::new()), |ctx| descriptors(&ctx)))).unwrap_or(Some(Vec::new()));
-    let Some(descriptors) = descriptors else { return Ok(over_budget()) };
+    // Round 3: the descriptors the selection and `probe` read. A container the census caps or
+    // heic-rs refuse plans nothing more: the decoder reports on it what it reports on the whole
+    // file, from `meta` alone.
+    let descriptors = match guarded(|| open(&s.buf).map(|ctx| descriptors(&ctx))) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Ok(over_budget()),
+        Err(_) => return Ok(decided(&s.buf, min_edge, options)),
+    };
     if !s.load(r, &descriptors)? {
         return Ok(over_budget());
     }
     // Round 4: the chosen thumbnail and the metadata it carries.
-    let data = guarded(|| Ok(Context::open(&s.buf).map_or(Some(Vec::new()), |ctx| thumbnail_data(&ctx, min_edge)))).unwrap_or(Some(Vec::new()));
-    let Some(data) = data else { return Ok(over_budget()) };
+    let data = match guarded(|| open(&s.buf).map(|ctx| thumbnail_data(&ctx, min_edge))) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Ok(over_budget()),
+        Err(_) => return Ok(decided(&s.buf, min_edge, options)),
+    };
     if !s.load(r, &data)? {
         return Ok(over_budget());
     }
-    Ok(Ranged::Read { info: crate::probe(&s.buf), thumbnail: crate::decode_thumbnail(&s.buf, min_edge, options) })
+    Ok(decided(&s.buf, min_edge, options))
+}
+
+/// What [`crate::probe`] and [`crate::decode_thumbnail`] give on `buf`. Both apply the census caps
+/// before heic-rs parses anything.
+fn decided(buf: &[u8], min_edge: u32, options: &Options) -> Ranged {
+    Ranged::Read { info: crate::probe(buf), thumbnail: crate::decode_thumbnail(buf, min_edge, options) }
+}
+
+/// The container of `buf`, parsed by heic-rs only once it passes the census caps the whole-file
+/// paths apply first ([`crate::census::cap`]): a `meta` box past them is never parsed. Checked at
+/// every open, since each round adds bytes.
+fn open(buf: &[u8]) -> Result<Context<'_>, Error> {
+    crate::census::cap(buf)?;
+    context_opened();
+    Context::open(buf).map_err(crate::err)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// heic-rs container parses [`read_thumbnail`] made on this thread, for the tests.
+    pub(crate) static CONTEXT_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn context_opened() {
+    #[cfg(test)]
+    CONTEXT_OPENS.with(|n| n.set(n.get().saturating_add(1)));
 }
 
 fn over_budget() -> Ranged {
