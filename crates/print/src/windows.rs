@@ -454,14 +454,13 @@ fn before_queue(error: &WinPdfPrinterError) -> bool {
 
 fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
     let result = match error {
-        WinPdfPrinterError::DxgiPrintContextError(error) => match error {
+        WinPdfPrinterError::DxgiPrintContextError(
             DxgiPrintContextError::FailedToCreateEvent(source)
             | DxgiPrintContextError::InitializeDirectX(source)
             | DxgiPrintContextError::FailedToStartJob(source)
             | DxgiPrintContextError::CompletionFailed(source)
-            | DxgiPrintContextError::FailedToClosePrintControl(source) => source,
-            _ => return None,
-        },
+            | DxgiPrintContextError::FailedToClosePrintControl(source),
+        ) => source,
         WinPdfPrinterError::FailedToOpenDocument(source)
         | WinPdfPrinterError::RenderError(source)
         | WinPdfPrinterError::RenderAtResolution { source, .. } => source,
