@@ -52,6 +52,26 @@ fn escape_lines(body: String) -> String {
     body.split("\\\n").map(|l| escape_line_start(l.to_string())).collect::<Vec<_>>().join("\\\n")
 }
 
+/// LaTeX for a table cell: GFM splits a row on every `|`, so a bare bar becomes `\vert`. An
+/// already escaped `\|` keeps its meaning (RTF/LaTeX's double bar) and does not split the row.
+fn table_math(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '|' => out.push_str("\\vert "),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn code_span(t: &str) -> String {
     let t = t.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let mut longest = 0;
@@ -128,6 +148,7 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
             Inline::Equation { linear, display, latex } => match latex {
                 Some(src) if !src.is_empty() => {
                     let fence = if *display { "$$" } else { "$" };
+                    let src = if in_table { table_math(src) } else { src.clone() };
                     pieces.push((String::new(), Fmt::default(), Some(format!("{fence}{src}{fence}"))));
                 }
                 _ if !linear.is_empty() => pieces.push((linear.clone(), Fmt::default(), None)),

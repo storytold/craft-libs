@@ -955,3 +955,23 @@ fn equations_export_as_latex_or_linear_text() {
     assert!(md.contains("x^2"), "{md}");
     assert!(!md.contains('$'), "{md}");
 }
+
+/// GFM splits a table row on `|`, so an equation's bars must not reach the cell raw. A bare bar
+/// becomes `\vert`; an already escaped `\|` keeps its meaning and its backslash.
+#[test]
+fn table_equations_keep_their_bars_inside_the_cell() {
+    let equation = |src: &str| {
+        let mut p = Para::default();
+        p.inlines.push(Inline::Equation { linear: src.into(), display: false, latex: Some(src.into()) });
+        Cell { blocks: vec![FBlock::Para(p)], ..Default::default() }
+    };
+    let table = FTable { rows: vec![vec![equation("|x|"), equation("\\|x\\|")]], ..Default::default() };
+    let mut lines = Vec::new();
+    table_md(&table, &mut lines);
+    let md = lines.join("\n");
+    let back = parse(&md);
+    let [FBlock::Table(t), ..] = back.blocks.as_slice() else { panic!("{md}") };
+    assert_eq!(t.rows[0].len(), 2, "{md}");
+    assert!(md.contains("\\vert x\\vert"), "{md}");
+    assert!(!md.contains("$|x|$"), "{md}");
+}
