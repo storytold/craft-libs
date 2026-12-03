@@ -1,16 +1,19 @@
 //! A host-selected context-menu reach is in device pixels, not document units.
 
-use craft_behavior::CanvasView;
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Affine, Point, Rect};
+use craft_behavior::{CanvasTransform, CanvasView};
 use craft_draw::ui::transform::{ApplyBy, TransformOverlay, TransformReach, TransformSession, TransformSettings, TransformTool};
 use craft_ui::canvas::{Canvas, ToolHost, canvas_space, tool_pass};
+use craft_ui::contract::Entry;
 use craft_ui::contract::ShowContainer as _;
+use craft_ui::contract::overlay::Opener;
+use craft_ui::menu::Menu;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::accesskit::{Action, ActionRequest, TreeId};
 use egui::{Key, Modifiers, Pos2, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const FRAME: Rect = Rect::new(400.0, 300.0, 600.0, 450.0);
@@ -185,4 +188,35 @@ fn the_pointer_reach_does_not_change_keyboard_context_or_shown_only_reach() {
     shown.secondary(at);
     assert!(shown.seen.borrow().far.is_empty());
     assert!(shown.fixture.by_label("Distort").is_none());
+}
+
+/// A transformed body's top layer is a descendant of the opener, not equal to it. Both the
+/// public release query and the existing context trigger must accept that same routed release.
+#[trial]
+fn a_context_release_on_a_transformed_descendant_uses_the_same_opener_rule() {
+    let releases = Rc::new(Cell::new(0));
+    let descendant = Rc::new(Cell::new(false));
+    let rect = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let (seen_releases, seen_descendant, seen_rect) = (Rc::clone(&releases), Rc::clone(&descendant), Rc::clone(&rect));
+    let mut fixture = Fixture::new(move |ui| {
+        let owner = Canvas::new("Context owner").transform(CanvasTransform::new(1.0, Vec2::ZERO)).show(ui, |ui, _| {
+            Canvas::new("Transformed content").show(ui, |_, _| {});
+        });
+        let response = &owner.output.response;
+        seen_rect.set(response.rect);
+        if let Some(at) = Opener::context_release_at(response) {
+            seen_releases.set(seen_releases.get() + 1);
+            seen_descendant.set(ui.ctx().layer_id_at(at).is_some_and(|layer| layer != response.layer_id));
+        }
+        let _ = Menu::context("Owner context", response).pick(ui, &[Entry::new((), "Descendant context")]);
+    });
+    fixture.window(Vec2::new(800.0, 600.0)).settle();
+    let at = rect.get().center();
+    assert!(fixture.shown().contains(at));
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert!(descendant.get(), "the release is on an actual transformed child layer");
+    assert_eq!(releases.get(), 1, "the shared query reports the owned release once");
+    assert!(fixture.by_label("Descendant context").is_some(), "the original opener accepts that same release");
 }

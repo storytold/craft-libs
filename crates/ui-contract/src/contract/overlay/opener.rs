@@ -154,7 +154,7 @@ fn context_release_at(anchor: &Response, frame: &pointer::PointerFrame) -> Optio
     let pos = frame.pos?;
     (frame.release == Some(PointerButton::Secondary)
         && anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos)))
-        && areas::layer_at(&anchor.ctx, pos) == Some(anchor.layer_id))
+        && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
     .then_some(pos)
 }
 

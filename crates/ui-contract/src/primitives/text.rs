@@ -83,6 +83,8 @@ pub struct TextRun<'a> {
     pub rotation: f32,
     /// The colour of the link spans; `None` takes the link look's.
     pub link_color: Option<Color32>,
+    /// The factor on the role's size the run is set at: 1 but in a zoomed view that holds a text's size on screen.
+    pub size_scale: f32,
 }
 
 impl<'a> TextRun<'a> {
@@ -102,12 +104,13 @@ impl<'a> TextRun<'a> {
             align: HAlign::Start,
             rotation: 0.0,
             link_color: None,
+            size_scale: 1.0,
         }
     }
 
     /// A run of `spans`.
     pub fn spans(spans: Vec<Span<'a>>) -> Self {
-        TextRun { spans, role: TypeRole::Label, color: None, wrap: Wrap::Line, ltr: false, align: HAlign::Start, rotation: 0.0, link_color: None }
+        TextRun { spans, ..TextRun::new("") }
     }
 
     /// `text` with its character `at` underlined, as a mnemonic shows while it is in use; all of `text` plain when
@@ -168,6 +171,13 @@ impl<'a> TextRun<'a> {
         self
     }
 
+    /// Sets the run at `scale` times its role's size: a zoomed view's text that keeps a readable size on screen
+    /// draws at the zoom's inverse within its bounds.
+    pub fn size_scale(mut self, scale: f32) -> Self {
+        self.size_scale = scale;
+        self
+    }
+
     /// Cuts the run with an ellipsis at the end.
     pub fn elide(self) -> Self {
         self.wrap(Wrap::Elide)
@@ -219,6 +229,47 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
         placed.pos.x = (free * share * pixels_per_point).round() / pixels_per_point;
     }
     galley
+}
+
+/// `galley` laid out again at `scale` times its sizes, for a layer that shows its points `scale` times larger (a zoomed
+/// canvas body): egui rasterises glyphs at the layout's size and the layer transform only stretches the mesh, so the
+/// text is drawn at the size it shows at and the caller shrinks it back by `1 / scale`. The rows keep the places the
+/// first layout gave them (its alignment), scaled. `None` when the two layouts break into different rows, so the caller
+/// paints `galley` itself.
+pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Option<Arc<Galley>> {
+    let mut job = (*galley.job).clone();
+    for section in &mut job.sections {
+        section.leading_space *= scale;
+        let format = &mut section.format;
+        format.font_id.size *= scale;
+        format.extra_letter_spacing *= scale;
+        format.line_height = format.line_height.map(|height| height * scale);
+        format.expand_bg *= scale;
+        format.underline.width *= scale;
+        format.strikethrough.width *= scale;
+    }
+    job.first_row_min_height *= scale;
+    // Glyph advances do not scale exactly (hinting snaps them), so the room scaled alone can break the text elsewhere:
+    // the nearest room that keeps every row's glyph count is taken, and none keeps the unzoomed layout.
+    let width = job.wrap.max_width * scale;
+    let same_rows =
+        |laid: &Galley| laid.rows.len() == galley.rows.len() && laid.rows.iter().zip(&galley.rows).all(|(a, b)| a.glyphs.len() == b.glyphs.len());
+    let mut scaled = None;
+    for slack in [1.0_f32, 1.02, 0.98, 1.05, 0.95, 1.1, 0.9] {
+        let mut tried = job.clone();
+        tried.wrap.max_width = width * slack;
+        let laid = text_layout::layout(ctx, tried);
+        if same_rows(&laid) {
+            scaled = Some(laid);
+            break;
+        }
+    }
+    let mut scaled = scaled?;
+    let rows = &mut Arc::make_mut(&mut scaled).rows;
+    for (row, first) in rows.iter_mut().zip(&galley.rows) {
+        row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
+    }
+    Some(scaled)
 }
 
 /// The share of the free room that sits before text aligned by `align`: 0 at the left edge, 1 at the right. The one
@@ -402,6 +453,7 @@ impl LayoutQuery<'_> {
                 align: self.run.align,
                 rotation: self.run.rotation,
                 link_color: self.run.link_color,
+                size_scale: self.run.size_scale,
             },
             tokens: self.tokens,
             token_values: self.token_values.clone(),
@@ -638,6 +690,7 @@ impl TextRun<'_> {
             };
             let background = if span.highlight { to_color(env.tokens.color.state.r#match) } else { Color32::TRANSPARENT };
             let mut format = span_format(env.tokens, env.fonts, self.role, span, color, background);
+            format.font_id.size *= self.size_scale;
             if span.underline {
                 format.underline = egui::Stroke::new(env.tokens.stroke.thin, color);
             }
@@ -1238,6 +1291,32 @@ pub(crate) mod memo_tests {
                 });
                 assert!(Arc::ptr_eq(&run.layout(ctx, &env, room).galley, &layout.galley), "the newest layout is kept");
                 room += 7.0;
+            }
+        });
+    }
+
+    /// Guards sharp text on a zoomed layer (a canvas body): the text is laid out again at the zoomed size, so the glyphs
+    /// are rasterised at the size they show at, and keeps its rows and their alignment at that size.
+    #[trial]
+    fn a_layout_at_a_zoom_draws_larger_glyphs_in_the_same_rows_and_places() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        pass(&ctx, |ctx| {
+            let run = TextRun::new("a centred caption that wraps onto a second row").wrap(Wrap::Wrap).align(HAlign::Center);
+            let first = run.layout(ctx, &env, 120.0).galley;
+            assert!(first.rows.len() > 1, "the caption wraps");
+            for zoom in [0.5_f32, 2.5] {
+                let scaled = super::galley_at_scale(ctx, &first, zoom);
+                assert!(scaled.is_some(), "the zoomed layout breaks into the same rows");
+                let Some(scaled) = scaled else { return };
+                let size = |galley: &egui::Galley| galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);
+                assert_eq!(size(&scaled), size(&first) * zoom, "the glyphs are laid out at the zoomed size");
+                let (larger, wider) = (size(&scaled) > size(&first), scaled.rect.width() > first.rect.width());
+                assert_eq!(larger, wider, "the zoomed text grows or shrinks with its glyphs");
+                for (row, unzoomed) in scaled.rows.iter().zip(&first.rows) {
+                    assert!(row.pos.x == unzoomed.pos.x * zoom, "each row keeps its alignment");
+                }
             }
         });
     }
