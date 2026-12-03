@@ -1467,12 +1467,10 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
                     if let (true, Some(rename)) = (ended, edit.value())
                         && let Some(key) = rename.key.preset::<K>()
-                    {
-                        if let Some(text) = row_of(key)
+                        && let Some(text) = row_of(key)
                             .and_then(|at| inline_name(&rows[at].label, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group()))
-                        {
-                            events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
-                        }
+                    {
+                        events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
                     }
                 }
             }
