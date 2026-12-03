@@ -1024,6 +1024,52 @@ fn the_lassos_point_an_arrow_at_where_the_outline_starts() {
     check(lasso_cursor(&mut magnetic, Modifiers::NONE), ToolIcon::MagneticLasso, None, "Magnetic Lasso");
 }
 
+/// The operation badge on a selection tool's pointer, if any.
+fn pointer_badge(cursor: Option<craft_behavior::Cursor>) -> Option<craft_behavior::CursorBadge> {
+    use craft_behavior::{Cursor, PaintedCursor};
+    match cursor {
+        Some(Cursor::Painted(PaintedCursor::PointerTool { badge, .. })) => badge,
+        Some(Cursor::Painted(PaintedCursor::Badged { badge, .. })) => Some(badge),
+        _ => None,
+    }
+}
+
+// With nothing selected there is nothing to combine with, so neither Shift, Alt and both nor the options bar's mode
+// buttons badge the Marquee's and the lassos' pointers, as in the reference application (photocraft#16816, #18119).
+// Shift+Alt over Subtract was not measured and keeps its badge. With a selection, keys and buttons badge them (above).
+#[trial]
+fn keys_badge_nothing_while_nothing_is_selected() {
+    let keys = [Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT];
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake::empty());
+    let mut polygon = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    let (mut magnetic, _) = magnetic();
+    for mods in keys {
+        assert_eq!(pointer_badge(lasso_cursor(&mut marquee, mods)), None, "Marquee with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut lasso, mods)), None, "Lasso with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut polygon, mods)), None, "Polygonal Lasso with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut magnetic, mods)), None, "Magnetic Lasso with {mods:?}");
+    }
+}
+
+#[trial]
+fn mode_buttons_badge_nothing_while_nothing_is_selected() {
+    let keys = [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT];
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake::empty());
+    for mode in [SelectionOperation::Add, SelectionOperation::Subtract, SelectionOperation::Intersect] {
+        marquee.tool_mut().tool().operation(mode);
+        lasso.tool_mut().tool().operation(mode);
+        for mods in keys {
+            if mode == SelectionOperation::Subtract && mods.shift && mods.alt {
+                continue;
+            }
+            assert_eq!(pointer_badge(lasso_cursor(&mut marquee, mods)), None, "Marquee, {mode:?} button, {mods:?}");
+            assert_eq!(pointer_badge(lasso_cursor(&mut lasso, mods)), None, "Lasso, {mode:?} button, {mods:?}");
+        }
+    }
+}
+
 #[trial]
 fn width_steps_by_one_and_shift_jumps_to_the_limits() {
     let mut settings = MagneticSettings::default();

@@ -269,7 +269,7 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
         let badge = match &tool.press {
             Some(press) => press.operation.badge(),
             None if cx.mods.cmd => None,
-            None => SelectionOperation::resolve(tool.bar, cx.mods, probe.has_selection()).badge(),
+            None => SelectionOperation::hover_badge(tool.bar, cx.mods, probe.has_selection()),
         };
         badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into())
     }
