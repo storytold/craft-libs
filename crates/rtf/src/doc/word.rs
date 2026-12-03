@@ -208,10 +208,10 @@ impl Reader {
                     self.rule_pending = true;
                 }
                 self.st.border_side = w.chars().last();
-                self.page_side = None;
+                self.st.page_side = None;
             }
             "pgbrdrt" | "pgbrdrl" | "pgbrdrb" | "pgbrdrr" => {
-                self.page_side = w.chars().last();
+                self.st.page_side = w.chars().last();
                 self.cell_side = None;
             }
             "trowd" => {

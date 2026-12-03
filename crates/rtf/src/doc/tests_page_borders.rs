@@ -21,3 +21,17 @@ fn page_borders_survive_a_save_and_are_not_the_paragraphs() {
     let again = import(export(&d).as_bytes()).unwrap();
     assert_eq!(borders(&again), b);
 }
+
+#[test]
+fn a_page_border_in_a_group_does_not_take_the_width_meant_for_the_paragraph() {
+    let d = import(br"{\rtf1\ansi\sectd\pard\brdrt\brdrs{\pgbrdrb\brdrdb}\brdrw40 Text\par}").unwrap();
+    let para = d.body.iter().find_map(|x| x.as_para()).unwrap();
+    assert_eq!(para.props.borders.and_then(|x| x.top).map(|x| x.width), Some(2.0));
+}
+
+#[test]
+fn a_page_border_in_a_header_is_not_the_bodys() {
+    let d = import(br"{\rtf1\ansi\sectd\pgbrdrt\brdrs\brdrw20{\header\sectd\pgbrdrb\brdrdb\brdrw30 Head\par}Text\par}").unwrap();
+    let b = d.last_section.page_borders.expect("the body's page borders");
+    assert!(b.top.is_some() && b.bottom.is_none(), "{b:?}");
+}

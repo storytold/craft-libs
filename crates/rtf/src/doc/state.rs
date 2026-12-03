@@ -240,6 +240,8 @@ pub(super) struct St {
     /// described.
     pub(super) borders: craft_wordmodel::props::Borders,
     pub(super) border_side: Option<char>,
+    /// The page border side (`\pgbrdrt`, `l`, `b`, `r`) being described, like `border_side` for the page: its line style, width and colour follow.
+    pub(super) page_side: Option<char>,
     pub(super) sb: Option<i32>,
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
@@ -274,6 +276,7 @@ impl Default for St {
             cp: None,
             borders: Default::default(),
             border_side: None,
+            page_side: None,
             sb: None,
             sa: None,
             sl: None,
