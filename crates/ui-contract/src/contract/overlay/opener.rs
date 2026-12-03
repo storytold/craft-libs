@@ -78,7 +78,9 @@ impl Opener {
         if !anchor.enabled() {
             return None;
         }
-        pointer::with_pass_pointer(&anchor.ctx, |pass| pass.frame.as_ref().and_then(|frame| context_release_at(anchor, frame)))
+        pointer::with_pass_pointer(&anchor.ctx, |pass| {
+            pass.frame.as_ref().and_then(|frame| frame.pick_pos.and_then(|pos| context_release_at(anchor, frame, pos)))
+        })
     }
 
     pub(super) fn new(anchor: &Response, trigger: Trigger) -> Opener {
@@ -94,7 +96,9 @@ impl Opener {
             let inside = frame
                 .pos
                 .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
-            let by_pointer = context_release_at(anchor, frame).is_some();
+            // Existing popup triggers keep using the current pointer; the public release query
+            // separately retains the event position when a later move shares this pass.
+            let by_pointer = frame.pos.and_then(|pos| context_release_at(anchor, frame, pos)).is_some();
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
             // then held; a `Click` opener's release completes the click that press began.
             let primary = pressed_on && frame.press.is_some_and(|press| press.button == PointerButton::Primary);
@@ -150,8 +154,7 @@ impl Opener {
 }
 
 // The pointer branch of a context opener, shared with hosts that handle a distant release themselves.
-fn context_release_at(anchor: &Response, frame: &pointer::PointerFrame) -> Option<Pos2> {
-    let pos = frame.pos?;
+fn context_release_at(anchor: &Response, frame: &pointer::PointerFrame, pos: Pos2) -> Option<Pos2> {
     (frame.release == Some(PointerButton::Secondary)
         && anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos)))
         && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))

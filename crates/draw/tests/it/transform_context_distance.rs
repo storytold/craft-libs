@@ -87,6 +87,14 @@ impl Harness {
         Pos2::new(right.x + pixels / seen.pixels_per_point, right.y)
     }
 
+    fn secondary_then_move(&mut self, release: Pos2, later: Pos2) {
+        assert!(self.fixture.shown().contains(release) && self.fixture.shown().contains(later));
+        self.fixture.frame(vec![pointer::moved(release)]);
+        self.fixture.frame(vec![pointer::secondary(release, true)]);
+        self.fixture.frame(vec![pointer::secondary(release, false), pointer::moved(later)]);
+        self.fixture.settle();
+    }
+
     fn secondary(&mut self, at: Pos2) {
         assert!(self.fixture.shown().contains(at), "the test click must be in the actual window: {at:?}");
         self.fixture.frame(vec![pointer::moved(at)]);
@@ -132,6 +140,29 @@ fn distant_secondary_clicks_apply_once_without_a_menu_or_host_fallthrough() {
                 assert!(!seen.host_context, "a distant secondary click still belongs to the box");
             }
         }
+    }
+}
+
+/// The event stream keeps its release position even when a later move crosses the menu reach.
+#[trial]
+fn a_secondary_release_keeps_its_reach_when_a_later_move_crosses_the_boundary() {
+    for (release_distance, later_distance, applies) in [(225.0, 180.0, true), (180.0, 225.0, false)] {
+        let mut h = harness(1.09, 2.0, 45.0, Some(200.0), false);
+        let release = h.right_of_box(release_distance);
+        let later = h.right_of_box(later_distance);
+        let expected = h.seen.borrow().view.to_doc(release);
+        h.secondary_then_move(release, later);
+        h.fixture.settle();
+        assert_eq!(h.fixture.by_label("Distort").is_none(), applies, "the release decides the menu reach, not a later move");
+        let seen = h.seen.borrow();
+        if applies {
+            assert_eq!(seen.far.len(), 1, "a distant release applies once across settled passes");
+            assert!((seen.far[0] - expected).hypot() < 1e-6, "ApplyBy keeps the actual release's document position");
+        } else {
+            assert!(seen.far.is_empty(), "a nearby release keeps its menu despite later motion away");
+        }
+        assert_eq!(seen.other_apply, 0);
+        assert!(!seen.host_context, "the release still belongs to the transform overlay");
     }
 }
 
