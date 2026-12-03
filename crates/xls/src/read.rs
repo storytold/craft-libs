@@ -26,6 +26,8 @@ const MAX_DRAWING: usize = 256 << 20;
 const MAX_PICTURES: usize = 65_536;
 /// Comments kept on one sheet at most.
 const MAX_NOTES: usize = 65_536;
+/// Hyperlinks kept on one sheet at most.
+const MAX_LINKS: usize = 65_536;
 /// The Workbook stream is read whole; larger ones are refused.
 const MAX_STREAM: u64 = 1 << 30;
 /// Distinct warnings kept.
@@ -926,7 +928,18 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 _ => report.warn(Warning::DataValidationSkipped),
             }
         }
-        0x01B8 => report.warn(Warning::Hyperlinks),
+        0x01B8 => match crate::link::hlink(&c.rest()) {
+            Some(h) if st.sheet.hyperlinks.len() < MAX_LINKS => st.sheet.hyperlinks.push(h),
+            _ => report.warn(Warning::Hyperlinks),
+        },
+        // TipText: the tooltip of the hyperlink over the same cells.
+        0x0800 => {
+            if let Some((range, tip)) = crate::link::tip(&c.rest())
+                && let Some(h) = st.sheet.hyperlinks.iter_mut().rev().find(|h| h.range == range)
+            {
+                h.tooltip = Some(tip);
+            }
+        }
         0x00B0 => report.warn(Warning::PivotTables),
         _ => {}
     }
