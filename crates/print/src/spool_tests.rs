@@ -16,6 +16,7 @@ use craft_ui::testing::trial;
 
 use crate::spool::isolated::{self, CANCELLED, Request, Submission};
 use crate::spool::{Pending, Spool, SpoolBackend};
+use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use crate::{DriverSettings, Duplex, Job, Scaling};
 
 /// A guard against a hang, never a timing the trials rely on.
@@ -165,6 +166,9 @@ fn stand_in_print_helper() {
     let marks = PathBuf::from(std::env::var_os(PRINT_MARKS).unwrap());
     let mode = std::env::var(PRINT_MODE).unwrap_or_default();
     let stages = std::env::var(PRINT_STAGES).ok().map(|address| TcpStream::connect(address).unwrap());
+    if mode == "startup-crash" {
+        std::process::exit(13);
+    }
     // Each stage is marked in the folder and reported to the parent.
     let reached = |stage: &str| {
         std::fs::write(marks.join(stage), stage).unwrap();
@@ -201,13 +205,28 @@ fn stand_in_print_helper() {
                     let mut release = String::new();
                     BufReader::new(stages.as_ref().unwrap()).read_line(&mut release).unwrap();
                     assert_eq!(release.trim_end(), "release");
-                    Ok("spooled synthetic job".into())
+                    Ok(Receipt::message("spooled synthetic job".into()))
                 }
-                _ => Ok("spooled synthetic job".into()),
+                "after-receipt" => Ok(Receipt { message: "queued job 42".into(), job_id: Some(JobId::Windows(42)), status: None }),
+                _ => Ok(Receipt::message("spooled synthetic job".into())),
             }
         },
     );
-    std::process::exit(i32::from(result.is_err()));
+    std::process::exit(if mode == "after-receipt" && result.is_ok() { 29 } else { i32::from(result.is_err()) });
+}
+
+#[trial]
+fn helper_crash_after_acceptance_keeps_the_receipt_and_exit_code() {
+    let marks = tempfile::tempdir().unwrap();
+    let failed = |mode| Submission::new().submit_tracking(PDF, &job(), |dir| helper_command(dir, marks.path(), None, mode, false));
+    assert!(matches!(failed("startup-crash"), Err(Failure::NotSubmitted { .. })));
+    assert!(matches!(failed("crash"), Err(Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(7)), receipt: None, .. })));
+    let failure = failed("after-receipt").unwrap_err();
+    assert!(failure.to_string().contains("Check the printer's queue"));
+    assert!(matches!(
+        failure,
+        Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(29)), receipt: Some(Receipt { job_id: Some(JobId::Windows(42)), .. }), .. }
+    ));
 }
 
 /// Launches [`stand_in_print_helper`] over `directory` in `mode`, marking its stages in `marks`

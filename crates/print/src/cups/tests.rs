@@ -4,6 +4,7 @@
 use super::*;
 use crate as spool;
 use crate::cups::{self as ipp, Server};
+use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use craft_ui::testing::trial;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -420,10 +421,59 @@ fn uncertain_submission_never_tries_the_second_endpoint() {
     let first = FakeCups::on_tcp(vec![]).unwrap();
     let second = FakeCups::on_tcp(vec![]).unwrap();
     let destination = super::Destination { name: "Studio".into(), is_class: false };
-    assert!(super::submit_at(&[first.server.clone(), second.server.clone()], &destination, b"pdf", &Job::default()).is_err());
+    let result = super::submit_with_receipt_at(&[first.server.clone(), second.server.clone()], &destination, b"pdf", &Job::default(), "artist");
+    assert!(matches!(result, Err(Failure::OutcomeUnknown { receipt: None, .. })));
     let _ = first.request().unwrap();
     // Every connection the client made has been served once the second server stops.
     assert!(matches!(second.stop().try_recv(), Err(mpsc::TryRecvError::Disconnected)), "the second endpoint got no request");
+}
+
+#[trial]
+fn ipp_keeps_the_job_id_and_native_status_when_the_reply_disagrees() {
+    let first = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0500, &[&group(2), &attr(0x21, "job-id", &42u32.to_be_bytes())]))]).unwrap();
+    let second = FakeCups::on_tcp(vec![]).unwrap();
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    let result = super::submit_with_receipt_at(&[first.server.clone(), second.server.clone()], &destination, b"pdf", &Job::default(), "artist");
+    assert!(matches!(
+        result,
+        Err(Failure::OutcomeUnknown { status: Some(NativeStatus::Ipp(0x0500)), receipt: Some(Receipt { job_id: Some(JobId::Ipp(42)), .. }), .. })
+    ));
+    let _ = first.request().unwrap();
+    assert!(matches!(second.stop().try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+}
+
+#[trial]
+fn ipp_distinguishes_scheduler_refusal_from_acceptance_without_an_id() {
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    let refused = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0406, &[&group(1)]))]).unwrap();
+    assert!(matches!(
+        super::submit_with_receipt_at(refused.endpoint(), &destination, b"pdf", &Job::default(), "artist"),
+        Err(Failure::NotSubmitted { status: Some(NativeStatus::Ipp(0x0406)), .. })
+    ));
+    let accepted = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0, &[&group(1)]))]).unwrap();
+    assert!(matches!(
+        super::submit_with_receipt_at(accepted.endpoint(), &destination, b"pdf", &Job::default(), "artist"),
+        Ok(Receipt { job_id: None, status: Some(NativeStatus::Ipp(0)), .. })
+    ));
+}
+
+#[trial]
+fn direct_cups_cannot_silently_discard_secure_print_requirements() {
+    let server = FakeCups::on_tcp(vec![]).unwrap();
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    for (choice, value) in [
+        ("job-password", "private choice"),
+        ("job-hold-until", "private choice"),
+        ("SecurePrint", "private choice"),
+        ("JobPIN", "private choice"),
+        ("JobType", "SecurePrint"),
+    ] {
+        let job = Job { options: vec![(choice.into(), value.into())], ..Job::default() };
+        let result = super::submit_with_receipt_at(server.endpoint(), &destination, b"pdf", &job, "artist").unwrap_err();
+        assert!(matches!(result, Failure::NotSubmitted { .. }));
+        assert!(!result.to_string().contains("private choice"));
+    }
+    assert!(matches!(server.stop().try_recv(), Err(mpsc::TryRecvError::Disconnected)));
 }
 
 #[trial]
