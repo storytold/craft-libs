@@ -89,6 +89,28 @@ fn titled(title: &str) -> Job {
     Job { title: title.into(), ..Job::default() }
 }
 
+#[trial]
+fn cancelling_a_tracked_job_targets_that_entry_even_after_another_submission() {
+    let jobs = Arc::new(ManualJobs::new());
+    let (asked_tx, asked) = channel();
+    let fake = Arc::new(Fake { scripts: Mutex::new(VecDeque::new()), asked: asked_tx, finished: Arc::default() });
+    let spool = Spool::with_backend(jobs.clone(), fake.clone());
+    let release_a = fake.script(false, true);
+    let release_b = fake.script(true, true);
+    let first = spool.submit_tracked(PDF.to_vec(), titled("A"), |_, _| {});
+    let next = spool.submit_tracked(PDF.to_vec(), titled("B"), |_, _| {});
+    assert!(!first.cancel());
+    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), "A");
+    assert!(next.cancel());
+    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), "B");
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+    jobs.run_all();
+    assert_eq!(first.outcome.recv_timeout(LIMIT).unwrap().unwrap().message, "A");
+    assert!(!first.cancel(), "a completed job keeps its receipt");
+    assert!(asked.try_recv().is_err());
+}
+
 /// Shutdown waits for a job already being sent, so the spooler has it before the process exits,
 /// and for one whose backend answers after a cancel (a helper process to reap), but not for one
 /// still waiting on a driver: that one is cancelled, so it is never sent. Every job is cancelled
@@ -208,6 +230,12 @@ fn stand_in_print_helper() {
                     Ok(Receipt::message("spooled synthetic job".into()))
                 }
                 "after-receipt" => Ok(Receipt { message: "queued job 42".into(), job_id: Some(JobId::Windows(42)), status: None }),
+                "after-last-sheet" => {
+                    for sent in 0..=2 {
+                        isolated::report_sheets(sent, 2);
+                    }
+                    std::process::exit(28);
+                }
                 "after-observation" => {
                     observe(Receipt {
                         message: "observed native job 43".into(),
@@ -226,7 +254,7 @@ fn stand_in_print_helper() {
 #[trial]
 fn helper_crash_after_acceptance_keeps_the_receipt_and_exit_code() {
     let marks = tempfile::tempdir().unwrap();
-    let failed = |mode| Submission::new().submit_tracking(PDF, &job(), |dir| helper_command(dir, marks.path(), None, mode, false));
+    let failed = |mode| Submission::new().submit_tracking(PDF, &job(), None, |dir| helper_command(dir, marks.path(), None, mode, false));
     assert!(matches!(failed("startup-crash"), Err(Failure::NotSubmitted { .. })));
     assert!(matches!(failed("crash"), Err(Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(7)), receipt: None, .. })));
     let failure = failed("after-receipt").unwrap_err();
@@ -241,7 +269,7 @@ fn helper_crash_after_acceptance_keeps_the_receipt_and_exit_code() {
 fn helper_crash_before_terminal_reply_keeps_the_observed_native_job_id() {
     let marks = tempfile::tempdir().unwrap();
     let failure =
-        Submission::new().submit_tracking(PDF, &job(), |dir| helper_command(dir, marks.path(), None, "after-observation", false)).unwrap_err();
+        Submission::new().submit_tracking(PDF, &job(), None, |dir| helper_command(dir, marks.path(), None, "after-observation", false)).unwrap_err();
     assert!(matches!(
         failure,
         Failure::OutcomeUnknown {
@@ -250,6 +278,19 @@ fn helper_crash_before_terminal_reply_keeps_the_observed_native_job_id() {
             ..
         }
     ));
+}
+
+#[trial]
+fn the_last_processed_sheet_does_not_replace_a_lost_receipt() {
+    let marks = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let failure = Submission::new()
+        .submit_tracking(PDF, &job(), Some(Box::new(move |sent, total| tx.send((sent, total)).unwrap())), |dir| {
+            helper_command(dir, marks.path(), None, "after-last-sheet", false)
+        })
+        .unwrap_err();
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 2), (1, 2), (2, 2)]);
+    assert!(matches!(failure, Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(28)), receipt: None, .. }));
 }
 
 /// Launches [`stand_in_print_helper`] over `directory` in `mode`, marking its stages in `marks`
