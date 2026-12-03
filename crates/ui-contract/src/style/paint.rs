@@ -237,15 +237,31 @@ pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> 
         super::ScrollBarRest::Thin => look,
         super::ScrollBarRest::Solid => {
             // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
-            let (tint, hover) = (style_color(tokens.color.state.hover), style_color(tokens.color.state.pressed));
             ScrollBarLook {
-                track: Stateful::new(tint).off(craft_theme::States::new(tint, hover, hover, tint)),
+                track: solid_track(tokens),
                 thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
                 thumb_width: Stateful::new(look.thickness),
                 ..look
             }
         }
     }
+}
+
+/// A bar of `kind` at the app's `rest`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
+/// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
+pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest) -> ScrollBarLook {
+    let look = scroll_bar_look_of(tokens, kind);
+    match (kind, rest) {
+        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
+        _ => look,
+    }
+}
+
+/// The tinted track of a bar that always shows (`ScrollBarRest::Solid`): the hover fill, the pressed fill under the
+/// pointer.
+fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
+    let (tint, hover) = (style_color(tokens.color.state.hover), style_color(tokens.color.state.pressed));
+    Stateful::new(tint).off(craft_theme::States::new(tint, hover, hover, tint))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {

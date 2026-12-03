@@ -30,6 +30,8 @@ struct Model {
     points: Vec<(Tick, f32)>,
     /// The line is A1's track line instead of the clip's.
     on_track: bool,
+    /// A1's height, when not the default.
+    height: Option<f32>,
 }
 
 impl Model {
@@ -65,7 +67,7 @@ impl TimelineModel for Model {
             id: A1,
             kind: TrackKind::Audio,
             name: "A1",
-            height: None,
+            height: self.height,
             depth: 0,
             label: None,
             locked: Some(false),
@@ -116,6 +118,7 @@ fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
         keys: vec![ValueKey::new(seconds(3.0), LEVEL), ValueKey::new(seconds(5.0), LEVEL)],
         points: Vec::new(),
         on_track: false,
+        height: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -204,16 +207,33 @@ fn secondary_click(fixture: &mut Fixture, at: Pos2) {
     fixture.frame(Vec::new());
 }
 
-/// A track's line takes a click anywhere in its lane while keys are being added, as its lane is its band: the click adds
-/// one key at its own time and height, off the line and past the clip. While not adding, that click adds nothing.
+/// Regression: a track's line spanned its whole lane, name band too, so the level a clip's line drew under the clip's
+/// name stood higher on the track's line (production drew both under the name). The same level stands at one height.
+#[trial]
+fn a_level_stands_at_one_height_on_a_tracks_line_and_a_clips() {
+    let (mut fixture, model, _) = panel();
+    // Tall enough for a name band over the line, as an audio track production shows its lines on.
+    model.borrow_mut().height = Some(64.0);
+    fixture.settle();
+    let clip = fixture.by_label("Volume").expect("the clip's line is shown").rect.center().y;
+    model.borrow_mut().on_track = true;
+    fixture.settle();
+    let track = fixture.by_label("Track volume").expect("the track's line is shown").rect.center().y;
+    assert!((track - clip).abs() <= 0.5, "the level stands at one height: track {track}, clip {clip}");
+}
+
+/// A track's line takes a click anywhere in its band while keys are being added (the lane under the clips' name band,
+/// as a clip's line): the click adds one key at its own time and height, off the line and past the clip. While not
+/// adding, that click adds nothing.
 #[trial]
 fn adding_keys_a_click_anywhere_in_a_tracks_lane_adds_a_key_there() {
     let (mut fixture, model, seen) = panel();
     model.borrow_mut().on_track = true;
     fixture.settle();
     let clip = fixture.by_label("alpha").expect("the clip is in view").rect;
-    // Past the clip's end, near the lane's top: far from the line at half height.
-    let off_line = pos2(clip.right() + 2.0 * POINTS_PER_SECOND as f32, clip.top() + 3.0);
+    let line = fixture.by_label("Track volume").expect("the track's line is shown").rect.center().y;
+    // Past the clip's end, halfway between the lane's top and the line at half height: far from the line.
+    let off_line = pos2(clip.right() + 2.0 * POINTS_PER_SECOND as f32, (clip.top() + line) / 2.0);
 
     fixture.click_at(off_line);
     assert!(sets(&seen.borrow()).is_empty(), "while not adding, a click off the line adds no key");

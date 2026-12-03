@@ -10,7 +10,7 @@ use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
-use craft_ui::style::{Stateful, States, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::clips::{LineOwner, context_menu};
@@ -108,6 +108,9 @@ pub struct ValueLineLook {
     track_key: Stateful<StyleColor>,
     /// Between a track line's name and the lane's edges.
     pad: f32,
+    /// The thickness of the floating bar a scroll area lays over its content's end edge: a track line's name that
+    /// stands at the end of the view keeps clear of it.
+    bar: f32,
     /// The side of a key's glyph and of its hit area.
     glyph: f32,
     /// The least band height the line is drawn and edited on.
@@ -130,6 +133,7 @@ impl ValueLineLook {
             track,
             track_key: Stateful::new(track).off(States::new(track, hot, hot, track)),
             pad: tokens.space.gap.tight,
+            bar: cx.scroll_bar_of(ScrollBarKind::Floating).thickness,
             glyph: tokens.size.icon.sm,
             min_band: cx.control().height * MIN_BAND_SHARE,
         }
@@ -536,10 +540,14 @@ impl<'a> ValueLine<'a> {
             draw.stroke(&path, StrokeWidth::Medium, look.shadow);
             draw.stroke(&path, StrokeWidth::Thin, line);
         }
-        // A track's line is named at the lane's end, as its header names the track.
+        // A track's line is named at the end of the lane in view, as its header names the track.
         if track && let Some(name) = self.info.name {
             let layout = draw.layout(&TextRun::new(name).role(TypeRole::Caption).color(line), self.band.width());
-            let at = pos2(self.band.right() - look.pad - layout.size().x, self.band.top() + look.pad);
+            // At the view's end it keeps clear of the floating bar over that edge, as production's name stood inside
+            // the lanes beside their bar.
+            let view = draw.clip_rect().right();
+            let end = if self.band.right() < view { self.band.right() } else { view - look.bar };
+            let at = pos2(end - look.pad - layout.size().x, self.band.top() + look.pad);
             draw.galley(at, &layout);
         }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {

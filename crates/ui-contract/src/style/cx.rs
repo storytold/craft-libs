@@ -4,7 +4,7 @@ use super::key::{EnvKey, Ink};
 use super::look::{DataColor, FocusLook, StyleColor, SurfaceKind, SurfaceLook, TrackFill, TrackLook};
 use super::paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, RuleKind, RuleLook, ScrollBarKind, ScrollBarLook, auto_scroll_mark_look, handle_look,
-    marker_look, reset_mark_look, rule_look, scroll_bar_look_of,
+    marker_look, reset_mark_look, rule_look,
 };
 use super::surface::{SurfaceStyle, surface_style};
 use super::tokens::UiTokens;
@@ -620,9 +620,9 @@ impl<'a> StyleCx<'a> {
         super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
     }
 
-    /// The look of a scroll bar of `kind`.
+    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest`.
     pub fn scroll_bar_of(&self, kind: ScrollBarKind) -> ScrollBarLook {
-        scroll_bar_look_of(self.tokens, kind)
+        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>())
     }
 
     /// The state layer: the theme's hover and press fills, clear at rest and while disabled. A part declared

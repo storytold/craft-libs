@@ -203,6 +203,57 @@ fn a_short_view_keeps_each_fader_its_least_length() {
     assert!(name.min.y >= region.max.y, "the strip's name stands under its fader, not over it: {name:?} against {region:?}");
 }
 
+/// Production's Audio Track Mixer, shorter than its strips, kept them whole and scrolled them down; the port's mixer
+/// (a scrolling stack beside a gutter in a row, over a footer bar) cut them at the bar with nothing to scroll.
+#[trial]
+fn a_mixer_over_a_footer_bar_scrolls_its_strips_down_to_their_names() {
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new()
+            .fill()
+            .footer(|ui, _| {
+                Text::new("Transport").show(ui);
+            })
+            .show(ui, |ui, _| {
+                Row::new().fill().show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        Text::new("Gutter").show(ui);
+                    });
+                    Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+                        StripRow::new("Mixer").show(ui, &[0, 1], |ui, index| {
+                            ChannelStrip::new(["A1", "A2"][index], format!("Audio {index}"))
+                                .routing(|ui, _| {
+                                    for line in ["Input", "Output"] {
+                                        Text::new(line).show(ui);
+                                    }
+                                })
+                                .pan(|ui, _| {
+                                    for line in ["Pan", "Left", "Right"] {
+                                        Text::new(line).show(ui);
+                                    }
+                                })
+                                .mode(|ui, _| {
+                                    Text::new("Read").show(ui);
+                                })
+                                .fader_meter(|ui, _| {
+                                    Stack::new().fill().show(ui, |ui, _| Text::new("Fader").show(ui));
+                                })
+                                .show(ui);
+                        });
+                    });
+                });
+            });
+    });
+    fixture.room(Vec2::new(400.0, 120.0)).settle();
+    let at_rest = fixture.by_label("Audio 0").expect("the name shows").rect;
+    assert!(at_rest.min.y >= 120.0, "the strips need more height than the view: their names start under it at {at_rest:?}");
+    fixture.frame(vec![pointer::moved(Pos2::new(200.0, 40.0)), pointer::wheel(-10000.0)]).settle();
+    let name = fixture.by_label("Audio 0").expect("the name shows");
+    let bar = fixture.by_label("Transport").expect("the bar shows").rect;
+    let seen = fixture.visible(&name).map_or(Rect::NOTHING, |seen| seen.rect);
+    assert!(seen.height() + 0.5 >= name.rect.height(), "scrolled down, the strip's name is in view: {seen:?} of {:?}", name.rect);
+    assert!(name.rect.max.y <= bar.min.y + 0.5, "the strip's name stands over the footer bar: {:?} against {bar:?}", name.rect);
+}
+
 /// The tops of a strip's mode and pan regions, as a strip of `kind` draws them.
 fn mode_and_pan_tops(kind: StripKind) -> (f32, f32) {
     let mut fixture = Fixture::new(move |ui| {
