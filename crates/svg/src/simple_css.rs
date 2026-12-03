@@ -66,9 +66,18 @@ pub struct StyleSheet {
     by_tag: HashMap<String, Vec<usize>>,
     /// Rules with no id, class or type to index on.
     universal: Vec<usize>,
+    /// Selectors, at-rules and unterminated trailing rules that [`parse`] skipped.
+    skipped: usize,
 }
 
 impl StyleSheet {
+    /// How many selectors, at-rules and unterminated trailing rules [`parse`] has skipped, over
+    /// every sheet parsed into this one. An importer that must not drop styling silently
+    /// compares it before and after each sheet.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+
     /// Build the id, class, tag and universal lookup buckets from `rules`.
     pub fn index(&mut self) {
         self.by_id.clear();
@@ -201,11 +210,15 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
                     _ => {}
                 }
             }
+            sheet.skipped = sheet.skipped.saturating_add(1);
             let Some(end) = end else { break };
             rest = &rest[end..];
             continue;
         }
-        let Some(close) = rest[open..].find('}') else { break };
+        let Some(close) = rest[open..].find('}') else {
+            sheet.skipped = sheet.skipped.saturating_add(1);
+            break;
+        };
         let body = &rest[open + 1..open + close];
         rest = &rest[open + close + 1..];
         let mut decls: Vec<_> = declarations(body).take(MAX_CSS_DECLARATIONS + 1).collect();
@@ -219,7 +232,11 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
         for one in sel.split(',') {
             let one = one.trim();
             // Only simple selectors (no combinators / pseudo-classes / attributes).
-            if one.is_empty() || one.contains([' ', '>', '+', '~', ':', '[']) {
+            if one.is_empty() {
+                continue;
+            }
+            if one.contains([' ', '>', '+', '~', ':', '[']) {
+                sheet.skipped = sheet.skipped.saturating_add(1);
                 continue;
             }
             if sheet.rules.len() >= MAX_CSS_SELECTORS {
