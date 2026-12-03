@@ -7,7 +7,7 @@ use crate::contract::{Access, Common, Component, Cx, PaintUi, Role};
 use crate::primitives::{PaintShape, ellipse};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::kurbo::Rect as DocRect;
-use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, IconId, Input, Metrics, PaintedCursor, RingTone};
+use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, IconId, Input, Metrics, OutlineWeight, PaintedCursor, RingTone};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// The side of the box a tool icon is drawn on; an icon's hotspot is in these units.
@@ -46,12 +46,21 @@ pub struct BrushCursorOptions {
     pub show_only_crosshair_while_painting: bool,
     /// Caps Lock switches to the precise crosshair.
     pub caps_lock_precise: bool,
+    /// Brush Tip Outline: how thick a circle or an outline is drawn.
+    pub outline_weight: OutlineWeight,
 }
 
 impl BrushCursorOptions {
     /// Painting cursors `painting`, Caps Lock switching to the crosshair.
     pub fn new(painting: PaintingCursor) -> Self {
-        BrushCursorOptions { painting, show_only_crosshair_while_painting: false, caps_lock_precise: true }
+        BrushCursorOptions { painting, show_only_crosshair_while_painting: false, caps_lock_precise: true, outline_weight: OutlineWeight::ExtraBold }
+    }
+
+    /// How thick a circle or an outline is drawn. Default [`OutlineWeight::ExtraBold`].
+    #[must_use]
+    pub fn outline_weight(mut self, weight: OutlineWeight) -> Self {
+        self.outline_weight = weight;
+        self
     }
 
     /// Whether a stroke in progress shows only the crosshair.
@@ -83,7 +92,8 @@ impl BrushCursorOptions {
 ///    the full reach (`full_radius`, the `full` rings), mapped through the [`pose`](Self::pose) and then the view
 ///    (zoom, rotation, flip, pixel aspect). A round tip under an upright pose and an isotropic view is a circle;
 ///    under a skewed pose or a pixel aspect it is an outline ellipse with the mapped axes' lengths; traced rings are
-///    an outline. With [`inner_ring`](Self::inner_ring) a second ring is added.
+///    an outline. With [`inner_ring`](Self::inner_ring) a second ring is added. Either is drawn at
+///    [`BrushCursorOptions::outline_weight`].
 /// 6. An outline whose farthest point is nearer than the hit target (`size.hit.target`, the arm of the crosshair the
 ///    host paints) to the hotspot: the crosshair.
 ///
@@ -245,10 +255,10 @@ impl<'a> BrushCursor<'a> {
             // A round tip stays a plain circle while the mapped axes are equal and square.
             let anisotropic = (x.length_sq() - y.length_sq()).abs() > ISOTROPY_TOLERANCE || x.dot(y).abs() > ISOTROPY_TOLERANCE;
             if !anisotropic {
-                return PaintedCursor::circle(x.length()).marked(self.centre, self.badge).toned(self.tone);
+                return PaintedCursor::circle(x.length()).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone);
             }
         }
-        PaintedCursor::outline(rings).marked(self.centre, self.badge).toned(self.tone)
+        PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone)
     }
 
     /// The aliased tip's cell as a canvas control, for the tool to show beside the hidden pointer; `None` for another
