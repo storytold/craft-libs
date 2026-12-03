@@ -42,15 +42,46 @@ pub(crate) fn grey(dev_mode: &rgb::DevMode) -> Option<bool> {
 
 /// The two-sided setting of the settings; `None` when they leave it to the driver's others.
 pub(crate) fn duplex(dev_mode: &rgb::DevMode) -> Option<Duplex> {
-    let bytes = dev_mode.as_bytes();
-    if fields(bytes) & DM_DUPLEX == 0 {
-        return None;
+    declared_duplex(dev_mode).ok().flatten()
+}
+
+// DevMode validates that the public DEVMODE has at least 156 bytes, including dmDuplex.
+fn declared_duplex(dev_mode: &rgb::DevMode) -> Result<Option<Duplex>, crate::Error> {
+    let public = dev_mode.as_bytes();
+    if fields(public) & DM_DUPLEX == 0 {
+        return Ok(None);
     }
-    match word(bytes, DUPLEX_AT)? {
-        1 => Some(Duplex::Off),
-        2 => Some(Duplex::LongEdge),
-        3 => Some(Duplex::ShortEdge),
-        _ => None,
+    match word(public, DUPLEX_AT) {
+        Some(1) => Ok(Some(Duplex::Off)),
+        Some(2) => Ok(Some(Duplex::LongEdge)),
+        Some(3) => Ok(Some(Duplex::ShortEdge)),
+        _ => Err(crate::Error::Spool("the printer driver returned an invalid two-sided default; check its printing preferences".into())),
+    }
+}
+
+/// Apply the selected queue's public duplex default to the ticket. An explicit choice or
+/// a Properties ticket for this device already determines duplex. Some simplex drivers store
+/// manual two-sided preferences in DEVMODE but refuse an automatic duplex PrintTicket.
+#[cfg(any(test, windows))]
+pub(crate) fn with_queue_duplex<'a>(
+    job: &'a crate::Job,
+    queue: &str,
+    read: impl FnOnce() -> Result<rgb::DevMode, crate::Error>,
+    supports_duplex: impl FnOnce() -> Option<bool>,
+) -> std::borrow::Cow<'a, crate::Job> {
+    use std::borrow::Cow;
+    if job.duplex.is_some() || crate::settings_for(job, queue).is_some() {
+        return Cow::Borrowed(job);
+    }
+    match read().and_then(|mode| declared_duplex(&mode)) {
+        Ok(Some(duplex)) if duplex == Duplex::Off || supports_duplex() == Some(true) => {
+            Cow::Owned(crate::Job { duplex: Some(duplex), ..job.clone() })
+        }
+        Err(error) => {
+            log::warn!("could not resolve the printer's two-sided default; leaving duplex unspecified: {error}");
+            Cow::Borrowed(job)
+        }
+        _ => Cow::Borrowed(job),
     }
 }
 

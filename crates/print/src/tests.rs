@@ -514,3 +514,51 @@ fn explicit_color_replaces_grayscale_without_touching_private_settings() {
     assert_eq!(job.options, [("media".to_string(), "Letter".to_string())]);
     assert_eq!(job.output_color(), None);
 }
+
+#[trial]
+fn queue_duplex_defaults_reach_the_ticket_without_changing_the_original_job() {
+    let original = Job { printer: None, copies: 3, grayscale: true, title: "report".into(), ..Job::default() };
+    for (binding, expected) in [(1, Duplex::Off), (2, Duplex::LongEdge), (3, Duplex::ShortEdge)] {
+        for support in [None, Some(false), Some(true)] {
+            let job = dev_mode::with_queue_duplex(
+                &original,
+                "Office",
+                || Ok(dialog_settings(None, Some(binding))),
+                || {
+                    assert_ne!(expected, Duplex::Off, "simplex needs no capabilities");
+                    support
+                },
+            );
+            let expected = (expected == Duplex::Off || support == Some(true)).then_some(expected);
+            assert_eq!(job.as_ref(), &Job { duplex: expected, ..original.clone() });
+        }
+    }
+    assert_eq!(original.duplex, None);
+}
+
+#[trial]
+fn queue_duplex_respects_explicit_and_matching_driver_settings() {
+    for explicit in [Duplex::Off, Duplex::LongEdge, Duplex::ShortEdge] {
+        let job = Job { duplex: Some(explicit), ..Job::default() };
+        assert!(matches!(
+            dev_mode::with_queue_duplex(&job, "Office", || panic!("explicit setting"), || panic!("explicit setting")),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+    let job = Job { driver_settings: Some(DriverSettings::new("Office", dialog_settings(None, Some(3)))), ..Job::default() };
+    assert!(matches!(
+        dev_mode::with_queue_duplex(&job, "Office", || panic!("accepted Properties"), || panic!("accepted Properties")),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    let resolved = dev_mode::with_queue_duplex(&job, "Another queue", || Ok(dialog_settings(None, Some(1))), || panic!("simplex"));
+    assert_eq!(resolved.duplex, Some(Duplex::Off));
+    assert_eq!(resolved.driver_settings, job.driver_settings);
+}
+
+#[trial]
+fn queue_duplex_leaves_missing_or_invalid_defaults_to_the_driver() {
+    let job = Job::default();
+    for mode in [Ok(dialog_settings(None, None)), Ok(dialog_settings(None, Some(9))), Err(Error::Spool("unavailable".into()))] {
+        assert!(matches!(dev_mode::with_queue_duplex(&job, "Office", || mode, || panic!("no valid duplex field")), std::borrow::Cow::Borrowed(_)));
+    }
+}

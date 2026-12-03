@@ -79,11 +79,14 @@ submits jobs with copies, collation, duplex and color.
   at 16 MiB each and 32 MiB per job, and parsed nodes/tokens at 250,000/16 MiB per job and
   32,000/1 MiB per object. Files exceeding these limits return a clear error.
   Long-edge duplex is `TwoSidedLongEdge` and short-edge `TwoSidedShortEdge`.
+  For Printer default, the selected Windows queue supplies its current DEVMODE. A two-sided
+  default is sent explicitly only when that device supports automatic duplex. An accepted
+  Properties ticket for the same queue or an explicit job binding takes precedence.
   Explicit bindings use `JobDuplexAllDocumentsContiguously` when it offers the requested standard option,
   otherwise `DocumentDuplex` when that feature offers that exact binding. Discovery and selection
   resolve option names against their in-scope namespaces, including the default namespace. Validation accepts either
   scope and rejects missing, changed or conflicting bindings before submission.
-  `duplex: None` leaves duplex out of the ticket. Driver-specific defaults remain in Windows printer
+  When the driver exposes no usable duplex default, the ticket leaves it unspecified. Driver-specific defaults remain in Windows printer
   preferences (`rundll32 printui.dll`, the one process this crate starts, and only when asked).
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.

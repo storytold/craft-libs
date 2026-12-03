@@ -391,6 +391,12 @@ fn imageable_margin(device: &PrinterDevice, ticket: &PrintTicket) -> f64 {
     xml.ok().and_then(|xml| String::from_utf8(xml).ok()).and_then(|xml| ticket::imageable_margin(&xml)).map_or(0.0, ticket::points)
 }
 
+/// Sample only the queue already selected for this submission. The same device supplies the
+/// ticket and receives every copy, even if the Windows default printer changes meanwhile.
+fn job_with_queue_default<'a>(device: &PrinterDevice, job: &'a Job) -> std::borrow::Cow<'a, Job> {
+    crate::dev_mode::with_queue_duplex(job, device.name(), || rgb::default_settings(device.name()).map_err(spool_error), || two_sided(device))
+}
+
 /// Spool a print-ready PDF. The sheets are read first ([`sheets::read`]); everything that talks
 /// to the driver runs on a thread of its own, so WinRT and COM get an apartment of their own
 /// whoever calls. Windows.Data.Pdf reads from a path, so the job goes to a file in a private
@@ -415,6 +421,8 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     let read = &read;
     // The worker is joined before `dir` is dropped: the spooler reads the file.
     let result = crate::progress::run(progress, move |sender| {
+        let resolved = job_with_queue_default(&device, job);
+        let job = resolved.as_ref();
         let (mut ticket, mut paper, mut neutral_content_only) = driver_ticket(&device, job, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
@@ -520,6 +528,29 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    /// Reads the named test queue and validates its Letter ticket through the driver. This
+    /// leaves the device settings and job list unchanged.
+    #[trial]
+    #[ignore]
+    fn installed_queue_duplex_default_reaches_the_validated_windows_ticket() {
+        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
+        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
+        let mode = rgb::default_settings(&name).unwrap();
+        let declared = crate::dev_mode::duplex(&mode);
+        let supported = two_sided(&device);
+        let expected = declared.filter(|binding| *binding == crate::Duplex::Off || supported == Some(true));
+        let original = Job { printer: Some(name.clone()), ..Job::default() };
+        let resolved = job_with_queue_default(&device, &original);
+        assert_eq!(resolved.duplex, expected);
+        if let Ok(requested) = std::env::var("CRAFT_PRINT_TEST_DUPLEX") {
+            assert_eq!(requested, format!("{expected:?}"), "the test queue must expose the requested preference");
+        }
+        let (ticket, _) = driver_ticket(&device, &resolved, (612.0, 792.0), false).unwrap();
+        let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
+        ticket::verify_job_options(xml, &resolved, 1, driver_offers(&device)).unwrap();
+        eprintln!("queue={name}, DEVMODE={declared:?}, automatic duplex={supported:?}, validated binding={expected:?}");
+    }
 
     #[trial]
     fn one_thread_at_a_time_is_in_the_print_ticket_provider() {
