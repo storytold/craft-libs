@@ -142,6 +142,7 @@ pub struct IconButton<'a> {
     #[common]
     common: Common,
     icon: IconSpec<'a>,
+    minimum_side: f32,
     /// Whether the button is a Tab stop; off for a button that repeats a key of the control it sits in, as a search
     /// field's clear button repeats Escape.
     #[prop]
@@ -174,6 +175,7 @@ impl<'a> IconButton<'a> {
         IconButton {
             common: Common::new(),
             icon: icon.into(),
+            minimum_side: 0.0,
             focusable: true,
             press_focus: PressFocus::Standard,
             popup: None,
@@ -181,6 +183,13 @@ impl<'a> IconButton<'a> {
             expanded: None,
             choice: None,
         }
+    }
+
+    /// Keeps the button at least this wide and tall when it sits in a larger control cell.
+    #[must_use]
+    pub fn minimum_side(mut self, side: f32) -> Self {
+        self.minimum_side = side;
+        self
     }
 
     /// An icon button bound to `command`: its label, enabled state and activation follow the command.
@@ -248,7 +257,7 @@ impl Component for IconButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.glyph.side)
+        Vec2::splat(cx.style.glyph.side.max(self.minimum_side))
     }
 
     fn sense(&self) -> Sense {
