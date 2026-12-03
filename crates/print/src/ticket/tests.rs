@@ -635,3 +635,17 @@ fn a_paper_the_driver_lists_twice_is_listed_once() {
     assert_eq!(paper_catalog([offer(210_000), offer(210_020)]).len(), 1, "a hundredth of a millimetre apart is the same size");
     assert_eq!(paper_catalog([offer(210_000), offer(215_000)]).len(), 2, "a different size under the same name is kept");
 }
+
+#[trial]
+fn default_form_preserves_the_driver_namespace_and_requires_one_named_option() {
+    let feature = r#"<f:Feature name="k:PageMediaSize"><f:Option name="v:Letter"/></f:Feature>"#;
+    let read = |features: &str| {
+        let xml = format!(r#"<f:PrintTicket xmlns:f="{NS_PSF}" xmlns:k="{NS_PSK}" xmlns:v="urn:driver">{features}</f:PrintTicket>"#);
+        super::selected_paper_form(&xml).unwrap()
+    };
+    assert_eq!(read(feature), Some(("urn:driver".into(), "Letter".into())));
+    assert_eq!(read(&feature.replace("v:Letter", "k:Letter")), Some((NS_PSK.into(), "Letter".into())));
+    assert_eq!(read(&feature.repeat(2)), None);
+    assert_eq!(read(&feature.replace(r#"<f:Option name="v:Letter"/>"#, r#"<f:Option name="v:Letter"/><f:Option name="k:Letter"/>"#)), None);
+    assert_eq!(read(&feature.replace("v:Letter", "unknown:Letter")), None);
+}
