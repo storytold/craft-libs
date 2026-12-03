@@ -504,9 +504,7 @@ fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {
         h.press(from, Modifiers::NONE);
         h.move_to(to, Modifiers::NONE);
     }
-    let mut options = craft_draw::ui::PathOptionsSettings::default();
-    options.thickness = Some(6.0);
-    options.color = Some([197, 37, 93]);
+    let mut options = craft_draw::ui::PathOptionsSettings { thickness: Some(6.0), color: Some([197, 37, 93]), ..Default::default() };
     styled.fixture.tool_mut().path_options(Some(options));
     let ink = egui::Color32::from_rgb(197, 37, 93);
     let painted = styled.fixture.fixture().frame_shapes();

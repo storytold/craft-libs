@@ -48,11 +48,10 @@ fn star_fixed_fields_start_empty_enable_and_keep_their_choices_when_disabled_aga
 
 #[trial]
 fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
-    let mut value = StarGearOptions::default();
-    let mut style = craft_draw::ui::PathOptionsSettings::default();
-    style.thickness = Some(1.0);
-    style.color = Some([19, 47, 83]);
-    value.path_options = Some(style);
+    let value = StarGearOptions {
+        path_options: Some(craft_draw::ui::PathOptionsSettings { thickness: Some(1.0), color: Some([19, 47, 83]), ..Default::default() }),
+        ..Default::default()
+    };
     let state = Rc::new(RefCell::new((value, false, None)));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -82,10 +81,10 @@ fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
 /// Corrupt stored preview widths must not turn idle popup passes into preference writes.
 #[trial]
 fn star_gear_idle_nan_preview_does_not_emit_edits_but_real_controls_still_do() {
-    let mut value = StarGearOptions::default();
-    let mut style = craft_draw::ui::PathOptionsSettings::default();
-    style.thickness = Some(f32::NAN);
-    value.path_options = Some(style);
+    let value = StarGearOptions {
+        path_options: Some(craft_draw::ui::PathOptionsSettings { thickness: Some(f32::NAN), ..Default::default() }),
+        ..Default::default()
+    };
     let state = Rc::new(RefCell::new((value, false, 0usize)));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
