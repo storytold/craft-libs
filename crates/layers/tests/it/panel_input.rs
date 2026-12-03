@@ -245,8 +245,10 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
     for (name, share, target, position) in [
         ("Populated sublayer", 0.5, populated, LayerPosition::Into),
         ("Empty sublayer", 0.5, empty, LayerPosition::Into),
-        ("Empty sublayer", 0.1, empty, LayerPosition::Before),
+        // The gap above the first child is the parent's first slot.
+        ("Empty sublayer", 0.1, layer, LayerPosition::Into),
         ("Empty sublayer", 0.9, group, LayerPosition::Before),
+        ("Empty group", 0.1, group, LayerPosition::Before),
         ("Empty group", 0.5, populated, LayerPosition::Before),
     ] {
         let to = at(&row(&fixture, name), share);
