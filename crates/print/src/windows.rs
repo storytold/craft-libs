@@ -268,10 +268,16 @@ fn default_media_key(device: &PrinterDevice) -> Option<String> {
         builder.merge(PrintTicket::default()).ok()?;
         builder.build().ok()?
     };
-    crate::xml::parse(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?;
-    let document = PrintTicketDocument::parse_from_bytes(ticket.get_xml()).ok()?;
-    let feature = document.features.iter().find(|f| f.name.local_name == "PageMediaSize")?;
-    Some(feature.options.first()?.name.as_ref()?.local_name.clone())
+    ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?.map(|(_, local)| local)
+}
+
+pub(crate) fn form_from_driver_settings(settings: &crate::DriverSettings) -> Option<(String, String)> {
+    let device = select_device(PrinterDevice::all().ok()?, Some(settings.printer()), None).ok()?;
+    let ticket = {
+        let _provider = print_ticket_provider();
+        PrintTicket::from_dev_mode(&device, settings.dev_mode().as_bytes()).ok()?
+    };
+    ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?
 }
 
 /// The ticket the driver accepted: [`ticket::ticket_xml_with`] with the driver's own paper option for

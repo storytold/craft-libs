@@ -116,6 +116,29 @@ impl crate::WindowsPaperForm {
     }
 }
 
+/// Find the exact form saved in a queue’s default or accepted driver settings. Pass the
+/// choices already returned by [`crate::windows_paper_choices`]. Run this on a worker.
+/// Missing or ambiguous identities and choices belonging to another queue return None.
+pub fn windows_form_for_settings<'a>(
+    settings: &crate::DriverSettings,
+    choices: &'a [crate::WindowsPaperChoice],
+) -> Option<&'a crate::WindowsPaperForm> {
+    #[cfg(windows)]
+    {
+        let (namespace, name) = crate::windows::form_from_driver_settings(settings)?;
+        let mut matches = choices
+            .iter()
+            .filter_map(|row| row.form.as_ref())
+            .filter(|form| form.printer() == settings.printer() && form.namespace == namespace && form.name == name);
+        matches.next().filter(|_| matches.next().is_none())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (settings, choices);
+        None
+    }
+}
+
 /// Read the default key, sheets and available printable margins for one Windows queue.
 /// The driver is asked about at most 256 sheets, and about the margins of the first 64.
 /// This is synchronous. Call it off the UI thread, since a driver can hold the query.

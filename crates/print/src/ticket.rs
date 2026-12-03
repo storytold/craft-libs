@@ -651,22 +651,25 @@ fn expanded(node: roxmltree::Node<'_, '_>, value: &str) -> Expanded {
     (node.lookup_namespace_uri(prefix).map(str::to_string), local.to_string())
 }
 
+/// A unique, namespace-qualified PageMediaSize selected by the driver.
+#[cfg(any(windows, test))]
+pub(crate) fn selected_paper_form(xml: &str) -> Result<Option<(String, String)>, Error> {
+    let document = crate::xml::parse(xml).map_err(spool_error)?;
+    let mut features = document.root_element().children().filter(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"));
+    let Some(feature) = features.next().filter(|_| features.next().is_none()) else { return Ok(None) };
+    let mut options = feature.children().filter(|node| node.has_tag_name((NS_PSF, "Option")));
+    let selected = options.next().filter(|_| options.next().is_none()).and_then(|option| {
+        let (namespace, name) = expanded(option, option.attribute("name")?);
+        namespace.filter(|ns| !ns.is_empty() && !name.is_empty()).map(|ns| (ns, name))
+    });
+    Ok(selected)
+}
+
 /// A driver may accept a ticket while replacing its media option by another of the same size.
 /// Compare expanded names so a change of prefix alone does not count as a replacement.
 #[cfg(any(windows, test))]
 pub(crate) fn verify_paper_form(xml: &str, namespace: &str, name: &str) -> Result<(), Error> {
-    let document = crate::xml::parse(xml).map_err(spool_error)?;
-    let mut options = document
-        .root_element()
-        .children()
-        .filter(|node| node.has_tag_name((NS_PSF, "Feature")) && named(*node, "PageMediaSize"))
-        .flat_map(|feature| feature.children().filter(|node| node.has_tag_name((NS_PSF, "Option"))));
-    let kept = options.next().is_some_and(|node| {
-        node.attribute("name").is_some_and(|value| {
-            let (selected_namespace, selected_name) = expanded(node, value);
-            selected_namespace.as_deref() == Some(namespace) && selected_name == name
-        })
-    }) && options.next().is_none();
+    let kept = selected_paper_form(xml)?.is_some_and(|(ns, local)| ns == namespace && local == name);
     if kept {
         Ok(())
     } else {
