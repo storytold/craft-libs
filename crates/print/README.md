@@ -227,6 +227,20 @@ Vendor driver automatic color correction remains a driver setting and requires q
 Other platforms return `rgb::PrintError::Unsupported`. The Windows PDF backend and its existing
 completion dependency pin are independent of this additional MIT OR Apache-2.0 API.
 
+## Imposition (`impose`)
+
+Pure geometry for printing copies of a page n-up on a press sheet (step and repeat), shared so the
+apps that impose (DesignCraft's imposed PDF export first) lay sheets out the same way.
+`impose::grid(spec, page)` fits the most copies of a page inside the sheet's margins with the
+gaps between them, turning them 90° when that fits more (`Rotation::Auto`, upright on a tie) and
+centring the grid when asked. `Grid::place` gives each copy's sheet, slot, trim box and the clip
+its bleed may paint into (half the gap towards a neighbour, the sheet edge outside the grid).
+`impose::crop_marks` gives the corner or border crop marks of one sheet's copies, kept out of every
+copy's bleed and shortened where space is tight. Coordinates are points from the sheet's top left,
+y down. A sheet side is limited to 14 400 pt and a sheet to 10 000 copies; bad sizes, spacing and
+pages that don't fit are refused with an `ImposeError`. Drawing the copies and marks into a PDF
+stays with the app.
+
 ## Print settings and feedback (`ui` feature)
 
 `craft_print::ui::State` holds the transient printer selection, copies, duplex and grayscale settings,
