@@ -357,9 +357,11 @@ impl NumberCodec {
     /// text means a number ("0"). A value that is not finite is ignored: empty text stays no value.
     ///
     /// A `NumberField` hands blank text to its codec only when its value can be blank (an `Option<f64>` binding, as a
-    /// form's Number row has) and it is not showing mixed values. A field bound to a value with no blank (`f32`, a
-    /// named choice) or showing mixed values rejects blank text before the codec reads it, so this value does not apply
-    /// there and the field keeps what it held.
+    /// form's Number row has) and it is not showing mixed values. It has no effect on a field whose value has no blank
+    /// (such as `f32` or `NamedOr`) or that shows mixed values: the field's ruled codec rejects empty text before this
+    /// codec reads it, and the field keeps what it held. Where it applies, the field reads the value in the unit it
+    /// shows, so the field's scale, `positive_only` and range apply to it as to a typed number. With
+    /// [`round_trip_f32`](Self::round_trip_f32) the value is read as its f32, as a typed number is.
     pub fn empty_as(mut self, value: f64) -> Self {
         self.empty = value.is_finite().then_some(value);
         self
@@ -472,10 +474,9 @@ impl Codec for NumberCodec {
     /// read it. With zoom typing the note's `cut` says a second decimal separator cut the text.
     fn parse_tagged(&self, text: &str, start: &Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok((self.empty, ParseNote::default()));
-        }
-        let (value, note) = if let Some(parse) = &self.primary {
+        let (value, note) = if trimmed.is_empty() {
+            (self.empty, ParseNote::default())
+        } else if let Some(parse) = &self.primary {
             let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
             (Some(number), ParseNote::default())
         } else {
@@ -646,5 +647,15 @@ mod float_number_tests {
         assert!(primary.parse("0.1234567", &None).is_err(), "the primary grammar cannot fall through to the default reader");
         assert!(primary.parse("raw:1e100", &None).is_err(), "a finite primary result cannot overflow f32");
         assert_eq!(NumberCodec::new(Reader::new(), 0).format(&Some(0.1234567)), "0", "the default remains decimal");
+    }
+
+    /// An exact f32 codec reads empty text as its empty value cast to f32, as it reads every other number.
+    #[test]
+    fn exact_float_text_reads_empty_text_as_the_f32_empty_value() {
+        let codec = NumberCodec::new(Reader::new(), 0).round_trip_f32(true).empty_as(0.1);
+        assert_eq!(codec.parse("", &Some(1.0)), Ok(Some(f64::from(0.1_f32))));
+        assert_eq!(codec.parse("  ", &Some(1.0)), Ok(Some(f64::from(0.1_f32))), "blank text too");
+        let past = NumberCodec::new(Reader::new(), 0).round_trip_f32(true).empty_as(1e100);
+        assert_eq!(past.parse("", &None), Err(NotAValue), "an empty value past finite f32 is rejected, as typed text is");
     }
 }
