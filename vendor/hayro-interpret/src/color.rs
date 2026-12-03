@@ -1400,6 +1400,8 @@ impl DeviceN {
 /// order to the process space's components, and their names may be arbitrary). Only
 /// `DeviceCMYK` and a four-component `ICCBased` space map onto the process inks; another process
 /// space is left as authored. A rename that would give two components the same ink is skipped.
+/// Components are matched by their name's bytes (§7.3.5), not by the text shown for it, so two
+/// names that read alike keep their own plates.
 fn map_process_names(attributes: &Dict<'_>, cache: &Cache, depth: u32, names: &[Name<'_>], colorants: &mut [Colorant]) {
     let Some(process) = attributes.get::<Dict<'_>>(PROCESS) else {
         return;
@@ -1427,17 +1429,30 @@ fn map_process_names(attributes: &Dict<'_>, cache: &Cache, depth: u32, names: &[
             continue;
         }
         for (name, colorant) in names.iter().zip(colorants.iter_mut()) {
-            if Colorant::from_name(name.deref()) == Colorant::from_name(authored.deref()) {
+            if name.deref() == authored.deref() {
                 *colorant = process.clone();
             }
         }
     }
 }
 
+/// Craft patch (DeviceN attributes): how many `/Colorants` entries one colour space read may
+/// build, nested spaces included. Each entry can name a space whose own `/Colorants` names
+/// more, so without a shared count a small file asks for exponentially many.
+const MAX_COLORANT_LOOKUPS: u32 = 256;
+
+std::thread_local! {
+    // Craft patch (DeviceN attributes): the `/Colorants` entries the outermost read may still
+    // build; `None` outside one.
+    static COLORANT_LOOKUPS: core::cell::Cell<Option<u32>> = const { core::cell::Cell::new(None) };
+}
+
 /// Craft patch (DeviceN attributes): per component, the `Separation` space the `/Colorants`
 /// attribute gives for a spot colorant: the appearance of that colorant alone (ISO 32000-2
-/// §8.6.6.5, Table 71). An entry is used only when it is a `Separation` naming that
-/// colorant. Empty when no component has one.
+/// §8.6.6.5, Table 71). An entry is looked up by the component name's bytes and used only when
+/// it is a `Separation` naming those same bytes. Past [`MAX_COLORANT_LOOKUPS`] entries in one
+/// read, the rest are left out and those components keep the tint transform. Empty when no
+/// component has one.
 fn colorant_separations(
     attributes: &Dict<'_>,
     cache: &Cache,
@@ -1448,6 +1463,10 @@ fn colorant_separations(
     let Some(entries) = attributes.get::<Dict<'_>>(COLORANTS) else {
         return Vec::new();
     };
+    let outermost = COLORANT_LOOKUPS.get().is_none();
+    if outermost {
+        COLORANT_LOOKUPS.set(Some(MAX_COLORANT_LOOKUPS));
+    }
     let separations: Vec<Option<ColorSpace>> = names
         .iter()
         .zip(colorants)
@@ -1455,18 +1474,25 @@ fn colorant_separations(
             if !matches!(colorant, Colorant::Ink(Ink::Spot(_))) {
                 return None;
             }
-            let lossy = String::from_utf8_lossy(name.deref()).into_owned();
-            let entry = entries.get::<Array<'_>>(lossy.as_bytes())?;
+            let entry = entries.get::<Array<'_>>(name.deref())?;
             let mut parts = entry.flex_iter();
             let names_it = parts.next::<Name<'_>>()?.deref() == SEPARATION
                 && parts.next::<Name<'_>>()?.deref() == name.deref();
             if !names_it {
                 return None;
             }
+            let left = COLORANT_LOOKUPS.get().unwrap_or(0);
+            if left == 0 {
+                return None;
+            }
+            COLORANT_LOOKUPS.set(Some(left - 1));
             let space = ColorSpace::within(Object::Array(entry), cache, depth + 1)?;
             matches!(space.0.as_ref(), ColorSpaceType::Separation(_)).then_some(space)
         })
         .collect();
+    if outermost {
+        COLORANT_LOOKUPS.set(None);
+    }
     if separations.iter().all(Option::is_none) {
         Vec::new()
     } else {

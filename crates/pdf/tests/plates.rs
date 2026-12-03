@@ -256,3 +256,44 @@ fn a_device_n_spot_looks_like_its_colorants_separation() {
     let silver = "[/Separation /Silver /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.5] /N 1 >>]";
     assert_eq!(spots_seen(&with(&format!("<< /Colorants << /Gold {silver} >> >>")))[0].1, [255; 3]);
 }
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn device_n_process_components_match_names_by_their_bytes() {
+    // `Gr#FCn` and `Gr#FFn` are different names (ISO 32000-2 §7.3.5) that read alike as text.
+    // Only the first is a process component; the second keeps its own plate.
+    let space = "[/DeviceN [/Gr#FCn /Gr#FFn] /DeviceCMYK 5 0 R << /Process << /ColorSpace /DeviceCMYK /Components [/Gr#FCn /P2 /P3 /P4] >> >>]";
+    let pdf = page_pdf("/N cs 0.2 0.6 scn 0 0 40 40 re f", &format!("/ColorSpace << /N {space} >>"), &[cmyk_tint_transform(2, "{pop pop 0 0 0 0}")]);
+    let s = plates(&pdf, &inks(&["Gr\u{FFFD}n"]), true, None);
+    assert_eq!(s.at(20, 20), [20, 0, 0, 0, 60], "Gr#FCn on cyan, Gr#FFn on its own plate");
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_colorants_entry_is_found_by_the_name_bytes() {
+    let gold = spots_seen(&page_pdf("/CS0 cs 1 scn 0 0 40 40 re f", &gold_resource(), &[]))[0].1;
+    let entry = GOLD.replace("/Gold", "/Gr#FCn");
+    let space = format!("[/DeviceN [/Cyan /Gr#FCn] /DeviceCMYK 5 0 R << /Colorants << /Gr#FCn {entry} >> >>]");
+    let pdf = page_pdf("/N cs 0 1 scn 0 0 40 40 re f", &format!("/ColorSpace << /N {space} >>"), &[cmyk_tint_transform(2, "{pop 0 0 0}")]);
+    assert_eq!(spots_seen(&pdf)[0].1, gold, "the entry under the name's own bytes");
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn colorants_entries_nested_through_each_other_are_read_a_bounded_number_of_times() {
+    // Level i is a DeviceN of six spots whose `/Colorants` entries all name level i + 1 as their
+    // alternate: 6^12 spaces if each entry were read in full.
+    const LEVELS: usize = 12;
+    let names = "/S1 /S2 /S3 /S4 /S5 /S6";
+    let mut objects = vec![cmyk_tint_transform(6, "{pop pop pop pop pop pop 0 0 0 0}")];
+    for level in 0..LEVELS {
+        let alternate = if level + 1 < LEVELS { format!("{} 0 R", level + 7) } else { "/DeviceCMYK".to_owned() };
+        let entries: String = (1..=6).map(|j| format!("/S{j} [/Separation /S{j} {alternate} 5 0 R] ")).collect();
+        objects.push(format!("[/DeviceN [{names}] /DeviceCMYK 5 0 R << /Colorants << {entries}>> >>]").into_bytes());
+    }
+    let pdf = page_pdf("/N cs 1 1 1 1 1 1 scn 0 0 40 40 re f", "/ColorSpace << /N 6 0 R >>", &objects);
+    let start = std::time::Instant::now();
+    let seen = spots_seen(&pdf);
+    assert_eq!(seen.len(), 6);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+}
