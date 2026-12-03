@@ -73,6 +73,12 @@ impl Cancel {
         self.0.set.load(Ordering::Relaxed)
     }
 
+    /// The job's own cancel flag, the one [`is_cancelled`](Cancel::is_cancelled) reads, for engine and render steps
+    /// that poll an `AtomicBool`. Set it through [`cancel`](Cancel::cancel), which also wakes the waiters.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0.set
+    }
+
     /// Sets the flag and wakes every thread blocked in [`wait`](Cancel::wait) or
     /// [`wait_timeout`](Cancel::wait_timeout).
     pub fn cancel(&self) {
@@ -430,6 +436,12 @@ impl<K: Clone + Eq + Hash + Send + 'static, R: Send + 'static> JobQueue<K, R> {
             state.queued.push(Queued { key, priority, seq, job: Box::new(job) });
         }
         self.shared.spawn_lane_if_free();
+    }
+
+    /// Whether [`submit`](Self::submit) can run the job on the calling thread before it returns: the queue has
+    /// lanes and its [`Jobs`] run inline.
+    pub fn runs_inline(&self) -> bool {
+        self.shared.options.lanes > 0 && self.shared.jobs.runs_inline()
     }
 
     /// Re-ranks the waiting jobs and the running ones: `f(key, priority)` returns the new priority,
