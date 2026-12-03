@@ -45,6 +45,21 @@ use egui::{Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
 use std::any::Any;
 use std::sync::Arc;
 
+/// Whether `layout` has no wrapping, non-start row alignment, or grid measurements of its own.
+fn fixed_layout_ok(body_layout: &layout::BodyLayout) -> bool {
+    matches!(body_layout, layout::BodyLayout::Stack | layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+}
+
+/// Persists whether a `fixed_extent` container has been measured once and whether its body layout needs
+/// measuring records (`measure_sharing`, row line/shrink, content columns, first-line alignment, centered/end/spread/wrap rows, or grids).
+#[derive(Clone, Copy, Default)]
+struct FixedExtentProbe {
+    measured: bool,
+    needs_measure: bool,
+    /// Minimum room along the shared axis needed by a single filling child (`0.0` when unconstrained).
+    min_fill: f32,
+}
+
 /// The layout inputs and measured regions of a settled end-region footer.
 #[derive(Clone, PartialEq)]
 struct FooterFit {
@@ -371,6 +386,50 @@ impl BodyHooks<'_> {
         let fading = layer && !self.open && crate::runtime::motion::layer_fading(&ctx, sub(id, "presence"));
         self.takes_room = false;
         self.flow_unbounded = false;
+        self.fixed_shortcut = false;
+        if props.fixed_extent
+            && props.header.is_none()
+            && props.footer.is_none()
+            && props.end.is_none()
+            && scroll_of(&props).is_none()
+            && fixed_layout_ok(&props.layout)
+            && !matches!(props.mount, Mount::Pane(crate::contract::ShellPane { content_extent: true, .. }))
+            && (!layer || self.open || fading)
+            && !at.place.content_column
+            && at.place.first_line.is_none()
+        {
+            let probe = MemoryStage::peek_session::<FixedExtentProbe>(&ctx, sub(id, "fixed_probe"));
+            if probe.measured && !probe.needs_measure {
+                let room = match &props.mount {
+                    Mount::Pane(crate::contract::ShellPane { at: Some(rect), .. }) => rect.size(),
+                    _ => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
+                };
+                let inline = matches!((at.at, &props.mount), (ShowAt::Flow, Mount::Inline));
+                let given = self.given_axes(&props, at.place, at.at);
+                let shared_axis = inline
+                    && [(craft_behavior::Axis::X, given.0), (craft_behavior::Axis::Y, given.1)]
+                        .into_iter()
+                        .any(|(axis, is_given)| is_given && crate::layout::fill_share(at.place, axis).is_some());
+                if given == (true, true) && !shared_axis && room.x.is_finite() && room.y.is_finite() {
+                    let pad = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
+                    let body_room = (room - pad).max(Vec2::ZERO);
+                    let fill_room = match &props.layout {
+                        layout::BodyLayout::Stack => body_room.y,
+                        layout::BodyLayout::Row { .. } => body_room.x,
+                        _ => f32::INFINITY,
+                    };
+                    if probe.min_fill <= 0.0 || fill_room >= probe.min_fill {
+                        self.room = room;
+                        self.given = given;
+                        self.fixed_height = self.fixed_height(&props, at.at);
+                        self.takes_room = true;
+                        self.fixed_shortcut = true;
+                        self.measured_body = Some(body_room);
+                        return self.extent_in(comp.view().container_props(), at.ui, at.place, at.at, id, at.scx);
+                    }
+                }
+            }
+        }
         let fit_id = sub(id, "footer fit");
         let reflow = footer_in_end(&props) && comp.view().reflow_labels().is_some();
         let mut cached = if reflow { MemoryStage::peek::<Option<FooterFit>>(&ctx, fit_id) } else { None };
@@ -779,6 +838,24 @@ impl BodyHooks<'_> {
         if self.moved {
             let at_end = self.last.view.map(rect_of).is_some_and(|view| self.offset.y >= f64::from(self.last_extent.1 - view.height()) - 0.5);
             stage.session::<ScrollState>(sub(id, "scroll")).follow_end = Some(at_end);
+        }
+        if self.props.fixed_extent {
+            let layout_id = sub(id, "layout");
+            let unmeasured_share = crate::runtime::pass_state::with::<crate::layout::body::FillCounts, _>(ctx, |counts| {
+                counts.0.remove(&sub(layout_id, "needs_share")).is_some()
+            });
+            if !self.fixed_shortcut || unmeasured_share {
+                let layout_needs = !fixed_layout_ok(&self.props.layout);
+                let share_needs = layout_memory::measured(ctx, sub(layout_id, "share")).is_some_and(|found| found.took.y > 0.0 && found.took.x > 0.0)
+                    || layout_memory::measured(ctx, sub(layout_id, "share_hits")).is_some_and(|found| found.took.x >= 2.0);
+                let row_needs = layout_memory::measured(ctx, sub(layout_id, "row_deps")).is_some_and(|found| found.took.x >= 2.0)
+                    || layout_memory::measured(ctx, sub(layout_id, "row_shrink")).is_some_and(|found| found.took.x > 0.0);
+                let min_fill = layout_memory::measured(ctx, sub(layout_id, "share_least")).map_or(0.0, |found| found.took.x);
+                let state = stage.session::<FixedExtentProbe>(sub(id, "fixed_probe"));
+                state.measured = true;
+                state.needs_measure = unmeasured_share || layout_needs || share_needs || row_needs;
+                state.min_fill = min_fill;
+            }
         }
     }
 }

@@ -97,11 +97,16 @@ impl Lazy {
         // A memoized view whose content filled the axis the body around it shares is one of the children that fill
         // that body: a real run shows it in its share, its content's weight times the share of one, as the body gives a
         // child that fills it directly.
-        let share = env
-            .shares()
-            .filter(|_| memo && real)
-            .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis))
-            .and_then(|(axis, weight)| crate::layout::fill_share(&env, axis).map(|share| (axis, share * weight)));
+        let share =
+            env.shares().filter(|_| memo && real).and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis)).and_then(
+                |(axis, weight)| match crate::layout::fill_share(&env, axis) {
+                    Some(share) => Some((axis, share * weight)),
+                    None => {
+                        crate::layout::ask_fill_share(&ctx, &env, axis, weight);
+                        None
+                    }
+                },
+            );
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -382,7 +387,7 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills): (Option<Shrink>, Option<(
     };
     let took = place_view(ui, env, Rect::from_min_size(at_start(rect, rtl, size), size));
     if let (Axis::X, Some(Shrink::Count(row))) = (axis, shrink) {
-        crate::layout::report_shrink(&ctx, row, id, size.x, size.x, Some((size.x, size.x)), (false, None));
+        crate::layout::report_shrink_floor(&ctx, row, id, size.x, size.x, None);
     }
     took
 }

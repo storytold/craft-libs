@@ -144,7 +144,7 @@ pub(crate) struct Cursors(IdMap<Cursor>);
 /// The sum of the weights of the children that fill the main axis of each `Stack` or `Row` body measured this pass, by
 /// body id.
 #[derive(Default)]
-pub(crate) struct FillCounts(IdMap<f32>);
+pub(crate) struct FillCounts(pub(crate) IdMap<(f32, u32)>);
 
 /// The memoized views running this pass whose content holds a direct child that fills the axis the body around the
 /// view shares (`Scoped::fill_view`), by view id, with that axis and the filling child's weight.
@@ -214,10 +214,17 @@ pub(crate) struct LineTook {
     below: f32,
     /// The height of the tallest child of more than one line, or with no line of its own.
     block: f32,
+    /// Number of children that contributed to this row's line.
+    items: u32,
+    /// Whether a non-filling child requested a shrink cap during a tracked shortcut pass.
+    shrinks: bool,
 }
 
 impl LineTook {
     fn add(&mut self, first: Option<f32>, height: f32) {
+        if first.is_some() || height > 0.0 {
+            self.items += 1;
+        }
         match first {
             Some(first) => {
                 self.centre = Some(self.centre.map_or(first, |centre| centre.max(first)));
@@ -511,19 +518,43 @@ fn main_fill(ui: &Ui, env: &Env, id: Id, axis: Axis, weight: f32) -> MainFill {
     let Some((body, _)) = env.fill_body.filter(|(_, along)| *along == axis) else { return MainFill::Room(0.0) };
     layout_memory::leaf_fill(ui.ctx(), id, body, axis);
     if let Some(share) = env.fill_share {
-        return MainFill::Share(share, layout_memory::fill_least(ui.ctx(), id, axis));
+        let least = layout_memory::fill_least(ui.ctx(), id, axis);
+        if measure::active(ui.ctx()) {
+            pass_state::with::<FillCounts, _>(ui.ctx(), |counts| {
+                if let Some(entry) = counts.0.get_mut(&sub(body, "least")) {
+                    entry.0 = entry.0.max(least);
+                }
+            });
+        }
+        return MainFill::Share(share, least);
     }
     if measure::active(ui.ctx()) {
         count_fill(ui.ctx(), body, weight);
         return MainFill::Measuring;
     }
+    track_fill(ui.ctx(), body, weight);
     MainFill::Room(layout_memory::fill_least(ui.ctx(), id, axis))
+}
+
+/// Adds `weight` to `body`'s active real-pass `FillCounts` entry, returning `false` if `run_sharing` is not tracking
+/// fills for `body`.
+fn track_fill(ctx: &egui::Context, body: Id, weight: f32) -> bool {
+    pass_state::with::<FillCounts, _>(ctx, |counts| {
+        let Some(count) = counts.0.get_mut(&body) else { return false };
+        count.0 += weight;
+        count.1 += 1;
+        true
+    })
 }
 
 /// Counts one child that fills the main axis of the sharing body `body` with its weight, in the first sweep of its
 /// measuring run.
 fn count_fill(ctx: &egui::Context, body: Id, weight: f32) {
-    pass_state::with::<FillCounts, _>(ctx, |counts| *counts.0.entry(body).or_insert(0.0) += weight);
+    pass_state::with::<FillCounts, _>(ctx, |counts| {
+        let entry = counts.0.entry(body).or_insert((0.0, 0));
+        entry.0 += weight;
+        entry.1 += 1;
+    });
 }
 
 /// Counts the memoized view whose content fills the main axis of the sharing body that places children under `env` as
@@ -544,6 +575,21 @@ pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
 /// as `fill_size` noted them; closes the record.
 pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id) -> Option<(Axis, f32)> {
     pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))
+}
+
+/// Tracks a memoized view whose content fills the sharing body's main axis when `run_sharing` skipped measurement
+/// (`fixed_extent` shortcut) and has no `share` record yet: counts it in `FillCounts` so a lone filling view runs in
+/// one pass, while `>= 2` fills or an overflowing sibling trigger a measured re-run.
+pub(crate) fn ask_fill_share(ctx: &egui::Context, env: &Env, axis: Axis, weight: f32) {
+    if !shares_along(env, axis) {
+        return;
+    }
+    if let Some((body, _)) = env.fill_body.filter(|(_, along)| *along == axis)
+        && !track_fill(ctx, body, weight)
+    {
+        layout_memory::ask_discard(ctx);
+        pass_state::with::<FillCounts, _>(ctx, |counts| counts.0.insert(sub(body, "needs_share"), (0.0, 1)));
+    }
 }
 
 /// The share of one weight a child placed under `env` that fills its body along `axis` takes there, once its body knows
@@ -573,6 +619,8 @@ struct Reported {
     cut_first: bool,
     /// The rank by which the unit leaves whole before the cut-first drops; `None` never leaves by rank.
     rank: Option<u8>,
+    /// Whether this unit can narrow or drop via `shrink_cap` (`false` for fill bodies that only report a floor for others).
+    shrinks: bool,
     levels: Vec<f32>,
 }
 
@@ -623,6 +671,22 @@ pub(crate) fn take_shortfall(ctx: &egui::Context, row: Id) -> Option<f32> {
     pass_state::with::<RowShortfalls, _>(ctx, |asked| asked.0.remove(&row).flatten())
 }
 
+/// Records `leaf` in `ShrinkReports` for `row`, with `shrinks` indicating whether the unit itself can narrow or drop.
+fn push_shrink(
+    ctx: &egui::Context,
+    row: Id,
+    leaf: Id,
+    took: f32,
+    ideal: f32,
+    whole_least: Option<(f32, f32)>,
+    (cut_first, rank, shrinks): (bool, Option<u8>, bool),
+) {
+    let (whole, least) = whole_least.map_or((ideal, ideal), |(whole, least)| (whole.min(ideal), least.min(ideal)));
+    let widths = ShrinkUnit { ideal, least: least.min(whole) };
+    let leaf = Reported { leaf, took, widths, whole, body: whole_least.is_none(), cut_first, rank, shrinks, levels: Vec::new() };
+    pass_state::with::<ShrinkReports, _>(ctx, |reports| reports.0.entry(row).or_default().push(leaf));
+}
+
 /// Reports the widths of the unit `leaf` of the row `row` that counts them: a leaf's whole and least widths, or `None`
 /// for a body, and how it leaves a row too narrow for it: whether its content is made to be cut, and its rank.
 pub(crate) fn report_shrink(
@@ -634,10 +698,13 @@ pub(crate) fn report_shrink(
     whole_least: Option<(f32, f32)>,
     (cut_first, rank): (bool, Option<u8>),
 ) {
-    let (whole, least) = whole_least.map_or((ideal, ideal), |(whole, least)| (whole.min(ideal), least.min(ideal)));
-    let widths = ShrinkUnit { ideal, least: least.min(whole) };
-    let leaf = Reported { leaf, took, widths, whole, body: whole_least.is_none(), cut_first, rank, levels: Vec::new() };
-    pass_state::with::<ShrinkReports, _>(ctx, |reports| reports.0.entry(row).or_default().push(leaf));
+    push_shrink(ctx, row, leaf, took, ideal, whole_least, (cut_first, rank, true));
+}
+
+/// Reports the floor width a fill body or fill view needs in `row` so other shrinkable units leave room for it; the
+/// fill unit itself ignores `shrink_cap` and does not make the row shrink-dependent on its own.
+pub(crate) fn report_shrink_floor(ctx: &egui::Context, row: Id, leaf: Id, took: f32, content: f32, rank: Option<u8>) {
+    push_shrink(ctx, row, leaf, took, content, Some((content, content)), (false, rank, false));
 }
 
 /// Reports the widths of the levelled unit `unit` of the row `row` that counts them, one per level, widest first. The
@@ -645,8 +712,17 @@ pub(crate) fn report_shrink(
 fn report_levels(ctx: &egui::Context, row: Id, unit: Id, levels: Vec<f32>) {
     let ideal = levels.first().copied().unwrap_or_default();
     let least = levels.last().copied().unwrap_or_default().min(ideal);
-    let leaf =
-        Reported { leaf: unit, took: ideal, widths: ShrinkUnit { ideal, least }, whole: ideal, body: false, cut_first: false, rank: None, levels };
+    let leaf = Reported {
+        leaf: unit,
+        took: ideal,
+        widths: ShrinkUnit { ideal, least },
+        whole: ideal,
+        body: false,
+        cut_first: false,
+        rank: None,
+        shrinks: true,
+        levels,
+    };
     pass_state::with::<ShrinkReports, _>(ctx, |reports| reports.0.entry(row).or_default().push(leaf));
 }
 
@@ -821,6 +897,13 @@ pub(crate) struct ShrinkCap {
 
 /// What the shrink step of the row `row` gave its unit `leaf` in this pass's measuring run.
 pub(crate) fn shrink_cap(ctx: &egui::Context, row: Id, leaf: Id) -> Option<ShrinkCap> {
+    if !measure::active(ctx) {
+        pass_state::with::<RowLines, _>(ctx, |rows| {
+            if let Some(took) = rows.0.get_mut(&row) {
+                took.shrinks = true;
+            }
+        });
+    }
     layout_memory::shrink(ctx, shrink_key(row, leaf)).map(|(found, given)| ShrinkCap {
         width: found.took.x,
         dropped: given.dropped,
@@ -1059,6 +1142,10 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     if let Some(container) = labelled {
         scope::record_row_min(&ctx, container, fixed + fills + leaves.iter().map(|leaf| leaf.widths.least).sum::<f32>());
     }
+    let shrinkable = leaves.iter().filter(|leaf| leaf.shrinks).count();
+    if shrinkable > 0 {
+        found(&ctx, true, sub(id, "row_shrink"), Vec2::ZERO, Vec2::new(shrinkable as f32, 0.0));
+    }
     if again {
         child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0
     } else {
@@ -1156,10 +1243,23 @@ fn run_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::Layo
     let key = sub(id, "share");
     child::block(ui, None, layout, |ui| {
         let room = share_room(ui, env, axis);
-        let share = layout_memory::measured(&ctx, key)
-            .filter(|found| found.took.y > 0.0 && room.is_finite())
-            .map(|found| ((room - found.took.x) / found.took.y).max(0.0));
-        share_sweep(ui, &mut env.clone(), id, axis, share, &mut body)
+        let measured = layout_memory::measured(&ctx, key);
+        let share = measured.filter(|found| found.took.y > 0.0 && room.is_finite()).map(|found| ((room - found.took.x) / found.took.y).max(0.0));
+        let track_fills = measured.is_none();
+        if track_fills {
+            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(id, (0.0, 0)));
+        }
+        let inner = share_sweep(ui, &mut env.clone(), id, axis, share, &mut body);
+        if track_fills {
+            let (_, hits) = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&id)).unwrap_or((0.0, 0));
+            let took = if axis == Axis::Y { ui.min_rect().height() } else { ui.min_rect().width() };
+            let overflowed = hits == 1 && room.is_finite() && took > room + 0.5;
+            if hits >= 2 || overflowed {
+                layout_memory::ask_discard(&ctx);
+                pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(sub(id, "needs_share"), (0.0, hits)));
+            }
+        }
+        inner
     })
     .0
 }
@@ -1220,18 +1320,25 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
         let (inner, rect, room) = {
             let mut first = laid_out_child(ui, layout);
             let room = share_room(&first, env, axis);
-            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(id, 0.0));
+            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(id, (0.0, 0)));
             let inner = share_sweep(&mut first, &mut sweep_env, id, axis, None, body);
             (inner, first.min_rect(), room)
         };
-        let fills = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&id)).unwrap_or(0.0);
+        let (fills, hits) = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&id)).unwrap_or((0.0, 0));
         let fixed = along(rect.size());
         layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(Vec2::ZERO, Vec2::new(fixed, fills)));
+        layout_memory::emit_record(&ctx, sub(id, "share_hits"), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(hits as f32, 0.0)));
         let share = (fills > 0.0 && room.is_finite()).then(|| ((room - fixed) / fills).max(0.0));
         ((inner, rect, share), share.is_some())
     });
     match first {
-        (_, _, Some(share)) => in_child(ui, &mut |ui, _| share_sweep(ui, &mut sweep_env, id, axis, Some(share), body)),
+        (_, _, Some(share)) => {
+            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(sub(id, "least"), (0.0, 0)));
+            let out = in_child(ui, &mut |ui, _| share_sweep(ui, &mut sweep_env, id, axis, Some(share), body));
+            let least = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&sub(id, "least"))).map_or(0.0, |(l, _)| l);
+            layout_memory::emit_record(&ctx, sub(id, "share_least"), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(least, 0.0)));
+            out
+        }
         (inner, rect, None) => (inner, rect),
     }
 }
@@ -1592,17 +1699,17 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
     if let Some((row, _)) = bracket {
         pass_state::with::<Brackets, _>(ui.ctx(), |brackets| brackets.0.get_mut(&row).map(|took| took.middle = Some(placed)));
     }
-    if measure::active(ui.ctx()) {
-        if let Some(line) = line {
-            pass_state::with::<RowLines, _>(ui.ctx(), |rows| {
-                if let Some(took) = rows.0.get_mut(&line.body) {
-                    took.add(child.first, size.y);
-                }
-            });
-        }
-        if let Some(target) = target {
-            report_first_line(ui.ctx(), target, child.first.map(|first| placed.min.y + first));
-        }
+    if let Some(line) = line {
+        pass_state::with::<RowLines, _>(ui.ctx(), |rows| {
+            if let Some(took) = rows.0.get_mut(&line.body) {
+                took.add(child.first, size.y);
+            }
+        });
+    }
+    if measure::active(ui.ctx())
+        && let Some(target) = target
+    {
+        report_first_line(ui.ctx(), target, child.first.map(|first| placed.min.y + first));
     }
     placed
 }
@@ -2019,6 +2126,7 @@ fn record_line(ui: &mut Ui, sizing: bool, id: Id, shared: Option<f32>, target: O
     let centre = line.centre.unwrap_or(0.0);
     // The record keeps the line it shared, which `row_line` matches.
     found(&ctx, sizing, sub(id, "line"), Vec2::new(0.0, shared.unwrap_or(0.0)), if height > 0.0 { Vec2::new(centre, height) } else { Vec2::ZERO });
+    found(&ctx, sizing, sub(id, "row_deps"), Vec2::ZERO, Vec2::new(took.items as f32, 0.0));
     if height <= 0.0 {
         return;
     }
@@ -2184,7 +2292,11 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
     let line = on_line(id, row_line(&ctx, sizing, id, shared), shared);
-    run_sharing(ui, env, id, Axis::X, child::row_layout(rtl, false), |ui, sweep| {
+    let track_row = !sizing && layout_memory::measured(&ctx, sub(id, "line")).is_none();
+    if track_row {
+        pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.insert(id, LineTook::default()));
+    }
+    let inner = run_sharing(ui, env, id, Axis::X, child::row_layout(rtl, false), |ui, sweep| {
         let row = sweep.derive_local(|scoped| {
             scoped.row_room = Some(room.width());
             scoped.row_line = Some(line);
@@ -2196,7 +2308,15 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
         Env::restore(&ctx, installed);
         record_line(ui, sizing, id, shared, env.first_line);
         inner
-    })
+    });
+    if track_row {
+        let took = pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
+        if took.items >= 2 || took.shrinks {
+            layout_memory::ask_discard(&ctx);
+            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(sub(id, "needs_share"), (0.0, took.items)));
+        }
+    }
+    inner
 }
 
 /// A wrapped `Row`, or one that places its block at its center or end: the width its children take at the gap alone

@@ -815,3 +815,311 @@ fn a_leaf_that_measures_zero_on_one_side_keeps_its_other_side_in_the_body() {
         );
     }
 }
+
+/// An inline fill container marked `fixed_extent` still participates in parent `fill_share` allocation, keeps
+/// footer measurements, excludes frame padding from `measured_body`, and measures scrolling and non-given containers.
+#[trial]
+fn fixed_extent_inline_fill_shares_room_and_measures_footer() {
+    use craft_ui::contract::{FooterRegion, Mount, Overlay, Pad, Scroll};
+    use craft_ui_test_kit::body::Slab;
+    let (top_seen, shared_seen, footed_body, footed_panel, padded_panel, scroll_inner, layer_seen, layer_panel) = (
+        RefCell::new(Seen::default()),
+        RefCell::new(Seen::default()),
+        RefCell::new(Seen::default()),
+        RefCell::new(Rect::NOTHING),
+        RefCell::new(Rect::NOTHING),
+        RefCell::new(Seen::default()),
+        RefCell::new(Seen::default()),
+        RefCell::new(Rect::NOTHING),
+    );
+    let scroll_h = std::cell::Cell::new(50.0_f32);
+    let mut frames = Frames::new();
+    let run = |ui: &mut egui::Ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 200.0))), |ui| {
+            Slab::new(ContainerProps::new().layout(BodyLayout::stack()).sizing(Sizing::Fill)).id_salt("outer").show(ui, |ui, _| {
+                Probe::new(&top_seen).size(Vec2::new(100.0, 50.0)).id_salt("top").show(ui);
+                Slab::new(ContainerProps::new().sizing(Sizing::Fill).fixed_extent()).id_salt("fixed_inline").show(ui, |ui, _| {
+                    Probe::new(&shared_seen).sizing(Sizing::Fill).id_salt("inner").show(ui);
+                });
+            });
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::new(0.0, 220.0), Vec2::new(300.0, 200.0))), |ui| {
+            let footed = ContainerProps::new().sizing(Sizing::Fill).footer(FooterRegion::new()).fixed_extent();
+            let resp = Slab::new(footed).id_salt("footed").show(ui, |ui, _| {
+                Probe::new(&footed_body).sizing(Sizing::Fill).id_salt("footed_inner").show(ui);
+            });
+            *footed_panel.borrow_mut() = resp.output.rect;
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::new(0.0, 440.0), Vec2::new(200.0, 80.0))), |ui| {
+            let padded = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::Regular).fixed_extent();
+            let resp = Slab::new(padded).id_salt("padded_fixed").show(ui, |_, _| {});
+            *padded_panel.borrow_mut() = resp.output.rect;
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::new(0.0, 540.0), Vec2::new(200.0, 100.0))), |ui| {
+            let scrolled = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()).fixed_extent();
+            Slab::new(scrolled).id_salt("scrolled_fixed").show(ui, |ui, _| {
+                Probe::new(&scroll_inner).size(Vec2::new(100.0, scroll_h.get())).sizing(Sizing::FillWidth).id_salt("scroll_child").show(ui);
+            });
+        });
+        let layered = ContainerProps::new().mount(Mount::Layer(Overlay::floating())).fixed_extent();
+        let resp = Slab::new(layered).id_salt("layered_fixed").show(ui, |ui, _| {
+            Probe::new(&layer_seen).size(Vec2::new(60.0, 24.0)).id_salt("layer_child").show(ui);
+        });
+        *layer_panel.borrow_mut() = resp.output.rect;
+    };
+    frames.idle(3, &run);
+    let width_without_bar = scroll_inner.borrow().rect.width();
+    scroll_h.set(300.0);
+    frames.idle(1, &run);
+    let width_with_bar = scroll_inner.borrow().rect.width();
+    assert!(
+        width_with_bar < width_without_bar - 1.0,
+        "scrolling fixed_extent container must update scroll extent in the same frame ({width_without_bar} -> {width_with_bar})"
+    );
+    let shared_rect = shared_seen.borrow().rect;
+    assert!(
+        shared_rect.height() <= 155.0 && shared_rect.height() >= 100.0,
+        "inline fixed_extent container must take shared remaining height (~150), got {shared_rect:?}"
+    );
+    let body_rect = footed_body.borrow().rect;
+    let panel_rect = *footed_panel.borrow();
+    assert!(
+        body_rect.bottom() <= panel_rect.bottom() - 10.0,
+        "fixed_extent container with footer must reserve footer height below body ({body_rect:?} inside {panel_rect:?})"
+    );
+    let padded_rect = *padded_panel.borrow();
+    assert!(
+        (padded_rect.height() - 80.0).abs() <= 0.5 && (padded_rect.width() - 200.0).abs() <= 0.5,
+        "padded fixed_extent container must equal its room (200x80) without double-counting padding: {padded_rect:?}"
+    );
+    let layer_rect = *layer_panel.borrow();
+    assert!(
+        layer_rect.width() < 120.0 && layer_rect.height() < 80.0,
+        "non-inline fixed_extent container without given axes must measure its content (~60x24), got {layer_rect:?}"
+    );
+}
+
+/// A `fixed_extent` container preserves measuring runs when its body layout depends on them: two `Sizing::Fill`
+/// children share room equally from the first frame (and when added dynamically after the shortcut was active), and a
+/// centered row stays centered rather than falling back to start alignment.
+#[trial]
+fn fixed_extent_preserves_fill_sharing_and_centered_row_measurements() {
+    use craft_ui::contract::{Mount, ShellPane};
+    use craft_ui_test_kit::body::Slab;
+
+    let first = RefCell::new(Seen::default());
+    let second = RefCell::new(Seen::default());
+    let centered = RefCell::new(Seen::default());
+    let room_w = std::cell::Cell::new(300.0_f32);
+    let mut frames = Frames::new();
+    let run = |ui: &mut egui::Ui| {
+        let w = room_w.get();
+        let pane_rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, 200.0));
+        let pane_props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("fill_pane").at(pane_rect))).fixed_extent();
+        Slab::new(pane_props).id_salt("fill_pane").show(ui, |ui, _| {
+            Probe::new(&first).sizing(Sizing::Fill).id_salt("fill_a").show(ui);
+            Probe::new(&second).sizing(Sizing::Fill).id_salt("fill_b").show(ui);
+        });
+
+        let center_rect = Rect::from_min_size(egui::Pos2::new(0.0, 220.0), Vec2::new(w, 60.0));
+        let center_props = ContainerProps::new()
+            .mount(Mount::Pane(ShellPane::new("center_pane").at(center_rect)))
+            .layout(BodyLayout::row().align(RowAlign::Center))
+            .fixed_extent();
+        Slab::new(center_props).id_salt("center_pane").show(ui, |ui, _| {
+            Probe::new(&centered).size(Vec2::new(60.0, 20.0)).id_salt("center_child").show(ui);
+        });
+    };
+
+    // Frame 1 (fresh pane): two Sizing::Fill children share height equally (~100 each) and centered row centers x.
+    frames.idle(1, &run);
+    assert!(
+        (first.borrow().rect.height() - 100.0).abs() <= 2.0 && (second.borrow().rect.height() - 100.0).abs() <= 2.0,
+        "fresh fixed_extent pane with two Fill children must share equally: {:?} vs {:?}",
+        first.borrow().rect,
+        second.borrow().rect
+    );
+    let center_x = centered.borrow().rect.center().x;
+    assert!((center_x - 150.0).abs() <= 1.0, "fresh fixed_extent centered row must center at x=150, got {center_x}");
+
+    // Resizing keeps centered alignment.
+    room_w.set(240.0);
+    frames.idle(1, &run);
+    let center_x = centered.borrow().rect.center().x;
+    assert!((center_x - 120.0).abs() <= 1.0, "resized fixed_extent centered row must center at x=120, got {center_x}");
+
+    // Transition from 1 Fill child (eligible for shortcut) -> 2 Sizing::Fill children still shares equally,
+    // and 1 Fill child -> 1 Fill child + fixed sibling after it keeps the fixed sibling inside the pane.
+    let dyn_a = RefCell::new(Seen::default());
+    let dyn_b = RefCell::new(Seen::default());
+    let show_b = std::cell::Cell::new(false);
+    let mut dyn_frames = Frames::new();
+    let dyn_run = |ui: &mut egui::Ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("dyn_pane").at(rect))).fixed_extent();
+        Slab::new(props).id_salt("dyn_pane").show(ui, |ui, _| {
+            Probe::new(&dyn_a).sizing(Sizing::Fill).id_salt("dyn_a").show(ui);
+            if show_b.get() {
+                Probe::new(&dyn_b).sizing(Sizing::Fill).id_salt("dyn_b").show(ui);
+            }
+        });
+    };
+    dyn_frames.idle(2, &dyn_run);
+    show_b.set(true);
+    dyn_frames.idle(1, &dyn_run);
+    assert!(
+        (dyn_a.borrow().rect.height() - 100.0).abs() <= 2.0 && (dyn_b.borrow().rect.height() - 100.0).abs() <= 2.0,
+        "adding a second Fill child after shortcut must still share equally: {:?} vs {:?}",
+        dyn_a.borrow().rect,
+        dyn_b.borrow().rect
+    );
+
+    let fa_fill = RefCell::new(Seen::default());
+    let dyn_fixed = RefCell::new(Seen::default());
+    let mut fixed_after_frames = Frames::new();
+    let fixed_mode = std::cell::Cell::new(false);
+    let fixed_after_run = |ui: &mut egui::Ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("fixed_after_pane").at(rect))).fixed_extent();
+        Slab::new(props).id_salt("fixed_after_pane").show(ui, |ui, _| {
+            Probe::new(&fa_fill).sizing(Sizing::Fill).id_salt("fa_fill").show(ui);
+            if fixed_mode.get() {
+                Probe::new(&dyn_fixed).size(Vec2::new(60.0, 40.0)).id_salt("fa_fixed").show(ui);
+            }
+        });
+    };
+    fixed_after_frames.idle(2, &fixed_after_run);
+    fixed_mode.set(true);
+    fixed_after_frames.idle(1, &fixed_after_run);
+    assert!(
+        fa_fill.borrow().rect.height() < 165.0
+            && fa_fill.borrow().rect.bottom() <= dyn_fixed.borrow().rect.top()
+            && dyn_fixed.borrow().rect.bottom() <= 200.5,
+        "adding a fixed child after a Fill child must reserve space rather than overflowing: fill={:?}, fixed={:?}",
+        fa_fill.borrow().rect,
+        dyn_fixed.borrow().rect
+    );
+
+    // Weighted Fill children (< 1.0 weight each) still share equally on the first frame.
+    let w_a = RefCell::new(Seen::default());
+    let w_b = RefCell::new(Seen::default());
+    let mut w_frames = Frames::new();
+    let w_run = |ui: &mut egui::Ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("weighted_pane").at(rect))).fixed_extent();
+        Slab::new(props).id_salt("weighted_pane").show(ui, |ui, _| {
+            Probe::new(&w_a).sizing(Sizing::Fill).fill_weight(0.25).id_salt("w_a").show(ui);
+            Probe::new(&w_b).sizing(Sizing::Fill).fill_weight(0.25).id_salt("w_b").show(ui);
+        });
+    };
+    w_frames.idle(1, &w_run);
+    assert!(
+        (w_a.borrow().rect.height() - 100.0).abs() <= 2.0 && (w_b.borrow().rect.height() - 100.0).abs() <= 2.0,
+        "weighted Fill children in fixed_extent pane must share equally: {:?} vs {:?}",
+        w_a.borrow().rect,
+        w_b.borrow().rect
+    );
+
+    // A start-aligned Row transitioning from 1 fill child -> 2 children recovers row line alignment.
+    let row_fill = RefCell::new(Seen::default());
+    let row_tall = RefCell::new(Seen::default());
+    let show_tall = std::cell::Cell::new(false);
+    let mut row_frames = Frames::new();
+    let row_run = |ui: &mut egui::Ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(240.0, 80.0));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("row_dyn_pane").at(rect))).layout(BodyLayout::row()).fixed_extent();
+        Slab::new(props).id_salt("row_dyn_pane").show(ui, |ui, _| {
+            Probe::new(&row_fill).size(Vec2::new(40.0, 12.0)).id_salt("row_short").show(ui);
+            if show_tall.get() {
+                Probe::new(&row_tall).size(Vec2::new(40.0, 40.0)).id_salt("row_tall").show(ui);
+            }
+        });
+    };
+    row_frames.idle(2, &row_run);
+    show_tall.set(true);
+    row_frames.idle(1, &row_run);
+    assert!(
+        (row_fill.borrow().rect.center().y - row_tall.borrow().rect.center().y).abs() <= 1.0
+            && row_tall.borrow().rect.left() > row_fill.borrow().rect.right(),
+        "adding a second child to a fixed_extent Row must align both on the row line: short={:?}, tall={:?}",
+        row_fill.borrow().rect,
+        row_tall.borrow().rect
+    );
+
+    // A lone filling MemoView inside a fixed_extent pane runs in one pass without triggering discard oscillations,
+    // and still splits room equally if a second filling child appears later.
+    thread_local! {
+        static MEMO_FILL_SEEN: RefCell<Seen> = RefCell::new(Seen::default());
+    }
+    #[derive(MemoProps)]
+    struct FillMemo {
+        tick: u32,
+    }
+    fn fill_memo(_: &mut FillMemo, ui: &mut Ui) {
+        MEMO_FILL_SEEN.with(|seen| {
+            Probe::new(seen).sizing(Sizing::Fill).id_salt("memo_fill_inner").show(ui);
+        });
+    }
+    let memo_extra = Rc::new(RefCell::new(Seen::default()));
+    let memo_tick = Rc::new(Cell::new(0u32));
+    let show_extra = Rc::new(Cell::new(false));
+    let (memo_extra_ref, memo_tick_ref, show_extra_ref) = (Rc::clone(&memo_extra), Rc::clone(&memo_tick), Rc::clone(&show_extra));
+    let mut memo_fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("memo_pane").at(rect))).fixed_extent();
+        Slab::new(props).id_salt("memo_pane").show(ui, |ui, _| {
+            MemoView::new("memo_fill", FillMemo { tick: memo_tick_ref.get() }, fill_memo).show(ui);
+            if show_extra_ref.get() {
+                Probe::new(&memo_extra_ref).sizing(Sizing::Fill).id_salt("memo_extra").show(ui);
+            }
+        });
+    });
+    memo_fixture.settle().idle(2);
+    memo_tick.set(1);
+    memo_fixture.frame(Vec::new());
+    assert_eq!(memo_fixture.passes(), 1, "a lone filling MemoView in a fixed_extent pane must run in one pass");
+    let memo_rect = MEMO_FILL_SEEN.with(|seen| seen.borrow().rect);
+    assert!((memo_rect.height() - 200.0).abs() <= 2.0, "lone filling MemoView fills pane height: {memo_rect:?}");
+    show_extra.set(true);
+    memo_tick.set(2);
+    memo_fixture.idle(1);
+    let memo_rect = MEMO_FILL_SEEN.with(|seen| seen.borrow().rect);
+    assert!(
+        (memo_rect.height() - 100.0).abs() <= 2.0 && (memo_extra.borrow().rect.height() - 100.0).abs() <= 2.0,
+        "adding a second Fill child beside a filling MemoView in fixed_extent must share equally: {:?} vs {:?}",
+        memo_rect,
+        memo_extra.borrow().rect
+    );
+}
+
+#[trial]
+fn fixed_extent_single_fill_preserves_minimum_when_shrunk() {
+    use craft_ui::contract::{Mount, ShellPane};
+    use craft_ui_test_kit::body::Slab;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let pane_h = Rc::new(Cell::new(80.0_f32));
+    let (seen_ref, h_ref) = (Rc::clone(&seen), Rc::clone(&pane_h));
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, h_ref.get()));
+        let props = ContainerProps::new().mount(Mount::Pane(ShellPane::new("min_fill_pane").at(rect))).fixed_extent();
+        Slab::new(props).id_salt("min_fill_pane").show(ui, |ui, _| {
+            Probe::new(&seen_ref).size(Vec2::new(40.0, 40.0)).sizing(Sizing::Fill).id_salt("min_fill_leaf").show(ui);
+        });
+    });
+
+    fixture.settle().idle(2);
+    assert!((seen.borrow().rect.height() - 80.0).abs() <= SLACK, "fills pane when room exceeds minimum: {:?}", seen.borrow().rect);
+    pane_h.set(100.0);
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.passes(), 1, "shortcut applies when resized room still exceeds minimum");
+    assert!((seen.borrow().rect.height() - 100.0).abs() <= SLACK, "fills grown pane: {:?}", seen.borrow().rect);
+
+    pane_h.set(20.0);
+    fixture.idle(1);
+    assert!(
+        seen.borrow().rect.height() >= 40.0 - SLACK,
+        "shrinking pane below single filling child minimum must preserve 40.0: {:?}",
+        seen.borrow().rect
+    );
+}
