@@ -731,7 +731,11 @@ fn check_apart(outlines: &[Outline], work: &mut Work) -> Result<()> {
                 continue;
             }
             let (oa, ob) = (&outlines[a], &outlines[b]);
-            work.add(size(oa).saturating_mul(size(ob)).saturating_mul(4))?;
+            // Each `outlines_meet` call tests every point of one outline against every edge of
+            // the other in both directions, every edge pair for a crossing, and one point of each
+            // against the other's contours: 3 * a * b + a + b steps, done twice.
+            let (sa, sb) = (size(oa), size(ob));
+            work.add(sa.saturating_mul(sb).saturating_mul(3).saturating_add(sa).saturating_add(sb).saturating_mul(2))?;
             if !outlines_meet(oa, ob) && outlines_meet(&stored(oa)?, &stored(ob)?) {
                 return Err(GeomError::Invalid("outlines that are apart meet once rounded to f32".into()));
             }
@@ -983,13 +987,39 @@ fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]
         let aj = m.push(pos[k][j], nrm(toward_face(k, nj), pa))?;
         let bj = m.push(pos[k + 1][j], nrm(toward_face(k + 1, nj), pb))?;
         let bi = m.push(pos[k + 1][i], nrm(toward_face(k + 1, ni), pb))?;
-        for [a, b, c] in [[ai, aj, bj], [ai, bj, bi]] {
-            let [a, b, c] = [a, b, c].map(|v| m.positions[v as usize].map(f64::from));
+        let face = |[a, b, c]: [[f64; 3]; 3]| {
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            if [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]] == [0.0; 3] {
+            [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        };
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        // The outward direction of this band: the edge's outward normal tilted by the profile.
+        let outward = nrm(en, base);
+        let tris = [[ai, aj, bj], [ai, bj, bi]];
+        let mut faces = [[0.0; 3]; 2];
+        for (t, g) in tris.iter().zip(&mut faces) {
+            *g = face(t.map(|v| m.positions[v as usize].map(f64::from)));
+            if *g == [0.0; 3] {
                 return Err(GeomError::Invalid("a band triangle rounds to no area in f32".into()));
             }
+            // A triangle whose winding turns once rounded to f32 would be drawn from inside the
+            // solid.
+            if dot(*g, outward) <= 0.0 {
+                return Err(GeomError::Invalid("a band triangle turns inside out in f32".into()));
+            }
+        }
+        // A corner normal that points away from its stored triangle takes the triangle's normal.
+        for (t, g) in tris.iter().zip(faces) {
+            for &w in t {
+                let n = &mut m.normals[w as usize];
+                if dot(n.map(f64::from), g) < 0.0 {
+                    let l = dot(g, g).sqrt();
+                    *n = g.map(|c| (c / l) as f32);
+                }
+            }
+        }
+        if tris.iter().zip(faces).any(|(t, g)| t.iter().any(|&w| dot(m.normals[w as usize].map(f64::from), g) < 0.0)) {
+            return Err(GeomError::Invalid("a band triangle faces against its normals in f32".into()));
         }
         m.indices.extend([ai, aj, bj, ai, bj, bi]);
     }
@@ -1680,6 +1710,39 @@ mod tests {
         let p = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 2.3 * s, depth: 1.0, ..ExtrudeParams::default() };
         let r = extrude_stacked(&o, &p, 1000, &Limits::default());
         assert!(matches!(r, Err(GeomError::Invalid(ref e)) if e.contains("rounds to no area in f32")), "{r:?}");
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn band_triangles_never_face_against_their_normals() {
+        let x = 100_000_000.0;
+        let outer = vec![[x - 603.0, 200.0], [x - 3.0, 0.0], [x + 3.0, 1.0], [x + 603.0, -199.0], [x + 603.0, 1000.0], [x - 603.0, 1000.0]];
+        let o = [Outline { outer, holes: vec![] }];
+        let mut rejected = 0;
+        for bevel in [BevelStyle::Angular, BevelStyle::Convex, BevelStyle::Concave] {
+            let p = ExtrudeParams { bevel, bevel_depth: 100.0, hole_bevel: 1.0, depth: 8192.0 };
+            let m = match extrude_stacked(&o, &p, 100 << 34, &Limits::default()) {
+                Ok(m) => m,
+                Err(GeomError::Invalid(e)) if e.contains("band triangle") => {
+                    rejected += 1;
+                    continue;
+                }
+                Err(e) => panic!("{bevel:?}: {e:?}"),
+            };
+            assert!(!m.indices.is_empty());
+            for t in m.indices.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|v| m.positions[v as usize].map(f64::from));
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let g = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                for &i in t {
+                    let n = m.normals[i as usize].map(f64::from);
+                    assert!(g[0] * n[0] + g[1] * n[1] + g[2] * n[2] >= 0.0, "{bevel:?}: triangle {t:?} faces against its normals");
+                }
+            }
+        }
+        // At least one profile has a band that rounding turns against its normals.
+        assert!(rejected >= 1);
     }
 
     #[test]

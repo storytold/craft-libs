@@ -10,9 +10,9 @@
 //! differences of the coordinates as given, so a contour far from the origin keeps its shape and
 //! points far apart in scale stay apart. Every decision on which side of a line a point lies
 //! (convex and reflex corners, straight corners, crossings and containment) takes the exact sign
-//! of the cross product, computed again exactly when rounding could change it. The sign is exact
-//! unless a product of coordinate differences, or its rounding error, falls below the normal
-//! `f64` range.
+//! of the cross product, computed again exactly when rounding could change it, and summed as
+//! integers when a product of coordinate differences, or its rounding error, could fall below
+//! the normal `f64` range.
 
 use crate::mesh::two_sum;
 use crate::{GeomError, MAX_TRIANGLES, Result};
@@ -233,15 +233,39 @@ impl Work {
 /// `(a - o) × (b - o)`, with its sign exact: positive when `o`, `a`, `b` run counterclockwise with
 /// y up, negative when clockwise and 0 only when they lie on one line. A result larger than the
 /// error bound of the plain formula (Shewchuk's `ccwerrboundA` for `orient2d`,
-/// <https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf>) is returned as it is; any other is
-/// computed again exactly ([`exact_cross`]). Products that fall below the normal `f64` range
-/// (coordinate differences under about 1e-154) lose their rounding error.
+/// <https://people.eecs.berkeley.edu/~jrs/papers/robustr.pdf>) and not under `2^-900` is returned
+/// as it is; any other is
+/// computed again exactly ([`exact_cross`]). When that result is under `2^-900`, where products
+/// below the normal `f64` range (coordinate differences under about 1e-154) can lose bits, the
+/// sign is taken from the products summed as integers ([`small_cross_sign`]), and a result whose
+/// sign that changes is returned as the smallest `f64` of the right sign.
 #[inline]
 pub(crate) fn cross(o: P, a: P, b: P) -> f64 {
     let (l, r) = ((a[0] - o[0]) * (b[1] - o[1]), (a[1] - o[1]) * (b[0] - o[0]));
     let det = l - r;
     const U: f64 = f64::EPSILON / 2.0;
-    if det.abs() > (3.0 + 16.0 * U) * U * (l.abs() + r.abs()) { det } else { exact_cross(o, a, b) }
+    if det.abs() >= 2f64.powi(-900) && det.abs() > (3.0 + 16.0 * U) * U * (l.abs() + r.abs()) {
+        return det;
+    }
+    let e = exact_cross(o, a, b);
+    if e.abs() >= 2f64.powi(-900) {
+        return e;
+    }
+    let s = small_cross_sign(o, a, b);
+    if s == e.signum() && e != 0.0 { e } else { s * f64::from_bits(1) }
+}
+
+/// The sign of `(a - o) × (b - o)` as -1, 0 or 1, from the exact coordinate differences of
+/// [`exact_cross_parts`] with each of their eight products summed as an integer.
+fn small_cross_sign(o: P, a: P, b: P) -> f64 {
+    let diff = |x: f64, y: f64| two_sum(x, -y);
+    let ((ax, axe), (ay, aye)) = (diff(a[0], o[0]), diff(a[1], o[1]));
+    let ((bx, bxe), (by, bye)) = (diff(b[0], o[0]), diff(b[1], o[1]));
+    let mut sums = [[0u64; 100]; 2];
+    for (x, y) in [(ax, by), (ax, bye), (axe, by), (axe, bye), (-ay, bx), (-ay, bxe), (-aye, bx), (-aye, bxe)] {
+        add_product(&mut sums, [x, y, 1.0]);
+    }
+    sums_sign(&sums)
 }
 
 /// `(a - o) × (b - o)` from the exact differences of the coordinates: each difference is split
@@ -552,47 +576,6 @@ fn ray_hit(pts: &[P], ring: &[usize], mp: P) -> Option<(f64, usize)> {
 /// edge's height. Each product of three coordinates is accumulated as an exact integer
 /// multiple of `2^-3222`. The return value is -1, 0 or 1.
 fn ray_hit_side(a1: P, b1: P, a2: P, b2: P, y: f64) -> f64 {
-    fn add_word(sum: &mut [u64; 100], mut index: usize, mut word: u64) {
-        while word != 0 {
-            let (next, carry) = sum[index].overflowing_add(word);
-            sum[index] = next;
-            word = u64::from(carry);
-            index += 1;
-        }
-    }
-
-    fn add_product(sums: &mut [[u64; 100]; 2], factors: [f64; 3]) {
-        let mut negative = false;
-        let mut exponent = 0;
-        let mut mantissas = [0u64; 3];
-        for (mantissa, factor) in mantissas.iter_mut().zip(factors) {
-            let bits = factor.to_bits();
-            let field = ((bits >> 52) & 0x7ff) as usize;
-            *mantissa = bits & ((1u64 << 52) - 1);
-            if field != 0 {
-                *mantissa |= 1u64 << 52;
-                exponent += field - 1;
-            }
-            if *mantissa == 0 {
-                return;
-            }
-            negative ^= factor.is_sign_negative();
-        }
-        let ab = u128::from(mantissas[0]) * u128::from(mantissas[1]);
-        let low = u128::from(ab as u64) * u128::from(mantissas[2]);
-        let high = (ab >> 64) * u128::from(mantissas[2]) + (low >> 64);
-        let words = [low as u64, high as u64, (high >> 64) as u64];
-        let sum = &mut sums[usize::from(negative)];
-        let shift = exponent % 64;
-        for (offset, word) in words.into_iter().enumerate() {
-            let index = exponent / 64 + offset;
-            add_word(sum, index, word << shift);
-            if shift != 0 {
-                add_word(sum, index + 1, word >> (64 - shift));
-            }
-        }
-    }
-
     // Each finite coordinate is a 53-bit integer times a power of two. The 32 triple
     // products need at most 6299 bits, including carries, in units of 2^-3222.
     let mut sums = [[0u64; 100]; 2];
@@ -607,10 +590,59 @@ fn ray_hit_side(a1: P, b1: P, a2: P, b2: P, y: f64) -> f64 {
             }
         }
     }
+    sums_sign(&sums)
+}
+
+/// -1, 0 or 1 as the positive sum `sums[0]` is smaller than, equal to or larger than the negative
+/// sum `sums[1]`.
+fn sums_sign(sums: &[[u64; 100]; 2]) -> f64 {
     match sums[0].iter().rev().cmp(sums[1].iter().rev()) {
         std::cmp::Ordering::Less => -1.0,
         std::cmp::Ordering::Equal => 0.0,
         std::cmp::Ordering::Greater => 1.0,
+    }
+}
+
+fn add_word(sum: &mut [u64; 100], mut index: usize, mut word: u64) {
+    while word != 0 {
+        let (next, carry) = sum[index].overflowing_add(word);
+        sum[index] = next;
+        word = u64::from(carry);
+        index += 1;
+    }
+}
+
+/// Adds the exact product of three finite `factors` to `sums[0]` when it is positive and to
+/// `sums[1]` when it is negative, as an integer multiple of `2^-3222`.
+fn add_product(sums: &mut [[u64; 100]; 2], factors: [f64; 3]) {
+    let mut negative = false;
+    let mut exponent = 0;
+    let mut mantissas = [0u64; 3];
+    for (mantissa, factor) in mantissas.iter_mut().zip(factors) {
+        let bits = factor.to_bits();
+        let field = ((bits >> 52) & 0x7ff) as usize;
+        *mantissa = bits & ((1u64 << 52) - 1);
+        if field != 0 {
+            *mantissa |= 1u64 << 52;
+            exponent += field - 1;
+        }
+        if *mantissa == 0 {
+            return;
+        }
+        negative ^= factor.is_sign_negative();
+    }
+    let ab = u128::from(mantissas[0]) * u128::from(mantissas[1]);
+    let low = u128::from(ab as u64) * u128::from(mantissas[2]);
+    let high = (ab >> 64) * u128::from(mantissas[2]) + (low >> 64);
+    let words = [low as u64, high as u64, (high >> 64) as u64];
+    let sum = &mut sums[usize::from(negative)];
+    let shift = exponent % 64;
+    for (offset, word) in words.into_iter().enumerate() {
+        let index = exponent / 64 + offset;
+        add_word(sum, index, word << shift);
+        if shift != 0 {
+            add_word(sum, index + 1, word >> (64 - shift));
+        }
     }
 }
 
@@ -933,6 +965,28 @@ mod tests {
         let c = vec![[-1e20, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1e20, 1.0]];
         let tris = triangulate(&c, &[], &Limits::default()).unwrap();
         assert_edges_covered(&c, &[&c], &tris);
+    }
+
+    #[test]
+    fn corners_with_products_below_the_normal_range_keep_their_turn() {
+        let s = 2f64.powi(-600);
+        let c = vec![[0.0, 0.0], [s, 0.0], [1.0, 1.0], [-1.0, 1.0], [-s, -s]];
+        let tris = triangulate(&c, &[], &Limits::default()).unwrap();
+        // Scaled by 2^300, every product of coordinate differences is in the normal range.
+        let up = |p: P| p.map(|v| v * 2f64.powi(300));
+        for t in &tris {
+            let [a, b, d] = t.map(|i| up(c[i as usize]));
+            assert!(cross(a, b, d) >= 0.0, "clockwise triangle {t:?} in {tris:?}");
+        }
+        for (i, j, k) in (0..5).flat_map(|i| (0..5).flat_map(move |j| (0..5).map(move |k| (i, j, k)))) {
+            let sign = |v: f64| i8::from(v > 0.0) - i8::from(v < 0.0);
+            assert_eq!(sign(cross(c[i], c[j], c[k])), sign(cross(up(c[i]), up(c[j]), up(c[k]))), "{i} {j} {k}");
+        }
+        // Both plain products are subnormal here and their rounded difference is positive.
+        let (x, y) = (2.951838205070258e-155, 2.454701863594966e-155);
+        let (o, a, b) = ([-x / 2.0, -y / 2.0], [0.0, f64::from_bits(1)], [x, y]);
+        assert!(cross(o, a, b) < 0.0);
+        assert!(cross(up(o), up(a), up(b)) < 0.0);
     }
 
     /// The sign of `(b - a) × (c - a)` for points with integer coordinates up to 1e18, in `i128`.
