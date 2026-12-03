@@ -1,6 +1,6 @@
 //! Chart parts (`c:chartSpace`) → [`Chart`]. The original XML is kept in `Chart.raw`.
 
-use crate::chart::{Chart, ChartType, ErrorBars, Series, Trendline, TrendlineType};
+use crate::chart::{Chart, ChartDataTable, ChartType, ErrorBars, Series, Trendline, TrendlineType};
 use crate::style::Fill;
 
 use craft_xml::{El, Local, value};
@@ -137,12 +137,11 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
     if let Some(t) = ch.child(Local("title")) {
         c.title = Some(rich_text(t).unwrap_or_else(|| "Chart Title".into()));
     }
-    if ch.child(Local("autoTitleDeleted")).and_then(|a| a.attr_local("val").and_then(value::to_bool)) == Some(true) {
+    if on(ch.child(Local("autoTitleDeleted"))) {
         c.title = None;
     }
     c.legend = ch.child(Local("legend")).map(|l| l.child(Local("legendPos")).and_then(|c| c.attr_local("val")).unwrap_or("r").to_string());
-    c.legend_overlay =
-        ch.child(Local("legend")).and_then(|l| l.child(Local("overlay"))).and_then(|o| o.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
+    c.legend_overlay = on(ch.child(Local("legend")).and_then(|l| l.child(Local("overlay"))));
     c.legend_entries = legend_entries(ch.child(Local("legend")));
     c.chart_fill = simple_fill(root.child(Local("spPr")));
     c.plot_fill = simple_fill(pa.child(Local("spPr")));
@@ -174,7 +173,11 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
         let val_axis = group_value_axis(&val_map, g);
         let secondary = val_axis.is_some() && val_axis != primary_val;
         for s in g.children(Local("ser")).take(1000) {
+            let needs_categories = c.categories.is_empty();
             let ser = read_series(s, g, (kind, secondary, group_labels), &mut c.categories, &mut budget);
+            if needs_categories && !c.categories.is_empty() {
+                c.category_format = category_format(pa, g, s);
+            }
             c.series.push(ser);
         }
     }
@@ -194,6 +197,18 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
         }
     }
     c.lang = root.child(Local("lang")).and_then(|c| c.attr_local("val")).map(str::to_string);
+    // A bare `<c:date1904/>` means true, as in the schema's default.
+    c.date_1904 = root.child(Local("date1904")).is_some_and(|d| d.attr_local("val").and_then(value::to_bool).unwrap_or(true));
+    c.pivot_source = root.path(&[Local("pivotSource"), Local("name")]).map(|n| n.deep_text().trim().to_string()).filter(|n| !n.is_empty());
+    c.data_table = pa.child(Local("dTable")).map(|t| {
+        let flag = |name: &str| t.child(Local(name)).is_some_and(|e| e.attr_local("val").and_then(value::to_bool).unwrap_or(true));
+        ChartDataTable {
+            show_keys: flag("showKeys"),
+            horizontal_border: flag("showHorzBorder"),
+            vertical_border: flag("showVertBorder"),
+            outline: flag("showOutline"),
+        }
+    });
     let (val_ax, cat_ax) = read_axes(&mut c, pa, &primary_val);
     read_text_styles(&mut c, root, ch, val_ax, cat_ax);
     Some(c)
@@ -288,6 +303,9 @@ fn read_group_settings(g: &El, c: &mut Chart) -> Option<bool> {
     if let Some(v) = g.child(Local("holeSize")).and_then(|c| c.attr_local("val")).and_then(|v| v.parse::<f64>().ok()) {
         c.hole_size = (v / 100.0).clamp(0.0, 0.9);
     }
+    if let Some(v) = g.child(Local("firstSliceAng")).and_then(|c| c.attr_local("val")).and_then(|v| v.trim().parse::<u16>().ok()) {
+        c.first_slice_angle = v % 360;
+    }
     // `<c:showVal/>` without a val attribute means true, as in the schema's default.
     // The setting belongs to this plot group: a group that asks for no labels keeps them
     // off, even when another group of a combo chart asks for them (#868).
@@ -332,7 +350,7 @@ fn read_error_bars(s: &El, kind: ChartType, budget: &mut usize) -> Option<ErrorB
             .unwrap_or(d.value),
         plus: e.child(Local("plus")).map(|p| numbers(p, budget)).unwrap_or_default(),
         minus: e.child(Local("minus")).map(|p| numbers(p, budget)).unwrap_or_default(),
-        end_cap: e.child(Local("noEndCap")).and_then(|v| v.attr_local("val").and_then(value::to_bool)) != Some(true),
+        end_cap: !on(e.child(Local("noEndCap"))),
     })
 }
 
@@ -344,7 +362,7 @@ fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categorie
         name: s.child(Local("tx")).map(|t| strings(t, budget)).and_then(|v| v.into_iter().next()).unwrap_or_default(),
         fill: simple_fill(s.child(Local("spPr"))),
         line: simple_line(s.child(Local("spPr"))),
-        smooth: s.child(Local("smooth")).and_then(|v| v.attr_local("val").and_then(value::to_bool)).unwrap_or(false),
+        smooth: on(s.child(Local("smooth"))),
         marker: s.path(&[Local("marker"), Local("symbol")]).and_then(|m| m.attr_local("val")).filter(|m| *m != "none").map(String::from),
         kind: Some(kind),
         secondary_axis: secondary,
@@ -437,10 +455,7 @@ fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>) -> (Op
         n => source_format(a).or_else(|| n.and_then(|n| n.attr_local("formatCode")).map(str::to_string)),
     };
     // `c:tickLblPos val="none"` hides the labels just as `c:delete` does.
-    let deleted = |a: &El| {
-        a.child(Local("delete")).and_then(|d| d.attr_local("val").and_then(value::to_bool)) == Some(true)
-            || a.child(Local("tickLblPos")).and_then(|c| c.attr_local("val")) == Some("none")
-    };
+    let deleted = |a: &El| on(a.child(Local("delete"))) || a.child(Local("tickLblPos")).and_then(|c| c.attr_local("val")) == Some("none");
     // A gridline whose `c:spPr/a:ln` has `a:noFill` is not drawn, though the element is there.
     let grid = |a: &El, k: &str| {
         a.child(Local(k))
@@ -484,6 +499,41 @@ fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>) -> (Op
     (val_ax, cat_ax)
 }
 
+/// The number format of the category labels, for categories that are numbers or dates: the category
+/// axis' own format, unless it is linked to the source (`sourceLinked`, or no `c:numFmt`), in which
+/// case the format code of the category cells. `None` when the categories are text (their cached
+/// strings show as they are) or the file gives only General.
+fn category_format(pa: &El, group: &El, series: &El) -> Option<String> {
+    // Called only when the budgeted series read first supplies categories. Never rescan caches
+    // or take a format from a skipped series or another plot group's axis.
+    let cat = series.child(Local("cat")).or_else(|| series.child(Local("xVal")))?;
+    let ids: Vec<&str> = group.children(Local("axId")).filter_map(|id| id.attr_local("val")).collect();
+    let cat_ax = pa
+        .elements()
+        .find(|axis| {
+            matches!(axis.local(), "catAx" | "dateAx")
+                && axis.child(Local("axId")).and_then(|id| id.attr_local("val")).is_some_and(|id| ids.contains(&id))
+        })
+        .or_else(|| {
+            pa.children(Local("valAx")).find(|axis| {
+                matches!(axis.child(Local("axPos")).and_then(|pos| pos.attr_local("val")), Some("b" | "t"))
+                    && axis.child(Local("axId")).and_then(|id| id.attr_local("val")).is_some_and(|id| ids.contains(&id))
+            })
+        });
+    if cat.find(Local("strCache")).or_else(|| cat.find(Local("strLit"))).is_some() {
+        return None;
+    }
+    let cache = cat.find(Local("numCache")).or_else(|| cat.find(Local("numLit")))?;
+    let source = cache.child(Local("formatCode")).map(|f| f.deep_text()).filter(|f| !f.is_empty() && f != "General");
+    let numfmt = cat_ax.and_then(|a| a.child(Local("numFmt")));
+    let own = numfmt.and_then(|n| n.attr_local("formatCode")).filter(|f| !f.is_empty()).map(str::to_string);
+    match numfmt {
+        // An explicit format wins, "General" included (serial numbers, not dates).
+        Some(n) if n.attr_local("sourceLinked").and_then(value::to_bool) != Some(true) => own.or(source),
+        _ => source.or(own.filter(|f| f != "General")),
+    }
+}
+
 /// Text sizes and colours as the file sets them.
 fn read_text_styles(c: &mut Chart, root: &El, ch: &El, val_ax: Option<&El>, cat_ax: Option<&El>) {
     // Text sizes as the file sets them (PowerPoint draws chart text at these sizes, not scaled to
@@ -495,6 +545,12 @@ fn read_text_styles(c: &mut Chart, root: &El, ch: &El, val_ax: Option<&El>, cat_
     c.title_size = ch
         .child(Local("title"))
         .and_then(|t| text_size(t.child(Local("tx")).and_then(|x| x.child(Local("rich")))).or_else(|| text_size(t.child(Local("txPr")))));
+}
+
+/// A `CT_Boolean` element: on when it is there, with `val` true or no `val` (the schema's
+/// default is true); off when it is missing or its `val` is false.
+fn on(e: Option<&El>) -> bool {
+    e.is_some_and(|e| e.attr_local("val").and_then(value::to_bool).unwrap_or(true))
 }
 
 fn trend_num(e: &El, k: &str) -> Option<f64> {
@@ -527,8 +583,8 @@ fn trendline(e: &El) -> Option<Trendline> {
         forward: trend_num(e, "forward"),
         backward: trend_num(e, "backward"),
         intercept: trend_num(e, "intercept"),
-        disp_eq: e.child(Local("dispEq")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false),
-        disp_r_sqr: e.child(Local("dispRSqr")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false),
+        disp_eq: on(e.child(Local("dispEq"))),
+        disp_r_sqr: on(e.child(Local("dispRSqr"))),
     })
 }
 
@@ -556,19 +612,27 @@ fn text_color(e: Option<&El>) -> Option<crate::style::ColorRef> {
 /// Legend entries read from one chart; a legend lists at most one per series or category.
 const MAX_LEGEND_ENTRIES: usize = 1024;
 
-/// The legend's entries with text of their own (`c:legendEntry/c:txPr`), over the legend's.
+/// The legend's entries it leaves out (`c:legendEntry/c:delete`) or that have text of their own
+/// (`c:legendEntry/c:txPr`), over the legend's.
 fn legend_entries(legend: Option<&El>) -> Vec<crate::chart::LegendEntry> {
     legend
         .into_iter()
         .flat_map(|l| l.children(Local("legendEntry")))
         .take(MAX_LEGEND_ENTRIES)
         .filter_map(|e| {
+            let idx = e.child(Local("idx")).and_then(|i| i.attr_local("val")).and_then(|v| v.parse().ok())?;
+            // `c:delete` and `c:txPr` are a choice: a deleted entry has no text to set. A bare
+            // `c:delete` deletes (CT_Boolean's `val` defaults to true).
+            if e.child(Local("delete")).is_some_and(|d| d.attr_local("val").and_then(value::to_bool).unwrap_or(true)) {
+                return Some(crate::chart::LegendEntry { idx, deleted: true, ..Default::default() });
+            }
             // The paragraph's own run properties first, then the list style's defaults
             // (`a:lstStyle` comes before `a:p`, and is the less specific of the two).
             let tx = e.child(Local("txPr"));
             let para = tx.and_then(|t| t.child(Local("p")));
             let entry = crate::chart::LegendEntry {
-                idx: e.child(Local("idx")).and_then(|i| i.attr_local("val")).and_then(|v| v.parse().ok())?,
+                idx,
+                deleted: false,
                 size: text_size(para).or_else(|| text_size(tx)),
                 bold: text_bold(para).or_else(|| text_bold(tx)),
                 color: text_color(para).or_else(|| text_color(tx)),
@@ -855,6 +919,29 @@ mod tests {
         assert_eq!((t[2].kind, t[2].period), (TrendlineType::MovingAvg, Some(3)));
     }
 
+    /// A `CT_Boolean` element with no `val` is on, as `val="1"` is: the schema's default is
+    /// true (#3828).
+    #[test]
+    fn a_bare_boolean_element_reads_as_true() {
+        // Every flag element below gets the same `val` (or none).
+        let xml = |v: &str| {
+            format!(
+                r#"<c:chartSpace xmlns:c="{NS_C}" xmlns:a="{NS_A}"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Mine</a:t></a:r></a:p></c:rich></c:tx></c:title><c:autoTitleDeleted{v}/><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:trendline><c:trendlineType val="linear"/><c:dispRSqr{v}/><c:dispEq{v}/></c:trendline><c:errBars><c:errBarType val="plus"/><c:errValType val="percentage"/><c:noEndCap{v}/><c:val val="20"/></c:errBars><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val><c:smooth{v}/></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:delete{v}/><c:crossAx val="1"/></c:valAx></c:plotArea><c:legend><c:legendPos val="r"/><c:overlay{v}/></c:legend></c:chart></c:chartSpace>"#
+            )
+        };
+        // The part's own XML, kept for an unedited save, differs; nothing read from it may.
+        let read = |v: &str| Chart { raw: None, ..read_chart_xml(xml(v).as_bytes()).unwrap() };
+        let flags = |c: &Chart| {
+            let s = &c.series[0];
+            let e = s.error_bars.as_ref().unwrap();
+            let t = &s.trendlines[0];
+            [c.title.is_none(), c.legend_overlay, s.smooth, !e.end_cap, t.disp_eq, t.disp_r_sqr, c.y_hidden]
+        };
+        assert_eq!(flags(&read(r#" val="1""#)), [true; 7], "val=\"1\" turns each on");
+        assert_eq!(flags(&read(r#" val="0""#)), [false; 7], "val=\"0\" turns each off");
+        assert_eq!(read(""), read(r#" val="1""#), "a bare element reads as val=\"1\"");
+    }
+
     const NS_C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
     const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
@@ -901,5 +988,137 @@ mod tests {
     fn explicit_vary_colors_is_respected() {
         assert!(read_chart_xml(vary_xml(r#"<c:varyColors val="0"/>"#).as_bytes()).is_some_and(|c| !c.vary_colors));
         assert!(read_chart_xml(vary_xml(r#"<c:varyColors val="1"/>"#).as_bytes()).is_some_and(|c| c.vary_colors));
+    }
+    /// A line chart over `cat` (a `c:cat` body) with the category axis element `ax` (a `c:dateAx`
+    /// or `c:catAx` body) and `extra` after `c:chart`'s siblings (`c:date1904`).
+    fn category_chart(cat: &str, ax: &str, extra: &str) -> Chart {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{extra}<c:chart><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:cat>{cat}</c:cat><c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>{ax}<c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+        );
+        read_chart_xml(xml.as_bytes()).unwrap()
+    }
+
+    fn num_cat(format_code: &str) -> String {
+        let code = if format_code.is_empty() { String::new() } else { format!("<c:formatCode>{format_code}</c:formatCode>") };
+        format!(
+            r#"<c:numRef><c:numCache>{code}<c:ptCount val="2"/><c:pt idx="0"><c:v>45292</c:v></c:pt><c:pt idx="1"><c:v>45323</c:v></c:pt></c:numCache></c:numRef>"#
+        )
+    }
+
+    #[test]
+    fn date_categories_use_the_cell_format_and_the_axis_format() {
+        // category cache format, axis element, Excel shows (first category, second category)
+        let own = r#"<c:dateAx><c:axId val="1"/><c:numFmt formatCode="mmm-yy" sourceLinked="0"/></c:dateAx>"#;
+        let linked = r#"<c:dateAx><c:axId val="1"/><c:numFmt formatCode="General" sourceLinked="1"/></c:dateAx>"#;
+        let bare = r#"<c:dateAx><c:axId val="1"/></c:dateAx>"#;
+        let general = r#"<c:dateAx><c:axId val="1"/><c:numFmt formatCode="General" sourceLinked="0"/></c:dateAx>"#;
+        for (cell, ax, excel) in [
+            ("m/d/yyyy", own, ("Jan-24", "Feb-24")),
+            ("", own, ("Jan-24", "Feb-24")),
+            ("m/d/yyyy", linked, ("1/1/2024", "2/1/2024")),
+            ("m/d/yyyy", bare, ("1/1/2024", "2/1/2024")),
+            ("mmmm d", linked, ("January 1", "February 1")),
+            // an axis that says General shows the serial numbers, whatever the cells say
+            ("m/d/yyyy", general, ("45292", "45323")),
+            // nothing says a date: the cached text, as before
+            ("", bare, ("45292", "45323")),
+            ("General", linked, ("45292", "45323")),
+            ("", linked, ("45292", "45323")),
+        ] {
+            let c = category_chart(&num_cat(cell), ax, "");
+            assert_eq!((c.category_label(0).as_str(), c.category_label(1).as_str()), excel, "cell {cell:?}, axis {ax}");
+            // the cached categories are kept as the file has them
+            assert_eq!(c.categories, ["45292", "45323"]);
+        }
+        // a category index past the data has no label
+        assert_eq!(category_chart(&num_cat("m/d/yyyy"), bare, "").category_label(5), "");
+    }
+
+    #[test]
+    fn the_category_format_comes_from_the_series_that_gave_the_categories() {
+        // The first series has multi-level text categories, the second numeric dates.
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="1"/><c:lvl><c:pt idx="0"><c:v>2024</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:ser><c:idx val="1"/><c:cat>{}</c:cat><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:dateAx><c:axId val="1"/></c:dateAx><c:valAx><c:axId val="2"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            num_cat("m/d/yyyy")
+        );
+        let c = read_chart_xml(xml.as_bytes()).unwrap();
+        assert_eq!(c.categories, ["2024"]);
+        assert_eq!(c.category_format, None);
+        assert_eq!(c.category_label(0), "2024");
+    }
+
+    #[test]
+    fn category_formats_follow_the_retained_series_and_its_plot_axis() {
+        let skipped = format!(r#"<c:ser><c:idx val="1000"/><c:cat>{}</c:cat></c:ser>"#, num_cat("m/d/yyyy"));
+        let over_budget = format!("{}{}", r#"<c:ser><c:idx val="0"/></c:ser>"#.repeat(1000), skipped);
+        let text = r#"<c:strLit><c:ptCount val="1"/><c:pt idx="0"><c:v>2024</c:v></c:pt></c:strLit>"#;
+        for (first, second, expected) in [(String::new(), num_cat("m/d/yyyy"), "Jan-24"), (over_budget, text.to_string(), "2024")] {
+            let xml = format!(
+                r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart>{first}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:ser><c:idx val="0"/><c:cat>{second}</c:cat></c:ser><c:axId val="3"/><c:axId val="4"/></c:lineChart><c:catAx><c:axId val="1"/><c:numFmt formatCode="0.00" sourceLinked="0"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx><c:dateAx><c:axId val="3"/><c:numFmt formatCode="mmm-yy" sourceLinked="0"/></c:dateAx><c:valAx><c:axId val="4"/><c:axPos val="r"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+            );
+            let c = read_chart_xml(xml.as_bytes()).unwrap();
+            assert_eq!(c.category_label(0), expected);
+        }
+    }
+
+    #[test]
+    fn scatter_category_format_uses_the_horizontal_axis_regardless_of_id_order() {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:scatterChart><c:ser><c:idx val="0"/><c:xVal>{}</c:xVal></c:ser><c:axId val="4"/><c:axId val="3"/></c:scatterChart><c:valAx><c:axId val="4"/><c:axPos val="l"/><c:numFmt formatCode="0.00" sourceLinked="0"/></c:valAx><c:valAx><c:axId val="3"/><c:axPos val="b"/><c:numFmt formatCode="mmm-yy" sourceLinked="0"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            num_cat("m/d/yyyy")
+        );
+        let c = read_chart_xml(xml.as_bytes()).unwrap();
+        assert_eq!(c.category_label(0), "Jan-24");
+    }
+
+    #[test]
+    fn text_categories_ignore_the_axis_number_format() {
+        let strs = r#"<c:strRef><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>2024</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef>"#;
+        let ax = r#"<c:catAx><c:axId val="1"/><c:numFmt formatCode="0.00" sourceLinked="0"/></c:catAx>"#;
+        let c = category_chart(strs, ax, "");
+        assert_eq!(c.category_format, None);
+        assert_eq!((c.category_label(0).as_str(), c.category_label(1).as_str()), ("2024", "Q2"));
+    }
+
+    #[test]
+    fn the_1904_date_system_is_read_from_the_chart() {
+        let cat = r#"<c:numRef><c:numCache><c:formatCode>m/d/yyyy</c:formatCode><c:ptCount val="1"/><c:pt idx="0"><c:v>43830</c:v></c:pt></c:numCache></c:numRef>"#;
+        let ax = r#"<c:dateAx><c:axId val="1"/></c:dateAx>"#;
+        // Excel shows 1/1/2024 for 43830 in a 1904 workbook, 12/31/2019 in a 1900 one.
+        for (extra, date_1904, excel) in [
+            ("", false, "12/31/2019"),
+            (r#"<c:date1904 val="0"/>"#, false, "12/31/2019"),
+            (r#"<c:date1904 val="1"/>"#, true, "1/1/2024"),
+            ("<c:date1904/>", true, "1/1/2024"),
+        ] {
+            let c = category_chart(cat, ax, extra);
+            assert_eq!((c.date_1904, c.category_label(0).as_str()), (date_1904, excel), "{extra}");
+        }
+    }
+
+    #[test]
+    fn data_table_first_slice_angle_and_pivot_source_roundtrip() {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="{NS_C}"><c:pivotSource><c:name>[Book.xlsx]Sheet1!PivotTable1</c:name><c:fmtId val="0"/></c:pivotSource><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart><c:dTable><c:showHorzBorder/><c:showVertBorder val="0"/><c:showOutline val="1"/><c:showKeys/></c:dTable></c:plotArea></c:chart></c:chartSpace>"#
+        );
+        let c = read_chart_xml(xml.as_bytes()).unwrap();
+        assert_eq!(c.pivot_source.as_deref(), Some("[Book.xlsx]Sheet1!PivotTable1"));
+        assert_eq!(c.data_table, Some(ChartDataTable { show_keys: true, horizontal_border: true, vertical_border: false, outline: true }));
+        let mut edited = c.clone();
+        edited.raw = None;
+        let (written, kept) = crate::chart::write::chart_xml(&edited);
+        assert!(!kept);
+        let back = read_chart_xml(&written).unwrap();
+        assert_eq!(back.pivot_source, c.pivot_source);
+        assert_eq!(back.data_table, c.data_table);
+
+        let pie_xml = format!(
+            r#"<c:chartSpace xmlns:c="{NS_C}"><c:chart><c:plotArea><c:pieChart><c:ser><c:idx val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser><c:firstSliceAng val="450"/></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#
+        );
+        let mut pie = read_chart_xml(pie_xml.as_bytes()).unwrap();
+        assert_eq!(pie.first_slice_angle, 90);
+        pie.raw = None;
+        let (pie_written, _) = crate::chart::write::chart_xml(&pie);
+        assert_eq!(read_chart_xml(&pie_written).unwrap().first_slice_angle, 90);
     }
 }

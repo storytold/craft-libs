@@ -2,7 +2,7 @@
 #![warn(missing_docs)]
 // The docs link items of every feature; built with fewer features, those links have no target.
 // CI and docs.rs build the docs with all features, where every link must resolve.
-#![cfg_attr(not(all(feature = "decode", feature = "encode", feature = "peaks")), allow(rustdoc::broken_intra_doc_links))]
+#![cfg_attr(not(all(feature = "decode", feature = "encode", feature = "peaks", feature = "dsd")), allow(rustdoc::broken_intra_doc_links))]
 //! Audio file I/O and codecs for the Craft apps. Input and output are byte slices or a
 //! [`craft_media::ByteSource`] (no filesystem access of its own); builds for
 //! `wasm32-unknown-unknown`.
@@ -13,25 +13,32 @@
 //!   demuxers and [`TrackDecoder`]; everything else (FLAC, Vorbis, CAF, ADPCM, A-law, µ-law) through
 //!   `symphonia`, which is to be replaced by native decoders. Feature `decode-native` is the
 //!   same without symphonia.
+//! - [`vorbis::decoder`] (feature `vorbis-decode`): the pure-Rust Vorbis I decoder, packets and Ogg files.
 //! - [`encode_ogg_vorbis`] and [`vorbis::encoder`] (feature `vorbis-encode`): Ogg Vorbis files
 //!   and Vorbis packets from a pure-Rust encoder, 1 to 8 channels, quality -1 to 10, with tags.
 //! - [`TrackDecoder`] (any decoder feature): one track's packets from any demuxer to planar
 //!   `f32` in WAV channel order.
 //! - [`encode`], [`FileEncoder`]: WAV/BWF/RF64 and AIFF/AIFF-C (feature `pcm-encode`, which also
-//!   gives [`wav_float_header`]), FLAC (feature `flac-encode`), AAC-LC and ALAC in M4A
-//!   (`aac-encode`, `alac-encode`) and MP3, AC-3 and E-AC-3 streams (`mp3-encode`, `ac3-encode`,
-//!   `eac3-encode`), whole-buffer or incremental into any `Write + Seek`. Feature
+//!   gives [`wav_float_header`], [`wav_float_header_with_bwf`] and [`repair_wav`]), FLAC (feature
+//!   `flac-encode`), AAC-LC and ALAC in M4A (`aac-encode`, `alac-encode`) and MP3, AC-3 and E-AC-3
+//!   streams (`mp3-encode`, `ac3-encode`, `eac3-encode`), whole-buffer or incremental into any `Write + Seek`. Feature
 //!   `lossless-encode` turns on WAV, AIFF and FLAC; feature `encode` turns on every format and encoder.
+//! - [`PacketEncoder`] (any of `aac-encode`, `alac-encode`, `mp3-encode`, `ac3-encode`,
+//!   `eac3-encode`, `opus-encode`): planar `f32` in WAV channel order to packets of AAC-LC, ALAC,
+//!   MP3, AC-3, E-AC-3 or Opus, with their timing and codec configuration, for an app's own muxer.
 //! - [`wav_pcm`], [`aiff_pcm`] (feature `decode-native`) and [`pcm_wav_file`], [`pcm_wav_header`],
 //!   [`pcm_aiff_file`], [`pcm_aiff_header`] (feature `pcm-encode`): the integer PCM of a WAV or AIFF
 //!   file bit for bit, and minimal files around such PCM, for essence embedded in other containers.
 //! - [`peaks`] (feature `peaks`): min/max/RMS pyramid for waveform drawing.
 //! - Codec modules for packet-level use, each with its own features: [`aac`] (`aac-decode`,
 //!   `aac-encode`), [`alac`] (`alac-decode`, `alac-encode`), [`opus`] (`opus-decode`, and
-//!   [`opus::encoder`] with `opus-encode`), [`ac3`] (`ac3-decode`), [`mpa`] (`mpa-decode`), [`mp3`]
+//!   [`opus::encoder`] with `opus-encode`), [`ac3`] (`ac3-decode`), [`mpa`] (`mpa-decode`; `mpa-encode`: the Layer II encoder), [`mp3`]
 //!   (`mp3-decode`, `mp3-encode`), [`flac`] (`flac-decode`: the frame and file decoder;
-//!   `flac-encode`: the packet encoder), [`qoa`] (`qoa-decode`, `qoa-encode`: whole QOA files),
-//!   [`gsm`] (`gsm-decode`, `gsm-encode`: GSM 06.10 full-rate speech).
+//!   `flac-encode`: the packet encoder), [`qoa`] (`qoa-decode`, `qoa-encode`: whole QOA files), [`adpcm`]
+//!   (`adpcm`: IMA WAV, Microsoft, Yamaha and Flash ADPCM), [`s302m`] (`s302m`: SMPTE 302M packets),
+//!   [`dsd`] (`dsd`: DSF and DSDIFF files to PCM),
+//!   [`gsm`] (`gsm-decode`, `gsm-encode`: GSM 06.10 full-rate speech), [`vmd`] (`vmd-decode`:
+//!   Sierra VMD sound).
 //!
 //! The shared types below build with no features.
 
@@ -39,9 +46,19 @@
 pub mod aac;
 #[cfg(any(feature = "ac3-decode", feature = "ac3-encode", feature = "eac3-encode"))]
 pub mod ac3;
+#[cfg(feature = "adpcm")]
+pub mod adpcm;
 #[cfg(any(feature = "alac-decode", feature = "alac-encode"))]
 pub mod alac;
 mod buffer;
+#[cfg(feature = "dsd")]
+pub mod dsd;
+#[cfg(any(feature = "flac-decode", feature = "symphonia"))]
+mod flac_layout;
+#[cfg(feature = "g722")]
+pub mod g722;
+#[cfg(feature = "g726")]
+pub mod g726;
 #[cfg(any(feature = "gsm-decode", feature = "gsm-encode"))]
 pub mod gsm;
 mod layout;
@@ -51,7 +68,23 @@ pub mod mp3;
 pub mod mpa;
 #[cfg(any(feature = "opus-decode", feature = "opus-encode"))]
 pub mod opus;
-#[cfg(any(feature = "aac-decode", feature = "alac-decode", feature = "opus-decode", feature = "ac3-decode", feature = "mpa-decode"))]
+#[cfg(any(
+    feature = "aac-encode",
+    feature = "alac-encode",
+    feature = "mp3-encode",
+    feature = "ac3-encode",
+    feature = "eac3-encode",
+    feature = "opus-encode"
+))]
+mod packet;
+#[cfg(any(
+    feature = "aac-decode",
+    feature = "alac-decode",
+    feature = "opus-decode",
+    feature = "ac3-decode",
+    feature = "mpa-decode",
+    feature = "flac-decode"
+))]
 mod pcm;
 #[cfg(feature = "peaks")]
 pub mod peaks;
@@ -59,11 +92,22 @@ pub mod peaks;
 pub mod qoa;
 #[cfg(feature = "decode-native")]
 mod read;
+#[cfg(feature = "s302m")]
+pub mod s302m;
 #[cfg(feature = "sbc")]
 pub mod sbc;
-#[cfg(any(feature = "aac-decode", feature = "alac-decode", feature = "opus-decode", feature = "ac3-decode", feature = "mpa-decode"))]
+#[cfg(any(
+    feature = "aac-decode",
+    feature = "alac-decode",
+    feature = "opus-decode",
+    feature = "ac3-decode",
+    feature = "mpa-decode",
+    feature = "flac-decode"
+))]
 mod track;
-#[cfg(feature = "vorbis-encode")]
+#[cfg(feature = "vmd-decode")]
+pub mod vmd;
+#[cfg(any(feature = "vorbis-decode", feature = "vorbis-encode"))]
 pub mod vorbis;
 #[cfg(any(feature = "decode-native", feature = "pcm-encode"))]
 mod wav;
@@ -128,6 +172,15 @@ pub use buffer::AudioBuffer;
 pub use craft_media;
 pub use craft_media::{ByteSource, CodecId, CodecParams, Container, PcmFormat, ReadSeekSource};
 pub use layout::{ChannelLayout, Speaker};
+#[cfg(any(
+    feature = "aac-encode",
+    feature = "alac-encode",
+    feature = "mp3-encode",
+    feature = "ac3-encode",
+    feature = "eac3-encode",
+    feature = "opus-encode"
+))]
+pub use packet::{EncodedPacket, PacketEncoder};
 #[cfg(feature = "decode-native")]
 pub use read::SharedSource;
 #[cfg(feature = "decode-native")]
@@ -137,7 +190,14 @@ pub use read::{
 };
 #[cfg(feature = "decode-native")]
 pub use read::{RawPcm, aiff_pcm, wav_pcm};
-#[cfg(any(feature = "aac-decode", feature = "alac-decode", feature = "opus-decode", feature = "ac3-decode", feature = "mpa-decode"))]
+#[cfg(any(
+    feature = "aac-decode",
+    feature = "alac-decode",
+    feature = "opus-decode",
+    feature = "ac3-decode",
+    feature = "mpa-decode",
+    feature = "flac-decode"
+))]
 pub use track::{LOOKAHEAD_PACKETS, TrackDecoder};
 #[cfg(any(
     feature = "pcm-encode",
@@ -149,8 +209,6 @@ pub use track::{LOOKAHEAD_PACKETS, TrackDecoder};
     feature = "eac3-encode"
 ))]
 pub use write::FileEncoder;
-#[cfg(feature = "pcm-encode")]
-pub use write::wav_float_header;
 #[cfg(any(
     feature = "pcm-encode",
     feature = "flac-encode",
@@ -162,6 +220,8 @@ pub use write::wav_float_header;
     feature = "vorbis-encode"
 ))]
 pub use write::{ENCODE_EXTENSIONS, encode, encode_format_for};
+#[cfg(feature = "pcm-encode")]
+pub use write::{WavRepair, repair_wav, wav_float_header, wav_float_header_with_bwf};
 #[cfg(feature = "pcm-encode")]
 pub use write::{pcm_aiff_file, pcm_aiff_header, pcm_wav_file, pcm_wav_header};
 
@@ -262,6 +322,16 @@ impl From<alac::Error> for AudioError {
         match e {
             alac::Error::Unsupported(_) => AudioError::Unsupported(e.to_string()),
             alac::Error::InvalidInput(_) => AudioError::Encode(e.to_string()),
+            _ => AudioError::Malformed(e.to_string()),
+        }
+    }
+}
+
+#[cfg(feature = "vmd-decode")]
+impl From<vmd::Error> for AudioError {
+    fn from(e: vmd::Error) -> Self {
+        match e {
+            vmd::Error::Unsupported(_) => AudioError::Unsupported(e.to_string()),
             _ => AudioError::Malformed(e.to_string()),
         }
     }
@@ -536,6 +606,28 @@ pub enum SampleFormat {
     Compressed,
 }
 
+/// The 64-byte EBU Tech 3285 UMID field, in SMPTE wire order.
+/// A basic identifier uses a zero source pack. Extended identifiers retain all 64 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BwfUmid {
+    /// The first 32 bytes, including the UMID label, length, instance and material number.
+    pub identifier: [u8; 32],
+    /// The extended UMID's source pack, or zero padding for a basic identifier.
+    pub source_pack: [u8; 32],
+}
+
+impl BwfUmid {
+    /// Wrap a newly assigned UUID (network byte order) in a basic SMPTE ST 330 UMID.
+    /// The caller supplies a fresh material UUID for each new managed representation.
+    pub fn from_material_uuid(uuid: [u8; 16]) -> Self {
+        let mut identifier = [0; 32];
+        identifier[..16].copy_from_slice(&[6, 10, 43, 52, 1, 1, 1, 5, 1, 1, 15, 0x20, 0x13, 0, 0, 0]);
+        identifier[16..].copy_from_slice(&uuid);
+        Self { identifier, source_pack: [0; 32] }
+    }
+}
+
 /// Broadcast Wave (`bext`) metadata.
 ///
 /// `#[non_exhaustive]`: build it with `BwfInfo::default()` and the `with_*` methods.
@@ -543,6 +635,9 @@ pub enum SampleFormat {
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BwfInfo {
+    /// Embedded UMID when supplied by the originator (BWF version 1 and later).
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub umid: Option<Box<BwfUmid>>,
     /// `Description` (up to 256 bytes).
     pub description: String,
     /// `Originator` (up to 32 bytes).
@@ -558,6 +653,12 @@ pub struct BwfInfo {
 }
 
 impl BwfInfo {
+    /// Set a basic or extended UMID for the managed output file.
+    pub fn with_umid(mut self, umid: BwfUmid) -> Self {
+        self.umid = Some(Box::new(umid));
+        self
+    }
+
     /// Sets `description`.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
@@ -762,6 +863,13 @@ impl Default for EncodeOptions {
         Self::new(EncodeFormat::Wav)
     }
 }
+
+#[cfg(test)]
+extern crate self as craft_audio;
+
+#[cfg(test)]
+#[path = "../tests/main.rs"]
+mod integration;
 
 // An encoder refusing its settings is an encode error, not damaged input.
 #[cfg(all(test, feature = "aac-encode"))]
