@@ -734,6 +734,29 @@ fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
     assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
 }
 
+// Enter or a double-click on an outline of two vertices commits the line, which the app turns into an empty
+// selection (photocraft#18113); one vertex and Enter commits nothing.
+#[trial]
+fn a_polygonal_lasso_of_two_vertices_closes_into_a_line() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0)));
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    click(&mut rig, (200.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    let line = [(100.0, 100.0), (200.0, 100.0)];
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "Enter commits the two vertices");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    rig.double_press_at(at((200.0, 100.0)));
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "a double-click at the second vertex commits them");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    assert!(rig.tool_mut().events().is_empty(), "one vertex and Enter commits nothing");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "and drops the outline");
+}
+
 // A new outline replaces the selection while it is open: true only for the operation New.
 
 // ---- the Magnetic Lasso ----

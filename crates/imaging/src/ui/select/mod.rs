@@ -96,7 +96,8 @@ pub enum SelectionShape {
     /// The ellipse inscribed in a rectangle on whole pixels: the Elliptical Marquee.
     Ellipse(Rect),
     /// A closed polygon of 3 or more points (the last joins the first): the Lasso, the Polygonal Lasso and the
-    /// Magnetic Lasso.
+    /// Magnetic Lasso. The Polygonal Lasso also commits a line of 2 points closed with Enter or a double-click: it
+    /// selects nothing.
     Polygon(Vec<Point>),
 }
 

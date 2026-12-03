@@ -18,7 +18,8 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// and after an Alt part whose Alt was let go the release sets the next vertex. The first
 /// click latches the operation (Alt with nothing selected is New). The outline closes on a click near the first
 /// vertex (3 or more), on a click at the last, on Enter or a double-click, and on a Cmd-click once it has two vertices
-/// (the click's point becomes the last vertex). Backspace, Delete or a secondary click retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
+/// (the click's point becomes the last vertex). Enter or a double-click with only two vertices commits them as a line
+/// that selects nothing (the app warns for New); with one it cancels. Backspace, Delete or a secondary click retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
 /// the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
 /// document change or [`reset`](Self::reset) drops it. While an outline is open, hovering near the canvas edge
 /// scrolls the view toward it (`CanvasTool::autoscrolls_on_hover`).

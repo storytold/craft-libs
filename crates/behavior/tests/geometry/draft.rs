@@ -150,3 +150,23 @@ fn a_polygon_release_after_a_freehand_part_sets_the_next_vertex() {
     draft.release(alt(200.0, 330.0));
     assert_eq!(draft.points().last(), Some(&Point::new(250.0, 320.0)));
 }
+
+// Closing a polygon of two vertices reports the line (photocraft#18113: the Polygonal Lasso makes an empty selection
+// of it); a freehand outline of two points still cancels.
+#[test]
+fn only_a_polygon_of_two_vertices_closes_into_a_line() {
+    let mut polygon = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    for x in [0.0, 100.0] {
+        polygon.press(at(x, 0.0, 1.0), true);
+        polygon.release(at(x, 0.0, 1.0));
+    }
+    let line = vec![Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
+    assert!(matches!(polygon.close(), Some(DraftEvent::ClosedLine { points, .. }) if points == line));
+    assert!(!polygon.is_open(), "the draft is empty again");
+
+    let mut freehand = OutlineDraft::new(DraftKind::Freehand, REACH);
+    freehand.press(at(0.0, 0.0, 1.0), true);
+    freehand.drag(at(100.0, 0.0, 1.0));
+    assert_eq!(freehand.points().len(), 2);
+    assert_eq!(freehand.close(), Some(DraftEvent::Cancelled));
+}

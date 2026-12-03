@@ -18,7 +18,8 @@ pub(super) fn reach(cx: &ToolContext<'_>) -> DraftReach {
 }
 
 /// Turns a draft's answer into the tool's events: `Started` latches the operation from the press's intent, `Closed`
-/// is the commit. Shared by the Lasso and the Polygonal Lasso.
+/// is the commit, and so is the Polygonal Lasso's `ClosedLine` (2 points: an empty selection, which the app warns
+/// about). Shared by the Lasso and the Polygonal Lasso.
 pub(super) fn apply(
     event: Option<DraftEvent>,
     bar: SelectionOperation,
@@ -28,7 +29,9 @@ pub(super) fn apply(
 ) {
     match event {
         Some(DraftEvent::Started { intent, .. }) => *operation = SelectionOperation::resolve(bar, intent, has_selection),
-        Some(DraftEvent::Closed { points, .. }) => report.push(SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation: *operation }),
+        Some(DraftEvent::Closed { points, .. } | DraftEvent::ClosedLine { points, .. }) => {
+            report.push(SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation: *operation })
+        }
         _ => {}
     }
 }

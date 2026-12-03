@@ -99,7 +99,7 @@ pub enum DraftEvent {
     /// added, the pointer moved. The tool repaints.
     Changed,
     /// The outline is done and the draft is empty again. `points` has 3 or more points (an
-    /// outline with fewer gives [`Cancelled`](Self::Cancelled)); `straight` holds the indices of
+    /// outline with fewer gives [`Cancelled`](Self::Cancelled) or [`ClosedLine`](Self::ClosedLine)); `straight` holds the indices of
     /// the points whose incoming segment is straight (an ⌥-click or a polygon vertex), for a path
     /// that keeps them straight (the Freeform Pen).
     #[non_exhaustive]
@@ -109,8 +109,17 @@ pub enum DraftEvent {
         /// Indices of the points whose incoming segment is straight.
         straight: Vec<usize>,
     },
+    /// A [`DraftKind::Polygonal`] outline of exactly 2 points closed (Enter, a double-click): a
+    /// line that encloses no area. The Polygonal Lasso commits it as an empty selection, as the
+    /// reference does; the other kinds report [`Cancelled`](Self::Cancelled) for it.
+    #[non_exhaustive]
+    ClosedLine {
+        /// The outline's 2 points.
+        points: Vec<Point>,
+    },
     /// The outline was dropped: Esc, the last vertex retracted, a document change, or a close
-    /// with fewer than 3 points. The tool reports nothing to the app.
+    /// with fewer than 3 points (2 for [`DraftKind::Polygonal`] give
+    /// [`ClosedLine`](Self::ClosedLine)). The tool reports nothing to the app.
     Cancelled,
 }
 
@@ -462,7 +471,8 @@ impl OutlineDraft {
     }
 
     /// Closes an open outline (Enter, a double-click): [`DraftEvent::Closed`] with 3 or more
-    /// points, else [`DraftEvent::Cancelled`]. `None` with no outline.
+    /// points, [`DraftEvent::ClosedLine`] with 2 for [`DraftKind::Polygonal`], else
+    /// [`DraftEvent::Cancelled`]. `None` with no outline.
     pub fn close(&mut self) -> Option<DraftEvent> {
         if !self.is_open() {
             return None;
@@ -470,7 +480,11 @@ impl OutlineDraft {
         let points = std::mem::take(&mut self.points);
         let straight = std::mem::take(&mut self.straight);
         self.reset();
-        Some(if points.len() >= 3 { DraftEvent::Closed { points, straight } } else { DraftEvent::Cancelled })
+        Some(match points.len() {
+            3.. => DraftEvent::Closed { points, straight },
+            2 if self.kind == DraftKind::Polygonal => DraftEvent::ClosedLine { points },
+            _ => DraftEvent::Cancelled,
+        })
     }
 
     /// A press at `at` that ends the outline with it (the Polygonal Lasso's ⌘-click): the press's vertex
