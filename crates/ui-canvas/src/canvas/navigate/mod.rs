@@ -12,12 +12,14 @@ mod keys;
 mod options;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod turn;
 mod wheel;
 
 pub(crate) use autoscroll::{MiddleAutoscroll, paint_mark};
 pub use bar::{NavigateBar, NavigateBarOutput};
 pub use keys::PageKey;
 pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelScheme};
+pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
 use super::frame_step;
@@ -163,6 +165,7 @@ impl TouchpadGlide {
 
     /// Stops a glide (the view hit a limit, a press, a key move, a zoom, a view command).
     pub(crate) fn stop(&mut self) {
+        self.samples.clear();
         self.velocity = Vec2::ZERO;
     }
 
@@ -204,7 +207,7 @@ impl TouchpadGlide {
     /// Reads the pass's wheel share at `now`; any wheel input stops a glide, a touchpad gesture's end may start one.
     /// `glide` is false where the view must not glide this pass (Touchpad Glide off, a zoom, a dialog).
     pub(crate) fn read(&mut self, wheel: &Wheel, now: f64, glide: bool) {
-        self.stop();
+        self.velocity = Vec2::ZERO;
         // Zooming, a mouse wheel and sideways Shift scrolling never glide.
         if wheel.unit != WheelUnit::Point || wheel.mods.cmd || wheel.mods.ctrl || wheel.mods.shift || wheel.zoom != 1.0 {
             self.samples.clear();
@@ -325,4 +328,30 @@ fn document_bounds(view: &CanvasView, size: Size) -> Option<Rect> {
     let quad = view.quad(DocRect::new(0.0, 0.0, size.width, size.height));
     let bounds = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |r, &p| r.union(Rect::from_min_max(p, p)));
     (bounds.is_finite() && view.rect.is_finite()).then_some(bounds)
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod trials {
+    use super::TouchpadGlide;
+    use crate::testing::trial;
+    use egui::Vec2;
+
+    /// One sample of a touchpad swipe upward, in points: the glide's input, not a size of anything drawn.
+    const SWIPE: Vec2 = Vec2::new(0.0, -30.0);
+
+    #[trial]
+    fn stopping_a_touchpad_glide_clears_its_lift_samples() {
+        let mut glide = TouchpadGlide::default();
+        glide.push(0.0, SWIPE);
+        glide.push(0.01, SWIPE);
+        assert_ne!(glide.lift_velocity(0.02), Vec2::ZERO);
+        glide.velocity = glide.lift_velocity(0.02);
+
+        glide.stop();
+
+        assert!(!glide.gliding());
+        assert!(glide.samples.is_empty());
+        glide.push(0.03, Vec2::new(0.0, -1.0));
+        assert_eq!(glide.lift_velocity(0.04), Vec2::ZERO);
+    }
 }

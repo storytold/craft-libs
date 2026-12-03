@@ -5,7 +5,7 @@ use crate::contract::collection::{CollectionEvent, HoverLead, LeadOnOpen, LeadSo
 use crate::contract::{Collection, Cx};
 use crate::runtime::memory::sub;
 use crate::runtime::{drag, pointer};
-use craft_behavior::{Flow, ItemLayout, PointerEvent, SelectionChange, SelectionModel, Sense};
+use craft_behavior::{Flow, ItemLayout, NavShape, PointerEvent, SelectionChange, SelectionModel, Sense};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::any::TypeId;
@@ -36,7 +36,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// [`change_by`](Self::change_by) for a pointer change with no modifiers.
-    // PLAN: rows.rs (`select_rows`, `cell_move`, `cell_press`), marquee.rs and access.rs report through this without their source; their owner passes a `PickBy` (cell_move's is `PickBy::Keys`).
+    // PLAN: plan error: marquee.rs and access.rs still report selection changes without their source.
     pub(super) fn change(&mut self, change: SelectionChange<C::Key>) {
         self.change_by(change, PickBy::Pointer(Mods::NONE));
     }
@@ -140,14 +140,24 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             SelectMode::Single => self.change_by(SelectionChange::Set(vec![key]), by),
             SelectMode::Multi | SelectMode::Cells if (extend || !toggle) && self.selection.cells().is_some() => {
                 let anchor = if extend { self.anchor_at(self.lead.at) } else { at };
-                self.select_rows(comp, anchor, at);
+                self.select_rows(comp, anchor, at, by);
             }
             SelectMode::Multi | SelectMode::Cells => {
                 // With nothing picked, the current item counts as picked: a modified click adds to it, as a file
                 // manager's or a page grid's does.
                 let seed = if extend || toggle { self.current_when_unpicked(comp) } else { None };
-                if extend && toggle {
-                    self.add_range(at);
+                // Items at points have no order a range could follow: Shift adds, Cmd (with or without Shift) toggles.
+                let spatial = self.layout.as_ref().is_some_and(|layout| matches!(layout.nav(), NavShape::Spatial));
+                if spatial && toggle {
+                    self.change_by(SelectionChange::Toggle(key), by);
+                } else if spatial && extend {
+                    if !self.holds(at) {
+                        let mut keys = self.selected_keys(&self.selection);
+                        keys.push(key);
+                        self.change_by(SelectionChange::Set(keys), by);
+                    }
+                } else if extend && toggle {
+                    self.add_range(at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
                     self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
@@ -167,7 +177,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Shift+Cmd: the rows from the anchor to `at` join the selection. `Set` takes its first key as the anchor and its
     /// last as the lead, so the anchor's key goes first and the key of `at` last.
-    fn add_range(&mut self, at: usize) {
+    fn add_range(&mut self, at: usize, by: PickBy) {
         let anchor = self.anchor_at(self.lead.at);
         let anchor_key = self.source.key(anchor);
         let mut keys = self.selected_keys(&self.selection);
@@ -186,7 +196,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if let Some(held) = keys.iter().position(|key| *key == end) {
             keys[held..].rotate_left(1);
         }
-        self.change(SelectionChange::Set(keys));
+        self.change_by(SelectionChange::Set(keys), by);
     }
 }
 
@@ -296,7 +306,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Whether a part of the row `row` that presses (a tab's close button) lies under `pos`, in the collection `id`.
     fn over_pressing_part(&self, ctx: &Context, id: Id, row: usize, pos: Pos2) -> bool {
-        let item = members::item_id(id, &self.source.key(row));
+        let item = members::item_id(ctx, id, &self.source.key(row));
         pointer::shapes_at(ctx, pos)
             .into_iter()
             .any(|(owner, part)| owner == item && part.is_some_and(|part| pointer::part_senses(ctx, owner, part, Sense::CLICK)))
@@ -307,6 +317,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// the host's: a row that left (deleted, or hidden by a filter) is not replaced by its neighbour. The user did not
     /// move the lead, so the new lead does not rest at once.
     pub(super) fn follow_lead_source(&mut self, comp: &C) {
+        if let Some(bound) = comp.items().keyboard_lead.as_deref().and_then(|lead| lead.downcast_ref::<Option<C::Key>>()) {
+            // The host already knows its lead, so following its input sends no movement event back to it.
+            self.lead.key = bound.clone().filter(|key| self.index_of(key).is_some());
+            if let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key)) {
+                self.lead.at = at;
+            }
+            return;
+        }
         let len = self.source.len();
         if let Some(key) = self.lead.key.clone()
             && self.index_of(&key).is_none()

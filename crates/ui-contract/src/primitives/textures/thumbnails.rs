@@ -88,6 +88,14 @@ pub enum ThumbRender {
 /// - Pictures are display-space sRGBA, unmultiplied (`ColorImage::from_rgba_unmultiplied`); colour management is the
 ///   app's and happens before the picture is returned.
 pub trait ThumbSource<K> {
+    /// Leases the identity returned by `revision` for these same inputs while requests, results, cache entries
+    /// or stand-ins reference it. A pointer identity can lease its allocations through `Weak` references without
+    /// retaining the document. The default needs no lease.
+    fn revision_guard(&self, key: &K, request: &ThumbRequest) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        let _ = (key, request);
+        None
+    }
+
     /// The version of `key`'s picture.
     fn revision(&self, key: &K, request: &ThumbRequest) -> Revision;
     /// Makes `key`'s picture, now or as a job.
@@ -336,12 +344,26 @@ impl<K: TextureKey> Thumbnails<K> {
     /// returned when it has one. Otherwise, while [held](Self::hold) or past the pass's render budget, the key's
     /// stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
-    /// submitted at `priority`.
+    /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
         match self.resolve(ctx, source, key, request, priority) {
             TextureState::Loading { stand_in, .. } => TextureState::Loading { stand_in, waited: self.loader.waited(ctx, key) },
             settled => settled,
         }
+    }
+
+    /// Requests, resolves and paints the thumbnail of `key` in `rect`: a [`ThumbRequest::for_cell`] at the rect's longer
+    /// side and the display scale, [`state`](Self::state) at `Priority::VISIBLE`, and [`paint`](Self::paint) with the
+    /// default [`ThumbPaint`], or with the checker off and `paper` under it when `paper` is set. Returns whether the
+    /// store painted; the caller draws its own fallback.
+    pub fn paint_cell(&self, cx: &ContentPainterCx<'_>, rect: Rect, source: &dyn ThumbSource<K>, key: &K, paper: Option<DataColor>) -> bool {
+        let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.pixels_per_point());
+        let state = self.state(cx.painter.ctx(), source, key, &request, Priority::VISIBLE);
+        let paint = match paper {
+            Some(paper) => ThumbPaint::default().checker(false).paper(paper),
+            None => ThumbPaint::default(),
+        };
+        self.paint(cx, rect, &state, &paint)
     }
 
     fn resolve(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
@@ -368,18 +390,24 @@ impl<K: TextureKey> Thumbnails<K> {
                 return stand_in();
             }
         }
+        let guard = source.revision_guard(key, &request);
         match source.render(key, &request) {
             ThumbRender::Ready(image) => {
-                let texture = self.loader.cache().put(ctx, key.clone(), revision, image);
+                let texture = self.loader.cache().put_guarded(ctx, key.clone(), revision, image, guard);
                 let mut inner = self.lock();
                 inner.renders += 1;
                 TextureState::Ready(texture)
             }
             ThumbRender::Blank => {
-                self.loader.cache().put_empty(ctx, key.clone(), revision);
+                self.loader.cache().put_empty_guarded(ctx, key.clone(), revision, guard);
                 TextureState::Empty
             }
-            ThumbRender::Later(job) => self.loader.submit(ctx, key.clone(), revision, priority, job),
+            ThumbRender::Later(job) => {
+                if self.loader.runs_inline() {
+                    self.lock().renders += 1;
+                }
+                self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job)
+            }
         }
     }
 

@@ -108,7 +108,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
         K::Background => c.surface.background,
         K::Canvas => c.surface.canvas,
         K::Chrome => c.surface.chrome,
-        K::Panel | K::Popup | K::Dialog | K::Floating => c.surface.panel,
+        K::Panel | K::Popup | K::Dialog | K::Floating | K::ToolPalette => c.surface.panel,
         K::Raised => c.surface.raised,
         K::Sunken | K::Well => c.surface.sunken,
         K::Pressed => c.state.pressed,
@@ -118,7 +118,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
         K::Brand => c.accent.strong,
     };
     let radius = match kind {
-        K::Background | K::Canvas | K::Chrome | K::Scrim | K::Brand => 0.0,
+        K::Background | K::Canvas | K::Chrome | K::Scrim | K::Brand | K::ToolPalette => 0.0,
         K::Panel | K::Frame => r.panel,
         K::Raised | K::Pressed | K::Sunken | K::Well | K::Knob => r.control,
         K::Popup | K::Dialog => r.surface,
@@ -127,6 +127,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     let shadow = match kind {
         K::Popup | K::Dialog => shadow(tokens.elevation.popup),
         K::Floating => shadow(tokens.elevation.floating),
+        K::ToolPalette => shadow(Elevation::level(1)),
         K::Knob => shadow(tokens.elevation.knob),
         _ => None,
     };
@@ -134,7 +135,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     let stroke = |c: Rgba| SurfaceEdge::Border(Stroke::new(width, color(c)));
     let edge = match (tokens.shape.edge, kind) {
         (_, K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand) => SurfaceEdge::None,
-        (_, K::Popup | K::Dialog | K::Floating | K::Frame) => stroke(c.line.border),
+        (_, K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame) => stroke(c.line.border),
         (Edge::Flat, K::Raised) => stroke(c.line.border),
         (Edge::Flat, K::Sunken | K::Pressed | K::Well) => stroke(c.line.control_edge),
         (Edge::Flat, K::Knob) => stroke(c.line.knob_edge),

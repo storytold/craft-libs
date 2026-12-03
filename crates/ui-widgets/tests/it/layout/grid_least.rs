@@ -4,10 +4,12 @@
 
 use craft_behavior::{ColumnWidth, Mixed};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Grid, Stack};
+use craft_ui::pickers::ComboBox;
 use craft_ui::testing::{Frames, shrink_least_runs, trial};
+use craft_ui::text::TextField;
 use craft_ui::value_drag::PointPicker;
 use egui::{Rect, Ui, Vec2};
 use std::cell::Cell;
@@ -111,4 +113,25 @@ fn labelled_check_boxes_stand_two_to_a_line() {
     assert!(beside(underline, strike), "Strikethrough stands beside Underline: {underline:?} {strike:?}");
     assert!(underline.top() >= bold.bottom() - SNAP, "the second pair is on the next line");
     assert!((italic.left() - strike.left()).abs() <= SNAP, "the second column starts at one edge");
+}
+
+/// A combo box narrows below its widest option, as a text field narrows below its text: in a grid of two fill columns
+/// too narrow for that option, the combo box and the field beside it share the line and stay inside the room.
+#[trial]
+fn a_combo_box_narrows_below_its_widest_option_in_a_grid() {
+    const ROOM: f32 = 160.0;
+    const PAIR: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    let options = [Entry::new(LONG.to_owned(), LONG)];
+    let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    let _ = in_room(ROOM, |ui| {
+        Grid::new(PAIR).show(ui, |ui, _| {
+            let combo = ComboBox::new("Size", Bind::given("1x".to_owned()), &options).show(ui).edit.response.rect;
+            let field = TextField::new("Suffix", Bind::given(String::new())).show(ui).response.rect;
+            seen.set((combo, field));
+        });
+    });
+    let (combo, field) = seen.get();
+    assert!((combo.center().y - field.center().y).abs() <= SNAP, "the field stands beside the combo box: {combo:?} {field:?}");
+    assert!(combo.right() <= field.left() + SNAP, "the combo box ends before the field: {combo:?} {field:?}");
+    assert!(field.right() <= ROOM + SNAP, "both fit the room: {field:?}");
 }
