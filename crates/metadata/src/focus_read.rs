@@ -1,7 +1,7 @@
-//! Reading a file's focus point without reading the file: [`read_header`] asks for the few byte
-//! ranges [`crate::focus::read`] looks at (a TIFF raw's IFD0, its Exif IFD, the maker-note IFD and
-//! the values of the focus tags; a JPEG's Exif segment) and decodes them exactly as a whole-file
-//! read would. On the α1 and the A7S III all of it sits in the first 16 KB of a 50–120 MB ARW, so a
+//! Reading a file's focus point and frame number without reading the file: [`read_header`] asks for
+//! the few byte ranges [`crate::focus::read`] and [`crate::sequence::read`] look at (a TIFF raw's IFD0,
+//! its Exif IFD, the maker-note IFD and the values of their tags; a JPEG's Exif segment) and decodes
+//! them exactly as a whole-file read would. On the α1 and the A7S III all of it sits in the first 16 KB of a 50–120 MB ARW, so a
 //! library of them can be backfilled from a slow disk by reading one small block per photo.
 //!
 //! The ranges are found by walking the structure as the readers do (the IFD tables and the value
@@ -17,7 +17,9 @@
 
 use std::io;
 
+use crate::Metadata;
 use crate::focus::FocusPoint;
+use crate::sequence::{self, CaptureSequence};
 use craft_tiff::{ByteOrder, FieldType, Tiff, tags as t};
 
 /// Bytes read first: the α1's and A7S III's focus data ends before 16 KB, so one read covers it.
@@ -36,25 +38,27 @@ const MAX_SEGMENTS: usize = 1024;
 /// Entries read from one IFD (the TIFF reader's limit).
 const MAX_ENTRIES: u64 = 8192;
 
-/// The focus tags whose values [`crate::focus`] reads from a Sony maker note.
-const FOCUS_TAGS: [u16; 6] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402];
+/// The tags whose values [`crate::focus`] and [`crate::sequence`] read from a Sony maker note.
+const NOTE_TAGS: [u16; 8] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402, sequence::RELEASE_MODE, sequence::SEQUENCE_NUMBER];
 
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderRead {
     /// The focus point a whole-file read gives ([`crate::extract`]`(file).focus`).
     pub focus: Option<FocusPoint>,
+    /// The drive mode and frame number a whole-file read gives ([`crate::extract`]`(file).capture_sequence`).
+    pub sequence: Option<CaptureSequence>,
     /// Bytes read from the file.
     pub bytes_read: u64,
 }
 
-/// The focus point of a file of `len` bytes, reading only what it needs through `read_at(offset,
-/// buf)`, which fills `buf` with the file's bytes at `offset` (an error — a file that shrank or
-/// went away — is returned). A malformed or unknown file is `Ok` with no point.
+/// The focus point and frame number of a file of `len` bytes, reading only what it needs through
+/// `read_at(offset, buf)`, which fills `buf` with the file's bytes at `offset` (an error — a file
+/// that shrank or went away — is returned). A malformed or unknown file is `Ok` with neither.
 pub fn read_header(len: u64, read_at: &mut dyn FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<HeaderRead> {
     let mut reader = Reader { len, read_at, bytes: 0 };
     let head = reader.fetch(0, HEADER_PREFIX.min(len))?;
-    let focus = if head.starts_with(&[0xff, 0xd8]) {
+    let found = if head.starts_with(&[0xff, 0xd8]) {
         jpeg(&mut reader, &head)?
     } else if matches!(Tiff::sniff(&head), Some((_, false))) {
         tiff(&mut reader, head)?
@@ -63,7 +67,8 @@ pub fn read_header(len: u64, read_at: &mut dyn FnMut(u64, &mut [u8]) -> io::Resu
     } else {
         None
     };
-    Ok(HeaderRead { focus, bytes_read: reader.bytes })
+    let (focus, sequence) = found.map(|m| (m.focus, m.capture_sequence)).unwrap_or_default();
+    Ok(HeaderRead { focus, sequence, bytes_read: reader.bytes })
 }
 
 struct Reader<'a> {
@@ -114,11 +119,11 @@ fn budget_is_none<T>(r: io::Result<Option<T>>) -> io::Result<Option<T>> {
 }
 
 /// A JPEG's first `Exif` APP1 segment, found as [`crate::jpeg_segments`] finds it.
-fn jpeg(r: &mut Reader, head: &[u8]) -> io::Result<Option<FocusPoint>> {
+fn jpeg(r: &mut Reader, head: &[u8]) -> io::Result<Option<Metadata>> {
     budget_is_none(jpeg_inner(r, head))
 }
 
-fn jpeg_inner(r: &mut Reader, head: &[u8]) -> io::Result<Option<FocusPoint>> {
+fn jpeg_inner(r: &mut Reader, head: &[u8]) -> io::Result<Option<Metadata>> {
     let len = r.len;
     let at = |r: &mut Reader, start: u64, n: u64| -> io::Result<Vec<u8>> {
         let local = usize::try_from(start).ok().zip(usize::try_from(start.saturating_add(n)).ok()).and_then(|(a, b)| head.get(a..b));
@@ -156,7 +161,7 @@ fn jpeg_inner(r: &mut Reader, head: &[u8]) -> io::Result<Option<FocusPoint>> {
         if marker == 0xe1 {
             let payload = at(r, i + 4, end.saturating_sub(i + 4))?;
             if payload.starts_with(b"Exif\0") {
-                return Ok(crate::read_exif(payload.get(6..).unwrap_or(&[])).focus);
+                return Ok(Some(crate::read_exif(payload.get(6..).unwrap_or(&[]))));
             }
         }
         i = end;
@@ -166,11 +171,11 @@ fn jpeg_inner(r: &mut Reader, head: &[u8]) -> io::Result<Option<FocusPoint>> {
 
 /// A HEIF: its `meta` box, then the Exif item it places, decoded from a buffer of the file's length
 /// holding only those ranges (as [`tiff`] does), so the item is the one a whole-file read picks.
-fn heif(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<FocusPoint>> {
+fn heif(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<Metadata>> {
     budget_is_none(heif_inner(r, head))
 }
 
-fn heif_inner(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<FocusPoint>> {
+fn heif_inner(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<Metadata>> {
     if r.len > MAX_SPARSE_FILE {
         return Ok(None);
     }
@@ -207,11 +212,11 @@ fn heif_inner(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<FocusPoint>> {
         }
     }
     let exif = craft_heif::items::read(&buf).ok().and_then(|(exif, _)| exif);
-    Ok(exif.and_then(|tiff| crate::read_exif(&tiff).focus))
+    Ok(exif.map(|tiff| crate::read_exif(&tiff)))
 }
 
 /// A TIFF raw, decoded from a buffer of its length holding only the ranges [`plan`] asked for.
-fn tiff(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<FocusPoint>> {
+fn tiff(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<Metadata>> {
     if r.len > MAX_SPARSE_FILE {
         return Ok(None);
     }
@@ -229,7 +234,7 @@ fn tiff(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<FocusPoint>> {
                 // huge value must be cut by what leaving it cost, not by what the buffer claims to hold.
                 // The same 8 × / + 1 MiB shape the general TIFF reader uses, over `reader.bytes` instead.
                 let opts = craft_tiff::ParseOptions { value_budget: Some(r.bytes.saturating_mul(8).saturating_add(1 << 20)), ..Default::default() };
-                return Ok(crate::try_read_exif_with(&buf, &opts).ok().and_then(|m| m.focus));
+                return Ok(crate::try_read_exif_with(&buf, &opts).ok());
             }
             Step::Nothing => return Ok(None),
             Step::Need(ranges) => {
@@ -403,9 +408,9 @@ impl Want<'_> {
     }
 }
 
-/// What of a classic TIFF the focus decoder still needs, given what is `loaded`: IFD0 (Make, Model,
+/// What of a classic TIFF the maker-note decoders still need, given what is `loaded`: IFD0 (Make, Model,
 /// the Exif pointer), the Exif IFD (the maker-note entry), the maker note's header and IFD as
-/// `craft_tiff::makernote` locates it, and the focus tags' values.
+/// `craft_tiff::makernote` locates it, and the values of the focus and sequence tags.
 fn plan(buf: &[u8], loaded: &Loaded) -> Step {
     let Some((order, false)) = Tiff::sniff(buf) else { return Step::Nothing };
     let mut w = Want { buf, order, loaded, need: Vec::new() };
@@ -432,7 +437,7 @@ fn plan(buf: &[u8], loaded: &Loaded) -> Step {
     }
     let head = usize::try_from(note.start).ok().zip(usize::try_from(head_end).ok()).and_then(|(a, b)| buf.get(a..b)).unwrap_or(&[]);
     let sony = head.starts_with(b"SONY") || head.starts_with(b"VHAB     \0");
-    // another maker's header: `focus::read` only decodes Sony and header-less notes
+    // another maker's header: `focus::read` and `sequence::read` only decode Sony and header-less notes
     let foreign: [&[u8]; 13] = [
         b"Nikon\0",
         b"FUJIFILM",
@@ -466,7 +471,7 @@ fn plan(buf: &[u8], loaded: &Loaded) -> Step {
             None => return w.step(),
         },
     };
-    for e in entries.iter().filter(|e| FOCUS_TAGS.contains(&e.tag)) {
+    for e in entries.iter().filter(|e| NOTE_TAGS.contains(&e.tag)) {
         w.want(e.start, e.end);
     }
     w.step()
