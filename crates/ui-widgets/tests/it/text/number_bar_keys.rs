@@ -187,3 +187,17 @@ fn a_visit_that_ends_with_enter_forgets_its_value_even_when_tab_comes_back_at_on
     key(&mut fixture, Key::Escape);
     assert_eq!(*value.borrow(), 40.0, "Escape puts back the value of this visit, not of the one before");
 }
+
+/// A read-only field with the Bar keys keeps the focus after Enter, as a plain read-only field does: there is no edit
+/// for Enter to end.
+#[trial]
+fn enter_keeps_the_focus_of_a_read_only_bar_field() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = NumberField::new("Feather", Bind::given(Some(10.0))).id_salt("feather").keys(NumberKeys::Bar).read_only(true).show(ui);
+    });
+    fixture.settle();
+    focus(&mut fixture, "Feather");
+    assert!(fixture.focused().is_some(), "the read-only field takes the focus");
+    key(&mut fixture, Key::Enter);
+    assert!(fixture.focused().is_some(), "Enter leaves a read-only field focused");
+}

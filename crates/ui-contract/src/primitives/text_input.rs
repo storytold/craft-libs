@@ -85,7 +85,7 @@ pub struct TextOptions {
     /// Escape closes (the dialog's Cancel discards its edits).
     pub restore_on_escape: bool,
     /// Enter commits the text as usual and the part then gives up the focus, so the keys that follow reach what is
-    /// around it again (an options bar's field).
+    /// around it again (an options bar's field). Ignored on a read-only part, which keeps the focus.
     pub leave_on_submit: bool,
     /// Monospace text.
     pub mono: bool,

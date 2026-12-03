@@ -1093,7 +1093,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     if was_focused && !menu_open && (!out.focused || left_for_part) {
         state.at_focus = None;
     }
-    if end.submitted && part.options.leave_on_submit && out.focused {
+    if end.submitted && part.options.leave_on_submit && !read_only && out.focused {
         // Enter ended the edit: the field lets the focus go once the scopes have run, so the next keys are the app's.
         // The visit ends in this pass too, so a focus that comes back in the next records its own value.
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
