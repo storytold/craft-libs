@@ -763,11 +763,18 @@ fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, flags: u32) {
     assert!(chunks.iter().any(|c| c.offset > wrap));
 }
 
-/// Frames of one size can put a frame header exactly where the wrapped `movi` size ends: 4 097
-/// frames 1 MiB apart. The `movi` list still runs on to its `idx1`, and the last frame (stored at
+/// Frames of one size can put a frame header exactly where the wrapped `RIFF` and `movi` sizes
+/// end: 4 097 frames 1 MiB apart. The `movi` list still runs on to its `idx1` (or, without one,
+/// the `RIFF` to the end of the file and every frame is scanned), and the last frame (stored at
 /// the first frame's offset) reads its own data.
 #[test]
 fn a_frame_where_the_wrapped_movi_size_ends_is_not_its_end() {
+    for with_idx1 in [true, false] {
+        frames_of_one_size(with_idx1);
+    }
+}
+
+fn frames_of_one_size(with_idx1: bool) {
     let stride = 1u64 << 20;
     let count = 4097u64;
     let mut avih = vec![0u8; 56];
@@ -792,7 +799,7 @@ fn a_frame_where_the_wrapped_movi_size_ends_is_not_its_end() {
         ix.extend_from_slice(&(off as u32).to_le_bytes());
         ix.extend_from_slice(&((stride - 8) as u32).to_le_bytes());
     }
-    let idx1 = chunk(b"idx1", &ix);
+    let idx1 = if with_idx1 { chunk(b"idx1", &ix) } else { Vec::new() };
     let len = idx1_at + idx1.len() as u64;
     head[4..8].copy_from_slice(&((len - 8) as u32).to_le_bytes());
     head[movi as usize - 4..movi as usize].copy_from_slice(&((idx1_at - movi) as u32).to_le_bytes());
@@ -800,7 +807,7 @@ fn a_frame_where_the_wrapped_movi_size_ends_is_not_its_end() {
     runs.push((idx1_at, idx1));
     let src = Runs(runs, len);
     let f = open(&src).unwrap();
-    assert_eq!(f.index, IndexSource::Idx1);
+    assert_eq!(f.index, if with_idx1 { IndexSource::Idx1 } else { IndexSource::Scan });
     assert_eq!(f.streams[0].chunks.len(), count as usize);
     let last = f.read_chunk(&src, 0, count as usize - 1).unwrap();
     assert_eq!(last[..4], ((count - 1) as u32).to_le_bytes());

@@ -421,12 +421,11 @@ fn unwrap_size<S: ByteSource + ?Sized>(src: &S, id: &[u8; 4], data: u64, size: u
     }
     let first_riff = id == b"RIFF" && data == 8;
     let movi = !first_riff && id == b"LIST" && read(src, data, 4).is_ok_and(|t| t == b"movi");
-    // a `movi` list ends at the parent's end or at a chunk that is no stream's data or index
-    // (`idx1`, `JUNK`): frames of equal size can put another frame where a wrapped size ends
+    // the list ends at the parent's end or at a chunk that is no stream's data or index (`idx1`,
+    // `JUNK`, a `RIFF AVIX`): frames of equal size can put another frame where a wrapped size ends
     let ends_at = |size: u64| {
         let at = data + size + (size & 1);
-        chunk_starts(src, at, to)
-            && !(movi && at < to && read(src, at, 4).is_ok_and(|id| id.starts_with(b"ix") || Stream::number(&fourcc(&id, 0)).is_some()))
+        chunk_starts(src, at, to) && !(at < to && read(src, at, 4).is_ok_and(|id| id.starts_with(b"ix") || Stream::number(&fourcc(&id, 0)).is_some()))
     };
     if !first_riff && !movi || ends_at(size) {
         return size;
