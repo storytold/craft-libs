@@ -99,16 +99,8 @@ impl Lazy {
         // A memoized view whose content filled the axis the body around it shares is one of the children that fill
         // that body: a real run shows it in its share, its content's weight times the share of one, as the body gives a
         // child that fills it directly.
-        let share =
-            env.shares().filter(|_| memo && real).and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis)).and_then(
-                |(axis, weight)| match crate::layout::fill_share(&env, axis) {
-                    Some(share) => Some((axis, share * weight)),
-                    None => {
-                        crate::layout::ask_fill_share(&ctx, &env, axis, weight);
-                        None
-                    }
-                },
-            );
+        let pre_fills = env.shares().filter(|_| memo && real).and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis));
+        let share = pre_fills.and_then(|(axis, weight)| view_fill_share(&ctx, &env, axis, weight));
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -228,6 +220,7 @@ impl Lazy {
         let line_extent = content_facts.line_extent(rect.size());
         forward_fills(&ctx, &env, id, fills);
         let content_fills = crate::layout::take_view_content_fill(&ctx, &env, id, memo);
+        note_new_view_fill(&ctx, &env, (real, pre_fills.is_none()), fills);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));
         if let Some(shift) = audited {
             return place_audit_run(ui, &env, Audited { name, id, view, rect, line_extent, row, record: record.as_ref(), shift }, out, &run);
@@ -326,6 +319,27 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
         crate::layout::report_shrink(ui.ctx(), row, id, width, width, Some((width, width)), (false, None));
     }
     took
+}
+
+/// Computes the shared fill extent for a memoized view, or asks for a share record when none exists yet.
+fn view_fill_share(ctx: &egui::Context, env: &Env, axis: craft_behavior::Axis, weight: f32) -> Option<(craft_behavior::Axis, f32)> {
+    match crate::layout::fill_share(env, axis) {
+        Some(share) => Some((axis, share * weight)),
+        None => {
+            crate::layout::ask_fill_share(ctx, env, axis, weight);
+            None
+        }
+    }
+}
+
+/// Counts a newly-filling memoized view whose fill wasn't known before `add` ran under a `fixed_extent` shortcut.
+fn note_new_view_fill(ctx: &egui::Context, env: &Env, (real, fresh): (bool, bool), fills: Option<(craft_behavior::Axis, f32)>) {
+    if real
+        && fresh
+        && let Some((axis, weight)) = fills
+    {
+        crate::layout::ask_fill_share(ctx, env, axis, weight);
+    }
 }
 
 /// Places the audit run of a view that would have replayed, as a replay places it, and compares the run with the kept
