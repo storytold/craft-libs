@@ -240,7 +240,7 @@ impl<'a> ParagraphControls<'a> {
         let env = Env::of(ui);
         let words = env.words::<ParagraphWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit: self.unit };
+        let lengths = Lengths { units: &units, unit: self.unit, target: None };
 
         let aligns: Vec<Toggle<ParagraphChange>> =
             align_toggles(values, &words, vertical).into_iter().chain(justify_toggles(values, &words, point_text)).collect();

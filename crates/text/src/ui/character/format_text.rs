@@ -231,7 +231,7 @@ impl<'a> FormatText<'a> {
         let dialog_words = env.words::<ParagraphDialogWords>();
         let units = env.units();
         let unit = DocUnit::points();
-        let lengths = Lengths { units: &units, unit };
+        let lengths = Lengths { units: &units, unit, target: None };
         let reason = |control: FormatControl| unsupported.iter().find(|(c, _)| *c == control).map(|(_, reason)| reason);
 
         let size_presets = length_menu(&units, unit, self.size_presets);
