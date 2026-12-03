@@ -922,4 +922,4 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
 
 #[cfg(feature = "suite")]
 #[path = "filtering_label_tests.rs"]
-mod filtering_label_tests;
+pub(crate) mod filtering_label_tests;

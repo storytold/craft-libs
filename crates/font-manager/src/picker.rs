@@ -5,7 +5,7 @@
 
 pub(crate) mod banner;
 pub(crate) mod rank;
-mod rows;
+pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
