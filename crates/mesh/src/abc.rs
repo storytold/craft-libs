@@ -331,6 +331,9 @@ impl<'a> Ogawa<'a> {
                 changed = (1, samples.saturating_sub(1));
                 if info & 0x200 != 0 {
                     changed = (c.hinted(hint)?, c.hinted(hint)?);
+                } else if info & 0x800 != 0 {
+                    // A constant property: every sample is the one stored value.
+                    changed = (0, 0);
                 }
                 if info & 0x100 != 0 {
                     sampling = c.hinted(hint)?;
@@ -353,7 +356,9 @@ impl<'a> Ogawa<'a> {
 
     /// The values of `property` at the sample being read.
     fn values(&mut self, property: &Prop) -> Result<Vec<f64>> {
-        if property.samples > self.most_samples {
+        // On a tie, a property on a time sampling of its own wins over one on the default.
+        let timed = property.samples == self.most_samples && self.most_sampling == 0 && property.sampling != 0;
+        if property.samples > self.most_samples || timed {
             (self.most_samples, self.most_sampling) = (property.samples, property.sampling);
         }
         let samples = self.group(property.group)?;

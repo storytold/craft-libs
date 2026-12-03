@@ -1,6 +1,7 @@
-//! Alembic (`.abc` Ogawa) writer: every node as an `AbcGeom_Xform` with one matrix operation,
-//! every mesh as an `AbcGeom_PolyMesh` below its node's transform (named `<node>Shape`), and the
-//! faces of each material as an `AbcGeom_FaceSet` named after the material.
+//! Alembic (`.abc` Ogawa) writer: every node as an `AbcGeom_Xform` with one matrix operation
+//! and `.inherits` (plus `isNotConstantIdentity` when it is not always the identity), every mesh
+//! as an `AbcGeom_PolyMesh` below its node's transform (named `<node>Shape`), and the faces of
+//! each material as an `AbcGeom_FaceSet` named after the material.
 //!
 //! A mesh is written as positions `P` (32-bit floats, with `.selfBnds`), `.faceIndices` and
 //! `.faceCounts` (wound clockwise, as Alembic winds them), per-corner normals `N` when every
@@ -10,7 +11,8 @@
 //!
 //! [`write_animated`] adds samples: the local transforms of some nodes and the positions of some
 //! meshes at each of a list of times, on an acyclic time sampling. Topology, normals and UVs are
-//! written once. Every sample is stored (none is shared with the one before).
+//! written once. Every sample is stored (none is shared with the one before). An animated
+//! property is on that time sampling even with a single sample.
 //!
 //! Sample keys are a 128-bit digest of the sample's bytes, so equal samples get equal keys; it
 //! is not the MD5 digest other writers use.
@@ -18,8 +20,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{DATA_BIT, KEY_BYTES, KIND, OBJECT_HASH_BYTES, OGAWA_MAGIC};
-use crate::{Error, Limits, Mat4, NONE, Result, Scene, too_large};
+use crate::{Error, IDENTITY, Limits, Mat4, NONE, Result, Scene, too_large};
 
+const BOOL: u32 = 0;
 const U8: u32 = 1;
 const U32: u32 = 5;
 const I32: u32 = 6;
@@ -83,7 +86,7 @@ pub fn write_animated(scene: &Scene, animated: &Animated, limits: &Limits) -> Re
         positions.insert(*mesh, frames_of);
     }
 
-    let mut w = Writer { b: vec![0; 16], max: limits.max_data_bytes, sampling: u32::from(frames > 0), visits: 0 };
+    let mut w = Writer { b: vec![0; 16], max: limits.max_data_bytes, visits: 0 };
     let ctx = Ctx { scene, limits, transforms, positions };
     let mut names = Names::default();
     let mut top = Vec::new();
@@ -162,14 +165,30 @@ struct P {
     meta: String,
     info: u32,
     samples: usize,
+    /// Its time sampling: 0, the default, or 1, the sample times of [`Animated`].
+    sampling: u32,
     group: u64,
+}
+
+/// The time sampling of a property: [`ANIMATED`] for one that changes at [`Animated::times`]
+/// (even with a single sample), else the default.
+const STILL: u32 = 0;
+const ANIMATED: u32 = 1;
+
+impl P {
+    /// This property on time sampling `sampling`, which its header then names.
+    fn on(mut self, sampling: u32) -> P {
+        if sampling != STILL {
+            self.info |= 0x100;
+        }
+        self.sampling = sampling;
+        self
+    }
 }
 
 struct Writer {
     b: Vec<u8>,
     max: usize,
-    /// The time sampling of properties with more than one sample.
-    sampling: u32,
     visits: usize,
 }
 
@@ -185,6 +204,19 @@ fn key(raw: &[u8]) -> [u8; KEY_BYTES] {
 
 fn f32s(v: impl IntoIterator<Item = f64>) -> Vec<u8> {
     v.into_iter().flat_map(|x| (x as f32).to_le_bytes()).collect()
+}
+
+/// Points as 32-bit floats; a value too large for one (which would become infinite) is an error.
+fn points_f32(points: &[[f64; 3]]) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(points.len() * 12);
+    for x in points.iter().flatten() {
+        let v = *x as f32;
+        if !v.is_finite() {
+            return Err(Error::Malformed(format!("{KIND}: position {x} is too large for a 32-bit float")));
+        }
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    Ok(out)
 }
 
 fn f64s(v: impl IntoIterator<Item = f64>) -> Vec<u8> {
@@ -244,7 +276,8 @@ impl Writer {
         self.data(&v)
     }
 
-    /// A scalar (`array` false) or array property with one stored sample per entry of `samples`.
+    /// A still scalar (`array` false) or array property with one stored sample per entry of
+    /// `samples` ([`P::on`] puts it on another time sampling).
     fn property(&mut self, name: &str, meta: &str, array: bool, pod: u32, extent: u32, samples: &[Vec<u8>]) -> Result<P> {
         let mut kids = Vec::with_capacity(samples.len() * 2);
         for raw in samples {
@@ -256,11 +289,8 @@ impl Writer {
         }
         let group = self.group(&kids)?;
         let kind: u32 = if array { 2 } else { 1 };
-        let mut info = kind | (2 << 2) | (pod << 4) | (extent << 12);
-        if samples.len() > 1 {
-            info |= 0x100;
-        }
-        Ok(P { name: name.into(), meta: meta.into(), info, samples: samples.len(), group })
+        let info = kind | (2 << 2) | (pod << 4) | (extent << 12);
+        Ok(P { name: name.into(), meta: meta.into(), info, samples: samples.len(), sampling: STILL, group })
     }
 
     fn compound(&mut self, name: &str, meta: &str, props: Vec<P>) -> Result<P> {
@@ -272,7 +302,7 @@ impl Writer {
             if info & 3 != 0 {
                 header.extend_from_slice(&u32_of(p.samples)?.to_le_bytes());
                 if info & 0x100 != 0 {
-                    header.extend_from_slice(&self.sampling.to_le_bytes());
+                    header.extend_from_slice(&p.sampling.to_le_bytes());
                 }
             }
             header.extend_from_slice(&u32_of(p.name.len())?.to_le_bytes());
@@ -283,7 +313,7 @@ impl Writer {
         let mut children: Vec<u64> = props.iter().map(|p| p.group).collect();
         children.push(self.data(&header)?);
         let group = self.group(&children)?;
-        Ok(P { name: name.into(), meta: meta.into(), info: 2 << 2, samples: 0, group })
+        Ok(P { name: name.into(), meta: meta.into(), info: 2 << 2, samples: 0, sampling: STILL, group })
     }
 
     /// An object: its properties, then its children (name, metadata, group).
@@ -315,14 +345,24 @@ impl Writer {
         }
         let scene = ctx.scene;
         let node = scene.nodes.get(index).ok_or_else(|| Error::Malformed(format!("{KIND}: node {index} does not exist")))?;
-        let mats: Vec<Vec<u8>> = match ctx.transforms.get(&index) {
-            Some(frames) => frames.iter().map(|m| f64s(m.iter().copied())).collect(),
-            None => vec![f64s(node.transform.iter().copied())],
+        let (frames, sampling): (&[Mat4], u32) = match ctx.transforms.get(&index) {
+            Some(frames) => (*frames, ANIMATED),
+            None => (std::slice::from_ref(&node.transform), STILL),
         };
-        // One matrix operation (type 3), its sixteen values in each sample.
-        let ops = self.property(".ops", "", false, U8, 1, &[vec![0x30]])?;
-        let vals = self.property(".vals", "", false, F64, 16, &mats)?;
-        let xform = self.compound(".xform", "schema=AbcGeom_Xform_v3", vec![ops, vals])?;
+        let mats: Vec<Vec<u8>> = frames.iter().map(|m| f64s(m.iter().copied())).collect();
+        // Every sample inherits its parent's transform.
+        let inherits = vec![vec![1u8]; mats.len()];
+        let mut props = vec![
+            self.property(".inherits", "", false, BOOL, 1, &inherits)?.on(sampling),
+            // One matrix operation (type 3), its sixteen values in each sample.
+            self.property(".ops", "", false, U8, 1, &[vec![0x30]])?,
+            self.property(".vals", "", false, F64, 16, &mats)?.on(sampling),
+        ];
+        // Its presence tells readers the transform is not always the identity.
+        if sampling == ANIMATED || frames.iter().any(|m| *m != IDENTITY) {
+            props.push(self.property("isNotConstantIdentity", "", false, BOOL, 1, &[vec![1u8]])?);
+        }
+        let xform = self.compound(".xform", "schema=AbcGeom_Xform_v3", props)?;
 
         let mut names = Names::default();
         let mut children = Vec::new();
@@ -374,23 +414,25 @@ impl Writer {
             }
         }
 
-        let frames: Vec<&[[f64; 3]]> = match ctx.positions.get(&index) {
-            Some(f) => f.iter().map(Vec::as_slice).collect(),
-            None => vec![mesh.positions.as_slice()],
+        let (frames, sampling): (Vec<&[[f64; 3]]>, u32) = match ctx.positions.get(&index) {
+            Some(f) => (f.iter().map(Vec::as_slice).collect(), ANIMATED),
+            None => (vec![mesh.positions.as_slice()], STILL),
         };
-        let points: Vec<Vec<u8>> = frames.iter().map(|f| f32s(f.iter().flatten().copied())).collect();
+        let points: Vec<Vec<u8>> = frames.iter().copied().map(points_f32).collect::<Result<_>>()?;
         let boxes: Vec<Vec<u8>> = frames.iter().map(|f| f64s(bounds(f))).collect();
         let mut props = vec![
-            self.property("P", "interpretation=point", true, F32, 3, &points)?,
+            self.property("P", "interpretation=point", true, F32, 3, &points)?.on(sampling),
             self.property(".faceIndices", "", true, I32, 1, &[i32s(&indices)])?,
             self.property(".faceCounts", "", true, I32, 1, &[i32s(&counts)])?,
-            self.property(".selfBnds", "interpretation=box", false, F64, 6, &boxes)?,
+            self.property(".selfBnds", "interpretation=box", false, F64, 6, &boxes)?.on(sampling),
         ];
         if has_normals {
             props.push(self.property("N", "geoScope=fvr;interpretation=normal", true, F32, 3, &[f32s(normals)])?);
         }
         if let Some(set) = uv_set.filter(|_| has_uvs) {
-            let vals = self.property(".vals", "", true, F32, 2, &[f32s(set.iter().flat_map(|[u, v]| [f64::from(*u), 1.0 - f64::from(*v)]))])?;
+            // Readers take the scope from the values, so they carry it as well as the compound.
+            let uv_vals = f32s(set.iter().flat_map(|[u, v]| [f64::from(*u), 1.0 - f64::from(*v)]));
+            let vals = self.property(".vals", "geoScope=fvr;interpretation=vector", true, F32, 2, &[uv_vals])?;
             let ix = self.property(".indices", "", true, U32, 1, &[u32s(&uv_indices)])?;
             props.push(self.compound("uv", "geoScope=fvr;interpretation=vector;podName=float32_t;podExtent=2", vec![vals, ix])?);
         }

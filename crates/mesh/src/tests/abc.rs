@@ -414,3 +414,94 @@ fn the_writer_refuses_what_it_cannot_write_and_stays_in_its_limits() {
     names.sort();
     assert_eq!(names, ["a", "a_2", "a_2_2"]);
 }
+
+/// A quad whose `P` is constant (flag 0x800): three samples on a uniform time sampling, one
+/// stored value and no range of changed samples in its header.
+#[test]
+fn a_constant_property_gives_its_one_value_at_every_sample() {
+    let mut a = Abc { w: Writer::new() };
+    let mut pp = a.array("P", "", F32, 3, &f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]));
+    pp.info |= 0x100 | 0x800;
+    (pp.samples, pp.sampling) = (3, Some(1));
+    let fi = a.array(".faceIndices", "", I32, 1, &i32s(&[0, 1, 2, 3]));
+    let fc = a.array(".faceCounts", "", I32, 1, &i32s(&[4]));
+    let geom = a.compound(".geom", "schema=AbcGeom_PolyMesh_v1", vec![pp, fi, fc]);
+    let mesh = a.object(vec![geom], &[]);
+    let top = a.object(vec![], &[("quad", "schema=AbcGeom_PolyMesh_v1", mesh)]);
+    let mut ts = Vec::new();
+    for (most, per_cycle, start) in [(1u32, 1.0f64, 0.0f64), (3, 0.5, 0.0)] {
+        ts.extend_from_slice(&most.to_le_bytes());
+        ts.extend_from_slice(&per_cycle.to_le_bytes());
+        ts.extend_from_slice(&1u32.to_le_bytes());
+        ts.extend_from_slice(&start.to_le_bytes());
+    }
+    let bytes = a.archive_timed(top, &[], &ts);
+    let limits = Limits::default();
+    for i in 0..3 {
+        assert_eq!(read_at(&bytes, &limits, i).unwrap().meshes[0].positions[1], [1.0, 0.0, 0.0], "sample {i}");
+    }
+    assert_eq!(timeline(&bytes, &limits).unwrap(), Timeline { samples: 3, times: vec![0.0, 0.5, 1.0] });
+}
+
+#[test]
+fn the_writer_refuses_positions_too_large_for_32_bit_floats() {
+    let scene = written_scene();
+    let mut far = scene.meshes[0].positions.clone();
+    far[0][0] = 1e39;
+    let animated = Animated { times: vec![0.0], positions: vec![(0, vec![far])], ..Animated::default() };
+    assert!(matches!(write_animated(&scene, &animated, &Limits::default()), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn a_single_animated_sample_keeps_its_time() {
+    let scene = written_scene();
+    let limits = Limits::default();
+    let at_five = Timeline { samples: 1, times: vec![5.0] };
+    let moved = Animated { times: vec![5.0], transforms: vec![(0, vec![scene.nodes[0].transform])], ..Animated::default() };
+    assert_eq!(timeline(&write_animated(&scene, &moved, &limits).unwrap(), &limits).unwrap(), at_five);
+    let bent = Animated { times: vec![5.0], positions: vec![(0, vec![scene.meshes[0].positions.clone()])], ..Animated::default() };
+    assert_eq!(timeline(&write_animated(&scene, &bent, &limits).unwrap(), &limits).unwrap(), at_five);
+}
+
+/// Where `name` (with its length before it, as a property header writes it) is in `bytes`.
+fn header_names(bytes: &[u8], name: &str) -> Vec<usize> {
+    let mut needle = (name.len() as u32).to_le_bytes().to_vec();
+    needle.extend_from_slice(name.as_bytes());
+    bytes.windows(needle.len()).enumerate().filter(|(_, w)| *w == needle.as_slice()).map(|(i, _)| i).collect()
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+#[test]
+fn written_transforms_say_whether_they_are_the_identity_and_inherit_on_every_sample() {
+    let scene = written_scene();
+    let limits = Limits::default();
+    // Both nodes of the written scene move; a node of `from_meshes` stays at the identity.
+    assert_eq!(header_names(&write(&scene, &limits).unwrap(), "isNotConstantIdentity").len(), 2);
+    let still = Scene::from_meshes(vec![tri_mesh()], Vec::new());
+    assert!(still.nodes.iter().all(|n| n.transform == IDENTITY));
+    assert!(header_names(&write(&still, &limits).unwrap(), "isNotConstantIdentity").is_empty());
+    // An animated identity is still marked, since it may change.
+    let held = Animated { times: vec![0.0, 1.0], transforms: vec![(0, vec![IDENTITY, IDENTITY])], ..Animated::default() };
+    let bytes = write_animated(&still, &held, &limits).unwrap();
+    assert_eq!(header_names(&bytes, "isNotConstantIdentity").len(), 1);
+    // `.inherits` has the samples and time sampling of `.vals`: info, 2 samples, sampling 1.
+    let inherits = header_names(&bytes, ".inherits");
+    assert_eq!(inherits.len(), 1);
+    let at = inherits[0];
+    assert_ne!(u32_at(&bytes, at - 12) & 0x100, 0);
+    assert_eq!([u32_at(&bytes, at - 8), u32_at(&bytes, at - 4)], [2, 1]);
+    assert_eq!(read(&bytes, &limits).unwrap().nodes.len(), still.nodes.len());
+}
+
+#[test]
+fn written_uv_values_carry_their_scope() {
+    let bytes = write(&written_scene(), &Limits::default()).unwrap();
+    let meta = "geoScope=fvr;interpretation=vector";
+    let mut tail = (meta.len() as u32).to_le_bytes().to_vec();
+    tail.extend_from_slice(meta.as_bytes());
+    let carried = header_names(&bytes, ".vals").into_iter().any(|at| bytes[at + 4 + ".vals".len()..].starts_with(&tail));
+    assert!(carried, "the indexed uv .vals has no geoScope");
+}

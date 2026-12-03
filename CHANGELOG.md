@@ -10,12 +10,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   at a given sample: samples that are not stored repeat the one before the first change or after
   the last one, and a property with fewer samples gives its last. `abc::timeline` returns the
   sample count and the time of each sample, taken from the archive's time samplings (cyclic,
-  uniform or acyclic).
+  uniform or acyclic). A constant property (one stored value for all its samples) gives that
+  value at every sample.
 - Alembic writing: `abc::write` writes a scene as an Ogawa archive. It writes an `Xform` per node
-  with one matrix operation, and a `PolyMesh` per mesh with `P`, face indices and counts,
+  with one matrix operation and `.inherits` (and `isNotConstantIdentity` unless it is the
+  identity), and a `PolyMesh` per mesh with `P`, face indices and counts,
   `.selfBnds`, per-corner `N` and indexed `uv`, plus a `FaceSet` per material. `abc::write_animated`
   also writes node transforms and mesh positions at a list of times on an acyclic time sampling.
-  Input is checked (finite, increasing times, one value per sample) and the output is bounded by
+  Input is checked (finite, increasing times, one value per sample, positions that fit a 32-bit float) and the output is bounded by
   `Limits`.
 
 ### Windowless root
