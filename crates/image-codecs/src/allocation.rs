@@ -248,6 +248,23 @@ fn read_le24(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([b[0], b[1], b[2], 0]))
 }
 
+fn tiff_stored_size(bytes: &[u8], limits: &crate::Limits) -> Result<(u32, u32), CodecError> {
+    let format = Format::Tiff;
+    // Header inspection remains available without the optional pixel backend.
+    use crate::codecs::tiff_ifd::{Entry, File, TAG_HEIGHT, TAG_WIDTH};
+    let malformed = || CodecError::malformed(format, "invalid first TIFF directory");
+    let file = File::parse(bytes).ok_or_else(malformed)?;
+    let entries = file.entry_count(file.first_ifd).ok_or_else(malformed)?;
+    if entries.saturating_mul(std::mem::size_of::<Entry>() as u64) > limits.max_alloc {
+        return Err(CodecError::LimitExceeded("TIFF directory exceeds max_alloc".into()));
+    }
+    let directory = file.ifd(file.first_ifd).ok_or_else(malformed)?;
+    let side = |tag| file.tag_uint(&directory, tag).and_then(|v| u32::try_from(v).ok()).ok_or_else(malformed);
+    let (width, height) = (side(TAG_WIDTH)?, side(TAG_HEIGHT)?);
+    limits.check_size(width, height)?;
+    Ok((width, height))
+}
+
 /// Probe the stored dimensions of the first PNG, JPEG, BMP or TIFF image, without decoding
 /// pixels or applying orientation. TIFF uses the first directory even if it is a thumbnail.
 /// The caller's limits bound both the header decoder and the declared output dimensions.
@@ -256,6 +273,9 @@ pub fn probe_stored_size(bytes: &[u8], limits: &crate::Limits) -> Result<(u32, u
     let format = crate::detect(bytes).ok_or(CodecError::UnknownFormat)?;
     if !matches!(format, Format::Png | Format::Jpeg | Format::Bmp | Format::Tiff) {
         return Err(CodecError::unsupported(format, "stored-size probe is not available for this format"));
+    }
+    if format == Format::Tiff && !cfg!(feature = "tiff") {
+        return tiff_stored_size(bytes, limits);
     }
     // The JPEG header reader owns a copy of its input before applying image limits.
     if format == Format::Jpeg && u64::try_from(bytes.len()).map_or(true, |len| len > limits.max_alloc) {
@@ -322,8 +342,27 @@ mod stored_size_tests {
         let limits = crate::Limits::new(100, 100, 10_000, 1 << 20);
         for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg, image::ImageFormat::Bmp, image::ImageFormat::Tiff] {
             let mut out = Cursor::new(Vec::new());
-            image::write_buffer_with_format(&mut out, &[10; 18], 3, 2, image::ExtendedColorType::Rgb8, format).unwrap();
+            if format == image::ImageFormat::Tiff {
+                tiff::encoder::TiffEncoder::new(&mut out).unwrap().write_image::<tiff::encoder::colortype::RGB8>(3, 2, &[10; 18]).unwrap();
+            } else {
+                image::write_buffer_with_format(&mut out, &[10; 18], 3, 2, image::ExtendedColorType::Rgb8, format).unwrap();
+            }
             assert_eq!(probe_stored_size(&out.into_inner(), &limits).unwrap(), (3, 2), "{format:?}");
         }
+    }
+
+    #[test]
+    fn tiff_header_probe_keeps_dimensions_and_allocation_bounded_without_pixels() {
+        let bytes = craft_tiff::plain::encode_rgba16(2, 3, &[0; 24]).unwrap();
+        assert_eq!(tiff_stored_size(&bytes, &crate::Limits::default()).unwrap(), (2, 3));
+        for limits in [
+            crate::Limits { max_width: 1, ..crate::Limits::default() },
+            crate::Limits { max_height: 2, ..crate::Limits::default() },
+            crate::Limits { max_pixels: 5, ..crate::Limits::default() },
+            crate::Limits { max_alloc: 1, ..crate::Limits::default() },
+        ] {
+            assert!(matches!(tiff_stored_size(&bytes, &limits), Err(CodecError::LimitExceeded(_))));
+        }
+        assert!(tiff_stored_size(&bytes[..8], &crate::Limits::default()).is_err());
     }
 }

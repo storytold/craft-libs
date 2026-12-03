@@ -262,6 +262,7 @@ struct FindFields {
 ///   ("All done. We made 3 replacements.").
 #[derive(Debug, craft_ui::contract::Pattern)]
 pub struct FindReplaceDialog {
+    key: Option<String>,
     query: String,
     with: String,
     options: FindOptions,
@@ -287,9 +288,17 @@ pub struct FindReplaceDialog {
 }
 
 impl FindReplaceDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// A dialog opened on `tab` with `query` in Find what.
     pub fn new(query: impl Into<String>, tab: FindTab) -> Self {
         FindReplaceDialog {
+            key: None,
             query: query.into(),
             with: String::new(),
             options: FindOptions::default(),
@@ -436,6 +445,10 @@ impl FindReplaceDialog {
 
 impl StackDialog for FindReplaceDialog {
     type Result = ();
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("find-replace")
@@ -650,7 +663,7 @@ impl StackDialog for FindReplaceDialog {
                 'options: {
                     if !word {
                         check(ui, &words.match_case.clone(), &mut options.match_case, true);
-                        check(ui, &words.whole_words.clone(), &mut options.whole_word, true);
+                        check(ui, &words.find_whole_words_only.clone(), &mut options.whole_word, true);
                         break 'options;
                     }
                     if clicked(&Button::new(words.search_options.clone()).show(ui)) {
@@ -739,13 +752,15 @@ impl StackDialog for FindReplaceDialog {
 type Code = (fn(&FindLabels) -> &str, &'static str);
 
 /// Find what without wildcards.
-const FIND_CODES: [Code; 19] = [
+const FIND_CODES: [Code; 21] = [
     (|w| w.paragraph_mark.as_str(), "^p"),
     (|w| w.tab_character.as_str(), "^t"),
     (|w| w.any_character.as_str(), "^?"),
     (|w| w.any_digit.as_str(), "^#"),
     (|w| w.any_letter.as_str(), "^$"),
     (|w| w.caret_character.as_str(), "^^"),
+    (|w| w.section_character.as_str(), "^%"),
+    (|w| w.paragraph_character.as_str(), "^v"),
     (|w| w.column_break.as_str(), "^n"),
     (|w| w.em_dash.as_str(), "^+"),
     (|w| w.en_dash.as_str(), "^="),
@@ -762,16 +777,23 @@ const FIND_CODES: [Code; 19] = [
 ];
 
 /// Find what with wildcards: the wildcard expressions and the codes that still apply.
-const FIND_WILDCARD_CODES: [Code; 23] = [
+const FIND_WILDCARD_CODES: [Code; 30] = [
     (|w| w.paragraph_mark.as_str(), "^p"),
     (|w| w.tab_character.as_str(), "^t"),
     (|w| w.any_single_character.as_str(), "?"),
+    (|w| w.character_in_range.as_str(), "[-]"),
     (|w| w.any_run.as_str(), "*"),
     (|w| w.any_digit.as_str(), "[0-9]"),
     (|w| w.any_letter.as_str(), "[a-zA-Z]"),
     (|w| w.word_start.as_str(), "<"),
     (|w| w.word_end.as_str(), ">"),
+    (|w| w.wildcard_expression.as_str(), "()"),
+    (|w| w.wildcard_not.as_str(), "[!]"),
+    (|w| w.num_occurrences.as_str(), "{,}"),
+    (|w| w.previous_one_or_more.as_str(), "@"),
     (|w| w.caret_character.as_str(), "^^"),
+    (|w| w.section_character.as_str(), "^%"),
+    (|w| w.paragraph_character.as_str(), "^v"),
     (|w| w.column_break.as_str(), "^n"),
     (|w| w.em_dash.as_str(), "^+"),
     (|w| w.en_dash.as_str(), "^="),
@@ -789,10 +811,12 @@ const FIND_WILDCARD_CODES: [Code; 23] = [
 ];
 
 /// Replace with.
-const REPLACE_CODES: [Code; 15] = [
+const REPLACE_CODES: [Code; 17] = [
     (|w| w.paragraph_mark.as_str(), "^p"),
     (|w| w.tab_character.as_str(), "^t"),
     (|w| w.caret_character.as_str(), "^^"),
+    (|w| w.section_character.as_str(), "^%"),
+    (|w| w.paragraph_character.as_str(), "^v"),
     (|w| w.column_break.as_str(), "^n"),
     (|w| w.em_dash.as_str(), "^+"),
     (|w| w.en_dash.as_str(), "^="),

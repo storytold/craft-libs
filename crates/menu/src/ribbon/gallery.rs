@@ -9,9 +9,11 @@ use std::hash::Hash;
 use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, NavShape, PartKey, Roving, Selection, SelectionChange, Sense};
 use craft_keymap::{Chord, CommandRef, Key};
 use craft_ui::buttons::IconButton;
+use craft_ui::contract::overlay::Anchor;
 use craft_ui::contract::{
-    Access, Bind, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome, Overlay,
-    OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _, WordSetCx as _,
+    Access, Bind, BodyCx, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome,
+    Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _,
+    WordSetCx as _,
 };
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::list::{ThumbAspect, ThumbSize};
@@ -24,6 +26,7 @@ use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
 use super::GroupLevel;
+use super::group::RowBottom;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -289,8 +292,8 @@ pub enum GalleryMore<'a> {
     Grid,
     /// The command that opens the app's own surface.
     Command(CommandRef),
-    /// The app's menu body.
-    Body(&'a mut dyn FnMut(&mut Ui)),
+    /// The app's menu body; its context can request that the More popover close after a pick.
+    Body(&'a mut dyn FnMut(&mut Ui, &mut BodyCx<'_>)),
 }
 
 /// What a gallery reports for a pass.
@@ -586,8 +589,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
     }
 
     /// Places the tiles from the start edge and the column of buttons at the end edge, and declares them as one
-    /// roving group in reading order. Which items the tiles hold follows the remembered step, which `update`, `paint`
-    /// and `access` read; the part set depends only on the count.
+    /// roving group in reading order. Which items the tiles hold follows the remembered step, which the tiles' tooltips,
+    /// `update`, `paint` and `access` read; the part set depends only on the count.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let sizes = self.sizes(cx);
         let level = cx.env.get::<GroupLevel>();
@@ -597,10 +600,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let (column, rest) = Flow::new(rect, cx.flow.is_rtl()).take_end(if buttons { sizes.button.x } else { 0.0 });
         self.column = if buttons { column } else { Rect::NOTHING };
         self.laid.clear();
+        let start = self.start_of(&cx.recall::<State>(), level);
         for at in 0..shown {
             let cell = rest.span(at as f32 * (sizes.tile.x + sizes.gap), sizes.tile.x);
             self.laid.push(cell);
-            cx.part(TILE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            // The pointer over a tile fills it and names the item: a captioned tile's name elides.
+            let part = cx.part(TILE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer();
+            if let Some(item) = self.items.get(start + at) {
+                part.tooltip(item.label.clone());
+            }
         }
         let height = column.height() / 3.0;
         let cell = |at: usize| Rect::from_min_size(column.min + Vec2::new(0.0, at as f32 * height), Vec2::new(column.width(), height));
@@ -657,10 +665,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let popup = cx.popup("more");
         let name = cx.label();
         let (items, current, aspect, size) = (self.items, self.current_at(), self.aspect, self.thumb_size);
+        // In a ribbon row the list hangs from the More column, below the row, clear of the captions of the taller controls
+        // beside the gallery.
+        let overlay = match cx.env.get::<RowBottom>().0 {
+            Some(bottom) if self.column.is_positive() => {
+                Overlay::popover().anchor(Anchor::Rect(self.column.with_max_y(self.column.max.y.max(bottom))))
+            }
+            _ => Overlay::popover(),
+        };
         let more = &mut self.more;
-        let shown = ui.show(popup, Overlay::popover(), |ui, _| match more {
+        let shown = ui.show(popup, overlay, |ui, body_cx| match more {
             GalleryMore::Body(body) => {
-                (**body)(ui);
+                (**body)(ui, body_cx);
                 GridResult::default()
             }
             _ => grid(ui, &name, items, current, aspect, size),
