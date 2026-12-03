@@ -395,6 +395,7 @@ pub(crate) struct PointerRead {
     /// The pass's time in seconds.
     pub time: f64,
     pub kind: PointerKind,
+    pub verified_kind: Option<PointerKind>,
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
@@ -440,6 +441,7 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let injected_pen = super::injected::pen(ctx);
+    let injected_step = super::injected::in_pass(ctx);
     let pen = crate::runtime::pen::source(ctx).filter(|_| injected_pen.is_none());
     let pointed = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. })));
     let (zoom_modifier, line, zoom_speed) = ctx
@@ -556,6 +558,14 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             Some(tablet) if pen_active => (PointerKind::Pen, tablet.current),
             _ => (PointerKind::Mouse, None),
         };
+        // Mouse is the legacy fallback kind, including when a tablet hook is unavailable.
+        // Only an explicit platform fact establishes a mouse for device-specific behavior.
+        let verified_kind = match &tablet {
+            _ if injected_step => injected_pen.map(|_| PointerKind::Pen),
+            _ if touched => Some(PointerKind::Touch),
+            Some(tablet) => tablet.verified_kind,
+            None => None,
+        };
         for (nr, &at) in moves.iter().enumerate() {
             let paired = match &tablet {
                 _ if touched => touch_sample,
@@ -590,6 +600,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             press_mods,
             time: input.time,
             kind,
+            verified_kind,
             sample,
             focus_lost,
             stirred: stirred || keys_stirred,

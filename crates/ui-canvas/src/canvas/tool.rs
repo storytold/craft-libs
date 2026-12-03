@@ -40,12 +40,15 @@ pub struct ToolPointer {
     pub time: f64,
     /// Mouse, pen or touch, from the pass's pointer frame.
     pub kind: PointerKind,
+    /// The platform's verified device kind; unknown when the input route cannot distinguish it.
+    /// Unlike `kind`, this never infers a mouse from absent tablet data.
+    pub verified_kind: Option<PointerKind>,
 }
 
 impl ToolPointer {
     /// A mouse sample of `button` at `pos` and `time`, with no modifiers and no press.
     pub const fn new(pos: Pos2, button: PointerButton, time: f64) -> Self {
-        ToolPointer { pos, mods: Mods::NONE, sample: PointerSample::new(1.0), button, clicks: 0, time, kind: PointerKind::Mouse }
+        ToolPointer { pos, mods: Mods::NONE, sample: PointerSample::new(1.0), button, clicks: 0, time, kind: PointerKind::Mouse, verified_kind: None }
     }
 
     /// The modifiers held.
@@ -66,6 +69,13 @@ impl ToolPointer {
     #[must_use]
     pub const fn kind(mut self, kind: PointerKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Sets a device kind explicitly established by the input route, or leaves it unknown.
+    #[must_use]
+    pub const fn verified_kind(mut self, kind: Option<PointerKind>) -> Self {
+        self.verified_kind = kind;
         self
     }
 
