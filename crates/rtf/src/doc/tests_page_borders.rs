@@ -1,0 +1,23 @@
+//! Page borders (`\pgbrdrt`, `\pgbrdrl`, `\pgbrdrb`, `\pgbrdrr` with the border words, [RTF 1.9.1]
+//! section formatting) are read into the section and written back, apart from the paragraph's own.
+
+use super::*;
+use craft_wordmodel::props::BorderStyle;
+
+#[test]
+fn page_borders_survive_a_save_and_are_not_the_paragraphs() {
+    let rtf = br"{\rtf1\ansi{\colortbl;\red200\green10\blue20;}\sectd\pgbrdrt\brdrs\brdrw20\brdrcf1\pgbrdrb\brdrdb\brdrw30\pard\brdrb\brdrs\brdrw10 Text\par}";
+    let d = import(rtf).unwrap();
+    let borders = |d: &Document| d.last_section.page_borders.expect("page borders");
+    let b = borders(&d);
+    assert_eq!(b.top.map(|x| x.style), Some(BorderStyle::Single));
+    assert_eq!(b.bottom.map(|x| x.style), Some(BorderStyle::Double));
+    assert!(b.left.is_none() && b.right.is_none());
+    assert!(b.top.and_then(|x| x.color).is_some(), "{b:?}");
+    // The paragraph's own bottom border is its own: it did not become the page's, and the page's did not become its.
+    let para = d.body.iter().find_map(|x| x.as_para()).unwrap();
+    assert_eq!(para.props.borders.and_then(|x| x.bottom).map(|x| x.style), Some(BorderStyle::Single));
+    assert_eq!(para.props.borders.and_then(|x| x.top), None);
+    let again = import(export(&d).as_bytes()).unwrap();
+    assert_eq!(borders(&again), b);
+}

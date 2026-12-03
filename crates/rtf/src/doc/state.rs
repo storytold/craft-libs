@@ -364,6 +364,8 @@ pub(super) struct SecFmt {
     pub(super) pgn_start: Option<i32>,
     pub(super) pgn_fmt: craft_wordmodel::section::NumFormat,
     pub(super) title_page: bool,
+    /// The page borders (`\pgbrdrt`...).
+    pub(super) pgb: craft_wordmodel::props::Borders,
 }
 
 impl SecFmt {
@@ -397,6 +399,7 @@ impl SecFmt {
         }
         s.page_num_format = self.pgn_fmt;
         s.title_page = self.title_page;
+        s.page_borders = self.pgb.any_visible().then_some(self.pgb);
         s
     }
 }

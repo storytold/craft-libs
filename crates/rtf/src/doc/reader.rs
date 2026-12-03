@@ -36,6 +36,8 @@ pub(super) struct Reader {
     /// The cell border side being described (`\clbrdrt`, `l`, `b`, `r`): its line style, width
     /// and colour follow.
     pub(super) cell_side: Option<char>,
+    /// The page border side (`\pgbrdrt`, `l`, `b`, `r`) being described: its line style, width and colour follow.
+    pub(super) page_side: Option<char>,
     /// Each table row's cell right edges (`\cellx`, twips), for the table's column grid.
     table_rights: Vec<Vec<i32>>,
     pub(super) colors: Vec<Option<Rgb>>,
@@ -147,11 +149,17 @@ impl Reader {
         o
     }
 
-    /// The border of the cell side being described, else of the paragraph side.
+    /// Whether a border side is being described: a cell's, the page's or the paragraph's.
+    pub(super) fn border_target(&self) -> bool {
+        self.cell_side.is_some() || self.page_side.is_some() || self.st.border_side.is_some()
+    }
+
+    /// The border of the cell side being described, else of the page side, else of the paragraph side.
     pub(super) fn cell_border_slot(&mut self) -> Option<&mut Option<craft_wordmodel::props::Border>> {
-        let (b, side) = match self.cell_side {
-            Some(c) => (&mut self.def_cur.borders, c),
-            None => (&mut self.st.borders, self.st.border_side?),
+        let (b, side) = match (self.cell_side, self.page_side) {
+            (Some(c), _) => (&mut self.def_cur.borders, c),
+            (None, Some(c)) => (&mut self.sec.pgb, c),
+            (None, None) => (&mut self.st.borders, self.st.border_side?),
         };
         match side {
             't' => Some(&mut b.top),
