@@ -102,16 +102,18 @@ fn copied(len: usize, copy: impl FnOnce(&mut [u8]) -> Result<(), BytesRefused>) 
 fn copy_view(array: &js_sys::Uint8Array, into: &mut [u8]) -> Result<(), BytesRefused> {
     let buffer = typed_array_field(array, "buffer").ok_or(BytesRefused::Unreadable)?;
     let offset = typed_array_field(array, "byteOffset").ok_or(BytesRefused::Unreadable)?;
-    let args = js_sys::Array::of3(&buffer, &offset, &JsValue::from_f64(into.len() as f64));
-    let view: js_sys::Uint8Array = js_sys::Reflect::construct(&js_sys::Uint8Array::new_with_length(0).constructor(), &args)
-        .ok()
-        .and_then(|view| view.dyn_into().ok())
-        .ok_or(BytesRefused::Unreadable)?;
+    let view = new_view(&js_sys::Array::of3(&buffer, &offset, &JsValue::from_f64(into.len() as f64))).ok_or(BytesRefused::Unreadable)?;
     if view.length() as usize != into.len() {
         return Err(BytesRefused::Unreadable);
     }
     view.copy_to(into);
     Ok(())
+}
+
+/// A `Uint8Array` built by this module's own constructor from `args`, or `None` when the
+/// constructor throws, as it does for a detached buffer.
+fn new_view(args: &js_sys::Array) -> Option<js_sys::Uint8Array> {
+    js_sys::Reflect::construct(&js_sys::Uint8Array::new_with_length(0).constructor(), args).ok()?.dyn_into().ok()
 }
 
 /// A `Blob`'s size, read by `Blob.prototype`'s getter (a `File`'s too), so an object the page
@@ -499,6 +501,7 @@ fn byte_length(bytes: &JsValue) -> Result<usize, FontsProblem> {
 }
 
 /// `file` (a `Blob`; its `size` field is ignored for the Blob's own) or `bytes` (an `ArrayBuffer` or `Uint8Array`), not copied.
+/// An `ArrayBuffer` the page detached (transferred away) can't be viewed, so it is `None` too.
 fn file_data(data: &JsValue) -> Option<FileData> {
     let file = get(data, "file");
     if let Some(blob) = file.dyn_ref::<web_sys::Blob>() {
@@ -508,7 +511,7 @@ fn file_data(data: &JsValue) -> Option<FileData> {
     if let Some(array) = bytes.dyn_ref::<js_sys::Uint8Array>() {
         Some(FileData::Bytes(array.clone()))
     } else if bytes.is_instance_of::<js_sys::ArrayBuffer>() {
-        Some(FileData::Bytes(js_sys::Uint8Array::new(&bytes)))
+        new_view(&js_sys::Array::of1(&bytes)).map(FileData::Bytes)
     } else {
         None
     }
@@ -601,6 +604,7 @@ mod tests {
         assert_eq!((page, insertion, width, height), (2, [10.0, 20.0, 3.0], 100.0, 80.0));
         for (key, value) in [
             ("bytes", JsValue::NULL),
+            ("bytes", detached().into()),
             ("page", 0.into()),
             ("page", 1.5.into()),
             ("page", f64::INFINITY.into()),
@@ -811,5 +815,12 @@ mod tests {
 
     fn buffer(len: u32) -> js_sys::ArrayBuffer {
         js_sys::ArrayBuffer::new(len)
+    }
+
+    /// A buffer the page transferred away, so no view can be built on it.
+    fn detached() -> js_sys::ArrayBuffer {
+        let detached = buffer(3);
+        detached.transfer().expect("ArrayBuffer.prototype.transfer");
+        detached
     }
 }
