@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use craft_behavior::{IconId, MotionMode};
 use craft_keymap::CommandRef;
-use craft_menu::ribbon::{GroupWords, RibbonFit, RibbonLook, RibbonWords};
+use craft_menu::ribbon::{GroupWords, RibbonBody, RibbonFit, RibbonLook, RibbonWords};
 use craft_menu::{
     Gallery, GalleryFace, GalleryItem, GalleryMore, GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan,
 };
 use craft_ui::buttons::{Arrangement, Button, SplitButton};
-use craft_ui::contract::{Bind, BodyCx, Entry, MemoProps, MemoView, Props as _, Role, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Entry, MemoProps, MemoView, Outbox, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
 use craft_ui::primitives::ContentPainterCx;
@@ -404,6 +404,8 @@ fn slide(direction: Direction, motion: MotionMode, from: usize, to: usize) -> (f
     assert_eq!(shown.get(), to, "the click on the tab showed it");
     let title = ["Alpha", "Beta", "Gamma"][to];
     let mut first = group_x(&controls, title);
+    // At rest `Region::slide` stays inline with no transform layer, so starting a slide spawns the transform `Area`
+    // fresh; as in `first_and_settled`, a newly spawned `Area` paints nothing in its first frame.
     if first.is_nan() {
         fixture.frame(Vec::new());
         first = group_x(&controls, title);
@@ -967,4 +969,103 @@ fn settled_ribbon_replays_inside_a_memo_view() {
     let runs: Vec<MemoRun> =
         last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
     assert_eq!(runs, vec![MemoRun::Replayed], "an idle settled ribbon should replay inside its MemoView: {runs:?}");
+}
+
+/// Props for the memoized ribbon context-menu replay test.
+#[derive(MemoProps)]
+struct MemoRibbonWithMenu<'a> {
+    picked: Outbox<'a, bool>,
+}
+
+fn show_memo_ribbon_with_menu(props: &mut MemoRibbonWithMenu<'_>, ui: &mut Ui) {
+    let tabs = [RibbonTab::new(0_usize, "Home")];
+    let mut body = |ui: &mut Ui, _request: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+        if MenuItem::new(MENU_ROW).show(ui).ran {
+            props.picked.send(true);
+        }
+    };
+    let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).context_menu(&mut body).show(ui, |row, _| {
+        row.group(RibbonGroup::new("clip", "Clipboard", IconId::new("list").into()), |ui| {
+            Button::new("Paste").command(CommandRef::new("edit.paste")).arrangement(Arrangement::Stacked).show(ui);
+        });
+    });
+}
+
+/// A ribbon context menu opened inside a `MemoView` stays open while the pointer moves off the ribbon and the
+/// `MemoView` replays for multiple frames, then remains open and clickable when the pointer returns to the menu.
+#[trial]
+fn ribbon_context_menu_stays_open_across_memo_view_replays() {
+    let ctx_slot = Rc::new(RefCell::new(None));
+    let capture = ctx_slot.clone();
+    let picked = Rc::new(Cell::new(false));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        *capture.borrow_mut() = Some(ui.ctx().clone());
+        let mut out = Vec::new();
+        let _ = MemoView::new("ribbon", MemoRibbonWithMenu { picked: Outbox::new(&mut out) }, show_memo_ribbon_with_menu).show(ui);
+        if !out.is_empty() {
+            seen.set(true);
+        }
+    });
+    fixture.room(vec2(600.0, 400.0));
+    fixture.settle();
+
+    let paste = fixture.by_label("Paste").expect("the control");
+    right_click(&mut fixture, paste.rect.center());
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click opens the ribbon's context menu");
+
+    // Move the pointer onto empty document space below the ribbon/menu and let the menu's opening fade settle so
+    // MemoView replays across idle frames.
+    fixture.frame(vec![Event::PointerMoved(Pos2::new(10.0, 380.0))]).advance(2.0).settle();
+    fixture.idle(3);
+    let ctx = ctx_slot.borrow().clone().expect("egui context");
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbonWithMenu")).map(|(_, _, run)| run).collect();
+    assert_eq!(runs, vec![MemoRun::Replayed], "the ribbon with an open menu replays while pointer is away: {runs:?}");
+
+    let row = fixture.by_label(MENU_ROW).expect("the menu must stay open across replayed frames");
+    fixture.click(&row);
+    assert!(picked.get(), "clicking the menu item after replayed frames must still succeed");
+}
+
+/// Under `RibbonBody::Card`, right-clicking both the outer padding margin and the empty row background opens the
+/// context menu with no command, anchored at the same outer region rect.
+#[trial]
+fn card_ribbon_context_menu_opens_from_margin_and_row_with_consistent_anchor() {
+    let seen: Rc<RefCell<Vec<RibbonMenuRequest>>> = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let mut look = RibbonLook::default();
+    look.body = RibbonBody::Card;
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let mut body = |ui: &mut Ui, request: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+            log.borrow_mut().push(request.clone());
+            MenuItem::new(MENU_ROW).show(ui);
+        };
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).context_menu(&mut body).show(ui, |row, _| {
+            group(row, "clip", "Clipboard", &["Paste"]);
+        });
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+
+    let paste = fixture.by_label("Paste").expect("the control");
+    // Right-click in the outer left margin of the Card region (`x = 2.0`, inside the padding inset).
+    right_click(&mut fixture, Pos2::new(2.0, paste.rect.center().y));
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click in the Card margin opens the menu");
+    let margin_at = seen.borrow().last().expect("margin request").at;
+    assert!(seen.borrow().iter().all(|req| req.command.is_none()), "margin click carries no command");
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    seen.borrow_mut().clear();
+
+    // Right-click on the empty row background inside the Card (`x = 500.0`).
+    right_click(&mut fixture, Pos2::new(500.0, paste.rect.center().y));
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click on the Card row background opens the menu");
+    let row_at = seen.borrow().last().expect("row request").at;
+    assert!(seen.borrow().iter().all(|req| req.command.is_none()), "row background click carries no command");
+    assert!(
+        (margin_at.x - row_at.x).abs() < 0.5 && (margin_at.y - row_at.y).abs() < 0.5,
+        "both anchor on the outer Region rect: {margin_at:?} vs {row_at:?}"
+    );
 }

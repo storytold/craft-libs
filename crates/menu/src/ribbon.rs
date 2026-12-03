@@ -310,6 +310,23 @@ fn context_menu(
     }
     if !open {
         with_session(ui.ctx(), slot, |held: &mut HeldMenu| held.menu = None);
+    } else {
+        // A MemoView replay does not run `Ribbon::show`, so keep `held.frame` current from its journal while the menu
+        // is open; a frame where the ribbon neither ran nor replayed still clears the stale menu.
+        craft_ui::runtime::journal(
+            ui.ctx(),
+            || slot,
+            |ctx, &slot| {
+                let frame = ctx.cumulative_frame_nr();
+                with_session(ctx, slot, |held: &mut HeldMenu| {
+                    if held.frame.saturating_add(1) < frame {
+                        held.menu = None;
+                    } else {
+                        held.frame = frame;
+                    }
+                });
+            },
+        );
     }
 }
 
@@ -379,12 +396,13 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
         row_id
     });
     // The inner `Row` fills the region and sits above it on the same layer at rest, so right-clicks on empty row space
-    // arrive on `Row` as a context request without a command.
+    // arrive on `Row` as a context request without a command. Anchor on the outer `Region` rect to match the Card
+    // inset behavior.
     if region.output.own.is_none()
         && let Some(row_id) = region.inner.flatten()
-        && let Some((_, rect)) = region.output.requests.iter().find(|(asked, _)| *asked == row_id)
+        && region.output.requests.iter().any(|(asked, _)| *asked == row_id)
     {
-        region.output.own = Some(*rect);
+        region.output.own = Some(region.output.response.rect);
     }
     region.output
 }
