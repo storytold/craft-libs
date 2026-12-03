@@ -147,9 +147,9 @@ pub(crate) struct Cursors(IdMap<Cursor>);
 pub(crate) struct FillCounts(IdMap<f32>);
 
 /// The memoized views running this pass whose content holds a direct child that fills the axis the body around the
-/// view shares (`Scoped::fill_view`), by view id, with that axis and the filling child's weight.
+/// view shares (`Scoped::fill_view`), by view id, with that axis and the weight of each such child, by child id.
 #[derive(Default)]
-pub(crate) struct ViewFills(IdMap<(Axis, f32)>);
+pub(crate) struct ViewFills(IdMap<(Axis, IdMap<f32>)>);
 
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
 /// settles its width from the others, and the column's second sweep gives it the settled width.
@@ -477,9 +477,7 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     if !given {
         return measured;
     }
-    if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
-        pass_state::with::<ViewFills, _>(ui.ctx(), |fills| fills.0.insert(view, (along, weight)));
-    }
+    note_view_fill(ui.ctx(), env, id, axis, weight);
     // In a body that shares the axis and scrolls along it, a share never cuts the child's content: what is past the
     // view scrolls.
     if env.fill_body.is_some_and(|(_, along)| along == axis) && view_room(ui, env, axis).is_some() {
@@ -489,12 +487,16 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
             MainFill::Room(_) => measured,
         };
     }
-    if !offered.is_finite() {
+    // A direct child of a memoized view's content in a body that shares the axis is one of that body's children that
+    // fill it, though the view's own room is unbounded: it is counted, then takes its share, as shown without the view.
+    let in_view = env.fill_view.is_some_and(|(_, along)| along == axis) && env.fill_body.is_some_and(|(_, along)| along == axis);
+    if !offered.is_finite() && !in_view {
         return measured;
     }
     match main_fill(ui, env, id, axis, weight) {
         MainFill::Measuring => 0.0,
         MainFill::Share(share, least) => least.max(share * weight),
+        MainFill::Room(_) if !offered.is_finite() => measured,
         MainFill::Room(least) => least.max(offered),
     }
 }
@@ -535,15 +537,25 @@ pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
     }
 }
 
+/// Notes the child `id` placed under `env` that fills `axis` with `weight` for the memoized view whose content it is a
+/// direct child of (`Scoped::fill_view`), when that view's body shares `axis`. A memoized view in that content notes the
+/// sum of its own filling children, so the outer view counts them when it replays.
+pub(crate) fn note_view_fill(ctx: &egui::Context, env: &Env, id: Id, axis: Axis, weight: f32) {
+    if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
+        pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.entry(view).or_insert_with(|| (along, IdMap::default())).1.insert(id, weight));
+    }
+}
+
 /// Opens the record of whether the content of the memoized view `view` fills the axis its body shares, before its run.
 pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
     pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view));
 }
 
-/// The axis the content of the memoized view `view` filled in the run that just ended, with the filling child's weight,
-/// as `fill_size` noted them; closes the record.
+/// The axis the content of the memoized view `view` filled in the run that just ended, with the sum of the weights of
+/// the children that filled it, as `fill_size` noted them; closes the record. The view is counted with that sum, as
+/// its filling children shown without the view would be.
 pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id) -> Option<(Axis, f32)> {
-    pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))
+    pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view)).map(|(axis, weights)| (axis, weights.values().sum()))
 }
 
 /// The share of one weight a child placed under `env` that fills its body along `axis` takes there, once its body knows

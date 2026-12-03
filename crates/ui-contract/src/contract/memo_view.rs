@@ -78,9 +78,10 @@ use std::sync::Arc;
 /// in.
 ///
 /// In a `Stack` or `Row` body that shares its height or width among the children that fill it, a view whose content
-/// fills that axis (a direct child of the content given it to fill, as a fill-width bar in a shell slot) is one of
-/// those children, as that child shown without the view would be: the body counts it, and gives it its share as the
-/// room of its place, so a new share runs it. Which axis its content filled is kept with its measure. In a shrinking
+/// fills that axis (a direct child of the content given it to fill, as a fill-width bar in a shell slot) holds those
+/// children: each such child is one of them, as shown without the view, which the body counts with its weight and gives
+/// its share, so a new share runs the view. Which axis its content filled is kept with its measure, with the sum of
+/// those children's weights. In a shrinking
 /// `Row` that does not share its width, its content sizes from its content along x: a child that fills there takes its
 /// measured width.
 ///
@@ -141,9 +142,12 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     pub fn show(self, ui: &mut Ui) -> Option<R> {
         let MemoView { lazy, mut props, show } = self;
         let ctx = ui.ctx().clone();
-        // In the counting sweep of a shrinking row the view reports what it takes in no room, as a leaf there does.
+        // In the counting sweep of a shrinking row the view reports what it takes in no room, as a leaf there does. Once
+        // the row knows the share of its children that fill it, those in the view measure in the room their share
+        // leaves them, as shown without the view (`Scoped::start_view_room`).
         let env = Env::of(ui);
-        let (env, unbounded) = if matches!(env.shrink, Some(Shrink::Count(_))) {
+        let sharing = env.shares() == Some(craft_behavior::Axis::X) && env.fill_share.is_some();
+        let (env, unbounded) = if matches!(env.shrink, Some(Shrink::Count(_))) && !sharing {
             let env = env.derive_local(|scoped| scoped.unbounded.0 = true);
             let installed = Env::install_for(ui, env.clone());
             (env, Some(installed))
@@ -152,6 +156,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         };
         let id = lazy.id(ui, &env);
         let (key, follows) = Self::key(&ctx, &env, &props, show);
+        let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
         let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key), |ui, run| {
             // The content is a layout room of its own: the flow of the body around it does not reach in. It keeps how
             // that body sizes from its content, whether its leaves fit their room and which axis it shares among the
@@ -163,7 +168,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
-                    scoped.start_view_room(id, flow);
+                    scoped.start_view_room(id, flow, on_line);
                     scoped.view_version = follows.then_some(key);
                 }),
             );

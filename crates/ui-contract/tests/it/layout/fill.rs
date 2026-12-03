@@ -5,8 +5,8 @@
 use crate::collection::kit::{Count, List, Row as ListRow};
 use craft_behavior::{Proposal, Sense};
 use craft_ui::contract::{
-    Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing,
+    Common, Component, ContainerProps, Cx, MeasureCx, MemoProps, MemoView, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::style::StyleCx;
@@ -356,6 +356,103 @@ fn children_that_fill_share_the_room_by_their_weights() {
         let ([a, b], _) = weighted(weights, fresh());
         let dump = format!("{weights:?}: {a:?}, {b:?} against {even_a:?}, {even_b:?}");
         assert!((a.width() - even_a.width()).abs() < 1.0 && (b.width() - even_b.width()).abs() < 1.0, "the equal split: {dump}");
+    }
+}
+
+/// A leaf that fills the width and wraps: it is `IDEAL` wide at most and `LEAST` at least, and its height grows as its
+/// room narrows, `IDEAL * LINE / width` at the width it is offered.
+#[derive(Component)]
+struct Wrapping<'a> {
+    #[common]
+    common: Common,
+    seen: &'a RefCell<Seen>,
+}
+
+impl Component for Wrapping<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: WrappingStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if cx.proposal == Proposal::Min {
+            return Vec2::new(LEAST, IDEAL * LINE / LEAST);
+        }
+        let width = cx.room.unwrap_or(IDEAL).clamp(LEAST, IDEAL);
+        Vec2::new(width, IDEAL * LINE / width)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !is_measuring(&cx.response.ctx) {
+            self.seen.borrow_mut().rect = cx.rect;
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+thread_local! {
+    /// The rects the two `Wrapping` leaves of `two_wrapping` took in their last run.
+    static TWO_WRAPPING: [RefCell<Seen>; 2] = Default::default();
+}
+
+/// A view whose content is the two leaves of `two_wrapping`.
+#[derive(MemoProps)]
+struct TwoWrapping {
+    version: u32,
+}
+
+fn two_wrapping_view(_: &mut TwoWrapping, ui: &mut egui::Ui) {
+    two_wrapping(ui);
+}
+
+/// Two `Wrapping` leaves that fill the width.
+fn two_wrapping(ui: &mut egui::Ui) {
+    TWO_WRAPPING.with(|seen| {
+        for (seen, salt) in seen.iter().zip(LEAVES) {
+            Wrapping { common: Common::new(), seen }.sizing(Sizing::FillWidth).id_salt(salt).show(ui);
+        }
+    });
+}
+
+/// The row and the two `Wrapping` leaves in a 400-wide row that fills its width, the leaves shown directly or through a
+/// memoized view (`memo`), after the frames settle.
+fn wrapping_row(memo: bool) -> [Rect; 3] {
+    let row = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_row = Rc::clone(&row);
+    let mut fixture = Fixture::new(move |ui| {
+        let body = Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            if memo {
+                let _ = MemoView::new("view", TwoWrapping { version: 0 }, two_wrapping_view).show(ui);
+            } else {
+                two_wrapping(ui);
+            }
+        });
+        shown_row.set(body.output.rect);
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    let [first, second] = TWO_WRAPPING.with(|seen| [seen[0].borrow().rect, seen[1].borrow().rect]);
+    [row.get(), first, second]
+}
+
+/// A row whose filling leaves wrap, so their height follows the width their share gives them, is as tall shown
+/// through a memoized view as shown directly, and the leaves take the same rects.
+#[trial]
+fn wrapping_leaves_inside_a_memoized_view_keep_the_rows_height() {
+    let direct = wrapping_row(false);
+    let memo = wrapping_row(true);
+    for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
+        let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
+        assert!(close, "rect {index} (the row, then the two leaves) is {memo:?} in the view, {direct:?} without it");
     }
 }
 
