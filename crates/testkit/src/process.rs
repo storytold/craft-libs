@@ -355,14 +355,14 @@ fn kill_and_reap(child: &mut Child, _seen: &Observed) -> io::Result<()> {
     if let Some(reap) = _seen.reap {
         return reap(child);
     }
-    kill_and_reap_with_clock(child, Instant::now, |child| child.try_wait(), std::thread::sleep)
+    kill_and_reap_with_clock(child, Instant::now, child_exit, std::thread::sleep)
 }
 
 /// Like `kill_and_reap`, with a clock, exit check and pause supplied by the caller.
 fn kill_and_reap_with_clock(
     child: &mut Child,
     mut now: impl FnMut() -> Instant,
-    exit: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    mut exit: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
     pause: impl FnMut(Duration),
 ) -> io::Result<()> {
     #[cfg(unix)]
@@ -372,9 +372,17 @@ fn kill_and_reap_with_clock(
     #[cfg(windows)]
     let _ = child.start_kill();
     let deadline = now().checked_add(REAP_GRACE).unwrap_or_else(&mut now);
-    wait_for_exit_with_clock(child, Some(deadline), now, exit, pause)
-        .map(|_| ())
-        .map_err(|error| error.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the child did not exit within the reap grace period")))
+    match wait_for_exit_with_clock(child, Some(deadline), now, &mut exit, pause) {
+        Ok(_) => Ok(()),
+        Err(Some(error)) => Err(error),
+        // The child can exit between the last look and the deadline check, so look once more
+        // before reporting it as unreaped. On Unix this look also reaps it.
+        Err(None) => match exit(child) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(io::Error::new(io::ErrorKind::TimedOut, "the child did not exit within the reap grace period")),
+            Err(error) => Err(error),
+        },
+    }
 }
 
 /// Attempt to kill and reap the child, then wait up to [`PIPE_GRACE`] for the `pending` pipe readers.
@@ -669,6 +677,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_child_that_exits_during_the_reap_grace_is_reaped_after_the_deadline() {
+        use std::cell::Cell;
+
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("--list").stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = spawn(command).unwrap();
+        let start = Instant::now();
+        let time = Cell::new(start);
+        let mut looks = 0;
+        let result = kill_and_reap_with_clock(
+            &mut child,
+            || time.get(),
+            |child| {
+                looks += 1;
+                if looks == 1 { Ok(None) } else { child.wait().map(Some) }
+            },
+            // The child exits while the runner is paused, and the runner resumes past the deadline.
+            |_| time.set(start + REAP_GRACE + Duration::from_nanos(1)),
+        );
+        let _ = child.wait();
+        assert_eq!(looks, 2, "the exit must be checked once more after the deadline");
+        assert!(result.is_ok(), "{result:?}");
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_reap_deadline_does_not_wait_for_job_termination() {
@@ -855,12 +888,16 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
             let mut seen = Observed {
                 before_wait_for_exit: Some(|child| {
                     // The descendant stays blocked on the socket while the direct child exits.
-                    child.inner_mut().wait().unwrap();
+                    let until = Instant::now() + Duration::from_secs(300);
+                    while child.inner_mut().try_wait().unwrap().is_none() {
+                        assert!(Instant::now() < until, "the direct child did not exit within 300 seconds");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     assert!(child_exit(child).unwrap().is_some(), "run waited on the descendant");
                 }),
                 ..Observed::default()
             };
-            run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut seen)
+            run(command, RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(300)) }, &mut seen)
         });
         let (mut held, _) = loop {
             match listener.accept() {
@@ -888,6 +925,14 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         BufReader::new(watcher.stdout.take().unwrap()).read_line(&mut ready).unwrap();
         assert_eq!(ready.trim(), "ready");
         held.write_all(&[1]).unwrap();
+        let until = Instant::now() + Duration::from_secs(360);
+        while !running.is_finished() {
+            if Instant::now() >= until {
+                drop(held);
+                panic!("run did not return within 360 seconds while the descendant was still running");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let got = running.join();
         drop(held);
         let gone = watcher.wait().unwrap();

@@ -500,6 +500,9 @@ fn lookup(s: &Search<'_>, version_arg: &str, limits: ProbeLimits) -> Result<Orac
     lookup_with_probe(s, version_arg, limits, |path| {
         let mut cmd = command_for_path(path)?;
         cmd.arg(version_arg);
+        if let Some(cwd) = probe_dir(s) {
+            cmd.current_dir(cwd);
+        }
         let out = probe(cmd, path, limits)?;
         Ok(Oracle { program: s.program.to_owned(), path: path.to_owned(), version: version_line(&out.stdout, &out.stderr) })
     })
@@ -522,8 +525,15 @@ fn lookup_with_probe(
     let mut denied = HashSet::new();
     loop {
         let path = if denied.is_empty() { locate(s)? } else { locate_if(s, |path| !denied.contains(path))? };
-        let key = (Key::new(s, version_arg, limits), path.clone());
-        match cached_probe(key, || {}, || probe(&path)) {
+        // Without a usable captured directory the probe inherits one the key cannot record, so its
+        // result is not cached.
+        let result = if probe_dir(s).is_some() {
+            let key = (Key::new(s, version_arg, limits), path.clone());
+            cached_probe(key, || {}, || probe(&path))
+        } else {
+            probe(&path)
+        };
+        match result {
             Err(OracleError::Start { source, .. }) if retry_denied_probe(&source) => {
                 if let Some(explicit) = s.explicit.filter(|value| !value.is_empty()) {
                     return Err(OracleError::InvalidExplicitPath { variable: s.explicit_label.to_owned(), path: PathBuf::from(explicit) });
@@ -533,6 +543,12 @@ fn lookup_with_probe(
             result => return result,
         }
     }
+}
+
+/// The captured current directory when it is still a directory the process can reach. Otherwise
+/// the probe inherits the process's current directory.
+fn probe_dir<'a>(s: &Search<'a>) -> Option<&'a Path> {
+    s.cwd.filter(|cwd| cwd.is_dir())
 }
 
 fn cached_probe(key: CacheKey, ready: impl FnOnce(), probe: impl FnOnce() -> Result<Oracle, OracleError>) -> Result<Oracle, OracleError> {
@@ -675,14 +691,8 @@ fn execute_permission(result: rustix::io::Result<()>) -> bool {
     !matches!(result, Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR))
 }
 
-#[cfg(unix)]
 fn retry_denied_probe(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
-}
-
-#[cfg(not(unix))]
-fn retry_denied_probe(_: &io::Error) -> bool {
-    false
 }
 
 #[cfg(not(unix))]
@@ -854,7 +864,6 @@ mod tests {
         assert!(!execute_permission(Err(Errno::NOTDIR)));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_probe_permission_denial_continues_the_path_search() {
         let first = Scratch::new("denied-probe");
@@ -877,6 +886,40 @@ mod tests {
             Err(OracleError::Start { path: path.to_owned(), source: io::Error::other("not a permission denial") })
         });
         assert!(matches!(other, Err(OracleError::Start { path, .. }) if path == denied));
+    }
+
+    #[test]
+    fn a_probe_without_a_captured_directory_is_not_cached() {
+        let dir = Scratch::new("uncached-cwd");
+        let tool = dir.file("tool");
+        let path = dir.path().as_os_str().to_owned();
+        let probes = AtomicUsize::new(0);
+        let probe = |path: &Path| {
+            probes.fetch_add(1, Ordering::Relaxed);
+            Ok(Oracle { program: "tool".into(), path: path.to_owned(), version: "v".into() })
+        };
+        let unknown = search("tool", None, Some(&path), &[]);
+        for _ in 0..2 {
+            assert_eq!(lookup_with_probe(&unknown, "--version", ProbeLimits::VERSION, probe).unwrap().path(), tool);
+        }
+        assert_eq!(probes.load(Ordering::Relaxed), 2, "a result probed in an unrecorded directory must not be reused");
+        let known = Search { cwd: Some(dir.path()), ..search("tool", None, Some(&path), &[]) };
+        for _ in 0..2 {
+            assert_eq!(lookup_with_probe(&known, "--version", ProbeLimits::VERSION, probe).unwrap().path(), tool);
+        }
+        assert_eq!(probes.load(Ordering::Relaxed), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_version_probe_runs_in_the_captured_directory() {
+        let bin = Scratch::new("probe-cwd-bin");
+        let work = Scratch::new("probe-cwd-work");
+        script(bin.path(), "tool", "pwd -P");
+        let path = bin.path().as_os_str().to_owned();
+        let input = Search { cwd: Some(work.path()), ..search("tool", None, Some(&path), &[]) };
+        let found = lookup(&input, "--version", ProbeLimits::VERSION).unwrap();
+        assert_eq!(Path::new(found.version()), work.path().canonicalize().unwrap());
     }
 
     /// A new folder under the system temporary folder, removed with its contents on drop.
