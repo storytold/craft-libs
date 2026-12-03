@@ -113,6 +113,19 @@ pub enum CountMark {
     Delete,
 }
 
+/// The colours of a brush tip's ring ([`PaintedCursor::Circle`], [`PaintedCursor::Outline`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RingTone {
+    /// The theme's cursor colours.
+    #[default]
+    Themed,
+    /// A black core with a faint light halo: for a light backdrop.
+    Dark,
+    /// A white core with a faint dark halo: for a dark backdrop.
+    Light,
+}
+
 /// How thick a brush tip's ring is drawn, in hairlines (the theme's thin stroke) across: 1, 2, 2.5 and 3. The ring
 /// keeps its two tones (a light line on a dark halo) at every weight; [`ExtraBold`](Self::ExtraBold) is a hairline
 /// light line on a halo a hairline wider on each side.
@@ -161,6 +174,8 @@ pub enum PaintedCursor {
         centre: bool,
         /// A mark centred on the pointer.
         badge: Option<CursorBadge>,
+        /// The colours of the ring and its centre mark.
+        tone: RingTone,
     },
     /// App shapes, as closed rings around the pointer: a shaped brush tip.
     #[non_exhaustive]
@@ -173,6 +188,8 @@ pub enum PaintedCursor {
         centre: bool,
         /// A mark centred on the pointer.
         badge: Option<CursorBadge>,
+        /// The colours of the rings and their centre mark.
+        tone: RingTone,
     },
     /// An open hand.
     Hand,
@@ -266,12 +283,12 @@ impl PaintedCursor {
 
     /// A circle of `radius` points, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub const fn circle(radius: f32) -> Self {
-        PaintedCursor::Circle { radius, weight: OutlineWeight::ExtraBold, centre: false, badge: None }
+        PaintedCursor::Circle { radius, weight: OutlineWeight::ExtraBold, centre: false, badge: None, tone: RingTone::Themed }
     }
 
     /// App shapes as closed rings, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub fn outline(rings: Vec<Vec<Pos2>>) -> Self {
-        PaintedCursor::Outline { rings, weight: OutlineWeight::ExtraBold, centre: false, badge: None }
+        PaintedCursor::Outline { rings, weight: OutlineWeight::ExtraBold, centre: false, badge: None, tone: RingTone::Themed }
     }
 
     /// A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer; any other cursor
@@ -279,8 +296,18 @@ impl PaintedCursor {
     #[must_use]
     pub fn marked(self, centre: bool, badge: Option<CursorBadge>) -> Self {
         match self {
-            PaintedCursor::Circle { radius, weight, .. } => PaintedCursor::Circle { radius, weight, centre, badge },
-            PaintedCursor::Outline { rings, weight, .. } => PaintedCursor::Outline { rings, weight, centre, badge },
+            PaintedCursor::Circle { radius, weight, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, weight, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            other => other,
+        }
+    }
+
+    /// A circle or an outline in the colours of `tone`; any other cursor unchanged.
+    #[must_use]
+    pub fn toned(self, tone: RingTone) -> Self {
+        match self {
+            PaintedCursor::Circle { radius, weight, centre, badge, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, weight, centre, badge, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
             other => other,
         }
     }
@@ -289,8 +316,8 @@ impl PaintedCursor {
     #[must_use]
     pub fn weighted(self, weight: OutlineWeight) -> Self {
         match self {
-            PaintedCursor::Circle { radius, centre, badge, .. } => PaintedCursor::Circle { radius, weight, centre, badge },
-            PaintedCursor::Outline { rings, centre, badge, .. } => PaintedCursor::Outline { rings, weight, centre, badge },
+            PaintedCursor::Circle { radius, centre, badge, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, centre, badge, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
             other => other,
         }
     }

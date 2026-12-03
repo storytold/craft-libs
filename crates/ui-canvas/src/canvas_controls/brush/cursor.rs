@@ -7,7 +7,7 @@ use crate::contract::{Access, Common, Component, Cx, PaintUi, Role};
 use crate::primitives::{PaintShape, ellipse};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::kurbo::Rect as DocRect;
-use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, IconId, Input, Metrics, OutlineWeight, PaintedCursor};
+use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, IconId, Input, Metrics, OutlineWeight, PaintedCursor, RingTone};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// The side of the box a tool icon is drawn on; an icon's hotspot is in these units.
@@ -100,7 +100,8 @@ impl BrushCursorOptions {
 ///
 /// A [`badge`](Self::badge) rides on whichever pointer rules 1 to 6 give: in the Standard icon's own slot, beside the
 /// crosshair, centred on the hotspot inside a circle or an outline; the hidden pointer of a pixel tip has none. A
-/// circle or an outline draws its centre mark while [`centre`](Self::centre) is on. NaN, infinite, negative and zero
+/// circle or an outline draws its centre mark while [`centre`](Self::centre) is on, in the colours of
+/// [`tone`](Self::tone); the crosshair and the icon keep theirs. NaN, infinite, negative and zero
 /// sizes never panic and never give a non-finite ring (they fall to rule 6).
 #[derive(Clone, Debug)]
 pub struct BrushCursor<'a> {
@@ -111,12 +112,22 @@ pub struct BrushCursor<'a> {
     icon: IconId,
     inner_ring: Option<f64>,
     badge: Option<CursorBadge>,
+    tone: RingTone,
 }
 
 impl<'a> BrushCursor<'a> {
     /// The cursor of `tip`, upright, no centre mark, not painting, the Brush icon for Standard.
     pub fn new(tip: &'a BrushTip) -> Self {
-        BrushCursor { tip, pose: TipPose::upright(), centre: false, painting: false, icon: BRUSH_ICON, inner_ring: None, badge: None }
+        BrushCursor {
+            tip,
+            pose: TipPose::upright(),
+            centre: false,
+            painting: false,
+            icon: BRUSH_ICON,
+            inner_ring: None,
+            badge: None,
+            tone: RingTone::Themed,
+        }
     }
 
     /// The pen's pose this pass ([`TipPose::pen`]); default upright.
@@ -160,6 +171,14 @@ impl<'a> BrushCursor<'a> {
     #[must_use]
     pub fn badge(mut self, badge: Option<CursorBadge>) -> Self {
         self.badge = badge;
+        self
+    }
+
+    /// The colours of the circle or the outline: black or white by what lies under the pointer, as the app samples
+    /// it. Default the theme's.
+    #[must_use]
+    pub fn tone(mut self, tone: RingTone) -> Self {
+        self.tone = tone;
         self
     }
 
@@ -240,10 +259,10 @@ impl<'a> BrushCursor<'a> {
             // A round tip stays a plain circle while the mapped axes are equal and square.
             let anisotropic = (x.length_sq() - y.length_sq()).abs() > ISOTROPY_TOLERANCE || x.dot(y).abs() > ISOTROPY_TOLERANCE;
             if !anisotropic {
-                return PaintedCursor::circle(x.length()).weighted(options.outline_weight).marked(self.centre, self.badge);
+                return PaintedCursor::circle(x.length()).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone);
             }
         }
-        PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge)
+        PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone)
     }
 
     /// The aliased tip's cell as a canvas control, for the tool to show beside the hidden pointer; `None` for another
