@@ -91,7 +91,7 @@ impl RawTarget {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RawDevelopOpen {
-    /// The raw's or the layer's name: the title's subject.
+    /// The raw's or the layer's name: the title's subject while no filmstrip tile is shown.
     pub subject: String,
     /// The picture's size in document pixels.
     pub size: PixelSize,
@@ -236,7 +236,8 @@ enum Action {
     Step(Step),
 }
 
-/// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
+/// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)". With a filmstrip the name is
+/// that of the tile shown.
 ///
 /// Keys: Y shows the picture before the settings while held; S, H and Z pick the Color Sampler, Hand and Zoom tools; U
 /// and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK; Esc Cancel.
@@ -330,7 +331,7 @@ impl RawDevelopWorkspace {
     }
 
     /// Shows raw `current` with its `settings`, the `original` Reset restores and its `demosaic`. The history starts
-    /// over.
+    /// over, and the title names the raw's filmstrip tile, or the opened subject when it has none.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         self.history = EditHistory::new(&settings);
         self.stored = settings.clone();
@@ -399,6 +400,11 @@ impl RawDevelopWorkspace {
         self.diagnostic = None;
         let event = EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None);
         Some(RawDevelopEvent::Settings(Box::new(event)))
+    }
+
+    /// The name of the raw or layer shown: its filmstrip tile's, or the opened subject without a tile.
+    fn shown_name(&self) -> &str {
+        self.filmstrip.get(self.current).map_or(&self.subject, |item| &item.name)
     }
 
     /// The result the button `finish` answers.
@@ -529,7 +535,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         self.open_scope(&ctx, source);
 
         let name = if self.target == RawTarget::OpenRaw { words.name.clone() } else { words.name_filter.clone() };
-        let title: Label = FullWindowTitle::new(name).subject(self.subject.clone()).zoom(self.view.zoom_percent()).label(&env);
+        let title: Label = FullWindowTitle::new(name).subject(self.shown_name().to_owned()).zoom(self.view.zoom_percent()).label(&env);
         // A held OK files its answer for the app and keeps the workspace open until the app answers; the buttons that finish wait meanwhile.
         let finishing = |button: FooterButton| button.stays_open(hold_ok).enabled(!ok_waits);
         let mut plan =
