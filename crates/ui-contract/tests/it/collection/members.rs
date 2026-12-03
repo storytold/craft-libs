@@ -2,7 +2,7 @@ use super::kit::{Count, Dismissed, ROW_H, RowOut};
 use craft_behavior::{Axis, ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, SelectMode,
-    ShowCollection as _, Sizing,
+    Show as _, ShowCollection as _, Sizing,
 };
 use craft_ui::runtime::access::{Access, Numeric};
 use craft_ui::style::StyleCx;
@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const MEMBER_W: f32 = 120.0;
-type NestedSizes = Rc<Cell<Option<[Vec2; 2]>>>;
+type NestedSizes = Rc<Cell<Option<[Vec2; 3]>>>;
 
 #[derive(Component)]
 struct Leaf {
@@ -43,7 +43,10 @@ impl Component for Leaf {
         if let Some(nested) = &self.nested {
             let mut child = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false };
             let face = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false };
-            nested.set(Some([cx.face(face), cx.child("nested", &mut child, craft_behavior::Proposal::Ideal)]));
+            // A component measured straight in the member's scope is not the member, so it reads inert again.
+            let mut probe = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false }.id_salt("probe");
+            let probed = probe.measure_in(cx.ui, craft_behavior::Proposal::Ideal);
+            nested.set(Some([cx.face(face), cx.child("nested", &mut child, craft_behavior::Proposal::Ideal), probed]));
         }
         Vec2::new(MEMBER_W, ROW_H)
     }
@@ -175,7 +178,7 @@ fn member_measurements_keep_nested_inert_faces_and_children_empty() {
             &mut |_, _| Leaf { common: Common::new(), axis: Axis::Y, inert: true, nested: Some(nested.clone()), numeric: false },
         );
     });
-    assert_eq!(nested.get(), Some([Vec2::ZERO, Vec2::ZERO]));
+    assert_eq!(nested.get(), Some([Vec2::ZERO, Vec2::ZERO, Vec2::ZERO]));
 }
 
 #[derive(Component)]
@@ -222,6 +225,68 @@ impl Collection for Items<'_> {
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
         SpanLayout::new(source, width, ROW_H)
     }
+}
+
+#[derive(Component)]
+struct Mark {
+    #[common]
+    common: Common,
+    inert: bool,
+    item: bool,
+}
+
+impl Component for Mark {
+    const ROLE: Role = Role::LIST_ITEM;
+    const LABELLED_AFTER: bool = true;
+    type Style = PlainStyle;
+    type Output = RowOut;
+
+    fn style(_: &StyleCx<'_>, _: MarkStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn inert(&self) -> bool {
+        assert!(!self.item, "collection items must not call inert");
+        self.inert
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(ROW_H)
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RowOut {
+        RowOut { response: cx.response.clone(), event: None }
+    }
+}
+
+#[trial]
+fn an_inert_labelled_leaf_takes_no_space_and_shows_no_label_unless_it_is_the_item() {
+    let plain = |inert: bool| {
+        let mut frames = Frames::new();
+        let mut advance = Vec2::ZERO;
+        frames.idle(3, |ui| {
+            let start = ui.cursor().min;
+            Mark { common: Common::new(), inert, item: false }.label("Mark label").id_salt("mark").show(ui);
+            advance = ui.cursor().min - start;
+        });
+        let tree = frames.tree();
+        (advance, tree.update().nodes.iter().any(|(_, node)| node.label() == Some("Mark label")))
+    };
+    let (advance, labelled) = plain(false);
+    assert!(advance.y > 0.0 && labelled, "a live labelled leaf takes room and shows its label");
+    assert_eq!(plain(true), (Vec2::ZERO, false), "an inert labelled leaf takes no room and shows no label");
+
+    let mut frames = Frames::new();
+    let mut advance = Vec2::ZERO;
+    frames.idle(3, |ui| {
+        let start = ui.cursor().min;
+        let item = Mark { common: Common::new(), inert: true, item: true }.label("Item label");
+        craft_ui::contract::show_item_in_flow(ui, item, craft_ui::runtime::access::SetPosition::new(0).of(1));
+        advance = ui.cursor().min - start;
+    });
+    assert!(advance.y >= ROW_H, "the inert item takes its room");
+    let tree = frames.tree();
+    assert!(tree.update().nodes.iter().any(|(_, node)| node.label() == Some("Item label")), "the inert item keeps its label");
 }
 
 #[trial]

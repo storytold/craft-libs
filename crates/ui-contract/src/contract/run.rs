@@ -1996,7 +1996,7 @@ pub(super) fn measure_shape(
     };
     let env = scoped_env(ui.ctx(), env, t.theme_scope());
     let id = id.unwrap_or_else(|| steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
-    if !env.member && !env.item_facts.as_ref().is_some_and(|item| item.item == id) && t.inert() {
+    if !env.item_facts.as_ref().is_some_and(|item| item.item == id) && t.inert() {
         return Vec2::ZERO;
     }
     let common = t.common().clone();
