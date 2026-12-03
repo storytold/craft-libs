@@ -16,7 +16,18 @@ No feature is enabled by default.
 | `filters` | The `/Filter` chain for editing and writing PDF files: decode and encode, with limits and accounting. No reader or writer dependency |
 | `crypt` | The standard security handler: decrypt, encrypt and create encryption. No reader or writer dependency |
 | `cos` | `crypt` and `filters` plus the object layer: open, edit and save PDF files (incremental and full saves). No reader or writer dependency |
+| `test-support` | `cos` plus `testing::Pdf`, a builder of small synthetic PDF files for tests |
 | `content` | `cos` plus `cos::content`: parse content streams into operators with source spans, write them back, and the matrix arithmetic. Uses hayro-syntax's tokenizer for inline images |
+
+## Export settings
+
+`settings` (always available, no dependencies) holds the PDF export settings a shared export
+dialog edits and a preset stores: `PdfSettings` with its sections, the choice enums (each with a
+stable `id`, `from_id` and English `label`, listed by the `Choice` trait), the built-in presets
+(`builtin_presets(app)`), and the checks that refuse settings a writer can't honour
+(`PdfSettings::check`, `check_values`, `warnings`). Errors and warnings are English text with a
+stable `id` each. Checks that depend on colour profiles ask an app-supplied `ProfileCatalog`.
+The settings types derive `Serialize` and `Deserialize` (camelCase, every field optional, passwords never written); apps can also save settings through the ids.
 
 ## Reading and rendering
 
@@ -122,7 +133,7 @@ incrementally (the original bytes untouched) or as a full, garbage-collected rew
 `crypt` and `filters`; the reader (`read`) and writer (`write`) are separate and do not use it.
 
 ```rust
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_incremental};
+use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_full_to, write_incremental};
 
 let doc = Document::open(bytes)?;                              // Arc<Vec<u8>>
 let doc = Document::open_with_password(bytes, Some("owner"))?; // encrypted files
@@ -132,11 +143,16 @@ doc.set(r, Object::Dict(d));                                   // edits land in 
 let r = doc.add(obj);
 let bytes = write_incremental(&doc, &SaveOptions::default())?; // append a revision
 let bytes = write_full(&doc, &SaveOptions::default())?;        // rewrite what the trailer reaches
+let len = write_full_to(&doc, &SaveOptions::default(), file)?; // the same, streamed to a Write
 ```
 
 With `content`, `cos::content` reads and writes page content streams. `parse` keeps each
 operator's byte span and skips (and counts) what it cannot read instead of failing; inline images
-stay whole, so `parse` → `serialize_ops` round-trips them. `Matrix` holds the arithmetic content
+stay whole, so `parse` → `serialize_ops` round-trips them. Between operands, a token of one or two
+signs with a minus among them (`-`, `--`, `-+`, `+-`), followed by whitespace, a delimiter or the
+end, is read as the number 0, as hayro-syntax reads it. Inside an array or dictionary, or among an
+inline image's parameters, such a token still makes the whole operand unreadable (such an image is
+left out of `ops` and counted in `ambiguous_images`). `Matrix` holds the arithmetic content
 interpretation needs.
 
 - Reads every cross-reference form (tables, streams, hybrid `/XRefStm`) and object streams. A
@@ -148,20 +164,42 @@ interpretation needs.
   the file's last one, so earlier revisions and their signatures stay as they were; it falls back
   to `write_full` when an edit cannot be appended. `write_full` renumbers what the trailer
   reaches and, by default, packs objects into object streams. Both return the bytes.
+- `write_full_to` is `write_full` handing each object to a `std::io::Write` sink as it is
+  serialized, so the output is never held whole and a large rewrite does not have to fit in
+  memory twice. Only the output buffer goes away: the writer's own working memory (objects
+  parsed while numbering, kept for the write pass up to 64 MiB, object-stream batches of up to
+  8 MiB, the largest single object, bookkeeping that grows with the number of objects and
+  references, and the cross-reference section, built in full before it is written) is the same
+  as `write_full`'s. A document that asked for a new identifier
+  (`Document::require_full_save_with_new_id`) is the exception: the identifier hashes every
+  byte before the trailer, so that output is held until the trailer is written. A failing sink
+  gives `CosError::Io { kind, message }`, `kind` being its `std::io::ErrorKind`.
+  - The sink's next byte must be byte 0 of the PDF: the cross-reference offsets count from the
+    first byte written, so do not pass a file opened for appending or one with a moved cursor.
+  - On any error, discard what the sink received; it is a PDF cut short. An error can come after
+    part of the file was handed on (the sink failing, an object failing to read). To replace an
+    existing file, write to a temporary file and rename it over the original after `Ok`.
+  - The same document and options give the same bytes as `write_full`, both running one
+    serialization. A regenerated identifier is the qualification: without
+    `SaveOptions::id_entropy` every save draws fresh entropy, so two saves differ in `/ID`.
 - `Document` is cheap to clone: the bytes, index and caches are shared, so a clone is a
   snapshot for undo or a background job.
+- `Document::decoding_view` gives a stream to decode with its `/DecodeParms` made direct,
+  sharing its data and copying no more of its dictionary than `/Filter` and the parameters
+  (made public for storytold/pdfcraft#6821).
 - Images: `ImageBudget::decode` gives an image's samples after its filters, CCITT fax and JBIG2
   included, all images of one operation spending from one allowance. DCT and JPX are not decoded
   here.
 - Not here: streaming files larger than memory, linearized output.
 
 The code comes from PdfCraft's `pdfcraft-cos` crate (revision
-`1d2af9907ba772b368f6b54811359805fa5428e9`), unchanged apart from module paths and doc
-comments. Its test helpers come along: `src/cos/testkit.rs` (synthetic files, from
+`1d2af9907ba772b368f6b54811359805fa5428e9`), unchanged apart from module paths, doc comments
+and the changes noted above. Its test helpers come along: `src/cos/testkit.rs` (synthetic files, from
 `pdfcraft-testkit`) and `tests/cos/oracle.rs` (qpdf runs, from `pdfcraft-oracle`; a missing
 `qpdf` skips those tests, or fails them when `CRAFT_PDF_ORACLES_REQUIRED` is set). Tests:
-`cargo test -p craft-pdf --no-default-features --features cos`. Examples: `cos_info` and
-`cos_protect` (`--features cos`).
+`cargo test -p craft-pdf --no-default-features --features cos`. Other crates' tests use the
+builder as `craft_pdf::testing::Pdf` by enabling `test-support` in their dev-dependency on
+`craft-pdf`. Examples: `cos_info` and `cos_protect` (`--features cos`).
 
 ## Stream filters
 
@@ -370,7 +408,7 @@ one directory using the listed names, then run:
 ```sh
 CRAFT_PDF_TEST_FONT_DIR=/absolute/path/to/licensed-fonts \
 RUSTFLAGS="--cfg craft_pdf_unicode_fixtures" \
-cargo test -p craft-pdf --all-features --test unicode_writing
+cargo test -p craft-pdf --all-features -- integration::unicode_writing
 ```
 
 Repeat with `--target wasm32-unknown-unknown` and the matching test runner for

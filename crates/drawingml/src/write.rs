@@ -437,7 +437,8 @@ pub fn hyperlink(w: &mut Writer, out: &mut dyn Sink, tag: &str, h: &Hyperlink) {
             if url.is_empty() {
                 return;
             }
-            (out.rel("hyperlink", url, true), None)
+            // A bare fragment (`#_ftn1`) points into the package, so it is not external.
+            (out.rel("hyperlink", url, !url.starts_with('#')), None)
         }
         Action::Slide { slide } => match out.slide_rel(*slide) {
             Some(rid) => (rid, Some("ppaction://hlinksldjump".to_string())),
@@ -777,6 +778,10 @@ pub fn list_style(w: &mut Writer, out: &mut dyn Sink, tag: &str, ls: &ListStyle)
         return;
     }
     w.open(tag, &[]);
+    if let Some(l) = &ls.default_level {
+        let def = (l.run != RunProps::default()).then_some(&l.run);
+        ppr(w, out, "a:defPPr", None, &l.para, def);
+    }
     for (i, l) in ls.levels.iter().enumerate().take(9) {
         if let Some(l) = l {
             let t = format!("a:lvl{}pPr", i + 1);
