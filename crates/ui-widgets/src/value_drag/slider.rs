@@ -7,7 +7,7 @@
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Remember as _, Role, Styled as _,
+    Remember as _, Role, Styled as _, Tooltip,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -131,6 +131,9 @@ pub struct Slider<'a> {
     /// technology reads it, and so does a viewer that shows the value beside the slider.
     #[prop(into)]
     value_text: Option<Label>,
+    /// The thumb's own tooltip, shown while the pointer rests on the thumb; none by default.
+    #[prop(into)]
+    thumb_tooltip: Option<Tooltip>,
     /// Paints the groove with `face`, a component shown as the look of the track (a colour gradient). The fill is not
     /// drawn over it.
     #[prop]
@@ -192,6 +195,7 @@ impl<'a> Slider<'a> {
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
+            thumb_tooltip: None,
             track_face: None,
             trim: None,
             short: false,
@@ -332,11 +336,15 @@ impl Component for Slider<'_> {
         let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
-        cx.part(Self::THUMB, thumb)
+        let thumb = cx
+            .part(Self::THUMB, thumb)
             .sense(Sense::DRAG | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .value_part()
             .pointer_only("the arrow keys step the value");
+        if let Some(tooltip) = &self.thumb_tooltip {
+            thumb.tooltip(tooltip.clone());
+        }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, f64>> {
