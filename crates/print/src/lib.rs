@@ -283,7 +283,7 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     let mut tray_named = false;
     for (key, value) in &job.options {
         // Driver options are PPD keywords; anything else is not something lp can be given.
-        if is_ppd_keyword(key) && is_ppd_keyword(value) && !HANDLED_OPTIONS.contains(&key.as_str()) {
+        if is_ppd_keyword(key) && is_ppd_keyword(value) && !handles_option(key) {
             // CUPS matches option names without regard to case.
             tray_named |= key.eq_ignore_ascii_case(TRAY) || key.eq_ignore_ascii_case(APPLE_TRAY);
             a.extend(["-o".to_string(), format!("{key}={value}")]);
@@ -312,7 +312,12 @@ pub struct PrinterOption {
 
 /// Options Craft's Print dialog sets itself (paper, two-sided, collation), so the driver's
 /// copies of them are neither shown nor sent.
-pub const HANDLED_OPTIONS: &[&str] = &["PageSize", "PageRegion", "Duplex", "Collate", "ImageableArea", "PaperDimension"];
+pub const HANDLED_OPTIONS: &[&str] =
+    &["PageSize", "PageRegion", "Duplex", "Collate", "ImageableArea", "PaperDimension", "fit-to-page", "print-scaling"];
+
+fn handles_option(key: &str) -> bool {
+    HANDLED_OPTIONS.iter().any(|option| option.eq_ignore_ascii_case(key))
+}
 
 /// Caps on what a PPD may make the dialog hold (PPDs are text files from the printer vendor).
 const MAX_OPTIONS: usize = 400;
@@ -366,7 +371,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
             if let Some(o) = open.take()
                 && !o.choices.is_empty()
                 && group_key != "InstallableOptions"
-                && !HANDLED_OPTIONS.contains(&o.key.as_str())
+                && !handles_option(&o.key)
                 && out.len() < MAX_OPTIONS
             {
                 out.push(o);
