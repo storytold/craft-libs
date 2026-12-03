@@ -178,6 +178,8 @@ pub struct SliderField<'a> {
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
     truncate_typed: bool,
+    /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
     /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
     field_width: f32,
     /// The field's range alert of this pass, which `finish` reports.
@@ -248,6 +250,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             explicit_plus: false,
             truncate_typed: false,
+            edit_target: None,
             field_width: 0.0,
             out_of_range: None,
         }
@@ -265,6 +268,16 @@ impl<'a> SliderField<'a> {
     #[must_use]
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         self.marks = Some(FieldMarks::Labelled(marks.into_iter().map(|(at, caption)| (at, caption.into())).collect()));
+        self
+    }
+
+    /// Identifies the target of the number field's edit, for a control reused across drawings or selections
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into the field and not yet committed,
+    /// with its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later
+    /// Enter or blur does not commit it to the new target. The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
         self
     }
 
@@ -297,6 +310,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
             truncate_typed: self.truncate_typed,
+            edit_target: self.edit_target,
         }
     }
 }
@@ -339,6 +353,7 @@ struct Look {
     select_on_focus: bool,
     explicit_plus: bool,
     truncate_typed: bool,
+    edit_target: Option<egui::IdSalt>,
 }
 
 /// The composite's check, which its children check their values with.
@@ -468,8 +483,8 @@ impl Look {
         self.finish_field(field)
     }
 
-    /// `field` with the parts a length field and a plain one share: the scrub rate and reader, focus selection, sizing
-    /// and the unit text.
+    /// `field` with the parts a length field and a plain one share: the scrub rate and reader, focus selection, the edit
+    /// target, sizing and the unit text.
     fn finish_field<'c>(&self, field: NumberField<'c>) -> NumberField<'c> {
         let field = match self.scrub_step {
             Some(rate) => field.scrub_step(rate),
@@ -482,6 +497,10 @@ impl Look {
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
+        let field = match self.edit_target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
