@@ -166,31 +166,18 @@ impl<K: Clone + PartialEq> DocumentWindows<K> {
     }
 
     /// The peer model's hidden root, from the app's `logic` each frame. The windows are drawn inside the root's UI
-    /// pass, which eframe skips for a hidden root while none of its children shows: this asks for the pass at once
-    /// while a window is still to be created or closed, or to come forward, and a few times a second while no window
-    /// shows, so a menu command (File › New with every window closed) still runs.
+    /// pass, which eframe skips for a hidden root while none of its children shows: this asks for the pass while a
+    /// window is still to be created or closed, or to come forward, and once after [`wake_root`] (a menu command or
+    /// the Dock icon with every window closed).
     pub fn keep_root_running(&self, ctx: &Context) {
-        let (root_hidden, children, child_shown, now) = ctx.input(|input| {
+        let (root_hidden, children) = ctx.input(|input| {
             let viewports = &input.raw.viewports;
             let root_hidden = viewports.get(&ViewportId::ROOT).and_then(|info| info.visible()) == Some(false);
-            let children = viewports.keys().filter(|id| **id != ViewportId::ROOT).count();
-            let child_shown = viewports.iter().any(|(id, info)| *id != ViewportId::ROOT && info.visible() != Some(false));
-            (root_hidden, children, child_shown, input.time)
+            (root_hidden, viewports.keys().filter(|id| **id != ViewportId::ROOT).count())
         });
-        if !root_hidden {
-            return;
-        }
-        let id = egui::Id::unique("craft-ui-shell.root-pass-at");
-        let due = children != self.list.len() || !self.raise.is_empty() || {
-            // shortcut: polls the menu while no window shows; a wake from the menu itself would need craft-menu to request the pass.
-            let last = ctx.data_mut(|d| d.get_temp::<f64>(id)).unwrap_or(f64::NEG_INFINITY);
-            !child_shown && now - last >= 0.25
-        };
-        if due {
-            ctx.data_mut(|d| d.insert_temp(id, now));
+        let woken = ctx.data_mut(|d| d.remove_temp::<bool>(wake_id()).unwrap_or(false));
+        if root_hidden && (woken || children != self.list.len() || !self.raise.is_empty()) {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
-        } else if !child_shown {
-            ctx.request_repaint_after_for(std::time::Duration::from_millis(250), ViewportId::ROOT);
         }
     }
 
@@ -198,6 +185,48 @@ impl<K: Clone + PartialEq> DocumentWindows<K> {
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
+}
+
+fn wake_id() -> egui::Id {
+    egui::Id::unique("craft-ui-shell.wake-root")
+}
+
+fn reopen_id() -> egui::Id {
+    egui::Id::unique("craft-ui-shell.reopened")
+}
+
+/// Asks for one UI pass of the hidden root: from a menu's event handler or the Dock icon, between frames, with every
+/// window closed. Safe from any thread that holds the context.
+pub fn wake_root(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(wake_id(), true));
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
+/// The user clicked the app's Dock icon (or opened the app again) while it runs: [`take_reopened`] reports it once.
+pub fn reopen(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(reopen_id(), true));
+    wake_root(ctx);
+}
+
+/// Whether [`reopen`] ran since the last call. An app with no window open then opens its start view, as a Mac app
+/// does.
+pub fn take_reopened(ctx: &Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(reopen_id()).unwrap_or(false))
+}
+
+/// Calls [`reopen`] for each click on the Dock icon, for the life of the app. macOS only; does nothing elsewhere or
+/// off the main thread.
+pub fn install_dock_reopen(ctx: &Context) {
+    #[cfg(target_os = "macos")]
+    {
+        let ctx = ctx.clone();
+        if let Some(handler) = craft_appkit::reopen::on_reopen(move || reopen(&ctx)) {
+            // The handler stays registered until the process exits.
+            std::mem::forget(handler);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = ctx;
 }
 
 /// The peer model's hidden root, from the root's UI pass: eframe shows the root after its first painted frame, and
