@@ -543,7 +543,7 @@ impl OutlineDraft {
     }
 
     /// A press at `at` that ends the outline with it (the Polygonal Lasso's ⌘-click): the press's vertex
-    /// ([`shift_step`](Self::shift_step), as a plain click would place it) is added as the last one and the outline
+    /// (where a plain click would place it) is added as the last one and the outline
     /// closes, as [`close`](Self::close) does. A press that would close anyway (on the first or the last point) adds
     /// nothing. `None` with no outline, with the button down or for a point that isn't finite.
     pub fn close_at(&mut self, at: DraftPoint) -> Option<DraftEvent> {
