@@ -163,7 +163,7 @@ const ARROW_TIP_ANGLE: f32 = 11.0 * PI / 8.0;
 const GRAB_TRIANGLE: [[f32; 2]; 3] = [[3.0, -4.0], [8.0, 0.0], [3.0, 4.0]];
 /// The precise crosshair: its arms run from the first to the second distance from the hotspot, and its centre dot is
 /// twice this across. A one-point line and dot leave an empty three-point gap between them, the whole 17 points
-/// across.
+/// across. The distances are for a hairline of a point or less; a thicker hairline scales them with it.
 const PRECISE_ARM: [f32; 2] = [3.5, 8.5];
 const PRECISE_DOT: f32 = 0.5;
 /// The top-left corner of the tool icon beside a crosshair.
@@ -316,7 +316,9 @@ pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
 /// of it, each over a halo a hairline wider on every side, ends included, so the gap stays empty on any ground. Rules,
 /// so the one-pixel marks stay crisp at every scale.
 pub(crate) fn precise_crosshair(pen: &Pen, width: f32, color: Color32) {
-    let [from, to] = PRECISE_ARM;
+    // The dot's halo ends at `PRECISE_DOT * width + thin` and the arms' halos start at `from - thin`. Scaled by the
+    // hairline once it is over a point, `from` keeps them at least a hairline apart (`width` is the hairline): the gap stays.
+    let [from, to] = PRECISE_ARM.map(|at| at * pen.thin.max(1.0));
     let dot = PRECISE_DOT * width;
     for (grow, width, color) in [(pen.thin, width + pen.thin * 2.0, pen.halo), (0.0, width, color)] {
         if color.a() == 0 {
