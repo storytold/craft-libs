@@ -539,7 +539,7 @@ pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
 pub(crate) fn pass_view_fill(ctx: &egui::Context, env: &Env, fill: Option<(Axis, f32)>) {
     let Some((axis, weight)) = fill else { return };
     if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
-        pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.insert(view, (along, weight)));
+        pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.entry(view).or_insert((along, 0.0)).1 += weight);
     }
 }
 
@@ -548,8 +548,8 @@ pub(crate) fn open_view_fill(ctx: &egui::Context, view: Id) {
     pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view));
 }
 
-/// The axis the content of the memoized view `view` filled in the run that just ended, with the filling child's weight,
-/// as `fill_size` noted them; closes the record.
+/// The axis the content of the memoized view `view` filled in the run that just ended, with the sum of the weights of
+/// its filling children, as `fill_size` noted them; closes the record.
 pub(crate) fn take_view_fill(ctx: &egui::Context, view: Id) -> Option<(Axis, f32)> {
     pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.remove(&view))
 }

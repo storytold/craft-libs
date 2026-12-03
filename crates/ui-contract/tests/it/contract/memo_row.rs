@@ -241,6 +241,68 @@ fn a_memoized_view_nested_in_another_takes_the_share_of_the_body_around_them() {
     }
 }
 
+/// A view whose content is two panels that fill the main axis of the body around it (`axis`: 0 the width, 1 the height).
+#[derive(MemoProps)]
+struct TwoFilled {
+    axis: u8,
+}
+
+fn two_filled(props: &mut TwoFilled, ui: &mut Ui) {
+    two_fill_panels(ui, props.axis);
+}
+
+/// Two panels that fill `axis`, each holding one probe.
+fn two_fill_panels(ui: &mut Ui, axis: u8) {
+    let sizing = if axis == 0 { Sizing::FillWidth } else { Sizing::FillHeight };
+    for salt in ["first fill", "second fill"] {
+        Panel::new().sizing(sizing).id_salt(salt).show(ui, |ui, _| {
+            let inner = RefCell::new(Seen::default());
+            Probe::new(&inner).id_salt("inner").show(ui);
+        });
+    }
+}
+
+/// The rect of the panel after two filling panels in a body along `axis` (0 a row, 1 a stack) given its room, with the
+/// two panels shown directly or through one memoized view, after the frames settle.
+fn body_with_two_fills(axis: u8, memo: bool) -> Rect {
+    let (third, after) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let mut frames = Frames::new();
+    let (layout, room) = if axis == 0 { (BodyLayout::row(), Vec2::new(400.0, 40.0)) } else { (BodyLayout::stack(), Vec2::new(200.0, 300.0)) };
+    let sizing = if axis == 0 { Sizing::FillWidth } else { Sizing::FillHeight };
+    for _ in 0..30 {
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), room), |ui| {
+                Panel::new().layout(layout.clone()).sizing(Sizing::Fill).id_salt("body").show(ui, |ui, _| {
+                    if memo {
+                        let _ = MemoView::new("view", TwoFilled { axis }, two_filled).show(ui);
+                    } else {
+                        two_fill_panels(ui, axis);
+                    }
+                    Panel::new().seen(&third).sizing(sizing).id_salt("third fill").show(ui, |ui, _| {
+                        let inner = RefCell::new(Seen::default());
+                        Probe::new(&inner).id_salt("inner").show(ui);
+                    });
+                    Probe::new(&after).id_salt("after").show(ui);
+                });
+            });
+        });
+    }
+    third.into_inner().rect
+}
+
+/// A memoized view whose content holds two children that fill the main axis of the body around it counts as both of
+/// them: the filling panel after the view takes one third of the free room, as it does without the view. The body does
+/// not count the item spacing inside the view as fixed room, so the tolerance allows a third of that spacing.
+#[trial]
+fn a_memoized_view_with_two_filling_children_counts_both_weights() {
+    for axis in [0, 1] {
+        let along = |rect: Rect| if axis == 0 { rect.width() } else { rect.height() };
+        let direct = along(body_with_two_fills(axis, false));
+        let memo = along(body_with_two_fills(axis, true));
+        assert!((memo - direct).abs() < 2.0, "axis {axis}: the panel after the view is {memo} long, {direct} without the view");
+    }
+}
+
 /// The rect of the probe after the fill panel in a body along `axis` (0 a row, 1 a stack), the panel shown through
 /// `views` memoized views nested in each other (0 to 2): the body first fills only the cross axis of its room, so it
 /// shares nothing along `axis`, and after the frames settle it fills both and the frames settle again.
