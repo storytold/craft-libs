@@ -87,6 +87,7 @@ fn a_run_in_a_code_paragraph_that_names_a_proportional_font_keeps_it() {
     let font_of =
         |word: &str| p.run_ranges().find(|(r, _)| p.text.get(r.clone()).is_some_and(|t| t.contains(word))).and_then(|(_, c)| c.font.clone());
     assert_eq!(font_of("prose").as_deref(), Some("Wide Sans"), "the run's own font is read");
+    assert_eq!(font_of("code"), None, "a run with no font of its own has the style's, not a direct font");
     // Written from the model alone, as after an edit, the font is still the run's.
     let saved = crate::text::tests::export_model(&doc).unwrap();
     assert!(crate::text::tests::entry(&saved, "content.xml").contains("Wide Sans"));

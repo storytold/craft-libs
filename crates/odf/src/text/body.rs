@@ -83,6 +83,8 @@ pub(super) struct Body<'a> {
     para_sizes: Vec<(Option<f32>, bool)>,
     /// That size for the paragraph being finished.
     para_size: Option<f32>,
+    /// The font its style gives the paragraph being finished: a run that has it names none of its own.
+    para_font: Option<String>,
     para: Option<Para>,
     /// The text read last ended in a space collapsed from XML whitespace (not a `text:s`).
     xml_space_end: bool,
@@ -260,6 +262,7 @@ impl<'a> Body<'a> {
             para_cont: false,
             para_sizes: Vec::new(),
             para_size: None,
+            para_font: None,
             lists: Vec::new(),
             lists_saved: Vec::new(),
             item_used: Vec::new(),
@@ -1011,7 +1014,9 @@ impl Body<'_> {
         self.para_size = self.para_sizes.pop().and_then(|(size, stated)| size.filter(|_| stated));
         // A paragraph without text has its own text formatting as its mark's: its size is its
         // height, and its drawings' runs have it.
-        if let Some(base) = self.fmt.pop()
+        let base = self.fmt.pop();
+        self.para_font = base.as_ref().and_then(|b| b.font.clone());
+        if let Some(base) = base
             && p.textless()
             && base != model::Fmt::default()
         {
@@ -1067,7 +1072,7 @@ impl Body<'_> {
                     if p.kind == Kind::Code {
                         f.code = false;
                         // The font is the style's, but a run that names another (not a monospaced one) keeps it.
-                        if f.font.as_deref().is_none_or(model::is_mono) {
+                        if f.font.as_deref().is_none_or(model::is_mono) || f.font == self.para_font {
                             f.font = None;
                         }
                     }
