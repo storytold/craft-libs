@@ -5833,7 +5833,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.3.1"
-source = "git+https://github.com/ArcticLampyrid/winprint.rs?tag=v0.3.1#0de575427923fa9b98c8924d59d59ca8950aafe1"
+source = "git+https://github.com/ArcticLampyrid/winprint.rs?rev=0de575427923fa9b98c8924d59d59ca8950aafe1#0de575427923fa9b98c8924d59d59ca8950aafe1"
 dependencies = [
  "fmt-derive",
  "scopeguard",
