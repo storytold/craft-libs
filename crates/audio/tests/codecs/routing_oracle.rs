@@ -446,9 +446,9 @@ fn every_container_and_codec_decodes_home_grown() {
         let decoded = reference.len() / c.channels;
         let expected = c.frames.unwrap_or(decoded);
         let frames = buf.frames();
-        // An MP3 file is as long as its Info frame says, which ffmpeg's decode reads too: ffmpeg 9
-        // writes MPEG-2's with a delay 529 short, so that file runs past the input.
-        let as_declared = c.container == Container::MpegAudio && frames == decoded;
+        // ffmpeg 9 writes this one file's Info frame with a delay 529 short, so the file runs that
+        // far past the input. It is as long as that frame says, which ffmpeg's decode reads too.
+        let as_declared = c.name == "mp3-lsf-mono.mp3" && !matches!(major, Some(..9)) && frames == decoded;
         assert!(
             frames == expected || frames == expected - early_end(c.name) || as_declared,
             "{}: presented frames: {frames} of {expected} (ffmpeg decodes {decoded})",
