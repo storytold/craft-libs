@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use crate::cos::{Object, serialize};
+use crate::cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, serialize, write_full};
 
 /// Default v3 transparency-flattening resolution.
 pub const FLATTEN_DPI: f64 = 300.0;
@@ -69,6 +69,23 @@ pub struct RasterizedSheet {
     pub tiles: Vec<Tile>,
 }
 
+/// One selected page of the print-ready PDF, with the geometry used by its renderer.
+#[derive(Clone, Copy, Debug)]
+pub struct Page {
+    /// The page dictionary in the supplied print-ready PDF.
+    pub object: ObjRef,
+    /// The visible sheet geometry and requested raster colour.
+    pub sheet: Sheet,
+}
+
+/// A serialization of the spool copy after one or more sheet replacements.
+pub struct Flattened {
+    /// The print-ready PDF with the selected, successfully rendered sheets replaced.
+    pub pdf: Vec<u8>,
+    /// Whether every supplied page was replaced with opaque raster tiles.
+    pub every_sheet: bool,
+}
+
 /// Why a sheet kept its original vectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RasterFailure {
@@ -123,6 +140,73 @@ pub fn rasterize<R: AsRef<[u8]>>(
     content.push_str("Q\n");
     *remaining -= used;
     Ok(RasterizedSheet { content: content.into_bytes(), tiles })
+}
+
+/// Flatten selected sheets of a print-ready document in page order. Use `None` for each
+/// page that should keep its original artwork. The renderer must use the same zero-based page
+/// indices, and its pixels must already reflect the print layer, font and annotation policy.
+///
+/// Unavailable tiles, invalid pages and the shared encoded-byte allowance leave the affected page
+/// intact. The optional result is absent if nothing could be replaced or written. Cancellation
+/// discards the whole spool copy even when earlier pages were successfully flattened.
+pub fn flatten_document<R: AsRef<[u8]>>(
+    mut doc: Document,
+    pages: &[Option<Page>],
+    mut cancelled: impl FnMut() -> bool,
+    mut render: impl FnMut(usize, TileRequest) -> Option<R>,
+) -> Result<Option<Flattened>, RasterFailure> {
+    let mut budget = MAX_FLATTENED_BYTES;
+    let mut done = 0;
+    for (index, selected) in pages.iter().enumerate() {
+        let Some(page) = selected else { continue };
+        if doc.get(page.object).as_dict().is_none() {
+            continue;
+        }
+        let mut next_budget = budget;
+        let picture = match rasterize(page.sheet, &mut next_budget, &mut cancelled, |tile| render(index, tile)) {
+            Ok(picture) => picture,
+            Err(RasterFailure::Cancelled) => return Err(RasterFailure::Cancelled),
+            Err(_) => continue,
+        };
+        if replace_page(&mut doc, *page, picture) {
+            budget = next_budget;
+            done += 1;
+        }
+    }
+    if cancelled() {
+        return Err(RasterFailure::Cancelled);
+    }
+    let pdf = (done != 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten();
+    if cancelled() {
+        return Err(RasterFailure::Cancelled);
+    }
+    Ok(pdf.map(|pdf| Flattened { pdf, every_sheet: done == pages.len() }))
+}
+
+fn replace_page(doc: &mut Document, page: Page, picture: RasterizedSheet) -> bool {
+    let mut xobjects = Dict::new();
+    for tile in picture.tiles {
+        let mut image = Dict::new();
+        image.set("Type", Object::name("XObject"));
+        image.set("Subtype", Object::name("Image"));
+        image.set("Width", Object::Int(i64::from(tile.width)));
+        image.set("Height", Object::Int(i64::from(tile.height)));
+        image.set("ColorSpace", Object::name(if page.sheet.grayscale { "DeviceGray" } else { "DeviceRGB" }));
+        image.set("BitsPerComponent", Object::Int(8));
+        image.set("Filter", Object::name("FlateDecode"));
+        let stream = Stream::from_raw(image, tile.flate_samples);
+        xobjects.set(tile.name, Object::Ref(doc.add(Object::Stream(stream))));
+    }
+    let mut resources = Dict::new();
+    resources.set("XObject", Object::Dict(xobjects));
+    let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), &picture.content)));
+    doc.update_dict(page.object, |dict| {
+        dict.set("Contents", Object::Ref(contents));
+        dict.set("Resources", Object::Dict(resources));
+        dict.remove(b"Annots");
+        dict.remove(b"Group");
+    })
+    .is_ok()
 }
 
 fn sheet_geometry(sheet: Sheet) -> Result<(f32, u32, u32), RasterFailure> {
@@ -188,9 +272,10 @@ fn matrix(values: [f64; 6]) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::Arc;
 
-    use super::{MAX_FLATTENED_BYTES, RasterFailure, Sheet, rasterize};
-    use crate::cos::{Dict, Object, Stream};
+    use super::{MAX_FLATTENED_BYTES, Page, RasterFailure, Sheet, flatten_document, rasterize};
+    use crate::cos::{Dict, Document, Object, Stream};
 
     fn sheet() -> Sheet {
         Sheet { size: [2001.0, 1.0], display_to_user: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], dpi: 72.0, grayscale: true }
@@ -240,5 +325,77 @@ mod tests {
         let result = rasterize(sheet(), &mut budget, || false, |_| Some([0]));
         assert!(matches!(result, Err(RasterFailure::TileUnavailable)));
         assert_eq!(budget, MAX_FLATTENED_BYTES);
+    }
+
+    fn document() -> Result<(Document, [Page; 2]), String> {
+        let mut doc = Document::new_empty();
+        let root = doc.root().ok_or("missing catalog")?;
+        let tree = doc.get(root).as_dict().and_then(|dict| dict.reference(b"Pages")).ok_or("missing page tree")?;
+        let content = doc.add(Object::Stream(Stream::flate(Dict::new(), b"0 1 0 rg 0 0 30 30 re f")));
+        let mut page = Dict::new();
+        page.set("Type", Object::name("Page"));
+        page.set("Parent", Object::Ref(tree));
+        page.set("MediaBox", Object::Array([0, 0, 30, 50].map(Object::Int).to_vec()));
+        page.set("Rotate", Object::Int(90));
+        page.set("UserUnit", Object::Int(2));
+        page.set("Contents", Object::Ref(content));
+        page.set("Resources", Object::Dict(Dict::new()));
+        page.set("Annots", Object::Array(Vec::new()));
+        page.set("Group", Object::Dict(Dict::new()));
+        let refs = [doc.add(Object::Dict(page.clone())), doc.add(Object::Dict(page))];
+        doc.update_dict(tree, |dict| {
+            dict.set("Kids", Object::Array(refs.map(Object::Ref).to_vec()));
+            dict.set("Count", Object::Int(2));
+        })
+        .map_err(|error| error.to_string())?;
+        let small = Sheet { size: [10.0, 5.0], ..sheet() };
+        Ok((doc, refs.map(|object| Page { object, sheet: small })))
+    }
+
+    #[test]
+    fn flattening_preserves_the_geometry_and_unrendered_page() -> Result<(), String> {
+        let (doc, pages) = document()?;
+        let result =
+            flatten_document(doc, &pages.map(Some), || false, |page, tile| (page == 0).then(|| vec![255; 4 * (tile.width * tile.height) as usize]))
+                .map_err(|error| format!("{error:?}"))?
+                .ok_or("the first page should have been replaced")?;
+        assert!(!result.every_sheet);
+        let flat = Document::open(Arc::new(result.pdf)).map_err(|error| error.to_string())?;
+        // Full serialization can renumber objects. Follow the saved page tree.
+        let catalog = flat.get(flat.root().ok_or("missing saved catalog")?);
+        let saved_tree = catalog.as_dict().and_then(|dict| dict.get(b"Pages")).ok_or("missing saved page tree")?;
+        let saved_tree = flat.resolve(saved_tree);
+        let kids = saved_tree.as_dict().and_then(|dict| dict.get(b"Kids")).and_then(Object::as_array).ok_or("missing saved pages")?;
+        let [first, second] = kids.as_slice() else {
+            return Err("expected two saved pages".to_owned());
+        };
+        let first = flat.resolve(first);
+        let first = first.as_dict().ok_or("missing first page")?;
+        let second = flat.resolve(second);
+        let second = second.as_dict().ok_or("missing second page")?;
+        assert_eq!(first.get(b"MediaBox"), second.get(b"MediaBox"));
+        assert_eq!(first.get(b"Rotate"), second.get(b"Rotate"));
+        assert_eq!(first.get(b"UserUnit"), second.get(b"UserUnit"));
+        assert_ne!(first.reference(b"Contents"), second.reference(b"Contents"));
+        assert!(first.get(b"Annots").is_none() && first.get(b"Group").is_none());
+        assert!(second.get(b"Annots").is_some() && second.get(b"Group").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn flattening_discards_completed_pages_when_a_later_page_is_cancelled() -> Result<(), String> {
+        let (doc, pages) = document()?;
+        let cancelled = Cell::new(false);
+        let result = flatten_document(
+            doc,
+            &pages.map(Some),
+            || cancelled.get(),
+            |page, tile| {
+                cancelled.set(page == 1);
+                Some(vec![255; 4 * (tile.width * tile.height) as usize])
+            },
+        );
+        assert!(matches!(result, Err(RasterFailure::Cancelled)));
+        Ok(())
     }
 }
