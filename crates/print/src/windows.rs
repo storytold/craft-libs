@@ -341,35 +341,32 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     let read = &read;
     // The worker is joined before `dir` is dropped: the spooler reads the file.
     let result = crate::progress::run(progress, move |sender| {
-        let (mut ticket, mut paper) = driver_ticket(&device, job, first, landscape)?;
+        // The known provider may duplicate even one copy if it receives Uncollated. Check
+        // before building the ticket so the driver only validates the safe copy options.
+        let offered = (job.copies > 1 || !job.collate).then(|| driver_offers(&device));
+        let software_copies = offered.is_some_and(|options| options.software_copies);
+        let keep_one_job = software_copies && job.copies > 1;
+        let repeat_copies = keep_one_job || (ticket::ordered_copies(job, count) && offered.is_some_and(|options| options.collate == Some(false)));
+        let single = (software_copies || repeat_copies).then(|| Job { copies: 1, collate: software_copies || job.collate, ..job.clone() });
+        let driver_job = single.as_ref().unwrap_or(job);
+        let (ticket, paper) = driver_ticket(&device, driver_job, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
-        let mut keep_one_job = false;
         // Jobs of one copy each, for collated copies that can't be one job.
         let mut jobs = 1;
-        // The capabilities are read when the ticket lacks a requested value: they tell a driver
-        // that dropped it from one that never had the feature. Unreadable stays strict. A
-        // driver can accept a collation choice it cannot perform, so read the capabilities
-        // for either order whenever collation matters.
-        let checked = ticket::verify_job_options(xml, job, count, ticket::Offered::default());
-        let ordered = ticket::ordered_copies(job, count);
-        if checked.is_err() || ordered {
-            let offered = driver_offers(&device);
-            keep_one_job = ordered && offered.software_copies;
-            if keep_one_job || (ordered && offered.collate == Some(false)) {
-                let single = Job { copies: 1, ..job.clone() };
-                (ticket, paper) = driver_ticket(&device, &single, first, landscape)?;
-                let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
-                ticket::verify_job_options(xml, &single, count, offered)?;
-                // Two-sided as the driver will print it, the queue's default included.
-                let copies = job.copies.clamp(1, 999);
-                match ticket::one_job_sides(xml, keep_one_job && offered.duplex != Some(false)) {
-                    Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
-                    None if job.collate && !keep_one_job => jobs = copies,
-                    None => return Err(copy_order_refusal(keep_one_job)),
-                }
-            } else if checked.is_err() {
-                ticket::verify_job_options(xml, job, count, offered)?;
+        if let Some(options) = offered {
+            ticket::verify_job_options(xml, driver_job, count, options)?;
+        } else if ticket::verify_job_options(xml, driver_job, count, ticket::Offered::default()).is_err() {
+            ticket::verify_job_options(xml, driver_job, count, driver_offers(&device))?;
+        }
+        if repeat_copies {
+            // Two-sided as the driver will print it, the queue's default included.
+            let copies = job.copies.clamp(1, 999);
+            let duplex = offered.and_then(|options| options.duplex);
+            match ticket::one_job_sides(xml, keep_one_job && duplex != Some(false)) {
+                Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
+                None if job.collate && !keep_one_job => jobs = copies,
+                None => return Err(copy_order_refusal(keep_one_job)),
             }
         }
         let (fit, paper) = match job.scaling {
