@@ -187,13 +187,34 @@ pub fn read(bytes: &[u8]) -> Result<Read, Error> {
 
 /// [`read`] with the caller's [`Limits`].
 pub fn read_with(bytes: &[u8], limits: Limits) -> Result<Read, Error> {
-    read_stream(workbook_stream(bytes)?, limits, None)
+    with_embedded_warning(bytes, read_stream(workbook_stream(bytes)?, limits, None)?)
 }
 
 /// [`read_with`] for a workbook encrypted with a password (RC4 or RC4 CryptoAPI). A workbook
 /// without one reads as with [`read_with`], whatever the password.
 pub fn read_with_password(bytes: &[u8], limits: Limits, password: &str) -> Result<Read, Error> {
-    read_stream(workbook_stream(bytes)?, limits, Some(password))
+    with_embedded_warning(bytes, read_stream(workbook_stream(bytes)?, limits, Some(password))?)
+}
+
+/// Whether the compound file holds embedded OLE objects: an `ObjectPool` storage, or the `MBD<hex>` storages Excel 97-2003
+/// writes at the root ([MS-XLS] 2.1.2).
+fn has_embedded_objects(bytes: &[u8]) -> bool {
+    let Ok(cf) = craft_cfb::CompoundFile::open(bytes) else { return false };
+    cf.walk().into_iter().any(|id| {
+        cf.entry(id).is_some_and(|e| {
+            e.kind == craft_cfb::EntryKind::Storage && {
+                let name = e.name.to_ascii_lowercase();
+                name.starts_with("mbd") || name == "objectpool"
+            }
+        })
+    })
+}
+
+fn with_embedded_warning(bytes: &[u8], mut read: Read) -> Result<Read, Error> {
+    if has_embedded_objects(bytes) && read.warnings.len() < MAX_WARNINGS && !read.warnings.contains(&Warning::EmbeddedObjects) {
+        read.warnings.push(Warning::EmbeddedObjects);
+    }
+    Ok(read)
 }
 
 /// Whether the bytes are a workbook encrypted with a password (its globals hold a FilePass
@@ -935,6 +956,13 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
 
 /// The drawing-layer records of a sheet: comment objects (Obj, TxO, Note) and the drawing
 /// stream (MsoDrawing) that places pictures.
+/// Object types ([MS-XLS] 2.5.145, ot) whose shapes are not read: group, line, rectangle, oval, arc, text box, button,
+/// polygon, check box, option button, edit box, label, spinner, scroll bar, list box, group box and the generic drawing
+/// object. Charts, pictures and comments have their own handling, and a drop-down is what an AutoFilter shows.
+fn is_unread_object(ot: u16) -> bool {
+    matches!(ot, 0..=4 | 6 | 7 | 9 | 0x0B..=0x0E | 0x10..=0x13 | 0x1E)
+}
+
 fn object_record(rec: &Record<'_>, c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>, budget: &mut Budget, report: &mut Report) -> Result<(), Error> {
     match rec.id {
         // Obj: FtCmo first (ft 0x15, cb, object type, id).
@@ -946,6 +974,9 @@ fn object_record(rec: &Record<'_>, c: &mut Cursor<'_, '_>, st: &mut SheetState<'
             st.note_object = (ft == 0x15 && ot == notes::OT_NOTE).then_some(id);
             if ft == 0x15 && ot == 5 {
                 report.warn(Warning::Charts);
+            }
+            if ft == 0x15 && is_unread_object(ot) {
+                report.warn(Warning::Shapes);
             }
         }
         // TxO: the text of the comment object just described.
