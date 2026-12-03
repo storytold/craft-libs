@@ -213,6 +213,14 @@ without one), the driver refusing the settings, or the driver replacing one of t
 jobs ignore `driver_settings`. `examples/driver_settings_dialog.rs` opens the dialog for a
 printer named on the command line and prints a one-page test sheet with the settings chosen.
 
+`submit_cancellable_with_receipt`, `spool::Spool::submit_with_receipt` and the direct CUPS
+`submit_with_receipt_at` expose queue evidence. An accepted receipt carries the native job ID
+and status when available. An ambiguous failure can retain a receipt already received from the
+queue, such as a request ID followed by a helper crash. Inspect the queue before resubmitting
+an ambiguous job. Windows' currently pinned XPS wrapper supplies terminal HRESULTs and page
+progress. The isolated backend also reports native process exit codes. The direct CUPS route
+refuses driver settings and secure-print or held-job options it cannot represent.
+
 `cargo test -p craft-print` tests CUPS transport (including pipe-sized jobs and refusal),
 printer parsing, PPD options and argument mapping, and on every platform the Windows pieces that
 need no printer: the PrintTicket, what is removed from the driver dialog's settings, the

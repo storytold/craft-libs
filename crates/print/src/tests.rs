@@ -28,6 +28,14 @@ fn stand_in_for_lp() {
         eprintln!("lp: The printer or class does not exist.");
         std::process::exit(1);
     }
+    if record == "accepted-then-failed" {
+        let mut pdf = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut pdf).unwrap();
+        assert_eq!(pdf, b"print file");
+        println!("\nrequest id is Office-37 (0 file(s))");
+        eprintln!("lp: the connection failed after the request was queued");
+        std::process::exit(17);
+    }
     let record = std::path::PathBuf::from(record);
     let args: Vec<String> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
     let mut stdin = Vec::new();
@@ -41,6 +49,19 @@ fn stand_in_lp(record: &std::ffi::OsStr) -> std::process::Command {
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
     c.args(["--exact", "tests::stand_in_for_lp", "--nocapture", "--"]).env(STAND_IN_LP, record);
     c
+}
+
+#[trial]
+fn lp_failure_after_acceptance_preserves_the_request_id_and_exit() {
+    use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+
+    let command = stand_in_lp(std::ffi::OsStr::new("accepted-then-failed"));
+    let outcome = spool::submit_via_with_receipt(command, b"print file", &Job::default(), &Cancel::new());
+    assert!(matches!(outcome, Err(Failure::OutcomeUnknown {
+        status: Some(NativeStatus::ProcessExit(17)),
+        receipt: Some(Receipt { job_id: Some(JobId::Cups(id)), .. }),
+        ..
+    }) if id == "Office-37"));
 }
 
 #[trial]

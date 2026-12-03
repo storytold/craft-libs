@@ -14,13 +14,14 @@ use std::borrow::Cow;
 use std::io::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use winprint::printer::{PrinterDevice, WinPdfPrinter};
+use winprint::printer::{DxgiPrintContextError, PrinterDevice, WinPdfPrinter, WinPdfPrinterError};
 use winprint::ticket::document::{NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, reader::ParsableXmlDocument as _};
 use winprint::ticket::{
     FeatureOptionPack as _, FeatureOptionPackWithPredefined as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder,
 };
 
 use crate::sheets::{self, Fit, SAME};
+use crate::submission::{Failure, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
 use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, dev_mode, rgb};
 
@@ -421,7 +422,7 @@ fn job_with_queue_default<'a>(device: &PrinterDevice, job: &'a Job) -> std::borr
 /// temporary folder (an unpredictable name, only this user's) for as long as the spooler takes
 /// it, and the folder is removed however the job ended. Windows answers once the job is in the
 /// queue: a paused queue or an offline printer keeps the job there, as with any program.
-pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
+pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Outcome {
     let read = sheets::read(pdf)?;
     read.check_print_annotations()?;
     let count = read.sheets.len();
@@ -539,6 +540,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
                     let _ = sender.send((copy * total + processed, jobs * total));
                 })
                 .map_err(|e| {
+                    let status = native_status(&e);
                     let mut message = e.to_string();
                     let mut cause = std::error::Error::source(&e);
                     while let Some(source) = cause {
@@ -546,9 +548,13 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
                         cause = source.source();
                     }
                     if copy > 0 {
-                        message = format!("{copy} of {jobs} copies were sent, each as a job of its own, and the next was not: {message}");
+                        let receipt = Receipt::message(format!("{copy} of {jobs} copies reached the queue, each as a job of its own"));
+                        Failure::OutcomeUnknown { message, status, receipt: Some(receipt) }
+                    } else if before_queue(&e) {
+                        Failure::not_submitted(message).with_status(status)
+                    } else {
+                        Failure::unknown(message).with_status(status)
                     }
-                    spool_error(message)
                 })?;
         }
         Ok((repeat, jobs, neutral_content_only))
@@ -566,7 +572,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     if neutral_content_only {
         receipt.push_str(" in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed");
     }
-    Ok(receipt)
+    Ok(Receipt::message(receipt))
 }
 
 fn copy_order_refusal(keep_one_job: bool) -> Error {
@@ -574,6 +580,32 @@ fn copy_order_refusal(keep_one_job: bool) -> Error {
         return spool_error("the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent");
     }
     spool_error("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
+}
+
+fn before_queue(error: &WinPdfPrinterError) -> bool {
+    matches!(
+        error,
+        WinPdfPrinterError::DxgiPrintContextError(
+            DxgiPrintContextError::PrintTicketError(_) | DxgiPrintContextError::InitializeDirectX(_) | DxgiPrintContextError::StreamNotAllocated
+        )
+    )
+}
+
+fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
+    let result = match error {
+        WinPdfPrinterError::DxgiPrintContextError(
+            DxgiPrintContextError::FailedToCreateEvent(source)
+            | DxgiPrintContextError::InitializeDirectX(source)
+            | DxgiPrintContextError::FailedToStartJob(source)
+            | DxgiPrintContextError::CompletionFailed(source)
+            | DxgiPrintContextError::FailedToClosePrintControl(source),
+        ) => source,
+        WinPdfPrinterError::FailedToOpenDocument(source)
+        | WinPdfPrinterError::RenderError(source)
+        | WinPdfPrinterError::RenderAtResolution { source, .. } => source,
+        _ => return None,
+    };
+    Some(NativeStatus::WindowsHResult(result.code().0))
 }
 
 #[cfg(test)]

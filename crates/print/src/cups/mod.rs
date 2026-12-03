@@ -450,36 +450,70 @@ pub fn submit_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], jo
 /// As [`submit_at`], with the user name supplied by the application, never inferred from
 /// process credentials. Once any request bytes may have been sent, no other endpoint is tried.
 pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], job: &Job, user: &str) -> Result<u32, Error> {
-    let path = destination_path(destination)?;
+    let receipt = submit_with_receipt_at(endpoints, destination, pdf, job, user).map_err(|e| Error::Spool(e.to_string()))?;
+    match receipt.job_id {
+        Some(crate::submission::JobId::Ipp(id)) => Ok(id),
+        _ => Err(Error::Spool("CUPS accepted the job without a usable job id; do not resubmit".into())),
+    }
+}
+
+/// Submit a PDF once to the selected CUPS queue or class and retain the scheduler's response.
+/// Endpoints are tried only when connecting fails before a print request can be sent.
+pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], job: &Job, user: &str) -> crate::submission::Outcome {
+    use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+
+    let path = destination_path(destination).map_err(|e| Failure::not_submitted(e.to_string()))?;
     if user.len() > MAX_JOB_NAME || user.chars().any(char::is_control) {
-        return Err(Error::Spool("invalid CUPS user name".into()));
+        return Err(Failure::not_submitted("invalid CUPS user name"));
     }
     if job.copies == 0 || job.copies > 999 {
-        return Err(Error::Spool("copies must be between 1 and 999".into()));
+        return Err(Failure::not_submitted("copies must be between 1 and 999"));
     }
-    let mut last = Error::Spool("no CUPS endpoint selected".into());
+    // This transport builds fresh IPP job attributes; it cannot encode a driver DEVMODE,
+    // password-protected print or a user-selected hold policy. Fail before opening a connection.
+    if job.driver_settings.is_some() || job.options.iter().any(|(name, value)| protected_option(name, value)) {
+        return Err(Failure::not_submitted("this CUPS transport cannot preserve the selected secure or held print settings"));
+    }
+    let mut last = Failure::not_submitted("no CUPS endpoint selected");
     for endpoint in endpoints {
         let mut stream = match connect(endpoint) {
             Ok(stream) => stream,
             Err(error) => {
-                last = Error::Spool(format!("CUPS connection failed: {error}"));
+                last = Failure::not_submitted(format!("CUPS connection failed: {error}"));
                 continue;
             }
         };
         let authority = endpoint.authority();
         let request = print_job_request_for(&authority, &path, pdf, job, user);
         // Never retry exchange errors: the scheduler may already have accepted the job.
-        let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT)?;
-        let parsed = parse_reply(&reply)?;
+        let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT).map_err(|e| Failure::unknown(e.to_string()))?;
+        let parsed = parse_reply(&reply).map_err(|e| Failure::unknown(e.to_string()))?;
+        let status = Some(NativeStatus::Ipp(parsed.status));
+        let id = parsed.job_id.filter(|id| *id != 0 && *id <= i32::MAX as u32);
+        let receipt = Receipt {
+            message: id.map_or_else(|| "CUPS accepted the job".into(), |id| format!("CUPS accepted job {id}")),
+            job_id: id.map(JobId::Ipp),
+            status,
+        };
         if !status_ok(parsed.status) {
-            return Err(refused(parsed.status));
+            let message = refused(parsed.status).to_string();
+            return Err(if id.is_some() {
+                Failure::OutcomeUnknown { message, status, receipt: Some(receipt) }
+            } else {
+                Failure::not_submitted(message).with_status(status)
+            });
         }
-        return parsed
-            .job_id
-            .filter(|id| *id != 0 && *id <= i32::MAX as u32)
-            .ok_or_else(|| Error::Spool("CUPS accepted the job without a usable job id; do not resubmit".into()));
+        return Ok(receipt);
     }
     Err(last)
+}
+
+fn protected_option(name: &str, value: &str) -> bool {
+    ["job-password", "job-password-encryption", "job-hold-until", "SecurePrint", "JobPIN", "JobPassword"]
+        .iter()
+        .any(|option| name.eq_ignore_ascii_case(option))
+        || (["JobType", "OutputMethod"].iter().any(|option| name.eq_ignore_ascii_case(option))
+            && ["SecurePrint", "Secure", "PrivatePrint", "Hold"].iter().any(|choice| value.eq_ignore_ascii_case(choice)))
 }
 
 /// Encode one destination as a URI path segment, never as routing syntax. Names from
