@@ -387,7 +387,7 @@ impl Collection for CellGrid<'_> {
 
     /// Its columns at the zoom: under a body sized from its content (a chart's data in a dialog) the sheet is as wide as
     /// its cells, as it is as tall as its rows with the natural height.
-    fn ideal_width(&self, _: Option<Vec2>, _: usize, _: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, _: Option<Vec2>, _: f32, _: &StyleCx<'_>) -> f32 {
         self.model.columns().total() as f32 * self.zoom
     }
 
