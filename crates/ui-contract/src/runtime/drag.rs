@@ -809,9 +809,13 @@ pub fn next_ordinal(ctx: &Context, owner: Id) -> u32 {
 /// Gives the next target of `owner` in this pass its ordinal, before the target decides whether it accepts. A replayed
 /// view takes its targets' ordinals again, refusing ones included.
 pub(crate) fn take_ordinal(ctx: &Context, owner: Id) -> u32 {
-    crate::runtime::replay::journal(ctx, || owner, |ctx, owner| {
-        take_ordinal(ctx, *owner);
-    });
+    crate::runtime::replay::journal(
+        ctx,
+        || owner,
+        |ctx, owner| {
+            take_ordinal(ctx, *owner);
+        },
+    );
     PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| {
         let count = targets.asked.entry(owner).or_insert(0);
         *count += 1;
@@ -904,9 +908,16 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
     } else {
         match (moving_layer(ctx), overlay::top_modal_in(ctx, pass::current_viewport(ctx))) {
             (Some(moving), _) => areas::layer_at_without(ctx, screen, moving),
-            // The last pass's modal may have closed in this one: a target under its scrim registers, and the end hook
-            // drops it while a modal this pass showed holds input.
-            (None, Some(modal)) => areas::layer_at_under_modal(ctx, screen, modal.cover),
+            // Targets outside the last pass's modal see through its body and scrim. The end hook drops registrations
+            // whose overlay scope a modal shown in this pass blocks.
+            (None, Some(modal)) => match overlay::entry(ctx, modal.id).filter(|entry| !areas::within_layer(ctx, zone.layer, entry.layer)) {
+                Some(entry) => areas::interactive_layers(ctx, modal.cover)
+                    .into_iter()
+                    .rev()
+                    .find(|(layer, rect)| rect.contains(screen) && !areas::within_layer(ctx, *layer, entry.layer))
+                    .map(|(layer, _)| layer),
+                None => areas::layer_at_under_modal(ctx, screen, modal.cover),
+            },
             (None, None) => areas::layer_at(ctx, screen),
         }
     };

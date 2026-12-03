@@ -1099,6 +1099,34 @@ fn a_drop_follows_the_modal_state_of_its_own_pass() {
     assert!(landed.borrow().rows.is_empty(), "the drop in the pass a modal opened is refused: {:?}", landed.borrow().rows);
 }
 
+/// A row beneath a modal's body takes a file dropped in the pass the modal closes.
+#[trial]
+fn a_drop_under_the_modal_body_lands_on_the_row_when_it_closes() {
+    let landed = RefCell::new(Landed::default());
+    let modal = Cell::new(true);
+    let body = Cell::new(Rect::NOTHING);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        FileList { common: Common::new(), landed: &landed, under_modal: false }.id_salt("files").show_at(ui, LIST);
+        if modal.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal().placed(LIST.expand(40.0))));
+            Modal { common: Common::new(), props }.id_salt("alert").show(ui, |_, inside| body.set(inside.rect));
+        }
+    };
+    let row = LIST.min + Vec2::new(LIST.width() / 2.0, ROW / 2.0);
+    frames.idle(2, &mut show);
+    assert!(body.get().contains(row), "the modal body covers the row's drop point");
+    frames.hover_files(&["a.png"]);
+    frames.frame(vec![moved(row)], &mut show);
+    frames.frame(vec![], &mut show);
+    modal.set(false);
+    frames.drop_files(&["a.png"]);
+    frames.frame(vec![], &mut show);
+    frames.frame(vec![], &mut show);
+    assert_eq!(landed.borrow().rows, vec![(0, vec!["a.png".to_owned()])], "the row beneath the closed modal body takes the file");
+    assert!(landed.borrow().window.is_empty(), "the window fallback does not take the row's file");
+}
+
 /// A drop of files anywhere in the window, with each file's content.
 struct ReadOnWindow;
 
