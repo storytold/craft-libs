@@ -151,9 +151,19 @@ impl Spool {
 
     /// Submit once, watch source sheets being prepared, and cancel this specific job before sending.
     /// Backends that do not report per-sheet progress still deliver their terminal outcome.
+    /// A panicking observer is detached, and the original submission still delivers its result.
     pub fn submit_tracked(&self, pdf: Vec<u8>, job: Job, progress: impl FnMut(usize, usize) + Send + 'static) -> TrackedJob {
         let job = Job { copies: job.copies.clamp(1, 999), ..job };
-        let (outcome, entry) = self.enqueue(self.inner.backend.prepare_observed(pdf, job, Some(Box::new(progress))));
+        // A failed progress display must not drop a receipt for a job already at the printer.
+        let mut observer = Some(progress);
+        let report = Box::new(move |sent, total| {
+            if let Some(callback) = &mut observer
+                && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(sent, total))).is_err()
+            {
+                observer = None;
+            }
+        });
+        let (outcome, entry) = self.enqueue(self.inner.backend.prepare_observed(pdf, job, Some(report)));
         TrackedJob { outcome, entry }
     }
 
