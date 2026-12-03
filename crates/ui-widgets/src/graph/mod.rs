@@ -23,7 +23,7 @@ use crate::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, LeadSource,
     NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role, RowState, SelectMode, Sizing,
 };
-use crate::primitives::{DataWidth, PaintShape, StrokeWidth};
+use crate::primitives::{DataWidth, HAlign, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::focus::{KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TypeRole, UiTokens};
 use annotation::Layers;
@@ -34,6 +34,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use node::port_center;
+use std::cell::Cell;
 
 const WIRE: PartKey = PartKey::new("wire");
 
@@ -179,6 +180,13 @@ pub struct NodeGraphStyle {
     grip_side: f32,
     /// The ink of a wire that touches a selected node and is not itself selected.
     hot: StyleColor,
+    /// How far an outside port name stands from its port, and the plate's margin around it.
+    label_gap: f32,
+    label_pad: f32,
+    /// The size of a footer's caption role, which `NodeTextBounds` keeps on screen.
+    caption_size: f32,
+    /// The ink of a footer's caption.
+    caption: StyleColor,
 }
 
 /// A graph of nodes at stored positions, joined by wires. `positions` and `kinds` are indexed by `NodeId`.
@@ -237,6 +245,8 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     /// The marquee a drag from empty space sweeps this pass, on screen, and the nodes it selects with the drag's
     /// modifiers: `finish` reports them as the pointer's selection.
     marquee: Option<(Rect, Option<Vec<NodeId>>, Mods)>,
+    /// The node the pointer is over this pass, as `dress` saw it: its outside port names show.
+    hovered: Cell<Option<NodeId>>,
 }
 
 /// What a `NodeGraph` reports: each family's events, in order.
@@ -338,6 +348,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             annotation_rects: Vec::new(),
             held: Held::default(),
             marquee: None,
+            hovered: Cell::new(None),
         }
     }
 
@@ -487,6 +498,10 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             backdrop_min: Vec2::splat(2.0 * cx.tokens.size.hit.target),
             grip_side: cx.tokens.size.handle.md,
             hot: accent,
+            label_gap: cx.handle().side / 2.0 + cx.control().pad_x,
+            label_pad: cx.control().pad_x / 2.0,
+            caption_size: cx.tokens.typography.get(TypeRole::Caption).size,
+            caption: cx.color(color.text.muted),
         }
     }
 
@@ -614,8 +629,13 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
 
     /// Hands each node the wires that feed its inputs, by id and source port, and when its ports' names show. The
     /// node owns what it is given, since the graph's `wires` cannot be lent for the item's `'r`.
-    fn dress<'r>(&self, node: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
+    fn dress<'r>(&self, node: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
         let id = node.id();
+        if state.pointer_over {
+            self.hovered.set(Some(id));
+        } else if self.hovered.get() == Some(id) {
+            self.hovered.set(None);
+        }
         let place = self.positions.get(id.0 as usize).map_or(Pos2::ZERO, |rect| rect.min);
         let mut fed = vec![None; self.kinds.get(id.0 as usize).map_or(0, |kind| kind.port_count())];
         for wire in self.wires.iter().filter(|wire| wire.to.node == id) {
@@ -656,8 +676,27 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         }
     }
 
-    /// The notes and markers, over the nodes and through the zoom with them.
+    /// The footers below their cards and the hovered node's outside port names, then the notes and markers, over the
+    /// nodes and through the zoom with them: outside a card, where the node's own paint is clipped away.
     fn paint_body_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let origin = cx.rect.min.to_vec2();
+        let style = cx.style;
+        {
+            let draw = ui.draw();
+            let scale = NodeTextBounds::scale(self.text_bounds.footer, style.caption_size, self.zoom.scale);
+            for (kind, rect) in self.kinds.iter().zip(self.positions) {
+                let Some(footer) = kind.footer().filter(|footer| footer.below) else { continue };
+                let band = Rect::from_min_size(rect.left_bottom() + origin, Vec2::new(rect.width(), footer.height));
+                let caption = TextRun::new(footer.text).role(TypeRole::Caption).size_scale(scale).color(style.caption).align(HAlign::Center);
+                draw.text(band, &caption.elide());
+            }
+            if self.port_labels == PortLabels::Outside
+                && let Some(id) = self.hovered.get()
+                && let (Some(kind), Some(rect)) = (self.kinds.get(id.0 as usize), self.positions.get(id.0 as usize))
+            {
+                node::paint_port_names(*kind, &draw, rect.translate(origin), (style.label_gap, style.label_pad), true);
+            }
+        }
         self.layers().paint_over(cx.rect.min, ui, cx);
     }
 

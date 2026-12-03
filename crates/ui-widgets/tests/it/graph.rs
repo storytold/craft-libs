@@ -7,10 +7,12 @@ use craft_behavior::{CanvasTransform, EditEvent, Selection, keyed};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction};
 use craft_ui::graph::{
-    Node, NodeEvent, NodeFooter, NodeGraph, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire, WireEvent,
+    Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire,
+    WireEvent,
 };
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::{DataColor, StyleCx};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::RefCell;
@@ -32,11 +34,26 @@ struct Kind {
     footer: Option<&'static str>,
     /// Whether its left port pairs with either direction (`PortDirection::Any`) instead of being an input.
     any: bool,
+    /// Its header band lies over its body (`NodeHeader::overlay`).
+    overlay: bool,
+    /// Its footer sits under the card (`NodeFooter::below`).
+    below: bool,
 }
 
 impl Kind {
     fn new(title: &'static str, ports: [&'static str; 2]) -> Self {
-        Kind { title, ports, takes_many: false, detaches: true, shape: NodeShape::Card, tooltip: None, footer: None, any: false }
+        Kind {
+            title,
+            ports,
+            takes_many: false,
+            detaches: true,
+            shape: NodeShape::Card,
+            tooltip: None,
+            footer: None,
+            any: false,
+            overlay: false,
+            below: false,
+        }
     }
 }
 
@@ -82,7 +99,11 @@ impl NodeKind for Kind {
     }
 
     fn footer(&self) -> Option<NodeFooter<'_>> {
-        self.footer.map(|text| NodeFooter::new(text, 14.0))
+        self.footer.map(|text| if self.below { NodeFooter::new(text, 14.0).below() } else { NodeFooter::new(text, 14.0) })
+    }
+
+    fn header(&self, _cx: &StyleCx<'_>) -> Option<NodeHeader> {
+        self.overlay.then(|| NodeHeader::new(DataColor::new(egui::Color32::from_rgb(40, 120, 140)), 18.0).overlay())
     }
 }
 
@@ -706,4 +727,51 @@ fn a_drag_from_empty_space_selects_the_nodes_and_wires_its_marquee_touches() {
         let [_, _, commits, _] = rig.moves();
         assert_eq!(commits, 1, "zoom {zoom}: the node drag is a move");
     }
+}
+
+/// The text `text` painted last frame, whole and not clipped away.
+fn shown_text(rig: &Rig, text: &str) -> Option<Rect> {
+    rig.fixture.texts().iter().find(|run| run.text == text && run.clip.contains_rect(run.rect)).map(|run| run.rect)
+}
+
+/// With names outside, the hovered node's port names show whole outside its card, inputs left of it and outputs right
+/// of it, and hide with the pointer away; a footer below the card shows whole under the card's bottom edge, hovered or
+/// not.
+#[trial]
+fn outside_port_names_and_a_footer_below_show_past_the_card() {
+    let footed = Kind { footer: Some("2048x2048 - C16"), below: true, ..Kind::new("A", ["Primary input", "Output"]) };
+    let kinds = vec![footed, Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(120.0, 60.0), Pos2::new(300.0, 60.0)];
+    let mut rig = rig(Setup { labels: PortLabels::Outside, ..Setup::cards(kinds, places) });
+    let card = rig.fixture.by_label("A").expect("A shows").rect;
+
+    let footer = shown_text(&rig, "2048x2048 - C16").expect("the footer shows whole");
+    // The caption centres in its band under the card; its line may stand a rounding above the band.
+    let under = card.bottom() - 1.0;
+    assert!(footer.top() >= under, "the footer {footer:?} lies under the card {card:?}");
+    assert!(shown_text(&rig, "Primary input").is_none(), "no names with the pointer away");
+
+    rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
+    let input = shown_text(&rig, "Primary input").expect("the input's name shows whole");
+    let output = shown_text(&rig, "Output").expect("the output's name shows whole");
+    assert!(input.right() <= card.left(), "the input's name {input:?} lies left of the card {card:?}");
+    assert!(output.left() >= card.right(), "the output's name {output:?} lies right of the card {card:?}");
+    assert!(shown_text(&rig, "B in").is_none(), "a node the pointer is not over names no port");
+    assert!(shown_text(&rig, "2048x2048 - C16").is_some(), "the footer still shows");
+}
+
+/// An overlay header shows its title over the top of the body at rest and clears while the pointer is over the node,
+/// so the whole body shows.
+#[trial]
+fn an_overlay_header_clears_while_the_pointer_is_over_its_node() {
+    let kinds = vec![Kind { overlay: true, ..Kind::new("Blur", ["Blur in", "Blur out"]) }];
+    let mut rig = rig(Setup::cards(kinds, vec![Pos2::new(120.0, 60.0)]));
+    let card = rig.fixture.by_label("Blur").expect("the node shows").rect;
+    let title = shown_text(&rig, "Blur").expect("the title shows at rest");
+    // The kind's band is 18 high, from the card's top.
+    let band = Rect::from_min_size(card.min, Vec2::new(card.width(), 18.0)).expand(1.0);
+    assert!(band.contains_rect(title), "the title {title:?} lies in the band at the card's top {card:?}");
+
+    rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
+    assert!(shown_text(&rig, "Blur").is_none(), "the band and its title clear while hovered");
 }
