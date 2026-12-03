@@ -64,6 +64,9 @@ pub struct BarItem {
     pub display: ItemDisplay,
     /// Whether the item may overflow.
     pub keep: FitKeep,
+    /// Short text a text face paints in place of the command's label (a node's "F1"), which stays the item's tooltip
+    /// and accessible name.
+    pub painted: Option<Label>,
 }
 
 impl BarItem {
@@ -81,7 +84,7 @@ impl BarItem {
 
     /// An item for `command` in section 0, shown as its icon.
     pub fn new(command: impl Into<CommandRef>) -> Self {
-        BarItem { command: command.into(), label: None, icon: None, section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free }
+        BarItem { command: command.into(), label: None, icon: None, section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free, painted: None }
     }
 
     /// Puts the item in `section`.
@@ -102,6 +105,13 @@ impl BarItem {
     #[must_use]
     pub const fn keep(mut self, keep: FitKeep) -> Self {
         self.keep = keep;
+        self
+    }
+
+    /// Paints `text` on a text face in place of the command's label, which stays the tooltip and accessible name.
+    #[must_use]
+    pub fn painted(mut self, text: impl Into<Label>) -> Self {
+        self.painted = Some(text.into());
         self
     }
 }
@@ -213,17 +223,36 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
             Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs)))
         }
         (ItemDisplay::Icon, Some(icon)) => Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs))),
-        (ItemDisplay::IconText, Some(icon)) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon))),
-        (ItemDisplay::IconText, Some(icon)) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon))),
-        (_, _) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()))),
-        (ItemDisplay::Button, _) => Face::Text(Box::new(Button::command(item.command.clone()))),
-        (_, _) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST))),
+        (ItemDisplay::IconText, Some(icon)) if toggle => {
+            Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).icon(icon), item)))
+        }
+        (ItemDisplay::IconText, Some(icon)) => {
+            Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon), item)))
+        }
+        (_, _) if toggle => Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()), item))),
+        (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()), item))),
+        (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST), item))),
     };
     let Some(label) = &item.label else { return face };
     match face {
         Face::Action(face) => Face::Action(Box::new((*face).label(label.clone()))),
         Face::Toggle(face) => Face::Toggle(Box::new((*face).label(label.clone()))),
         Face::Text(face) => Face::Text(Box::new((*face).label(label.clone()))),
+    }
+}
+
+fn painted_toggle(button: ToggleButton<'static>, item: &BarItem) -> ToggleButton<'static> {
+    match &item.painted {
+        Some(text) => button.painted(text.clone()),
+        None => button,
+    }
+}
+
+/// A short painted label preserves the accessible command name.
+fn painted(button: Button<'static>, item: &BarItem) -> Button<'static> {
+    match &item.painted {
+        Some(text) => button.painted(text.clone()).tight(),
+        None => button,
     }
 }
 
@@ -429,7 +458,7 @@ impl Component for BarItems {
             // An edit command's item keeps the focus where it is, so the edit reaches the focused component.
             let sense = Sense::CLICK | Sense::FOCUS | Sense::CONTEXT_CLICK;
             let sense = if present[index].resolved.edit { sense | Sense::KEEP_FOCUS } else { sense };
-            let tooltip = if display_of(&present[index]) == ItemDisplay::Icon {
+            let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
                 let label = cx.env.resolve(&item_label(&present[index]));
                 Some(match &resolved.chord {
