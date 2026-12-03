@@ -413,11 +413,13 @@ fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categorie
     let (kind, secondary, group_labels) = group;
     let sp = s.child(Local("spPr"));
     let line = simple_line(sp);
-    // A series can turn off its connecting line even in a line-and-marker group.
-    let scatter_lines = !matches!(line.as_ref().and_then(|l| l.fill.as_ref()), Some(Fill::None))
-        && g.child(Local("scatterStyle"))
-            .and_then(|style| style.attr_local("val"))
-            .is_some_and(|style| matches!(style, "line" | "lineMarker" | "smooth" | "smoothMarker"));
+    // A series stroke overrides the scatter group style (MS-OI29500, ST_ScatterStyle).
+    let scatter_lines = kind == ChartType::Scatter
+        && super::scatter_line_override(line.as_ref()).unwrap_or_else(|| {
+            g.child(Local("scatterStyle"))
+                .and_then(|style| style.attr_local("val"))
+                .is_some_and(|style| matches!(style, "line" | "lineMarker" | "smooth" | "smoothMarker"))
+        });
     let mut ser = Series {
         name: s.child(Local("tx")).map(|t| strings(t, budget)).and_then(|v| v.into_iter().next()).unwrap_or_default(),
         fill: simple_fill(sp),

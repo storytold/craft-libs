@@ -1280,6 +1280,44 @@ mod tests {
     }
 
     #[test]
+    fn legacy_scatter_preserves_stored_line_fill_edits() {
+        let mut c = scatter_with_retained_xml();
+        c.series[0].line = Some(crate::style::Line::none());
+        let visible = crate::style::Line::solid(ColorRef::rgb(Rgba::rgb(20, 40, 60)), 2.0);
+        c.series[1].line = Some(visible.clone());
+
+        let restored: Chart = serde_json::from_value(legacy_json(&c)).unwrap();
+        let (xml, kept) = super::chart_xml(&restored);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(!rebuilt.series[0].scatter_lines, "the stored no-fill edit hides the line");
+        assert!(rebuilt.series[1].scatter_lines, "the stored solid fill shows the line");
+        assert_eq!(rebuilt.series[1].line, Some(visible));
+    }
+
+    #[test]
+    fn scatter_series_stroke_overrides_marker_group_when_rebuilt() {
+        // Original chart generated from ECMA-376 chart elements.
+        let xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="marker"/>
+            <c:ser><c:idx val="0"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln></c:spPr></c:ser>
+            <c:ser><c:idx val="1"/><c:spPr><a:ln w="25400"/></c:spPr></c:ser>
+          </c:scatterChart></c:plotArea></c:chart>
+        </c:chartSpace>"#;
+        let mut imported = crate::chart::read::read_chart_xml(xml).unwrap();
+        assert!(imported.series[0].scatter_lines);
+        assert!(!imported.series[1].scatter_lines, "width alone inherits the marker group style");
+
+        imported.title = Some("Edited title".into());
+        let (xml, kept) = super::chart_xml(&imported);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(rebuilt.series[0].scatter_lines);
+        assert_eq!(rebuilt.series[0].line, imported.series[0].line);
+        assert!(!rebuilt.series[1].scatter_lines);
+    }
+
+    #[test]
     fn legacy_scatter_without_source_xml_defaults_to_connecting_lines() {
         let c = Chart::sample(ChartType::Scatter);
         let mut stored = legacy_json(&c);

@@ -303,7 +303,7 @@ chart_model! {
         pub data_labels: Option<bool>,
         pub smooth: bool,
         pub marker: Option<String>,
-        /// Connect scatter points when the group style has lines and the series line is visible.
+        /// Connect scatter points, honoring an explicit series stroke over the group style.
         pub scatter_lines: bool => StoredField<bool>,
         /// Combo charts: this series' own type.
         pub kind: Option<ChartType>,
@@ -322,6 +322,11 @@ chart_model! {
         #[serde(skip_serializing_if = "SeriesRefs::is_empty")]
         pub refs: SeriesRefs,
     }
+}
+
+/// An explicit stroke fill sets the line's visibility. Width alone inherits the chart style.
+fn scatter_line_override(line: Option<&Line>) -> Option<bool> {
+    line.and_then(|line| line.fill.as_ref()).map(|fill| !fill.is_none())
 }
 
 impl From<StoredSeries> for Series {
@@ -609,10 +614,8 @@ impl From<StoredChart> for Chart {
                         .flatten()
                         .or_else(|| by_formula.get(&(name, s.refs.values.as_deref()?)).copied().flatten())
                         .filter(|previous| previous.kind == s.kind);
-                    s.scatter_lines = previous.map_or_else(
-                        || !matches!(s.line.as_ref().and_then(|line| line.fill.as_ref()), Some(Fill::None)),
-                        |previous| previous.scatter_lines,
-                    );
+                    s.scatter_lines =
+                        scatter_line_override(s.line.as_ref()).or_else(|| previous.map(|previous| previous.scatter_lines)).unwrap_or(true);
                 }
             }
         }
