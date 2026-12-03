@@ -65,3 +65,14 @@ fn rotated_options_cannot_overstate_either_edge_of_the_catalog_papers() {
     assert_eq!(portrait.conservative_margins(&catalog), [8.0, 7.0, 8.0, 7.0]);
     assert_eq!(reported_margins((210_000, 297_000), (297_000, 210_000), (5_000, 8_000), (285_000, 196_000)), Some([8.0, 7.0, 8.0, 7.0]));
 }
+
+#[trial]
+fn exact_form_margins_need_confirmed_output_axes_and_preserve_rounding() {
+    let letter = (215900, 279400);
+    let measured = (215800, 279500);
+    let origin = (1000, 2000);
+    let extent = (210000, 270000);
+    assert_eq!(super::exact_margins(letter, measured, origin, extent), Some([1.0, 7.5, 4.8, 2.0]));
+    assert_eq!(super::exact_margins((letter.1, letter.0), measured, origin, extent), None);
+    assert_eq!(super::exact_margins(letter, measured, (0, 0), measured), Some([0.0; 4]));
+}

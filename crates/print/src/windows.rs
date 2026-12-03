@@ -149,7 +149,8 @@ fn resolve_paper_form<'a>(
         .filter(|media| media_micrometres(media) == form.size && media.display_name() == form.display_name.as_deref() && matches.next().is_none())
         .ok_or_else(|| spool_error("the printer no longer offers the selected paper form; refresh the printer's papers and choose again"))?;
     if scaling == Scaling::Exact {
-        let distance = |points, micrometres| ticket::micrometres(points).is_some_and(|side| side.abs_diff(micrometres) <= ticket::PAPER_TOLERANCE);
+        let distance =
+            |points, micrometres| ticket::micrometres(points).is_some_and(|side| side.abs_diff(micrometres) <= crate::windows_paper::PAPER_TOLERANCE);
         let (width, height) = form.size;
         if !(distance(sheet.0, width) && distance(sheet.1, height) || distance(sheet.0, height) && distance(sheet.1, width)) {
             return Err(spool_error("the selected paper form does not match the document's sheet size; choose matching paper or fit the sheets"));
@@ -239,12 +240,27 @@ fn catalog_paper(device: &PrinterDevice, media: PageMediaSize, ask_margins: bool
 }
 
 fn catalog_printable_area(device: &PrinterDevice, ticket: &PrintTicket, size: (u32, u32)) -> Option<[f64; 4]> {
+    let metrics = imageable_for_ticket(device, ticket)?;
+    crate::windows_paper::reported_margins(size, metrics.size, metrics.origin, metrics.extent)
+}
+
+fn imageable_for_ticket(device: &PrinterDevice, ticket: &PrintTicket) -> Option<ticket::ImageableMetrics> {
     let xml = {
         let _provider = print_ticket_provider();
         PrintCapabilities::fetch_xml_for_ticket(device, Some(ticket)).ok()?
     };
-    let metrics = ticket::imageable_metrics(std::str::from_utf8(&xml).ok()?)?;
-    crate::windows_paper::reported_margins(size, metrics.size, metrics.origin, metrics.extent)
+    ticket::imageable_metrics(std::str::from_utf8(&xml).ok()?)
+}
+
+pub(crate) fn exact_form_margins(form: &WindowsPaperForm, job: &Job, sheet: (f64, f64)) -> Option<[f64; 4]> {
+    if job.scaling != Scaling::Exact {
+        return None;
+    }
+    let size = (ticket::micrometres(sheet.0)?, ticket::micrometres(sheet.1)?);
+    let device = select_device(PrinterDevice::all().ok()?, job.printer.as_deref(), default_printer().as_deref()).ok()?;
+    let (ticket, _) = driver_ticket(&device, job, Some(form), sheet, sheet.0 > sheet.1 + SAME).ok()?;
+    let metrics = imageable_for_ticket(&device, &ticket)?;
+    crate::windows_paper::exact_margins(size, metrics.size, metrics.origin, metrics.extent)
 }
 
 fn default_media_key(device: &PrinterDevice) -> Option<String> {
