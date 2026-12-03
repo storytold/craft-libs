@@ -17,8 +17,8 @@
 //!
 //! Every input is hostile: the archive and the XML are bounded by their readers, and here the
 //! node count, the picture size, the number of inputs, parameters and array cells, and the bytes
-//! of the resources are capped before anything is built ([`Limits`]); links that loop are refused
-//! by the evaluator.
+//! and decoded pixels of the resources are capped before anything is built ([`Limits`]); links
+//! that loop are refused by the evaluator.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -43,11 +43,21 @@ pub struct Limits {
     pub max_xml_nodes: u32,
     /// Most bytes of all the resources the graph's bitmaps use, together.
     pub max_resource_bytes: u64,
+    /// Most pixels of all the graph's bitmaps once decoded, together, as their PNG headers state
+    /// them (each decoded pixel takes 16 bytes). A small PNG can decode to a very large picture.
+    pub max_bitmap_pixels: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_nodes: 4096, max_side: 2048, max_source_bytes: 64 << 20, max_xml_nodes: 2_000_000, max_resource_bytes: 512 << 20 }
+        Limits {
+            max_nodes: 4096,
+            max_side: 2048,
+            max_source_bytes: 64 << 20,
+            max_xml_nodes: 2_000_000,
+            max_resource_bytes: 512 << 20,
+            max_bitmap_pixels: 16 << 20,
+        }
     }
 }
 
@@ -71,6 +81,8 @@ pub enum Error {
     BadNode { node: String, why: String },
     #[error("the graph's resources are larger than the {0} bytes read")]
     ResourcesTooLarge(u64),
+    #[error("the graph's bitmaps have more than the {0} pixels read")]
+    BitmapsTooLarge(u64),
     #[error("evaluating the graph: {0}")]
     Evaluation(String),
 }
@@ -164,7 +176,7 @@ pub fn build(source: &[u8], resources: &BTreeMap<String, Vec<u8>>, limits: &Limi
     let content = doc.content().ok_or(Error::NoGraph)?;
     // The entry graph is the one at the root of the package; library graphs live in groups.
     let entry = children_named(content, "graph").next().ok_or(Error::NoGraph)?;
-    Builder { content, resources, limits, graph: Graph::default(), ids: HashMap::new(), resource_bytes: 0 }.graph(entry)
+    Builder { content, resources, limits, graph: Graph::default(), ids: HashMap::new(), resource_bytes: 0, bitmap_pixels: 0 }.graph(entry)
 }
 
 struct Builder<'a, 'd, 'i> {
@@ -175,6 +187,7 @@ struct Builder<'a, 'd, 'i> {
     /// SBS node uid → evaluator node id.
     ids: HashMap<String, u32>,
     resource_bytes: u64,
+    bitmap_pixels: u64,
 }
 
 fn value<'a>(node: XmlNode<'a, '_>, tag: &str) -> Option<&'a str> {
@@ -456,9 +469,36 @@ impl Builder<'_, '_, '_> {
         if self.resource_bytes > self.limits.max_resource_bytes {
             return Err(Error::ResourcesTooLarge(self.limits.max_resource_bytes));
         }
+        // The decoder allocates the whole picture: bound it by the size the header states first.
+        let (width, height) = png_size(bytes).ok_or_else(|| bad(uid, &format!("the picture `{file}` has no PNG header")))?;
+        self.bitmap_pixels = self.bitmap_pixels.saturating_add(u64::from(width) * u64::from(height));
+        if self.bitmap_pixels > self.limits.max_bitmap_pixels {
+            return Err(Error::BitmapsTooLarge(self.limits.max_bitmap_pixels));
+        }
         self.graph.resources.insert(file.to_string(), bytes.clone());
         Ok(file.to_string())
     }
+}
+
+/// The width and height a PNG's header chunk states: the signature is followed by the 13-byte
+/// `IHDR` chunk, whose data starts with the width and the height as big-endian `u32`s.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let head = bytes.get(8..24)?;
+    if head[0..4] != 13u32.to_be_bytes() || &head[4..8] != b"IHDR" {
+        return None;
+    }
+    let be = |b: &[u8]| -> Option<u32> { Some(u32::from_be_bytes(b.try_into().ok()?)) };
+    Some((be(&head[8..12])?, be(&head[12..16])?))
+}
+
+/// At most `limit` items, or an error when there are more: refusing, rather than reading only
+/// the first ones, keeps a later item (such as a function-driven parameter) from being skipped.
+fn at_most<T>(items: impl Iterator<Item = T>, limit: usize, uid: &str, what: &str) -> Result<Vec<T>, Error> {
+    let items: Vec<T> = items.take(limit.saturating_add(1)).collect();
+    if items.len() > limit {
+        return Err(bad(uid, &format!("it has more than {limit} {what}")));
+    }
+    Ok(items)
 }
 
 fn bad(node: &str, why: &str) -> Error {
@@ -500,7 +540,7 @@ fn output_usages(graph: XmlNode) -> HashMap<String, Usage> {
 
 /// Read one `parameters` element into `out`, each name prefixed by `prefix`.
 fn read_parameters(list: XmlNode, prefix: &str, uid: &str, out: &mut HashMap<String, SbsValue>) -> Result<(), Error> {
-    for p in children_named(list, "parameter").take(MAX_PER_NODE) {
+    for p in at_most(children_named(list, "parameter"), MAX_PER_NODE, uid, "parameters")? {
         let Some(name) = value(p, "name") else { continue };
         let Some(holder) = child_element(p, "paramValue") else { continue };
         if child_element(holder, "dynamicValue").is_some() {
@@ -521,11 +561,11 @@ fn parameters(filter: XmlNode, uid: &str) -> Result<HashMap<String, SbsValue>, E
         read_parameters(list, "", uid, &mut out)?;
     }
     if let Some(arrays) = child_element(filter, "paramsArrays") {
-        for array in children_named(arrays, "paramsArray").take(16) {
+        for array in at_most(children_named(arrays, "paramsArray"), 16, uid, "parameter arrays")? {
             let Some(name) = value(array, "name") else { continue };
             // Each cell keeps its values in a `parameters` element of its own.
-            let cells = array.descendants().filter(|d| d.has_tag_name("parameters")).take(MAX_PER_NODE);
-            for (i, cell) in cells.enumerate() {
+            let cells = at_most(array.descendants().filter(|d| d.has_tag_name("parameters")), MAX_PER_NODE, uid, "array cells")?;
+            for (i, cell) in cells.into_iter().enumerate() {
                 read_parameters(cell, &format!("{name}.{i}."), uid, &mut out)?;
             }
         }

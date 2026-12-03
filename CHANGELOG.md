@@ -7,7 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-sbs-eval (new)
 
 - Evaluates the SBS entry graph of an MCMAT v3 material to floating-point texture maps on the
-  shared node-graph evaluator, with node, size, input and resource limits. Moved from ModelCraft.
+  shared node-graph evaluator, with node, size, input, resource and decoded-bitmap-pixel limits. Moved from ModelCraft.
 
 ### Windowless root
 

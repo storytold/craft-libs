@@ -16,8 +16,10 @@ normal from height, blur, transformation, greyscale conversion, channel shuffle,
 pass-through) with their inputs and constant parameters, and the graph's output bridges and
 usages. Anything else is refused with `Error::Unsupported` naming it, never guessed.
 
-Every input is hostile: node count, map size, inputs, parameters, array cells and resource bytes
-are capped by `Limits` before anything is built, and looping links are refused by the evaluator.
+Every input is hostile: node count, map size, inputs, parameters, array cells, resource bytes
+and decoded bitmap pixels (as each PNG header states them) are capped by `Limits` before
+anything is built; more parameters, arrays or array cells than the cap are refused, not cut short.
+Looping links are refused by the evaluator.
 
 Moved unchanged from ModelCraft (`crates/sbs-eval`), where it was written for linked MCMAT v3
 materials.

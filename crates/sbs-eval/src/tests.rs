@@ -210,3 +210,43 @@ fn limits_cap_the_nodes_the_size_and_the_resources() {
     assert!(matches!(evaluate(&bitmap, &res, &Limits { max_resource_bytes: 8, ..Limits::default() }), Err(Error::ResourcesTooLarge(8))));
     assert!(evaluate(&bitmap, &res, &Limits::default()).is_ok());
 }
+
+#[test]
+fn a_bitmap_is_bounded_by_the_size_its_header_states_before_it_is_decoded() {
+    let bitmap = package(
+        2,
+        &[("90", "baseColor")],
+        &[filter("10", "bitmap", &[param("bitmapresourcepath", "String", "pkg:///Resources/asset_1")], &[]), output("11", "10", "90")],
+        &resource_group("asset_1", "resources/a.png"),
+    );
+    let with = |png: Vec<u8>| BTreeMap::from([("resources/a.png".to_string(), png)]);
+    // 2 × 2 is 4 pixels: within a budget of 4, over a budget of 3.
+    let small = with(craft_material_graph::png::encode(2, 2, &[[0.5; 4]; 4], 8));
+    assert!(evaluate(&bitmap, &small, &Limits { max_bitmap_pixels: 4, ..Limits::default() }).is_ok());
+    assert!(matches!(evaluate(&bitmap, &small, &Limits { max_bitmap_pixels: 3, ..Limits::default() }), Err(Error::BitmapsTooLarge(3))));
+    // A few hundred bytes whose header claims 16384 × 16384 (4 GiB decoded) are refused from the
+    // header alone; the decoder is never reached.
+    let mut bomb = craft_material_graph::png::encode(2, 2, &[[0.5; 4]; 4], 8);
+    bomb[16..20].copy_from_slice(&16384u32.to_be_bytes());
+    bomb[20..24].copy_from_slice(&16384u32.to_be_bytes());
+    assert!(bomb.len() < 1024);
+    let limit = Limits::default().max_bitmap_pixels;
+    assert!(matches!(evaluate(&bitmap, &with(bomb), &Limits::default()), Err(Error::BitmapsTooLarge(l)) if l == limit));
+    // A signature without a header chunk is refused, not decoded.
+    let headless = with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIEND".to_vec());
+    assert!(matches!(evaluate(&bitmap, &headless, &Limits::default()), Err(Error::BadNode { .. })));
+}
+
+#[test]
+fn more_parameters_than_are_read_are_refused_not_cut_short() {
+    let one = |params: &[String]| package(2, &[("90", "baseColor")], &[filter("10", "uniform", params, &[]), output("11", "10", "90")], "");
+    let constants: Vec<String> = (0..MAX_PER_NODE).map(|i| param(&format!("unused{i}"), "Float1", "0")).collect();
+    // A full list is read as before.
+    assert!(evaluate(&one(&constants), &none(), &Limits::default()).is_ok());
+    // One more, a function-driven colour after the full list, is refused rather than skipped
+    // (skipping it left the default black colour).
+    let mut over = constants.clone();
+    over.push(r#"<parameter><name v="outputcolor"/><paramValue><dynamicValue/></paramValue></parameter>"#.to_string());
+    let err = evaluate(&one(&over), &none(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::BadNode { why, .. } if why.contains("parameters")), "{err}");
+}
