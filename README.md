@@ -215,7 +215,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (`.shp`, 2D, Z and M shapes; clockwise rings as outer rings with the holes they hold) joined to
   its dBASE attribute table (`.dbf`) and `.prj`, and GeoJSON (RFC 7946, with the 2008 `crs`
   member), to features with text attributes and whether the file says they are longitude/latitude.
-  Bounded on hostile input. Projection and placing the features in a document stay in each app.
+  Limits bound the decoded features and coordinates; callers cap the input size. Projection
+  and placing the features in a document stay in each app.
 - [`craft-gpu-yuv`](crates/gpu-yuv/README.md): the `craft.yuv` GPU provider. It converts RGBA to
   NV12, P010 and I420, scaled to the output size, in BT.601, BT.709 and BT.2020 at limited or full
   range, through the `craft-gpu` job registry on the null context or on a device. Each output texel

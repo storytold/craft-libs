@@ -10,9 +10,11 @@
 //! guess for files that don't. What a reader left out or repaired is listed in
 //! [`Features::notes`].
 //!
-//! Input is treated as hostile: [`Limits`] caps the features and coordinates a file may expand
+//! Input is treated as hostile: [`Limits`] caps the features and coordinates a file may decode
 //! into, a GeoJSON geometry collection may nest 16 deep, and damaged records are skipped and
-//! counted instead of failing the whole file. Placing the features in a document (projection,
+//! counted instead of failing the whole file. The limits bound the decoded output, not the
+//! parse: a GeoJSON document is parsed whole into a JSON tree before they apply, so its working
+//! memory grows with the input. Callers that read untrusted files should cap the input size. Placing the features in a document (projection,
 //! layers, labels, units) stays in each app.
 
 pub mod dbf;
@@ -45,7 +47,10 @@ pub enum Error {
 /// Result of this crate's functions.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Caps on how much geometry one file may expand into, checked while reading.
+/// Caps on how much geometry one file may decode into, checked while reading. They bound the
+/// [`Features`] returned, not the parse: [`read_geojson`] parses the whole document before any
+/// limit applies, and [`read_shapefile`] holds the input bytes it is given. Cap the input size
+/// to bound memory.
 /// `#[non_exhaustive]`: start from [`Limits::default`] and set the fields you change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
