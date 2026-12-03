@@ -194,7 +194,7 @@ pub(super) fn draft_key(
 /// or more points), on a click at the last, on Enter or on a double-click. Backspace, Delete or a secondary click
 /// retract the last vertex (the last one cancels); the tool claims those keys from Edit > Clear
 /// (`CanvasTool::claims`) and takes the secondary button while [`OutlineDraft::takes_retract`], so the app shows no
-/// context menu then. Escape cancels. The outline is dropped when the document changes
+/// context menu then. With the button held the deletes are claimed too and ignored: the drag goes on. Escape cancels. The outline is dropped when the document changes
 /// ([`SelectionProbe::document`]) and on [`reset`](Self::reset).
 ///
 /// A press inside the selection drags it (module docs) instead of drawing; a Cmd press outside it is
@@ -289,8 +289,17 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
         }
     }
 
+    /// Between clicks the keyboard and the deletes; with the button down on a freehand outline only the deletes, which
+    /// do nothing then, so Backspace or Delete mid-drag reaches neither the outline nor the app's Delete.
     fn claims(&self) -> ToolClaims {
-        if self.tool.draft.takes_retract() { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
+        let draft = &self.tool.draft;
+        if draft.takes_retract() {
+            ToolClaims::NONE.keyboard().deletes()
+        } else if draft.is_down() {
+            ToolClaims::NONE.deletes()
+        } else {
+            ToolClaims::NONE
+        }
     }
 
     /// The primary button always, the secondary between straight-segment clicks (it retracts the last vertex).
