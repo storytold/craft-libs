@@ -971,15 +971,18 @@ impl CurveGraph<'_> {
             self.clip = Some(if held.thumb == 0 { CurveEnd::Black } else { CurveEnd::White });
         }
         // The wheel moves an end too. With Alt held (or Show Clipping on) its end reports while the wheel turns and
-        // for WHEEL_CLIP_HOLD after the last turn; letting Alt go ends it at once.
+        // for WHEEL_CLIP_HOLD after the last turn; letting Alt go ends it at once. The turn is kept only while one of
+        // them is on, so Alt pressed after a plain turn, or pressed again after a release, reports no earlier turn.
         let wheel_key = cx.id.with(("wheel-clip", self.channel));
         let now = cx.now();
-        if let Some(wheeled) = shown.wheeled {
+        let clipping = self.show_clipping || cx.ctx.input(|i| i.modifiers.alt);
+        if !clipping {
+            cx.ctx.data_mut(|d| d.remove::<(f64, usize)>(wheel_key));
+        } else if let Some(wheeled) = shown.wheeled {
             cx.ctx.data_mut(|d| d.insert_temp(wheel_key, (now, wheeled.thumb)));
         }
-        let alt = cx.ctx.input(|i| i.modifiers.alt);
         if self.clip.is_none()
-            && (alt || self.show_clipping)
+            && clipping
             && let Some((at, thumb)) = cx.ctx.data(|d| d.get_temp::<(f64, usize)>(wheel_key))
             && now - at < WHEEL_CLIP_HOLD
         {

@@ -570,6 +570,30 @@ fn alt_on_the_wheel_reports_the_end_it_moves() {
     assert_eq!(rig.clipping.get(), None, "Alt let go");
 }
 
+/// A wheel turn without Alt is not reported when Alt goes down a moment later, and a turn whose report Alt's release
+/// ended is not reported again when Alt goes back down within the moment after it.
+#[trial]
+fn alt_after_the_wheel_reports_no_earlier_turn() {
+    let mut rig = rig_in(&LIFTED, sliders_in(room()));
+    let white = rig.slider(WHITE_SLIDER);
+    focus_sliders(&mut rig, white);
+    rig.fixture.frame(vec![moved(white - vec2(6.0, 0.0))]);
+    rig.fixture.frame(vec![turn(vec2(0.0, -10.0), egui::Modifiers::NONE)]);
+    rig.fixture.advance(0.1);
+    rig.fixture.hold(egui::Modifiers::ALT);
+    rig.fixture.frame(vec![]);
+    assert_eq!(rig.clipping.get(), None, "Alt after a plain turn");
+    rig.fixture.frame(vec![turn(vec2(0.0, -10.0), egui::Modifiers::ALT)]);
+    assert_eq!(rig.clipping.get(), Some(CurveEnd::White), "the Alt turn");
+    rig.fixture.hold(egui::Modifiers::NONE);
+    rig.fixture.frame(vec![]);
+    assert_eq!(rig.clipping.get(), None, "Alt let go");
+    rig.fixture.advance(0.1);
+    rig.fixture.hold(egui::Modifiers::ALT);
+    rig.fixture.frame(vec![]);
+    assert_eq!(rig.clipping.get(), None, "Alt down again without a turn");
+}
+
 /// With Show Clipping on, the wheel over an input slider reports the end it moves without Alt, until a moment after
 /// its last turn.
 #[trial]
