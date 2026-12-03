@@ -87,11 +87,11 @@ pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, fills:
         Mode::Light => Theme::Light,
         Mode::Dark => Theme::Dark,
     };
-    let key = egui::Id::new("craft.theme_visuals");
-    if ctx.data(|data| data.get_temp::<(Theme, ThemeFills)>(key)) == Some((theme, fills)) {
+    let key = super::memory::unique("craft.theme_visuals");
+    if super::memory::peek_copy::<(Theme, ThemeFills)>(ctx, key) == Some((theme, fills)) {
         return;
     }
-    ctx.data_mut(|data| data.insert_temp(key, (theme, fills)));
+    super::memory::put(ctx, key, (theme, fills));
     if ctx.theme() != theme {
         ctx.set_theme(theme);
     }
