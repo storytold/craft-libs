@@ -96,14 +96,19 @@ impl Lazy {
         // The child is not part of its body's transcript: in a real run it counts there by its extent, whether it
         // runs or not, so what scrolls into reach does not change the body's content.
         let real = !sizing && !crate::runtime::measure::active(&ctx);
-        // A memoized view whose content filled the axis the body around it shares holds children that fill that body:
-        // each takes its share of the body's room (`Scoped::start_view_room`), which its place holds, so a new share
-        // runs it.
-        let share = env
-            .shares()
-            .filter(|_| memo && real)
-            .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis))
-            .and_then(|(axis, _)| crate::layout::fill_share(&env, axis));
+        // A memoized view whose content filled the axis the body around it shares is one of the children that fill
+        // that body: a real run shows it in its share, its content's weight times the share of one, as the body gives a
+        // child that fills it directly.
+        let share =
+            env.shares().filter(|_| memo && real).and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis)).and_then(
+                |(axis, weight)| match crate::layout::fill_share(&env, axis) {
+                    Some(share) => Some((axis, share * weight)),
+                    None => {
+                        crate::layout::ask_fill_share(&ctx, &env, axis, weight);
+                        None
+                    }
+                },
+            );
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -540,7 +545,7 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills, ran): (Option<Shrink>, Opt
     }
     let took = place_view(ui, env, rect, own);
     if let (Axis::X, Some(Shrink::Count(row))) = (axis, shrink) {
-        crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), Some((rect.width(), rect.width())), (false, None));
+        crate::layout::report_shrink_floor(&ctx, row, id, rect.width(), rect.width(), None);
     }
     took
 }
