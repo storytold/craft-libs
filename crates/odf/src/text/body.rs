@@ -84,7 +84,7 @@ pub(super) struct Body<'a> {
     /// That size for the paragraph being finished.
     para_size: Option<f32>,
     /// The font its style gives the paragraph being finished: a run that has it names none of its own.
-    para_font: Option<String>,
+    para_font: Option<std::sync::Arc<str>>,
     para: Option<Para>,
     /// The text read last ended in a space collapsed from XML whitespace (not a `text:s`).
     xml_space_end: bool,
