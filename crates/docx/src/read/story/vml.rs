@@ -265,7 +265,10 @@ impl Reader<'_> {
             }
             None => vml_float(shape, style, sc.in_hf),
         };
-        if let Some(img) = shape.find("v:imagedata") {
+        // A picture names its image (`r:id`, `r:pict`, `r:href`, `o:relid` or `src`); a text box or
+        // rectangle may carry an empty `v:imagedata` as well, and is no picture. It is the shape's own
+        // element, not that of a picture inside its text box.
+        if let Some(img) = shape.child("v:imagedata").filter(|i| ["r:id", "r:pict", "r:href", "o:relid", "src"].iter().any(|a| i.attr(a).is_some())) {
             let Some(id) = img.attr("r:id").or_else(|| img.attr("r:pict")) else {
                 // `r:href` names a file outside the package: never fetched.
                 if let Some(href) = img.attr("r:href") {
