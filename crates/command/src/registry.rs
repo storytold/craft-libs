@@ -42,6 +42,20 @@ impl<S: 'static, E: 'static> Registry<S, E> {
         Self { builtin, index: OnceLock::new(), overlay: RwLock::new(Arc::new(Overlay::empty())) }
     }
 
+    /// Ids that appear more than once in the built-in table, each listed once. `resolve` returns the
+    /// first row for such an id, so the later rows are listed by `for_each` but never run. A table
+    /// is well formed when this is empty; `register` already refuses a duplicate dynamic command.
+    pub fn duplicate_builtin_ids(&self) -> Vec<&'static str> {
+        let mut seen = std::collections::HashSet::with_capacity(self.builtin.len());
+        let mut dup = Vec::new();
+        for spec in self.builtin {
+            if !seen.insert(spec.id) && !dup.contains(&spec.id) {
+                dup.push(spec.id);
+            }
+        }
+        dup
+    }
+
     /// Static id first, then the overlay. The static row is `'static`.
     pub fn resolve(&self, id: &str) -> Option<CommandEntry<'static, S, E>> {
         if let Some(&index) = self.index().get(id) {

@@ -19,11 +19,14 @@ pub use hooks::{Call, CallInfo, Clock, DisableCause, DisableListener, GateDisabl
 pub use observe::{ObserverEvent, ObserverQueue};
 pub use overlay::{DynCommand, Enablement, Owner, RegisterError, Visibility};
 pub use registry::{CommandEntry, Registry};
+#[cfg(feature = "keymap")]
+pub use spec::ShortcutError;
 pub use spec::{CommandSpec, CommandView, Menu};
 pub use tracked::Tracked;
 
 /// A command-layer failure an app can wrap with `#[from]`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CommandError {
     /// A `before` gate rejected the call. `after` still runs.
     Vetoed { reason: String, by: String },
