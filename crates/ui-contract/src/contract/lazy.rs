@@ -169,6 +169,8 @@ impl Lazy {
         {
             // A real replay is where the run's content went, moved with the room.
             let rect = if real { ran_at } else { Rect::from_min_size(at_start(available, rtl, size), size) };
+            // A replayed view whose content filled the axis tells the view around it, as its run did.
+            crate::layout::pass_view_fill(&ctx, &env, fills);
             let fills = fills.filter(|_| !real);
             let took = place_unit(ui, &env, (shrink, fills), id, rect, rtl);
             let kept = if real {
@@ -214,6 +216,9 @@ impl Lazy {
         // The child `Ui` writes its widget rect when it drops: the record holds it as written.
         drop(child);
         let fills = if memo { crate::layout::take_view_fill(&ctx, id) } else { None };
+        // A view whose content filled the axis, shown as a direct child of another view's content, is a child that
+        // fills that content: it tells the view around it, as such a child shown without this view would.
+        crate::layout::pass_view_fill(&ctx, &env, fills);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));
         if let Some(shift) = audited {
             return place_audit_run(ui, &env, Audited { name, id, view, rect, record: record.as_ref(), shift }, out, &run);

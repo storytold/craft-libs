@@ -474,9 +474,7 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     if !given {
         return measured;
     }
-    if let Some((view, along)) = env.fill_view.filter(|(_, along)| *along == axis) {
-        pass_state::with::<ViewFills, _>(ui.ctx(), |fills| fills.0.insert(view, along));
-    }
+    pass_view_fill(ui.ctx(), env, Some(axis));
     // In a body that shares the axis and scrolls along it, a share never cuts the child's content: what is past the
     // view scrolls.
     if env.fill_body.is_some_and(|(_, along)| along == axis) && view_room(ui, env, axis).is_some() {
@@ -522,6 +520,15 @@ fn count_fill(ctx: &egui::Context, body: Id) {
 pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env) {
     if let Some((body, _)) = env.fill_body {
         count_fill(ctx, body);
+    }
+}
+
+/// Tells the memoized view whose content places children under `env` (`Scoped::fill_view`) that a direct child of that
+/// content fills `axis`, when `axis` is the one the body around the view shares: a child that fills (`fill_size`), or a
+/// memoized view nested there whose own content filled it (`contract::lazy`). `None` tells it nothing.
+pub(crate) fn pass_view_fill(ctx: &egui::Context, env: &Env, axis: Option<Axis>) {
+    if let Some((view, along)) = env.fill_view.filter(|(_, along)| Some(*along) == axis) {
+        pass_state::with::<ViewFills, _>(ctx, |fills| fills.0.insert(view, along));
     }
 }
 

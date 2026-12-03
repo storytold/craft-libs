@@ -85,34 +85,88 @@ fn fill_panel(ui: &mut Ui, axis: u8) {
     });
 }
 
-/// The rects of the fill panel and the probes before and after it in a body along `axis` (0 a row, 1 a stack) given its
-/// room, the panel shown through a memoized view when `memo`, after the frames settle; and how the view took part in
-/// the calls of one more frame.
-fn shared_body(axis: u8, memo: bool) -> ([Rect; 3], Vec<MemoRun>) {
+/// A view whose content is a `Filled` view; a new `version` runs it while the `Filled` view inside keeps its props.
+#[derive(MemoProps)]
+struct AroundFilled {
+    axis: u8,
+    version: u32,
+}
+
+fn around_filled(props: &mut AroundFilled, ui: &mut Ui) {
+    let _ = MemoView::new("inner view", Filled { axis: props.axis }, filled).show(ui);
+}
+
+/// What `shared_body` saw.
+struct Shared {
+    /// The rects of the probe before the fill panel, the panel and the probe after it.
+    rects: [Rect; 3],
+    /// How the views took part in the calls of the last frame.
+    runs: Vec<MemoRun>,
+    /// How each view took part in the calls of the frame that gave the outer of two views a new version.
+    rerun: Vec<(&'static str, MemoRun)>,
+    /// How the views took part in the calls of the idle frame after it.
+    idle: Vec<MemoRun>,
+    /// The rect of the probe after the fill panel as the frame that made the probe before it longer left it.
+    grown: Rect,
+}
+
+/// The fill panel and the probes before and after it in a body along `axis` (0 a row, 1 a stack) given its room, the
+/// panel shown through `views` memoized views nested in each other (0 to 2), after the frames settle and one more frame.
+/// With `grow`, the outer of two views first takes a new version for one frame, an idle frame follows, and the next makes the probe
+/// before the panel longer along `axis`, so the share of the panel shrinks; the frames settle again before that last
+/// frame.
+fn shared_body(axis: u8, views: u8, grow: bool) -> Shared {
     let (before, after) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let (version, large) = (Cell::new(0), Cell::new(false));
     let mut frames = Frames::new();
     let (layout, room) = if axis == 0 { (BodyLayout::row(), Vec2::new(400.0, 40.0)) } else { (BodyLayout::stack(), Vec2::new(200.0, 300.0)) };
     let frame = |frames: &mut Frames| {
         frames.frame(vec![], |ui| {
             in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), room), |ui| {
                 Panel::new().layout(layout.clone()).sizing(Sizing::Fill).id_salt("body").show(ui, |ui, _| {
-                    Probe::new(&before).id_salt("before").show(ui);
-                    if memo {
-                        let _ = MemoView::new("view", Filled { axis }, filled).show(ui);
-                    } else {
-                        fill_panel(ui, axis);
+                    let probe = Probe::new(&before).id_salt("before");
+                    let probe = match (large.get(), axis) {
+                        (false, _) => probe,
+                        (true, 0) => probe.size(Vec2::new(90.0, 20.0)),
+                        (true, _) => probe.size(Vec2::new(40.0, 60.0)),
+                    };
+                    probe.show(ui);
+                    match views {
+                        0 => fill_panel(ui, axis),
+                        1 => {
+                            let _ = MemoView::new("view", Filled { axis }, filled).show(ui);
+                        }
+                        _ => {
+                            let _ = MemoView::new("view", AroundFilled { axis, version: version.get() }, around_filled).show(ui);
+                        }
                     }
                     Probe::new(&after).id_salt("after").show(ui);
                 });
             });
         });
     };
+    let of_views = |frames: &Frames| last_frame_memo_runs(&frames.ctx).into_iter().filter(|(name, _, _)| name.contains("Filled"));
+    let rects = || [before.borrow().rect, FILLED.with(|seen| seen.borrow().rect), after.borrow().rect];
     for _ in 0..30 {
         frame(&mut frames);
     }
+    let (mut rerun, mut idle, mut grown) = (Vec::new(), Vec::new(), Rect::NOTHING);
+    if grow {
+        version.set(1);
+        frame(&mut frames);
+        rerun = of_views(&frames).map(|(name, _, run)| (name, run)).collect();
+        frame(&mut frames);
+        idle = of_views(&frames).map(|(_, _, run)| run).collect();
+        large.set(true);
+        frame(&mut frames);
+        grown = after.borrow().rect;
+        for _ in 0..30 {
+            frame(&mut frames);
+        }
+    }
     frame(&mut frames);
-    let runs = last_frame_memo_runs(&frames.ctx).into_iter().filter(|(name, _, _)| name.contains("Filled")).map(|(_, _, run)| run).collect();
-    ([before.borrow().rect, FILLED.with(|seen| seen.borrow().rect), after.borrow().rect], runs)
+    let runs = of_views(&frames).map(|(_, _, run)| run).collect();
+    Shared { rects: rects(), runs, rerun, idle, grown }
 }
 
 /// A memoized view whose content fills the width of the row around it is one of the children that fill the row, as the
@@ -120,8 +174,8 @@ fn shared_body(axis: u8, memo: bool) -> ([Rect; 3], Vec<MemoRun>) {
 /// end. With nothing changed every call of a frame replays the view.
 #[trial]
 fn a_memoized_view_whose_content_fills_the_row_takes_its_free_width() {
-    let (direct, _) = shared_body(0, false);
-    let (memo, runs) = shared_body(0, true);
+    let direct = shared_body(0, 0, false).rects;
+    let Shared { rects: memo, runs, .. } = shared_body(0, 1, false);
     let [before, fill, after] = memo;
     assert!(fill.left() >= before.right() && after.left() >= fill.right(), "the view lies between the probes: {memo:?}");
     for (shown, alone) in memo.iter().zip(direct) {
@@ -135,12 +189,111 @@ fn a_memoized_view_whose_content_fills_the_row_takes_its_free_width() {
 /// frame replays the view.
 #[trial]
 fn a_memoized_view_whose_content_fills_the_stack_takes_its_share_of_the_height() {
-    let (direct, _) = shared_body(1, false);
-    let (memo, runs) = shared_body(1, true);
+    let direct = shared_body(1, 0, false).rects;
+    let Shared { rects: memo, runs, .. } = shared_body(1, 1, false);
     let [before, fill, after] = memo;
     assert!(fill.top() >= before.bottom() && after.top() >= fill.bottom(), "the view lies between the probes: {memo:?}");
     for (shown, alone) in memo.iter().zip(direct) {
         assert!(shown.min.distance(alone.min) < 0.5 && shown.max.distance(alone.max) < 0.5, "as without the view: {memo:?} and {direct:?}");
     }
     assert!(!runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed), "an idle frame replays the view in every call: {runs:?}");
+}
+
+/// A memoized view whose content is another memoized view, with content that fills the main axis of the body around
+/// them, is one of the children that fill that body, as the content shown without the views is: in a row it takes the
+/// free width and in a stack its share of the height, and the probe after it stays inside the body. When the outer view
+/// runs again while the inner one replays, it is still such a child: an idle frame after it replays both, and a frame
+/// whose longer first probe shrinks the share places the probe after them as without the views. With nothing changed
+/// every call of a frame replays the views.
+#[trial]
+fn a_memoized_view_nested_in_another_takes_the_share_of_the_body_around_them() {
+    for axis in [0, 1] {
+        let Shared { rects: direct, grown: direct_grown, .. } = shared_body(axis, 0, true);
+        let Shared { rects: nested, runs, rerun, idle, grown } = shared_body(axis, 2, true);
+        let ran = |inner: bool| rerun.iter().any(|(name, run)| name.ends_with("::Filled") == inner && *run == MemoRun::Ran);
+        let replayed = rerun.iter().any(|(name, run)| name.ends_with("::Filled") && *run == MemoRun::Replayed);
+        assert!(ran(false) && replayed && !ran(true), "axis {axis}: the new version runs the outer view and replays the inner one: {rerun:?}");
+        assert!(
+            !idle.is_empty() && idle.iter().all(|run| *run == MemoRun::Replayed),
+            "axis {axis}: the idle frame after it replays the views in every call: {idle:?}"
+        );
+        assert!(
+            grown.min.distance(direct_grown.min) < 0.5 && grown.max.distance(direct_grown.max) < 0.5,
+            "axis {axis}: the frame that shrinks the share places the probe after the views {grown:?} as without them {direct_grown:?}"
+        );
+        let [before, fill, after] = nested;
+        let between = if axis == 0 {
+            fill.left() >= before.right() && after.left() >= fill.right()
+        } else {
+            fill.top() >= before.bottom() && after.top() >= fill.bottom()
+        };
+        assert!(between, "axis {axis}: the views lie between the probes: {nested:?}");
+        for (shown, alone) in nested.iter().zip(direct) {
+            assert!(
+                shown.min.distance(alone.min) < 0.5 && shown.max.distance(alone.max) < 0.5,
+                "axis {axis}: as without the views: {nested:?} and {direct:?}"
+            );
+        }
+        assert!(
+            !runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed),
+            "axis {axis}: an idle frame replays the views in every call: {runs:?}"
+        );
+    }
+}
+
+/// The rect of the probe after the fill panel in a body along `axis` (0 a row, 1 a stack), the panel shown through
+/// `views` memoized views nested in each other (0 to 2): the body first fills only the cross axis of its room, so it
+/// shares nothing along `axis`, and after the frames settle it fills both and the frames settle again.
+fn body_that_starts_sharing(axis: u8, views: u8) -> Rect {
+    let after = RefCell::new(Seen::default());
+    let shares = Cell::new(false);
+    let mut frames = Frames::new();
+    let (layout, room) = if axis == 0 { (BodyLayout::row(), Vec2::new(400.0, 40.0)) } else { (BodyLayout::stack(), Vec2::new(200.0, 300.0)) };
+    let frame = |frames: &mut Frames| {
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), room), |ui| {
+                let sizing = match (shares.get(), axis) {
+                    (true, _) => Sizing::Fill,
+                    (false, 0) => Sizing::FillHeight,
+                    (false, _) => Sizing::FillWidth,
+                };
+                Panel::new().layout(layout.clone()).sizing(sizing).id_salt("body").show(ui, |ui, _| {
+                    let before = RefCell::new(Seen::default());
+                    Probe::new(&before).id_salt("before").show(ui);
+                    match views {
+                        0 => fill_panel(ui, axis),
+                        1 => {
+                            let _ = MemoView::new("view", Filled { axis }, filled).show(ui);
+                        }
+                        _ => {
+                            let _ = MemoView::new("view", AroundFilled { axis, version: 0 }, around_filled).show(ui);
+                        }
+                    }
+                    Probe::new(&after).id_salt("after").show(ui);
+                });
+            });
+        });
+    };
+    for _ in 0..30 {
+        frame(&mut frames);
+    }
+    shares.set(true);
+    for _ in 0..30 {
+        frame(&mut frames);
+    }
+    after.borrow().rect
+}
+
+/// A body that starts sharing its main axis makes a memoized view nested in another, whose content fills that axis, one
+/// of the children that fill it: the probe after the views ends where it ends without them, at the body's end.
+#[trial]
+fn a_nested_memoized_view_fills_a_body_that_starts_sharing() {
+    for axis in [0, 1] {
+        let direct = body_that_starts_sharing(axis, 0);
+        let nested = body_that_starts_sharing(axis, 2);
+        assert!(
+            nested.min.distance(direct.min) < 0.5 && nested.max.distance(direct.max) < 0.5,
+            "axis {axis}: the probe after the views {nested:?} as without them {direct:?}"
+        );
+    }
 }
