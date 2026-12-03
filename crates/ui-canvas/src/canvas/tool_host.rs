@@ -99,7 +99,7 @@ use crate::canvas_controls::{SmartGuides, SmartLine};
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
-use crate::runtime::commands;
+use crate::runtime::commands::{self, FirePhase, FireSource};
 use crate::runtime::edit::next_gesture_id;
 use crate::runtime::env::{AppValues, Env, EnvValue, EnvView, Label};
 use crate::runtime::memory::{global, with_session};
@@ -479,6 +479,16 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     })
 }
 
+/// Ends a key's held command once neither the board nor any of the command's bound keys holds it down.
+fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down: &[Key], momentary: &mut Momentary) {
+    if let Some(held) = momentary.key_held()
+        && !commands::holds_down::<MomentaryCommands>(ctx, at, around)
+        && !commands::bindings(ctx, &commands::CommandRef::from(held)).iter().any(|binding| down.contains(&binding.trigger.chord.key))
+    {
+        momentary.fired(held, FirePhase::Release);
+    }
+}
+
 /// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
 pub(super) fn space_held(ctx: &Context) -> bool {
     keys::held(ctx).contains(&Key::Space)
@@ -608,8 +618,9 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 for (command, event) in fired {
-                    momentary.fired(command, event.phase);
+                    momentary.fired_by(command, event.phase, event.source == FireSource::Key);
                 }
+                release_when_up(&ctx, pass.id, env.view().command_chain(), &down, momentary);
                 let injected = held_momentary(&ctx, pass.id, env.view().command_chain(), &holds, input.mods);
                 momentary.tool_holding(injected, navigates, input.mods, state.gesture.is_some())
             }

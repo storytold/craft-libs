@@ -21,7 +21,7 @@ use craft_ui::display::Text;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::commands::{CommandGate, CommandSet as _};
+use craft_ui::runtime::commands::{self, CommandGate, CommandSet as _, FirePhase, FireSource};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
@@ -1600,6 +1600,113 @@ fn space_over_a_kept_canvas_pans_while_a_field_in_the_dialog_has_focus() {
     fixture.frame(vec![pointer::release(at + BY * 2.0)]);
     assert_ne!(view.get().expect("the canvas ran").center, before, "Space's Hand pans under the dialog");
     assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+}
+
+/// The fixture, the app's view and the momentary set of [`hideable_momentary_canvas`].
+type HideableRig = (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Momentary>>);
+
+/// A canvas with the momentary set kept outside it, shown only while `shown` is set, so a frame can pass without it:
+/// returns the fixture, the app's view and the set.
+fn hideable_momentary_canvas(main: Probe, shown: Rc<Cell<bool>>) -> HideableRig {
+    let main = RefCell::new(main);
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let set = Rc::new(RefCell::new(Momentary::new(NavigationOptions::default())));
+    let (shown_view, shown_set) = (Rc::clone(&view), Rc::clone(&set));
+    let mut fixture = Fixture::new(move |ui| {
+        if !shown.get() {
+            return;
+        }
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let output = Canvas::new("Document").document(DOCUMENT).view(current).show(ui, |ui, cx| {
+            if let Some(pass) = tool_pass(&cx.env) {
+                reply = Some(ToolHost::new().momentary(&mut shown_set.borrow_mut()).run(ui, &pass, &mut *main.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_view.set(Some(reply.view.or(output.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+    (fixture, view, set)
+}
+
+/// Space let go while the canvas does not run (a dialog or another tab in front) never reaches its momentary set, yet
+/// the Hand ends with the key: the next press is the selected tool's and pans nothing.
+#[trial]
+fn space_let_go_while_the_canvas_is_away_ends_the_momentary_hand() {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let (mut fixture, view, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::clone(&shown));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+    shown.set(false);
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(set.borrow().held(), None, "the Hand ends once its key is up");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_eq!(view.get().expect("the canvas ran").center, before, "the press after the key is up pans nothing");
+    assert!(log.borrow().iter().any(|call| call == "main press"), "the selected tool takes the press: {:?}", log.borrow());
+}
+
+/// Space still down keeps the Hand however many passes run without a press or a release of it.
+#[trial]
+fn space_held_keeps_the_momentary_hand_across_quiet_passes() {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let (mut fixture, view, set) = hideable_momentary_canvas(Probe::new("main", &log), shown);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    fixture.frame(vec![pointer::moved(at + BY * 0.25)]).frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space still down keeps the Hand");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_ne!(view.get().expect("the canvas ran").center, before, "the press with Space down pans");
+    assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+}
+
+/// Space held while the canvas is hidden keeps the Hand when the canvas returns.
+#[trial]
+fn space_held_while_the_canvas_is_away_keeps_the_momentary_hand() {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let (mut fixture, view, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::clone(&shown));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+    shown.set(false);
+    fixture.frame(vec![]).frame(vec![]).settle();
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space still down keeps the Hand after the canvas returns");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_ne!(view.get().expect("the canvas ran").center, before, "the press with Space down pans");
+    assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+}
+
+/// An automation press keeps the Hand across passes until an explicit release.
+#[trial]
+fn a_keyless_momentary_hand_lasts_until_its_release() {
+    let log = Log::default();
+    let (mut fixture, view, set) = hideable_momentary_canvas(Probe::new("main", &log), Rc::new(Cell::new(true)));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]);
+    assert!(commands::fire(fixture.ctx(), MomentaryCommands::Hand, FireSource::Automation), "automation queues the Hand");
+    fixture.frame(vec![]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "the keyless press keeps the Hand");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_ne!(view.get().expect("the canvas ran").center, before, "the keyless Hand pans");
+    assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+    set.borrow_mut().fired(MomentaryCommands::Hand, FirePhase::Release);
+    fixture.frame(vec![]).settle();
+    assert_eq!(set.borrow().held(), None, "an explicit release ends the Hand");
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    assert!(log.borrow().iter().any(|call| call == "main press"), "the selected tool takes the next press: {:?}", log.borrow());
 }
 
 #[trial]

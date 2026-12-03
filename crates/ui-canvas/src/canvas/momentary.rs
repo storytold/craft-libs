@@ -88,6 +88,8 @@ impl From<MomentaryCommands> for MomentaryTool {
 pub struct Momentary {
     /// The command whose key is down.
     held: Option<MomentaryCommands>,
+    /// Whether a key started the current hold.
+    held_from_key: bool,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
     latched: Option<MomentaryTool>,
     hand: HandTool,
@@ -104,6 +106,7 @@ impl Momentary {
     pub fn new(options: NavigationOptions) -> Self {
         Momentary {
             held: None,
+            held_from_key: false,
             latched: None,
             hand: HandTool::new(options).lent(),
             zoom: ZoomTool::new(options).lent(),
@@ -145,10 +148,22 @@ impl Momentary {
 
     /// Takes a fired momentary command: a press puts its tool in effect, a release ends it.
     pub fn fired(&mut self, command: MomentaryCommands, phase: FirePhase) {
+        self.held_from_key = false;
         match phase {
             FirePhase::Press | FirePhase::Repeat => self.held = Some(command),
             FirePhase::Release => self.held = None,
         }
+    }
+
+    /// [`fired`](Self::fired), noting whether a key fired it: only a key's hold ends once its key is no longer down.
+    pub(crate) fn fired_by(&mut self, command: MomentaryCommands, phase: FirePhase, from_key: bool) {
+        self.fired(command, phase);
+        self.held_from_key = from_key && self.held.is_some();
+    }
+
+    /// Returns the held command if a key started it.
+    pub(crate) fn key_held(&self) -> Option<MomentaryCommands> {
+        self.held.filter(|_| self.held_from_key)
     }
 
     /// The tool for this pass with `mods` held. Modifiers pressed after the key still count, in any order: Cmd turns

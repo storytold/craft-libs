@@ -39,7 +39,7 @@ pub(crate) use board::{
     window_shortcuts,
 };
 #[doc(hidden)]
-pub use board::{bound_around, keymap_generation, take_around};
+pub use board::{bound_around, holds_down, keymap_generation, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};

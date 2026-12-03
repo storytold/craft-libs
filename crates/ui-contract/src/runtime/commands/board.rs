@@ -2032,6 +2032,19 @@ pub fn take_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) 
     take(ctx, instance, is_app(scope), S::from_ref)
 }
 
+/// Whether a key holds down a momentary command of set `S` routed to the instance `take_around` takes from for `at`
+/// inside `around`: its press fired there and its release has not. A canvas reads it to end a momentary tool whose
+/// release never reached it (the canvas did not run when the key went up, so the queue dropped the release, or the
+/// instance ended and its hold with it).
+#[doc(hidden)]
+pub fn holds_down<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    with(ctx, |board| {
+        let instance = board.instance_around(at, around, S::SCOPE.name());
+        board.held.iter().any(|held| held.target == instance && S::from_ref(&held.command).is_some())
+    })
+}
+
 /// The command of set `S` that `chord` runs at `at` (a canvas that is an instance of a scope itself) inside `around`:
 /// the lookup for a key that automation holds, so it starts what the real key starts. The key is matched as the key
 /// stage matches a press with `at` in focus (the viewport's layout, the keymap's scopes, panel fallthrough), on its
