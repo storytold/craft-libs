@@ -1,7 +1,8 @@
 //! Stories of `SliderField`.
 
 use super::SliderField;
-use crate::contract::{Props as _, Show as _, Validity};
+use crate::contract::{Props as _, Show as _, ShowContainer as _, Validity};
+use crate::layout_components::Stack;
 use crate::runtime::env::{Message, UnitKind};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use crate::value_drag::{SliderScale, TrackPress};
@@ -32,6 +33,20 @@ fn slider_field_log(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(SliderField<'static>, covers = [], drive = Drive::Never)]
 fn slider_field_typed_precision(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     SliderField::new("Size", data.bind("precise_size", 36.1231), 1.0..=100.0).step(1.0).typed_decimals(4).show(ui).into()
+}
+
+/// Fields that take typed values past the track: one held to -10..=10 over a 0..=1 track, one with no limit, as a
+/// material input whose clamping is off. A value past the track puts the thumb at its nearer end.
+#[story(SliderField<'static>, covers = [], drive = Drive::Never)]
+fn slider_field_typed_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            let wide = SliderField::new("Strength", data.bind("strength", 4.0), 0.0..=1.0).typed_range(-10.0..=10.0).show(ui);
+            SliderField::new("Offset", data.bind("offset", -2.5), 0.0..=1.0).typed_range(f64::NEG_INFINITY..=f64::INFINITY).show(ui);
+            StoryOutput::from(wide)
+        })
+        .inner
+        .unwrap_or_default()
 }
 
 /// A press on the track sets the value as the button goes down (`TrackPress::OnPress`): a brush setting whose
