@@ -337,10 +337,15 @@ fn check_dct_chunk(src: &[u8], info: &ImageInfo, c: &Chunk, cpp: usize, limits: 
         return Err(RawError::Limit("chunk too large"));
     }
     let (fw, fh, fc, _) = dctjpeg::frame_info(src)?;
-    if fw.checked_mul(fh).and_then(|v| v.checked_mul(fc)).is_none_or(|v| v > n.saturating_mul(2)) {
+    if fw.checked_mul(fh).and_then(|v| v.checked_mul(fc)).is_none_or(|v| v > dct_frame_limit(n, limits)) {
         return Err(RawError::Limit("JPEG too large"));
     }
     check_dct_frame(fw, fh, fc, cw, vh, ch, cpp)
+}
+
+/// The most samples the DCT frame of an `n`-sample tile may hold: twice the tile's, within the lossy tile limit.
+fn dct_frame_limit(n: usize, limits: &Limits) -> usize {
+    n.saturating_mul(2).min(limits.max_lossy_tile_samples)
 }
 
 /// A DCT JPEG tile decodes to integer samples, which a floating-point (SampleFormat 3) image cannot hold.
@@ -418,7 +423,7 @@ fn decode_chunk(
                 if float {
                     return Err(dct_float());
                 }
-                let f = dctjpeg::decode(src, limit)?;
+                let f = dctjpeg::decode(src, dct_frame_limit(n, limits))?;
                 check_dct_frame(f.width, f.height, f.components, cw, vh, ch, cpp)?;
                 f
             } else {
@@ -1288,6 +1293,14 @@ mod lossy_tests {
         let limits = Limits { max_samples: 200, ..Limits::default() };
         for r in both_modes(&file, &info, &limits) {
             assert!(matches!(r, Err(RawError::Limit("chunk too large"))), "{r:?}");
+        }
+        // the lossy tile limit holds the frame in both reads, to the sample
+        let (file, info) = dct_tiles(&[grey_jpeg(16, 8)], 16, 8, (16, 8), 1);
+        for r in both_modes(&file, &info, &Limits { max_lossy_tile_samples: 127, ..Limits::default() }) {
+            assert!(matches!(r, Err(RawError::Limit("JPEG too large"))), "{r:?}");
+        }
+        for r in both_modes(&file, &info, &Limits { max_lossy_tile_samples: 128, ..Limits::default() }) {
+            assert!(r.is_ok(), "{r:?}");
         }
         // a 16 x 48 frame for a 16 x 16 tile is over the decoder's twice-the-tile budget: a limit error in both reads
         let (file, info) = dct_tiles(&[grey_jpeg(16, 48)], 16, 16, (16, 16), 1);
