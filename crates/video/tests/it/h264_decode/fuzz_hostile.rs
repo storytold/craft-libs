@@ -2,8 +2,8 @@
 //! random mutation of small libx264 streams must never panic or run away. Skips without ffmpeg.
 
 use super::common;
+use crate::fuzz_panics::Sweeps;
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Command, Stdio};
 
 use craft_video::h264::decode::Decoder;
@@ -48,24 +48,12 @@ fn make(ff: &std::path::Path, name: &str, args: &str, pix: &str) -> Option<Vec<u
     std::fs::read(p).ok()
 }
 
-static PANICS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Decoder worker threads catch panics and turn them into errors; count them so they still fail the test.
-fn count_panics() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
-            PANICS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            eprintln!("PANIC: {info}");
-        }));
-    });
-}
+/// Decoder threads catch panics and turn them into errors; counted, they still fail the test.
+static SWEEPS: Sweeps = Sweeps::with_workers("h264-");
 
 fn run_all(d: &[u8], label: &str) {
     craft_media_testkit::set_progress(label);
-    count_panics();
-    let before = PANICS.load(std::sync::atomic::Ordering::SeqCst);
-    let res = catch_unwind(AssertUnwindSafe(|| {
+    let clean = SWEEPS.run(|| {
         for threads in [1, 3] {
             let mut dec = Decoder::with_threads(threads);
             for au in common::split_access_units(d) {
@@ -75,8 +63,8 @@ fn run_all(d: &[u8], label: &str) {
             let _ = dec.flush();
             let _ = dec.take_error();
         }
-    }));
-    assert!(res.is_ok() && PANICS.load(std::sync::atomic::Ordering::SeqCst) == before, "panic: {label}");
+    });
+    assert!(clean, "panic: {label}");
 }
 
 /// Seconds the whole sweep may take before it counts as a hang (override: FILMCRAFT_HOSTILE_TIMEOUT_SECS).
