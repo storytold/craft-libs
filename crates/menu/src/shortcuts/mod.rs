@@ -354,7 +354,9 @@ pub struct Options {
     /// The app's own Show entries.
     pub areas: Vec<Area>,
     /// false: an app's own [`areas`](Self::areas) entry that lists no catalog entry is left out of Show. true: it
-    /// stays in Show, and the table says that category has no commands yet.
+    /// stays in Show, and the table says that category has no commands yet. "No catalog entry" is read through
+    /// [`visible`](Self::visible), so an app that hides every command of an area sees that line for a category that
+    /// does have commands.
     pub keep_empty_areas: bool,
     /// false: Show lists All Commands, each menu, Tools, each panel and Other before the app's own
     /// [`areas`](Self::areas); true: it lists only the app's own entries (and Fixed Keys), and the
