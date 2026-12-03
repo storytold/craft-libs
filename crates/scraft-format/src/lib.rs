@@ -12,7 +12,10 @@ mod clip;
 mod ids;
 mod markers;
 mod mixer;
+mod paged_audio;
+mod room_tone;
 mod session;
+pub use paged_audio::{AUDIO_CACHE_PAGES, AUDIO_PAGE_FRAMES, MonoReader, PagedAudio, PoolAudio};
 mod source;
 mod track;
 
@@ -27,6 +30,7 @@ pub use markers::{Group, MarkerKind, MemoryLocation};
 pub use mixer::{
     Bus, ChannelFormat, INSERT_SLOTS, Insert, Mixer, OutputPath, Route, SEND_SLOTS, SendSlot, Speaker, SurroundPan, fader_db_to_pos, fader_pos_to_db,
 };
+pub use room_tone::RoomTone;
 pub use session::{
     AutoName, BitDepthSetting, EditMode, EditState, FEET_FRAMES_START, MAX_COMMENT_CHARS, MAX_NAME_CHARS, SESSION_EXTENSION, Session, SessionError,
     Tool, TrackView, ZoomState, ZoomToggle, truncate_chars,
