@@ -126,7 +126,7 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
     let needs_ipp = catalog.sizes.is_empty() && catalog.custom_ranges.is_empty();
     let mut command = Command::new("lpoptions");
     command.args(["-p", printer, "-l"]);
-    let options = crate::output_within(&mut command, crate::QUEUES_LIMIT, &crate::Clock::REAL).unwrap_or_default();
+    let options = crate::output_within(&mut command, crate::QUEUES_LIMIT).unwrap_or_default();
     let options = String::from_utf8_lossy(&options);
     let default = lpoptions_media(&options, &mut catalog);
     if let Some(server) = server
@@ -147,7 +147,7 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
 fn selected_local_server() -> Option<Server> {
     let mut command = std::process::Command::new("lpstat");
     command.arg("-H");
-    let output = crate::output_within(&mut command, crate::DISCOVERY_LIMIT, &crate::Clock::REAL).ok()?;
+    let output = crate::output_within(&mut command, crate::DISCOVERY_LIMIT).ok()?;
     let server = std::str::from_utf8(&output).ok()?.trim();
     match Server::parse(server).ok()? {
         server @ Server::Unix(_) => Some(server),
