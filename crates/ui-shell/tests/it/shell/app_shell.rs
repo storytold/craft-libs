@@ -1107,7 +1107,7 @@ fn a_versioned_slots_levelled_unit_remeasures_on_input_at_same_version_and_on_ve
                         |ui, _, s: &mut State| {
                             Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
                                 craft_ui::layout::levelled_unit(ui, egui::Id::unique("shell_unit"), 2, |ui, level| {
-                                    if ui.is_sizing_pass() && level == 0 {
+                                    if ui.is_sizing_pass() && level == 0 && !craft_ui::testing::in_audit_run(ui.ctx()) {
                                         s.level0_probes += 1;
                                     }
                                     let w = match (s.narrow, level) {
@@ -1122,6 +1122,7 @@ fn a_versioned_slots_levelled_unit_remeasures_on_input_at_same_version_and_on_ve
                                         s.button_rect = response.rect;
                                         if response.clicked() {
                                             s.narrow = !s.narrow;
+                                            craft_ui::runtime::frame::request_repaint(ui.ctx());
                                         }
                                     }
                                 });

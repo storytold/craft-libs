@@ -301,7 +301,7 @@ fn show_version_slot(props: &mut VersionSlotProps, ui: &mut egui::Ui) {
         Slab::new(ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth)).id_salt("slot_row").show(ui, |ui, _| {
             levelled_unit(ui, Id::unique("slot_unit"), 2, |ui, level| {
                 let narrow = VERSION_SLOT.with(|s| s.borrow().narrow);
-                if ui.is_sizing_pass() && level == 0 {
+                if ui.is_sizing_pass() && level == 0 && !craft_ui::testing::in_audit_run(ui.ctx()) {
                     VERSION_SLOT.with(|s| s.borrow_mut().level0_probes += 1);
                 }
                 let w = match (narrow, level) {
@@ -318,6 +318,7 @@ fn show_version_slot(props: &mut VersionSlotProps, ui: &mut egui::Ui) {
                         state.button_rect = response.rect;
                         if response.clicked() {
                             state.narrow = true;
+                            craft_ui::runtime::frame::request_repaint(ui.ctx());
                         }
                     });
                 }

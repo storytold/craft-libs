@@ -273,7 +273,7 @@ fn settle_view(
     // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
     let moving = crate::contract::steps::scroll_owner::move_targets(ctx);
     match lazy::settled(ctx, owner, id, call, view, key, &moving) {
-        SettledDecision::Replay(replay) => (Some(replay), LevelledCacheGate::Unscoped),
+        SettledDecision::Replay(replay) => (Some(replay), LevelledCacheGate::Bypass),
         SettledDecision::Run(gate) => (None, gate),
     }
 }
