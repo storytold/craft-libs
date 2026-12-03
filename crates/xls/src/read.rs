@@ -505,6 +505,9 @@ struct SheetState<'g> {
     drawing: Vec<u8>,
     /// The sheet has an AutoFilterInfo record: its filter is on.
     filtered: bool,
+    /// StandardWidth (1/256 character) and DefColWidth (characters), joined into `Sheet::default_col_width` at the end.
+    std_width: Option<u16>,
+    def_col_chars: Option<u16>,
 }
 
 impl SheetState<'_> {
@@ -665,6 +668,8 @@ fn worksheet<'g>(
         palette: g.styles.color_table(),
         drawing: vec![],
         filtered: false,
+        std_width: None,
+        def_col_chars: None,
     };
     let mut depth = 1usize;
     while let Some(rec) = recs.next_record()? {
@@ -699,6 +704,9 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     let pending = std::mem::take(&mut st.pending);
     resolve_pending(&mut st, budget, &arrays, &shared, &pending);
     blank_array_followers(&mut st, &pending);
+    // DefColWidth counts characters without the cell padding (5 pixels at a 7 pixel digit: 182/256 of a character); Excel's own 8
+    // is the default and states nothing.
+    st.sheet.default_col_width = st.std_width.or(st.def_col_chars.filter(|&c| c != 8).map(|c| c.saturating_mul(256).saturating_add(182)));
     let mut skipped_pictures = false;
     for shape in drawing::picture_shapes(&std::mem::take(&mut st.drawing)) {
         let blip = usize::try_from(shape.pib).ok().and_then(|i| i.checked_sub(1)).and_then(|i| st.g.blips.get(i)).cloned().flatten();
@@ -867,6 +875,8 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             };
             st.sheet.rows.insert(u32::from(r), row);
         }
+        0x0099 => st.std_width = Some(c.u16()?),
+        0x0055 => st.def_col_chars = Some(c.u16()?),
         0x0225 => {
             let flags = c.u16()?;
             let height = c.u16()?;
