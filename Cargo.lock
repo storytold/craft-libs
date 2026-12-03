@@ -3926,6 +3926,7 @@ name = "craft-print"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-cms",
  "craft-host",
  "craft-theme",
  "craft-ui",

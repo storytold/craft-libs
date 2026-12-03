@@ -115,6 +115,15 @@ a driver paper-size mismatch. On Windows `command_preview` describes the in-proc
 (`xps-print`, then the printer and options as `key=value`) instead of a command line. The crate
 does not provide PostScript output, separations, trapping or colour-managed device rendering.
 
+The `color` feature adds application-managed colour (`craft_print::color`): the RGB and gray
+ICC profiles installed on the system (`installed_profiles`, from the system's colour folders and
+one level of subfolders, at most 2,000 files and 32 MB a profile), and `ManagedColor::convert`,
+which converts sRGB page pixels into the chosen printer profile with a rendering intent and
+optional black point compensation. Files are read only when they are regular files, checked
+before and after a nonblocking open, so a FIFO or device named `.icc` can't hang the listing.
+The app chooses the profile and renders the pages; the driver's own colour management should be
+off for the job, or the pages are converted twice.
+
 Windows shrink-to-fit refuses pages with annotations when their geometry needs fitting.
 Callers must flatten annotation appearances into page content first. Exact-size printing and
 rotation retain the annotations. This avoids losing printed comments, forms or other marks.
@@ -218,8 +227,8 @@ list data reqwest brings) and an advisory ignore for RUSTSEC-2024-0370 (`proc-ma
 unmaintained, a compile-time proc macro of winprint's `fmt-derive`).
 
 `craft_print::rgb` exposes the safe `craft-winprint-gdi` API for native driver settings,
-printable geometry, RGB pages and caller-composed vector strokes. Applications retain ICC
-conversion, document layout, labels and print-mark composition. The shared transport validates
+printable geometry, RGB pages and caller-composed vector strokes. Applications retain
+document layout, labels and print-mark composition. The shared transport validates
 single-copy DEVMODE settings before emitting manual copies and checks GDI errors. Color policy
 is explicit: application-managed/unmanaged RGB disables DC and old-style halftone correction
 with `ICM_DONE_OUTSIDEDC`, reapplied after `StartPage`; driver-managed RGB uses `ICM_OFF`.
