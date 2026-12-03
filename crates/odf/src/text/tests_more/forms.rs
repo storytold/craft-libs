@@ -300,3 +300,29 @@ fn a_control_written_from_the_model_does_not_take_the_id_of_one_shown_as_read() 
     }
     assert_eq!(c.matches("<draw:control ").count(), 5, "{c}");
 }
+
+#[test]
+fn several_controls_written_from_the_model_each_take_an_id_of_their_own() {
+    let mut doc = import(&kept_forms_file(|n| format!("control{n}"))).unwrap();
+    for para in [1, 2] {
+        doc.insert_text(&craft_wordmodel::Pos::body(para, 0), "Edited ", &Default::default()).unwrap();
+    }
+    let c = entry(&export(&doc).unwrap(), "content.xml");
+    let ids: Vec<&str> = c.split("<form:").skip(1).filter_map(|e| e.split("form:id=\"").nth(1)?.split('"').next()).collect();
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(ids.len(), unique.len(), "an id is used twice: {ids:?}");
+}
+
+#[test]
+fn a_control_id_is_found_when_an_attribute_value_holds_a_greater_than_sign() {
+    let forms = r#"<office:forms><form:form><form:text form:name="A > B" xml:id="item" form:id="item"/></form:form></office:forms>"#;
+    assert!(crate::text::kept::form_control_ids(forms).contains("item"));
+}
+
+#[test]
+fn a_control_anchor_may_be_followed_by_a_line_break() {
+    let ids = crate::text::kept::control_ids("<text:p><draw:control\ndraw:control=\"item\"/></text:p>");
+    assert!(ids.contains("item"), "{ids:?}");
+}

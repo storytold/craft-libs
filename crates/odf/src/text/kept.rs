@@ -746,7 +746,21 @@ fn with_unmodelled(ours: &str, theirs: &str) -> String {
 
 /// The id (`xml:id` or `form:id`) of the form control `xml`.
 fn control_id(xml: &str) -> Option<String> {
-    let head = xml.split('>').next()?;
+    // The start tag ends at the first `>` outside a quoted value, which may hold one.
+    let mut quote = None;
+    let end = xml.find(|c: char| match (quote, c) {
+        (None, '"' | '\'') => {
+            quote = Some(c);
+            false
+        }
+        (Some(q), _) if c == q => {
+            quote = None;
+            false
+        }
+        (None, '>') => true,
+        _ => false,
+    })?;
+    let head = xml.get(..end)?;
     raw_attr(head, "xml:id").or_else(|| raw_attr(head, "form:id")).map(|id| attr_text(id).into_owned())
 }
 
@@ -758,7 +772,7 @@ pub(super) fn form_control_ids(orig: &str) -> BTreeSet<String> {
 /// The form controls (`draw:control`) markup `xml` shows, by the id it names.
 pub(super) fn control_ids(xml: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    if xml.contains("<draw:control ") {
+    if xml.contains("<draw:control") {
         super::xml::events(xml.as_bytes(), |ev| {
             if let Ev::Start(q, a) = ev
                 && q == "draw:control"

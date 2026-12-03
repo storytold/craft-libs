@@ -385,16 +385,21 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
 }
 
 /// The `office:forms` holding the controls `xml` (empty when there are none).
-pub(in crate::text) fn forms_xml(xml: &[String], hidden: &[String]) -> String {
+pub(in crate::text) fn forms_xml(xml: &[String], hidden: &[String], taken: &std::collections::BTreeSet<String>) -> String {
     if xml.is_empty() && hidden.is_empty() {
         return String::new();
     }
-    // Hidden controls, each with an id of its own.
+    // Hidden controls, each with an id of its own, none of them an id a kept control already has.
+    let mut next = 0usize;
     let hidden: String = hidden
         .iter()
-        .enumerate()
-        .filter_map(|(i, h)| {
+        .filter_map(|h| {
             let end = h.find(|ch: char| ch.is_whitespace() || ch == '>')?;
+            while taken.contains(&format!("hidden{next}")) {
+                next += 1;
+            }
+            let i = next;
+            next += 1;
             Some(format!("{} xml:id=\"hidden{i}\" form:id=\"hidden{i}\"{}", h.get(..end)?, h.get(end..)?))
         })
         .collect();

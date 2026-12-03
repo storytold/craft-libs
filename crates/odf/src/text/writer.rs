@@ -657,6 +657,8 @@ impl Writer {
                         n += 1;
                     }
                     let id = format!("control{n}");
+                    // Taken from here on: the next one starts past it.
+                    self.control_ids.insert(id.clone());
                     match super::forms::form_xml(control, text, &id, self.forms.len() + 1).filter(|_| self.forms_allowed) {
                         Some((xml, w, h)) => {
                             // Text boxes with a flat border (`fo:border="solid"`, LibreOffice's for

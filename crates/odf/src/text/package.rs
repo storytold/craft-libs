@@ -1230,7 +1230,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         // The file's forms as read, with the document's controls.
         super::kept::merge_forms(
             kept.and_then(|k| k.defs.get("forms")).map(|d| &**d),
-            super::forms::forms_xml(&w.forms, &hidden_controls(doc)),
+            super::forms::forms_xml(&w.forms, &hidden_controls(doc), &w.control_ids),
             &w.kept_controls
         )
     );
