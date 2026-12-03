@@ -7,8 +7,9 @@
 //! - Deadline and cancel: epoch interruption. A timer thread bumps the engine epoch every tick
 //!   while at least one call runs, and sleeps when none does. Each epoch tick runs a callback in
 //!   the store. The callback reads the injected [`Clock`] and the cancel flag, exactly like the
-//!   wasmi slice boundary, and ends the call with `Trap::Deadline` or `Trap::Cancelled`. Overshoot
-//!   is at most one tick.
+//!   wasmi slice boundary, and ends the call with `Trap::Deadline` or `Trap::Cancelled`. Guest code
+//!   stops within about one tick of a deadline. A host call that the guest has entered is not
+//!   interrupted: its time is outside that bound, so the host bounds its own dispatchers.
 //! - Memory: a [`ResourceLimiter`] caps linear memory, initial memory included. A grow past the cap
 //!   traps with `Trap::OutOfMemory`. A grow past the module's own declared maximum returns -1.
 //! - Stack: `max_wasm_stack` is set from `CompileOptions::stack_bytes` when the module is compiled.
@@ -90,7 +91,11 @@ impl Ticker {
     }
 
     fn register(&self, engine: &WEngine) {
-        lock(&self.shared.state).engines.push(engine.weak());
+        let mut st = lock(&self.shared.state);
+        // The timer prunes dead engines only while a call runs. Drop them here too, so compiling
+        // and dropping modules without calling them cannot grow the list.
+        st.engines.retain(|weak| weak.upgrade().is_some());
+        st.engines.push(engine.weak());
     }
 
     /// Mark one call as running. The timer thread ticks until the guard drops.
@@ -436,6 +441,8 @@ impl WasmtimeInstance {
 
 impl Instance for WasmtimeInstance {
     fn call(&mut self, export: Export, args: &[i32], budget: &Budget) -> Result<i64, Trap> {
+        // A call refused before it runs must not leave the last call's numbers behind.
+        self.stats = CallStats::default();
         if args.len() != export.arity() {
             return Err(Trap::BadArity { export, expected: export.arity(), got: args.len() });
         }

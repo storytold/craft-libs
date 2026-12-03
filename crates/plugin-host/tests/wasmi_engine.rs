@@ -56,12 +56,27 @@ fn without_a_deadline_the_same_loop_runs_until_the_work_cap() {
 }
 
 #[test]
+fn a_call_refused_before_it_runs_reports_no_work() {
+    let (engine, _clock) = engine_with_step(Duration::from_millis(1), 10_000);
+    let mut b = budget();
+    b.work = Some(100_000);
+    let mut inst = instance(&engine, "spin", no_host(), &b);
+    assert_eq!(inst.call(Export::Invoke, &[0, 0, 0, 0, 0], &b).unwrap_err(), Trap::OutOfWork);
+    assert!(inst.last_call_stats().fuel_used > 0, "control: the first call burned fuel");
+    // Wrong arity is refused before the guest runs. The numbers of the call before must not show.
+    assert!(matches!(inst.call(Export::Invoke, &[0], &b), Err(Trap::BadArity { .. })));
+    assert_eq!(inst.last_call_stats(), craft_plugin_host::engine::wasmi::CallStats::default());
+}
+
+#[test]
 fn infinite_loop_stops_at_the_deadline_on_the_real_clock() {
     // Overshoot is at most one slice. A debug build of wasmi burns about 15M fuel per second, or
     // 130 ms per 1M fuel with indirect-dispatch, so the slice is small to keep the bound honest.
     let engine = WasmiEngine::system().with_slice_fuel(20_000);
     let mut b = budget();
     b.deadline = Some(Duration::from_millis(100));
+    // A finite fallback far past the deadline: a broken deadline check ends the call and fails the asserts.
+    b.work = Some(4_000_000_000);
     let mut inst = instance(&engine, "spin", no_host(), &b);
     let t0 = Instant::now();
     let err = inst.call(Export::Invoke, &[0, 0, 0, 0, 0], &b).unwrap_err();
@@ -78,7 +93,9 @@ fn cancel_flag_stops_a_running_guest_between_slices() {
     // The guest polls host.cancelled in a loop. The dispatcher sets the flag on its fifth call.
     // Slices are tiny, so a slice boundary comes soon after.
     let (engine, _clock) = engine_with_step(Duration::ZERO, 200);
-    let b = budget();
+    let mut b = budget();
+    // A finite fallback, so a cancel check that stops working ends the call and fails the asserts.
+    b.work = Some(50_000_000);
     let cancel = b.cancel.clone();
     let calls = Arc::new(AtomicU32::new(0));
     let seen = calls.clone();

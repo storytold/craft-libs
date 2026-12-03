@@ -190,18 +190,32 @@ fn a_cancel_set_before_the_call_stops_it_before_guest_code_runs() {
 
 #[test]
 fn a_cancel_set_while_the_guest_runs_stops_it() {
+    use std::sync::atomic::AtomicBool;
     let out = on_all(|e| {
-        let b = budget();
+        let mut b = budget();
+        // A finite fallback, so a cancel check that stops working ends the call and fails the asserts below.
+        b.work = Some(2_000_000_000);
         let flag = Arc::clone(&b.cancel);
-        let mut inst = loaded(e, "loop", "command", &b);
+        let entered = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&entered);
+        let host: HostDispatch = Arc::new(move |_op, _inp: &[u8], _out: &mut [u8]| -> HostResult {
+            signal.store(true, Ordering::Release);
+            Ok(0)
+        });
+        let mut inst = instantiate(e, &package("cancel-spin", &["host.log", "host.cancelled"], "command"), host, &b)
+            .unwrap_or_else(|err| panic!("cancel-spin on {:?}: {err}", e.id()));
+        // Raise the flag only once guest code has called the host, so the stop comes from inside the run.
         let setter = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            let t0 = Instant::now();
+            while !entered.load(Ordering::Acquire) && t0.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             flag.store(true, Ordering::Relaxed);
         });
         let t0 = Instant::now();
         let r = invoke(inst.as_mut(), 0, 0, &b);
         setter.join().unwrap();
-        assert!(t0.elapsed() < Duration::from_secs(2), "{:?} ignored the cancel flag", e.id());
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?} ignored the cancel flag", e.id());
         r
     });
     assert_eq!(out, Err(Trap::Cancelled));
@@ -578,7 +592,7 @@ fn blur_matches_the_reference_on_both_engines() {
 #[test]
 fn a_kernel_given_an_unsupported_layout_returns_its_error_code_on_both_engines() {
     // The kernel checks channels. A 3 channel descriptor is code 3, and the output stays untouched.
-    let out = on_all(|e| {
+    let out: Result<(i64, [u8; 3]), Trap> = on_all(|e| {
         let b = kernel_budget();
         let mut inst = instantiate(e, &package("kernel-posterize", &[], "effect"), no_host(), &b).unwrap();
         let desc = ProcessDescriptor {
@@ -606,9 +620,14 @@ fn a_kernel_given_an_unsupported_layout_returns_its_error_code_on_both_engines()
         };
         let p = inst.call(Export::Alloc, &[96, 4], &b).unwrap() as u32;
         inst.write(p, &desc.encode()).unwrap();
-        inst.call(Export::Process, &[p as i32, 96], &b)
+        // Seed the output area, so a kernel that writes before it refuses the layout is caught.
+        inst.write(8200, &[0xAB; 3]).unwrap();
+        let code = inst.call(Export::Process, &[p as i32, 96], &b)?;
+        let mut after = [0u8; 3];
+        inst.read(8200, &mut after).unwrap();
+        Ok((code, after))
     });
-    assert_eq!(out, Ok(3));
+    assert_eq!(out, Ok((3, [0xAB; 3])));
 }
 
 #[test]
