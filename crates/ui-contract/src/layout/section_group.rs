@@ -124,4 +124,18 @@ impl SectionGroup {
         let Some((group, _)) = innermost(ctx) else { return };
         layout_memory::contribute(ctx, Arc::new(Reported { group, section: sub(group, section), height: content }));
     }
+
+    /// Reports that this block's section `section` is the container `shown` answered for, as [`report`](Self::report)
+    /// does with its height. A measuring run places nothing, so there the height is the one the container's measure
+    /// recorded, and a sweep that recorded none reports nothing: a shown rect would report no height, unlike the real
+    /// run, and the block's kept transcript would never match a real run.
+    pub fn report_shown(ui: &Ui, section: impl Hash + Debug, shown: &egui::Response) {
+        let ctx = ui.ctx();
+        if !crate::runtime::measure::active(ctx) {
+            return Self::report(ui, section, shown.rect.height());
+        }
+        if let Some(measured) = layout_memory::measured(ctx, shown.id) {
+            Self::report(ui, section, measured.took.y);
+        }
+    }
 }
