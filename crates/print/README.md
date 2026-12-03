@@ -100,6 +100,11 @@ distinct names so an installed font cannot substitute its glyphs for the subset'
 (storytold/pdfcraft#3132). The spool copy preserves the fonts' glyph numbers and encodings.
 Encrypted PDFs and font programs that cannot be rewritten keep their original names.
 
+The Windows spool copy also tiles large image XObjects below the renderer's 2²²-pixel
+downsampling threshold before renaming embedded fonts. It keeps the original sample depth
+and dimensions. Unsupported codecs, incompatible masks, resource-dependent colour spaces,
+and jobs beyond the preparation limits keep their original images.
+
 For grayscale jobs, Windows can use a grayscale PDF spool copy prepared by craft-print.
 The conversion covers device RGB and CMYK drawing operators, nested forms, and plain
 8-bit device RGB images in uncompressed or Flate streams. The job still requests grayscale

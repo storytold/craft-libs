@@ -18,6 +18,8 @@ pub mod cups;
 mod font_names;
 #[cfg(any(test, windows))]
 mod grayscale;
+#[cfg(any(test, windows))]
+mod image_tiles;
 pub mod spool;
 
 pub(crate) mod dev_mode;
@@ -1000,6 +1002,11 @@ impl Cancel {
             Ok(_) => true,
             Err(state) => state == CANCELLED,
         }
+    }
+
+    #[cfg(any(test, windows))]
+    pub(crate) fn check_cancelled(&self) -> Result<(), Error> {
+        if self.0.load(std::sync::atomic::Ordering::Acquire) == CANCELLED { Err(Error::Spool(CANCELLED_MESSAGE.into())) } else { Ok(()) }
     }
 
     /// The last point before anything reaches the spooler: the job is being sent from here on,
