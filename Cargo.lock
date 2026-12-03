@@ -2341,6 +2341,7 @@ dependencies = [
 name = "craft-command"
 version = "0.1.0"
 dependencies = [
+ "craft-keymap",
  "criterion",
  "serde",
  "serde_json",
