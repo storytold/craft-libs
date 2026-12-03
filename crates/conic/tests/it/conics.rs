@@ -30,3 +30,12 @@ fn pencil_members_and_line_pairs_classify_as_expected() {
     let lines = Conic::from_line_pair(Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 2.0), Vec2::new(2.0, 0.0));
     assert!(lines.det().abs() < 1e-12 && lines.to_ellipse().is_none());
 }
+
+/// A circle too small for its world-coordinate equation to hold its radius has no conic, instead
+/// of a point conic at its centre; a small circle near the origin keeps its radius through `to_ellipse`.
+#[test]
+fn a_circle_keeps_its_radius_or_has_no_conic() {
+    assert!(Conic::from_circle(Vec2::new(1e7, 0.0), 0.0625).is_none());
+    let small = Conic::from_circle(Vec2::ZERO, 1e-8).unwrap().to_ellipse().unwrap();
+    assert!((small.major.len() - 1e-8).abs() < 1e-14, "{small:?}");
+}

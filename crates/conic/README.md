@@ -4,7 +4,7 @@ Exact plane conics for drawing apps: the intersections of lines, circles and ell
 ellipses, and the closest point on an ellipse or elliptical arc, without tessellating the curves.
 
 - `Conic`: the implicit conic `a·x² + b·xy + c·y² + d·x + e·y + f = 0`, from an ellipse, a circle
-  or a pair of lines; its determinant and discriminant; pencil members (`add_scaled`); and the
+  (`None` when its world-coordinate equation cannot hold the radius) or a pair of lines; its determinant and discriminant; pencil members (`add_scaled`); and the
   ellipse a conic describes (`to_ellipse`).
 - `line_ellipse`, `circle_ellipse`, `ellipse_ellipse`: the common points, with the parameter of
   each point on both curves; `ellipse_arcs` and `on_ellipse_arc` keep the points on elliptical
@@ -20,9 +20,12 @@ what an app draws or snaps to for a degenerate ellipse stays the app's choice.
 
 ## How
 
-Each problem is first mapped by the affine map that takes one ellipse to the unit circle, which
-keeps the coefficients of order one at any coordinates (1e6–1e7 survey drawings included); in that
-frame the ellipse parameter is the polar angle, and a line keeps its parameter.
+Intersections are solved after the affine map that takes one ellipse to the unit circle. This is a
+conditioning step: the unit circle's equation is exact, a line keeps its parameter, the ellipse
+parameter is the polar angle, and the other conic is rescaled to a largest coefficient of 1 before
+solving. It is not a promise about every coefficient: before that rescaling the other conic's
+constant can be large (two curves 1e7 apart give about 1e14), and `Conic::from_circle` builds its
+equation in world coordinates, so it refuses a circle whose radius that equation cannot hold.
 
 Two conics are intersected through their pencil `Q1 + λ·Q2`. The values of λ that make the
 determinant zero (a cubic) give degenerate members, pairs of lines through the common points. Each

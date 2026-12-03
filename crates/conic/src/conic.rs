@@ -9,11 +9,12 @@
 //! Splitting a degenerate member into its two lines turns the quartic problem into line–conic
 //! intersections, which are quadratics.
 //!
-//! Numerics: every ellipse problem is first mapped by the affine map that takes one ellipse to the
-//! unit circle (centre to the origin, axes to unit length). That keeps coefficients of order one
-//! whatever the drawing's coordinates (1e6–1e7 survey drawings included), and in that frame the
-//! ellipse parameter is just the polar angle. Candidate points are polished by Newton's method on
-//! the two original equations and kept only when both residuals are small.
+//! Numerics: intersections are solved after the affine map that takes one ellipse to the unit
+//! circle (centre to the origin, axes to unit length), where the ellipse parameter is the polar
+//! angle; the other conic is rescaled to a largest coefficient of 1 before solving. That
+//! conditions the solve at survey coordinates; it does not bound every intermediate coefficient.
+//! Candidate points are polished by Newton's method on the two original equations and kept only
+//! when both residuals are small.
 //!
 //! Nothing here panics: non-finite or degenerate input returns no points.
 
@@ -73,12 +74,18 @@ impl Conic {
         q.is_finite().then_some(q)
     }
 
-    /// The implicit equation of the circle of `radius` round `center`; `None` unless the radius is
-    /// positive and everything is finite.
+    /// The implicit equation of the circle of `radius` round `center`, in world coordinates.
+    /// `None` unless the radius is positive and everything is finite, and also when the constant
+    /// term `x² + y² − r²` cannot hold `r²` to 1e-6 relative (a small circle far from the origin,
+    /// such as radius 0.0625 at 1e7): that equation would describe another circle, or a point.
+    /// The intersection functions don't need this: they work in each ellipse's own frame.
     pub fn from_circle(center: Vec2, radius: f64) -> Option<Self> {
         let (x, y, r) = (center.x, center.y, radius);
-        let q = Conic { a: 1.0, b: 0.0, c: 1.0, d: -2.0 * x, e: -2.0 * y, f: x * x + y * y - r * r };
-        (q.is_finite() && r > 0.0).then_some(q)
+        let (s, r2) = (x * x + y * y, r * r);
+        let f = s - r2;
+        let q = Conic { a: 1.0, b: 0.0, c: 1.0, d: -2.0 * x, e: -2.0 * y, f };
+        let kept = ((s - f) - r2).abs() <= 1e-6 * r2;
+        (q.is_finite() && r > 0.0 && r2 > 0.0 && kept).then_some(q)
     }
 
     pub fn is_finite(&self) -> bool {
@@ -140,9 +147,10 @@ impl Conic {
         if !(q.is_finite() && n > 0.0) {
             return None;
         }
-        // Relative thresholds: an ellipse needs b² − 4ac < 0 and a non-zero determinant.
+        // A definite quadratic part (b² − 4ac < 0, relative to the coefficients); whether the conic
+        // is a real ellipse, a point or empty is decided below by the signs of the squared axes.
         let den = 4.0 * q.a * q.c - q.b * q.b;
-        if den <= n * n * 1e-12 || q.det().abs() <= n * n * n * 1e-14 {
+        if den <= n * n * 1e-12 {
             return None;
         }
         let center = Vec2::new((q.b * q.e - 2.0 * q.c * q.d) / den, (q.b * q.d - 2.0 * q.a * q.e) / den);
@@ -228,12 +236,14 @@ fn param_in_frame(p: Vec2) -> f64 {
 /// this is a circle problem.
 pub fn line_ellipse(a: Vec2, b: Vec2, el: &Ellipse) -> Vec<(Vec2, f64, f64)> {
     let Some(frame) = Frame::of(el) else { return Vec::new() };
+    // The point is the line's point at its parameter (mapped back from the unit-circle frame);
+    // the ellipse parameter is its polar angle there.
     line_unit_circle_params(frame.to_local(a), frame.to_local(b))
         .into_iter()
         .filter_map(|(p, t)| {
-            let tp = param_in_frame(p);
-            let w = el.center + el.major * tp.cos() + el.minor() * tp.sin();
-            w.is_finite().then_some((w, t, tp))
+            let w = frame.to_world(p);
+            // Points so close together that the parameter overflows give nothing.
+            (w.is_finite() && t.is_finite()).then_some((w, t, param_in_frame(p)))
         })
         .collect()
 }
@@ -246,27 +256,32 @@ pub fn circle_ellipse(center: Vec2, radius: f64, el: &Ellipse) -> Vec<(Vec2, f64
 }
 
 /// Intersections of the line through `a` and `b` with the unit circle, as `(point, line
-/// parameter)`. Measured from the foot of the perpendicular from the origin, so a long line nearly
-/// tangent to the circle keeps the small gap instead of cancelling it in a discriminant.
+/// parameter)`, with the parameter 0 at `a` and 1 at `b` and each point where the line is at its
+/// parameter. The direction is normalised, so two close but distinct points still define the
+/// whole line. Measured from the foot of the perpendicular from the origin, with `1 − |foot|²`
+/// taken as `(1 − |foot|)(1 + |foot|)`, so a line just off a tangent is told apart from it down to
+/// rounding: disjoint, tangent (one point) or secant (two).
 fn line_unit_circle_params(a: Vec2, b: Vec2) -> Vec<(Vec2, f64)> {
     let d = b - a;
-    let dd = d.dot(d);
-    if !(dd >= EPS * EPS && dd.is_finite() && a.is_finite()) {
+    let len = d.len();
+    if !(len > 0.0 && len.is_finite() && a.is_finite()) {
         return Vec::new();
     }
-    let t = -a.dot(d) / dd;
-    let foot = a + d * t;
-    let delta = 1.0 - foot.len2();
-    let tolerance = 1e-12;
-    if !delta.is_finite() || delta < -tolerance {
+    let u = d / len;
+    let s = -a.dot(u);
+    let foot = a + u * s;
+    let r = foot.len();
+    let delta = (1.0 - r) * (1.0 + r);
+    // A few roundings of `foot` (unit-sized): below this the line touches the circle.
+    let tangent = 4.0 * f64::EPSILON;
+    if !delta.is_finite() || delta < -tangent {
         return Vec::new();
     }
-    if delta <= tolerance {
-        return vec![(foot, t)];
+    if delta <= tangent {
+        return vec![(foot, s / len)];
     }
-    let offset = (delta / dd).sqrt();
-    let step = d * offset;
-    vec![(foot - step, t - offset), (foot + step, t + offset)]
+    let h = delta.sqrt();
+    vec![(a + u * (s - h), (s - h) / len), (a + u * (s + h), (s + h) / len)]
 }
 
 /// Intersections of two full ellipses, as `(point, parameter on e1, parameter on e2)`; at most 4.
@@ -307,11 +322,15 @@ fn unit_circle_conic(q: &Conic) -> Vec<Vec2> {
     if !q.is_finite() || q.max_abs() == 0.0 {
         return Vec::new();
     }
-    // The same conic (coincident curves): infinitely many common points.
-    let same = |s: f64| (q.a - s).abs() + q.b.abs() + (q.c - s).abs() + q.d.abs() + q.e.abs() + (q.f + s).abs() < 1e-12;
-    if same(1.0) || same(-1.0) {
+    // Distance of q from ±(the unit circle). Within rounding it is the same curve: infinitely many
+    // common points, so none is returned. Merely close (two nearly equal ellipses), q − s·C has
+    // the same common points with the unit circle and is well conditioned, so solve that instead.
+    let dist = |s: f64| (q.a - s).abs() + q.b.abs() + (q.c - s).abs() + q.d.abs() + q.e.abs() + (q.f + s).abs();
+    let s = if dist(1.0) <= dist(-1.0) { 1.0 } else { -1.0 };
+    if dist(s) <= 64.0 * f64::EPSILON {
         return Vec::new();
     }
+    let q = if dist(s) < 1e-6 { q.add_scaled(&circle, -s).normalized() } else { q };
     let mut candidates = Vec::new();
     let cm = circle.matrix();
     let qm = q.matrix();
@@ -610,9 +629,13 @@ fn closest_first_quadrant(e0: f64, e1: f64, y0: f64, y1: f64) -> (f64, f64) {
         }
         return (0.0, e1);
     }
-    let denom = e0 * e0 - e1 * e1;
-    if y0 < denom / e0 {
-        let x0 = e0 * e0 * y0 / denom;
+    // On the major axis, inside the evolute (x < e0·(1 − r²), r = e1/e0) the foot is off the axis
+    // at x = x0/(1 − r²). In terms of the ratio, so huge axes don't overflow when squared; equal
+    // axes (k = 0) go to the vertex.
+    let r = e1 / e0;
+    let k = 1.0 - r * r;
+    if y0 < e0 * k {
+        let x0 = y0 / k;
         let xr = x0 / e0;
         return (x0, e1 * (1.0 - xr * xr).max(0.0).sqrt());
     }
@@ -630,7 +653,7 @@ fn eberly_root_shifted(r0: f64, z0: f64, z1: f64, g: f64) -> f64 {
     let mut u1 = if g < 0.0 { 1.0 } else { n0.hypot(z1) };
     let mut u = u1;
     for _ in 0..1100 {
-        u = 0.5 * (u0 + u1);
+        u = u0 + (u1 - u0) * 0.5;
         if u == u0 || u == u1 {
             break;
         }
@@ -652,6 +675,9 @@ fn eberly_root_shifted(r0: f64, z0: f64, z1: f64, g: f64) -> f64 {
 /// On an arc whose global nearest point is off the arc, the candidates are the other feet of the
 /// normals from `p` (the arc's intersections with the Apollonius hyperbola) and the arc ends.
 pub fn ellipse_arc_closest_param(el: &Ellipse, p: Vec2) -> Option<f64> {
+    if !(el.start.is_finite() && el.end.is_finite()) {
+        return None;
+    }
     let t = ellipse_closest_param(el, p)?;
     if on_ellipse_arc(el, t) {
         return Some(t);

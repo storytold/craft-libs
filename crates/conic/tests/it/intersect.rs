@@ -172,3 +172,39 @@ fn random_line_hits_lie_on_both_curves_at_their_parameters() {
         }
     }
 }
+
+/// A line given by two very close points is still the whole infinite line: it meets a circle of
+/// radius 2 at (±2, 0), with parameters measured along the short defining segment.
+#[test]
+fn a_line_through_two_close_points_still_meets_the_curve() {
+    let e = Ellipse::full(Vec2::ZERO, Vec2::new(2.0, 0.0), 1.0);
+    let (a, b) = (Vec2::ZERO, Vec2::new(1e-9, 0.0));
+    let hits = line_ellipse(a, b, &e);
+    assert_points(points(hits.clone()), &[Vec2::new(-2.0, 0.0), Vec2::new(2.0, 0.0)], 1e-9);
+    for (p, t, _) in hits {
+        assert!(close(a + (b - a) * t, p, 1e-9), "{p:?} at t = {t}");
+    }
+}
+
+/// Lines 2e-13 above and below the top of the unit circle are disjoint and secant, not tangent;
+/// the line through the top is tangent. Each point is where the line is at its parameter.
+#[test]
+fn lines_just_off_a_tangent_are_disjoint_or_secant() {
+    let e = Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0);
+    let line = |y: f64| line_ellipse(Vec2::new(-3.0, y), Vec2::new(3.0, y), &e);
+    assert!(line(1.0 + 2e-13).is_empty());
+    let secant = line(1.0 - 2e-13);
+    assert_eq!(secant.len(), 2, "{secant:?}");
+    assert!(secant[0].0.dist(secant[1].0) > 1e-7, "{secant:?}");
+    assert_eq!(line(1.0).len(), 1);
+    for (p, t, _) in secant {
+        assert!(close(Vec2::new(-3.0, 1.0 - 2e-13) + Vec2::new(6.0, 0.0) * t, p, 1e-15), "{p:?} at t = {t}");
+    }
+}
+
+/// Two unit circles 2e-13 apart are distinct and meet twice, near (1e-13, ±1).
+#[test]
+fn nearly_coincident_circles_still_meet() {
+    let hits = circle_ellipse(Vec2::new(2e-13, 0.0), 1.0, &Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0));
+    assert_points(points(hits), &[Vec2::new(1e-13, 1.0), Vec2::new(1e-13, -1.0)], 1e-9);
+}

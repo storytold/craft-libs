@@ -13,10 +13,12 @@
 //! `x`, `y` in any units with y up; a y-down app gets the same results with its sweep read
 //! clockwise.
 //!
-//! Numerics: each problem is first mapped by the affine map that takes one ellipse to the unit
-//! circle, which keeps coefficients of order one at any coordinates (1e6–1e7 survey drawings
-//! included). Candidate points are polished by Newton's method on both equations and kept only
-//! when both residuals are small.
+//! Numerics: intersections are solved after the affine map that takes one ellipse to the unit
+//! circle, with the other conic rescaled to a largest coefficient of 1, a conditioning step that
+//! keeps results exact to about 1e-9 of the curves' size at 1e6–1e7 coordinates. It is not a bound
+//! on every intermediate coefficient, and [`Conic::from_circle`] works in world coordinates.
+//! Candidate points are polished by Newton's method on both equations and kept only when both
+//! residuals are small.
 //!
 //! Nothing here panics: non-finite or degenerate input gives no points, or `None`. What an app
 //! does for a degenerate ellipse (for example a tessellated fallback) is the app's choice.
@@ -136,9 +138,11 @@ impl Ellipse {
     pub fn full(center: Vec2, major: Vec2, ratio: f64) -> Self {
         Ellipse { center, major, ratio, start: 0.0, end: TAU }
     }
-    /// True when the sweep is a whole turn.
+    /// True when the ends are finite and the sweep is a whole turn: `end − start` a non-zero
+    /// multiple of 2π up to rounding, as [`Ellipse::full`] makes it. A short or almost full arc
+    /// keeps its gap.
     pub fn is_full(&self) -> bool {
-        (ccw_sweep(self.start, self.end) - TAU).abs() < 1e-9
+        self.start.is_finite() && self.end.is_finite() && ccw_sweep(self.start, self.end) == TAU
     }
     /// The minor semi-axis as a vector from the centre.
     pub fn minor(&self) -> Vec2 {
@@ -169,14 +173,26 @@ pub fn norm_angle(a: f64) -> f64 {
     if r >= TAU { 0.0 } else { r }
 }
 
-/// Counter-clockwise sweep from `start` to `end`, in `(0, 2π]`.
+/// How far from a whole turn a sweep can be and still be one: the rounding of `start + 2π`.
+const FULL_TURN_SLACK: f64 = 8.0 * f64::EPSILON * TAU;
+
+/// Counter-clockwise sweep from `start` to `end`, in `(0, 2π]`. Equal ends, or ends a whole turn
+/// apart up to rounding, give a whole turn; every other sweep, however short or long, is kept.
+/// Non-finite ends give 0.
 pub fn ccw_sweep(start: f64, end: f64) -> f64 {
+    if !(start.is_finite() && end.is_finite()) {
+        return 0.0;
+    }
     let s = norm_angle(end - start);
-    if s <= EPS { TAU } else { s }
+    if s <= FULL_TURN_SLACK || s >= TAU - FULL_TURN_SLACK { TAU } else { s }
 }
 
 /// True when angle `a` lies on the counter-clockwise sweep from `start` to `end`, ends included.
+/// Never true for a non-finite angle or end.
 pub fn angle_in_sweep(a: f64, start: f64, end: f64) -> bool {
+    if !(a.is_finite() && start.is_finite() && end.is_finite()) {
+        return false;
+    }
     let sweep = ccw_sweep(start, end);
     let d = norm_angle(a - start);
     d <= sweep + 1e-12 || (TAU - d) < 1e-12

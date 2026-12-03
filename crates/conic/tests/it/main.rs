@@ -48,17 +48,15 @@ pub fn close(a: Vec2, b: Vec2, tol: f64) -> bool {
     a.dist(b) <= tol
 }
 
-/// Asserts that two point sets match one to one within `tol`, in any order.
+/// Asserts that two point sets match one to one within `tol`, in any order: each expected point
+/// takes a distinct computed point within `tol`.
 pub fn assert_points(got: Vec<Vec2>, want: &[Vec2], tol: f64) {
-    let sort = |mut v: Vec<Vec2>| {
-        v.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-        v
-    };
-    let got = sort(got);
-    let want = sort(want.to_vec());
     assert_eq!(got.len(), want.len(), "got {got:?}, want {want:?}");
-    for (g, w) in got.iter().zip(&want) {
-        assert!(close(*g, *w, tol), "got {g:?}, want {w:?} (tol {tol})");
+    let mut used = vec![false; got.len()];
+    for w in want {
+        let hit = got.iter().enumerate().position(|(i, g)| !used[i] && close(*g, *w, tol));
+        let Some(i) = hit else { panic!("no computed point within {tol} of {w:?} in {got:?}") };
+        used[i] = true;
     }
 }
 

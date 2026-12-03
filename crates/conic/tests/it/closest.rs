@@ -78,3 +78,54 @@ fn ratios_above_one_and_negative_ratios_give_the_nearest_point() {
         assert!(e.at_param(t).dist(p) <= sampled_distance(&e, p) + 1e-9, "ratio {ratio}");
     }
 }
+
+/// From the centre the nearest points are the minor-axis ends, also for axes whose squares overflow.
+#[test]
+fn from_the_centre_the_nearest_point_is_a_minor_axis_end_whatever_the_size() {
+    for a in [4.0, 1e155] {
+        let e = Ellipse::full(Vec2::ZERO, Vec2::new(a, 0.0), 0.5);
+        let got = e.closest(Vec2::ZERO).unwrap();
+        assert!(got.x.abs() <= 1e-9 * a && (got.y.abs() - 0.5 * a).abs() <= 1e-9 * a, "a = {a:e}: {got:?}");
+    }
+}
+
+/// A point so far away that the bracket bounds would overflow when added still projects towards it.
+#[test]
+fn a_very_far_point_projects_in_its_own_direction() {
+    let e = Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0);
+    let p = Vec2::new(1e307, 1e308);
+    let got = e.closest(p).unwrap();
+    assert!((got.len() - 1.0).abs() < 1e-9 && got.cross(p).abs() <= 1e-9 * p.len(), "{got:?}");
+}
+
+/// A very short arc stays an arc: its nearest point to a point across the circle is an end, and
+/// no point of the rest of the circle counts as on it.
+#[test]
+fn a_very_short_arc_stays_an_arc() {
+    let mut e = Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0);
+    e.end = 5e-10;
+    assert!(e.closest(Vec2::new(-2.0, 0.0)).unwrap().x > 0.99);
+    assert!(!on_ellipse_arc(&e, 3.0));
+}
+
+/// An almost full arc keeps its gap.
+#[test]
+fn an_almost_full_arc_keeps_its_gap() {
+    let mut e = Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0);
+    e.end = TAU - 5e-10;
+    assert!(!e.is_full());
+    assert!(!on_ellipse_arc(&e, TAU - 2.5e-10));
+    assert!(on_ellipse_arc(&e, 1.0));
+}
+
+/// An arc with a non-finite end has no points and no nearest point; its supporting ellipse still does.
+#[test]
+fn an_arc_with_a_non_finite_end_has_no_points() {
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut e = Ellipse::full(Vec2::ZERO, Vec2::new(1.0, 0.0), 1.0);
+        e.start = bad;
+        assert!(e.closest(Vec2::new(2.0, 0.0)).is_none());
+        assert!(!on_ellipse_arc(&e, 0.0));
+        assert!(ellipse_closest_param(&e, Vec2::new(2.0, 0.0)).is_some());
+    }
+}
