@@ -173,6 +173,8 @@ pub struct LinkedFields<'a, const N: usize> {
     /// are set.
     #[prop]
     unit_kind: Option<crate::runtime::env::UnitKind>,
+    /// The target of the fields' edits ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl<'a, const N: usize> LinkedFields<'a, N> {
@@ -203,8 +205,28 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             ranges: None,
             lengths: None,
             unit_kind: None,
+            edit_target: None,
         }
         .label(label)
+    }
+
+    /// Identifies the target of the fields' edits, for fields reused across drawings or selections
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into a field and not yet committed,
+    /// with its editor Undo/Redo and input-method composition, even when the new target has the same values, so a
+    /// later Enter or blur does not commit it to the new target. The next edit is built from the new target's values.
+    /// The fields keep their identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
+    /// `field` with the edit target, when there is one.
+    fn targeted(&self, field: NumberField<'static>) -> NumberField<'static> {
+        match self.edit_target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        }
     }
 
     /// Shows a caption with each field that also scrubs it, and names the field: inside the field at its start in the
@@ -278,7 +300,7 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             (None, Some(kind)) => NumberField::new(name, Bind::given(value)).unit_kind(kind),
             (None, None) => NumberField::new(name, Bind::given(value)),
         };
-        field.range(self.range_of(i))
+        self.targeted(field.range(self.range_of(i)))
     }
 
     fn scale_field(&self, i: usize, base: f64, caption: &Label, value: Mixed<Option<f64>>) -> NumberField<'static> {
@@ -290,7 +312,7 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
         };
         let range = self.range_of(i);
         let range = if usable { scale(*range.start())..=scale(*range.end()) } else { 0.0..=0.0 };
-        NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Percent).range(range).enabled(usable)
+        self.targeted(NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Percent).range(range).enabled(usable))
     }
 }
 
