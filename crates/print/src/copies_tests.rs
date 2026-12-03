@@ -54,3 +54,69 @@ fn the_dialog_copies_take_up_to_9999() {
         assert!(dialog.set_json_field(&ctx, "copies", serde_json::json!(copies)).is_err(), "{copies} is refused");
     }
 }
+
+/// A driver that can't collate takes collated copies as a job each ([`send_copies`]): the jobs it was given, and the
+/// error the submission ends with.
+fn non_collating_driver(copies: usize, cancel: &Cancel, mut on_copy: impl FnMut(usize) -> Result<(), String>) -> (Vec<usize>, Result<usize, Error>) {
+    let mut jobs = Vec::new();
+    let result = send_copies(copies, cancel, |copy| {
+        jobs.push(copy);
+        on_copy(copy)
+    });
+    (jobs, result)
+}
+
+/// FredApps on #3736: with 9999 copies a driver that can't collate gets up to 9999 jobs, so they stay countable,
+/// cancellable between jobs and stop at the first failed one.
+#[trial]
+fn a_non_collating_driver_gets_one_job_per_copy_up_to_the_most_copies() {
+    for copies in [1, 3, MOST_COPIES as usize] {
+        let cancel = Cancel::new();
+        assert_eq!(cancel.start_sending(), Ok(()));
+        let (jobs, result) = non_collating_driver(copies, &cancel, |_| Ok(()));
+        assert_eq!(jobs.len(), copies, "{copies} copies are {copies} jobs");
+        assert_eq!(result, Ok(copies));
+    }
+}
+
+#[trial]
+fn a_cancel_between_copies_sends_no_further_job_and_says_how_many_were_sent() {
+    let cancel = Cancel::new();
+    assert_eq!(cancel.start_sending(), Ok(()));
+    let ui = cancel.clone();
+    let (jobs, result) = non_collating_driver(9999, &cancel, |copy| {
+        if copy == 2 {
+            assert!(!ui.cancel(), "the copy under way still completes");
+        }
+        Ok(())
+    });
+    assert_eq!(jobs, [0, 1, 2], "no job after the cancel");
+    let Err(Error::Spool(message)) = result else { panic!("a cancel midway is an error: {result:?}") };
+    assert!(message.starts_with("3 of 9999 copies were sent") && message.contains("cancelled"), "{message}");
+}
+
+#[trial]
+fn a_failed_copy_stops_the_rest_and_says_how_many_were_sent() {
+    let cancel = Cancel::new();
+    assert_eq!(cancel.start_sending(), Ok(()));
+    let (jobs, result) = non_collating_driver(9999, &cancel, |copy| if copy == 3 { Err("paper jam".into()) } else { Ok(()) });
+    assert_eq!(jobs, [0, 1, 2, 3], "no job after the failed one");
+    assert_eq!(result, Err(Error::Spool("3 of 9999 copies were sent, each as a job of its own, and the next was not: paper jam".into())));
+    // The first copy failing is the driver's error as it is.
+    let (jobs, result) = non_collating_driver(5, &cancel, |_| Err("offline".into()));
+    assert_eq!((jobs, result), (vec![0], Err(Error::Spool("offline".into()))));
+}
+
+/// Losing the app (the print helper's parent) keeps every copy of a job being sent; it cancels only a job with
+/// nothing sent.
+#[trial]
+fn losing_the_app_cancels_only_an_unsent_job() {
+    let sending = Cancel::new();
+    assert_eq!(sending.start_sending(), Ok(()));
+    assert!(!sending.cancel_unsent());
+    let (jobs, result) = non_collating_driver(4, &sending, |_| Ok(()));
+    assert_eq!((jobs.len(), result), (4, Ok(4)), "every copy is sent");
+    let pending = Cancel::new();
+    assert!(pending.cancel_unsent());
+    assert!(pending.start_sending().is_err(), "an unsent job never starts");
+}

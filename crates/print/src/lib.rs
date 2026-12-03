@@ -562,6 +562,29 @@ pub(crate) fn dialog_via(
     }
 }
 
+/// Sends `jobs` collated copies one job each, for a driver that can't collate them and a document
+/// that can't hold them all: `send` submits copy `copy` (from 0) and answers the driver's error.
+/// Between copies it checks `cancel`: a [`Cancel::cancel`] while the copies are being sent stops
+/// before the next job. The first failed submission stops the rest too. Either way the error
+/// says how many copies were sent, so the user knows what the printer will give. Answers the
+/// copies sent.
+#[cfg(any(test, windows))]
+pub(crate) fn send_copies(jobs: usize, cancel: &Cancel, mut send: impl FnMut(usize) -> Result<(), String>) -> Result<usize, Error> {
+    for copy in 0..jobs {
+        if copy > 0 && cancel.stops_sending() {
+            return Err(Error::Spool(format!("{copy} of {jobs} copies were sent, each as a job of its own, and the rest were cancelled")));
+        }
+        send(copy).map_err(|message| {
+            Error::Spool(if copy > 0 {
+                format!("{copy} of {jobs} copies were sent, each as a job of its own, and the next was not: {message}")
+            } else {
+                message
+            })
+        })?;
+    }
+    Ok(jobs)
+}
+
 /// The settings [`driver_settings_dialog`] opens the driver's dialog on.
 #[cfg(any(test, windows))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -873,8 +896,9 @@ pub struct Cancel(std::sync::Arc<std::sync::atomic::AtomicU8>);
 
 const PENDING: u8 = 0;
 const CANCELLED: u8 = 1;
-#[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const SENDING: u8 = 2;
+/// Being sent, and cancelled meanwhile: the job under way completes, and no further job of it is sent.
+const STOPPED: u8 = 3;
 #[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const CANCELLED_MESSAGE: &str = "the print job was cancelled before anything was sent to the printer";
 
@@ -885,14 +909,37 @@ impl Cancel {
     }
 
     /// Cancels the job unless it has started reaching the spooler. `true`: it will never be sent
-    /// (its submission returns an error instead). `false`: it was already being sent, which
-    /// completes as usual; a job already in the spooler is cancelled from the system's queue.
+    /// (its submission returns an error instead). `false`: it was already being sent, and the job
+    /// under way completes; a job already in the spooler is cancelled from the system's queue.
+    /// Collated copies sent as a job each (a Windows driver that can't collate them) stop there:
+    /// no further copy is sent, and the submission's error says how many were.
     pub fn cancel(&self) -> bool {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        match self.0.compare_exchange(PENDING, CANCELLED, AcqRel, Acquire) {
+            Ok(_) => true,
+            Err(CANCELLED) => true,
+            Err(_) => {
+                let _ = self.0.compare_exchange(SENDING, STOPPED, AcqRel, Acquire);
+                false
+            }
+        }
+    }
+
+    /// Cancels the job only while nothing of it has been sent: a job being sent keeps all its
+    /// copies. For a submitter that loses whoever could cancel it.
+    #[cfg(any(test, windows))]
+    pub(crate) fn cancel_unsent(&self) -> bool {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         match self.0.compare_exchange(PENDING, CANCELLED, AcqRel, Acquire) {
             Ok(_) => true,
             Err(state) => state == CANCELLED,
         }
+    }
+
+    /// Whether the job was cancelled while it was being sent: no further job of it is sent.
+    #[cfg(any(test, windows))]
+    pub(crate) fn stops_sending(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == STOPPED
     }
 
     /// The last point before anything reaches the spooler: the job is being sent from here on,
@@ -901,7 +948,7 @@ impl Cancel {
     pub(crate) fn start_sending(&self) -> Result<(), Error> {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         match self.0.compare_exchange(PENDING, SENDING, AcqRel, Acquire) {
-            Ok(_) | Err(SENDING) => Ok(()),
+            Ok(_) | Err(SENDING | STOPPED) => Ok(()),
             Err(_) => Err(Error::Spool(CANCELLED_MESSAGE.into())),
         }
     }

@@ -402,7 +402,8 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         drop(file);
         let printer = WinPdfPrinter::new(device);
         let jobs = jobs as usize;
-        for copy in 0..jobs {
+        // A job per copy stops at a cancel between copies and at the first failed one.
+        crate::send_copies(jobs, cancel, |copy| {
             // winprint converts the ticket to a DEVMODE through the provider before each job's
             // first progress report, which releases the guard.
             let mut provider = first.take().or_else(|| Some(print_ticket_provider()));
@@ -414,6 +415,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
                     let (processed, total) = (processed as usize, total as usize);
                     let _ = sender.send((copy * total + processed, jobs * total));
                 })
+                .map(|_| ())
                 .map_err(|e| {
                     let mut message = e.to_string();
                     let mut cause = std::error::Error::source(&e);
@@ -421,12 +423,9 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
                         message.push_str(&format!(": {source}"));
                         cause = source.source();
                     }
-                    if copy > 0 {
-                        message = format!("{copy} of {jobs} copies were sent, each as a job of its own, and the next was not: {message}");
-                    }
-                    spool_error(message)
-                })?;
-        }
+                    message
+                })
+        })?;
         Ok((repeat, jobs))
     });
     drop(dir);
