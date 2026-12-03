@@ -7,3 +7,19 @@ rule = "raw-colour/const"
 path = "crates/draw/src/ui/artboard/stories.rs"
 reason = "The artboard background is document data in a story, not a UI colour."
 count = 2
+
+[[exception]]
+name = "transform-box-measured-bands"
+kind = "marker"
+rule = "props/point-size"
+path = "crates/draw/src/ui/transform/transform_box.rs"
+reason = "Upstream's control_bands takes the host's measured screen-point reach of the box's controls; no token step names it."
+count = 1
+
+[[exception]]
+name = "transform-box-band-hit-points"
+kind = "marker"
+rule = "test/literal-size"
+path = "crates/draw/src/ui/transform/transform_box.rs"
+reason = "Upstream's measured-band trials hit-test points at set distances from the bands they chose; the numbers are positions, not sizes."
+count = 4
