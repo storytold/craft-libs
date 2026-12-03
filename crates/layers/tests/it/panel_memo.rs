@@ -71,7 +71,10 @@ fn the_header_and_lock_buttons_can_be_disabled_without_disabling_layer_rows() {
     let lock_button = fixture.by_label(lock).unwrap();
     fixture.click(&lock_button).settle();
     assert!(
-        events.borrow().iter().any(|event| matches!(event, LayersEvent::Properties(LayerPropertyEdit::Lock { kind: LockKind::Transparency, on: true })))
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, LayersEvent::Properties(LayerPropertyEdit::Lock { kind: LockKind::Transparency, on: true, .. })))
     );
     assert!(disabled(&fixture, pixel));
     availability.set((true, true, true));
