@@ -309,7 +309,11 @@ fn run_in(
             }
         }
     }
-    let status = wait_for_exit(&mut child, deadline).map_err(|e| e.map_or_else(timeout, RunError::Read))?;
+    // Both readers have finished, so a failed wait still leaves no pipe reader blocked.
+    let status = wait_for_exit(&mut child, deadline).map_err(|e| {
+        seen.pipes_closed = true;
+        e.map_or_else(timeout, RunError::Read)
+    })?;
     Ok(Output { status, stdout, stderr })
 }
 
@@ -949,6 +953,18 @@ mod tests {
         assert!(matches!(got, Err(RunError::OutputLimit { stream: Stream::Stdout, limit: 1024 })), "{got:?}");
         let pid = seen.pid.unwrap();
         assert!(!process_exists(pid), "child {pid} was left running or unreaped");
+    }
+
+    /// A child that closes both pipes and then runs past the timeout fails in the exit wait, after
+    /// both readers have finished, so the run reports its pipes closed.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_after_the_pipes_close_reports_them_closed() {
+        let mut seen = Observed::default();
+        let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_millis(200)) };
+        let got = run(sh("exec >&- 2>&-; exec sleep 1000"), limits, &mut seen);
+        assert!(matches!(got, Err(RunError::Timeout(_))), "{got:?}");
+        assert!(seen.pipes_closed, "a run that failed after both readers finished reported its pipes open");
     }
 
     #[cfg(unix)]
