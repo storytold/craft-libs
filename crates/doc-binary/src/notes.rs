@@ -45,7 +45,8 @@ fn plc_of(table: &[u8], fc: u32, lcb: u32, data_size: usize) -> Option<Vec<u32>>
     }
     // aCP has one more element than aData: n = (len - data_size) / (4 + data_size).
     let n = (plc.len() - data_size) / (4 + data_size);
-    if n == 0 || n > MAX {
+    // A bare array (no data) has one CP per element, so its terminal CP is one beyond the item limit.
+    if n == 0 || n > MAX + usize::from(data_size == 0) {
         return None;
     }
     let mut cps = Vec::with_capacity(n.min(MAX));
@@ -155,7 +156,7 @@ pub(crate) fn sttb_strings_max(table: &[u8], fc: u32, lcb: u32, max: usize) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::sttb_strings;
+    use super::{MAX, plc_of, sttb_strings};
 
     fn ext_sttb(names: &[&str], extra: &[u8]) -> Vec<u8> {
         let mut b = vec![0xFF, 0xFF];
@@ -222,5 +223,17 @@ mod tests {
         }
         let got = sttb_strings(&b, 0, b.len() as u32).unwrap();
         assert_eq!(got, vec!["one".to_string(), "caf\u{e9}".to_string()]);
+    }
+
+    #[test]
+    fn the_terminal_cp_is_not_counted_against_the_item_limit() {
+        // MAX items need MAX + 1 CPs, in the bare array of limits as in the one with data.
+        let bare = vec![0u8; (MAX + 1) * 4];
+        assert_eq!(plc_of(&bare, 0, bare.len() as u32, 0).map(|c| c.len()), Some(MAX + 1));
+        let with_data = vec![0u8; (MAX + 1) * 4 + MAX * 4];
+        assert_eq!(plc_of(&with_data, 0, with_data.len() as u32, 4).map(|c| c.len()), Some(MAX + 1));
+        // One more item than the limit is still refused.
+        let over = vec![0u8; (MAX + 2) * 4 + (MAX + 1) * 4];
+        assert!(plc_of(&over, 0, over.len() as u32, 4).is_none());
     }
 }
