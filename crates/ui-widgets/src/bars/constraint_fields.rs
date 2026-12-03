@@ -65,7 +65,8 @@ pub struct ConstraintFieldsOutput {
     /// caption. The binding holds the new value when it writes through; a given one applies it. It is a tool setting,
     /// not a document edit: no undo step.
     pub changed: bool,
-    /// A unit picked from a Fixed Size field's units menu; the host stores it with its settings.
+    /// A unit picked from a Fixed Size field's units menu, or named by the text typed into the field ("3 in") when
+    /// the menu lists it; the host stores it with its settings.
     pub unit_picked: Option<UnitKind>,
 }
 
@@ -85,7 +86,8 @@ impl Outcome for ConstraintFieldsOutput {
 /// - Normal ([`Constraint::Free`]): Width, swap and Height are greyed and show 1 and 1. Fixed Ratio
 ///   ([`Constraint::Ratio`]): plain numbers in [`RATIO_RANGE`](Self::RATIO_RANGE). Fixed Size ([`Constraint::Size`],
 ///   pixels): lengths in the [size unit](Self::size_units) (pixels by default), typed text may carry another
-///   unit's spelling (`2in`), a secondary click opens the units menu, values stay in 1..=[`SIZE_MAX`](Self::SIZE_MAX)
+///   unit's spelling (`2in`), which becomes the size unit when the units menu lists it, a secondary click opens the
+///   units menu, values stay in 1..=[`SIZE_MAX`](Self::SIZE_MAX)
 ///   pixels, and leaving a field that shows a rounded value is no change.
 /// - Picking a style resets the numbers (Fixed Ratio 1 : 1, Fixed Size 64 × 64 px). The swap button exchanges Width
 ///   and Height.
@@ -274,6 +276,9 @@ impl Cells<'_> {
             let out = field.show(ui);
             edited = out.value().copied().flatten();
             if let Some(s) = units {
+                // Text that names a unit of the menu ("3 in", "50%") switches the field to it, as a pick does.
+                let typed = out.typed_unit.filter(|typed| *typed != s.unit && s.units.iter().any(|entry| entry.value() == Some(typed)));
+                *unit_picked = unit_picked.or(typed);
                 let entries: Vec<Entry<UnitKind>> = s.units.iter().map(|entry| entry.clone().checked(entry.value() == Some(&s.unit))).collect();
                 let menu = Menu::context(cell.caption.clone(), &out.response).values().pick(ui, &entries);
                 *unit_picked = unit_picked.or(menu.picked);
