@@ -658,3 +658,52 @@ fn a_node_shows_its_kinds_tooltip_and_publishes_its_footer_as_its_description() 
     assert_eq!(description(&rig, "A").as_deref(), Some(FOOTER), "the footer is the node's description");
     assert_eq!(description(&rig, "B"), None, "a node without a footer has no description");
 }
+
+/// A drag from empty space sweeps a marquee: the nodes it touches become the selection, and so do the wires it crosses,
+/// without the box holding a whole node or a whole wire; Shift adds to what was selected. A drag from a node still moves
+/// the node and selects no wire. The same holds zoomed and panned.
+#[trial]
+fn a_drag_from_empty_space_selects_the_nodes_and_wires_its_marquee_touches() {
+    for (zoom, pan) in [(1.0, Vec2::ZERO), (0.5, Vec2::new(30.0, 10.0))] {
+        let kinds = vec![
+            Kind::new("A", ["A in", "A out"]),
+            Kind::new("B", ["B in", "B out"]),
+            Kind::new("C", ["C in", "C out"]),
+            Kind::new("D", ["D in", "D out"]),
+        ];
+        let places = vec![Pos2::new(20.0, 20.0), Pos2::new(270.0, 20.0), Pos2::new(20.0, 200.0), Pos2::new(270.0, 200.0)];
+        let wires = vec![Wire::new(1, port(0, 1), port(1, 0)), Wire::new(2, port(2, 1), port(3, 0))];
+        let mut rig = rig(Setup { wires, zoom, pan, ..Setup::cards(kinds, places) });
+        let nodes = |rig: &Rig| {
+            let mut items = rig.nodes.borrow().items.clone();
+            items.sort_unstable_by_key(|id| id.0);
+            items
+        };
+
+        // A box over the corner of A only: A is selected, no wire.
+        let a = rig.fixture.by_label("A").expect("A shows").rect;
+        rig.drag(a.left_top() - Vec2::new(6.0, 6.0), a.center());
+        assert_eq!(nodes(&rig), [NodeId::new(0)], "zoom {zoom}: the marquee over part of A selects it");
+        assert!(rig.wires_selected().is_empty(), "zoom {zoom}: and no wire");
+
+        // A small box across the first wire's middle: the wire alone.
+        let first = rig.at("A out").lerp(rig.at("B in"), 0.5);
+        rig.drag(first - Vec2::new(10.0, 10.0), first + Vec2::new(10.0, 10.0));
+        assert_eq!(rig.wires_selected(), [1], "zoom {zoom}: the marquee across a wire selects it");
+        assert!(nodes(&rig).is_empty(), "zoom {zoom}: and no node");
+
+        // Shift adds the second wire and keeps the first.
+        let second = rig.at("C out").lerp(rig.at("D in"), 0.5);
+        rig.fixture.hold(Modifiers::SHIFT);
+        rig.drag(second - Vec2::new(10.0, 10.0), second + Vec2::new(10.0, 10.0));
+        rig.fixture.hold(Modifiers::NONE);
+        assert_eq!(rig.wires_selected(), [1, 2], "zoom {zoom}: Shift adds the crossed wire");
+
+        // A drag from a node moves it: no marquee, no wire.
+        rig.click(first + Vec2::new(0.0, 60.0), Modifiers::NONE);
+        rig.drag(rig.at("A"), rig.at("A") + Vec2::new(0.0, 40.0));
+        assert!(rig.wires_selected().is_empty(), "zoom {zoom}: a node drag selects no wire");
+        let [_, _, commits, _] = rig.moves();
+        assert_eq!(commits, 1, "zoom {zoom}: the node drag is a move");
+    }
+}
