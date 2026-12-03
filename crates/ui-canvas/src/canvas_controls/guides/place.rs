@@ -28,7 +28,7 @@ fn point(along: Axis, position: f64, length: f64) -> Point {
 /// Screen points per document unit across a guide running `along`.
 pub(super) fn zoom_across(view: &CanvasView, along: Axis) -> f64 {
     match along {
-        Axis::X => view.zoom,
+        Axis::X => view.zoom_y(),
         _ => view.zoom_x(),
     }
 }

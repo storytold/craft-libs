@@ -1475,6 +1475,64 @@ fn a_zoom_ease_keeps_its_anchor_snaps_when_animation_turns_off_and_stops_on_a_wh
     assert!(retargeted.view.to_screen(doc).distance(screen) > 1.0, "the old anchor is dropped");
 }
 
+/// The origins the canvas showed in the frames of an ease, in device pixels: a view at `zoom` stretched by `stretch`
+/// eased, at that zoom, between two centres that put the origin between pixels.
+fn eased_origins(zoom: f64, stretch: [f64; 2]) -> Vec<Pos2> {
+    let start = CanvasView::new(egui::Rect::ZERO, Point::new(2000.3, 2000.7), zoom).stretch(stretch);
+    let app = Rc::new(RefCell::new(EaseApp { view: start, ease: None, jumped: false, options: navigation(true, true, false), space: None }));
+    let shared = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut app = shared.borrow_mut();
+        let mut given = app.view;
+        given.rect = ui.available_rect_before_wrap();
+        let mut canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(app.options).view(given);
+        if let Some((from, anchor)) = app.ease.take() {
+            canvas = canvas.ease_from(from, anchor);
+        }
+        let shown = canvas.show(ui, |_, _| {});
+        app.view = shown.output.view.unwrap_or(given);
+        app.space = shown.output.space;
+    });
+    fixture.motion(MotionMode::Full);
+    fixture.settle();
+    {
+        let mut app = app.borrow_mut();
+        let before = app.view;
+        app.view.center = Point::new(2090.4, 2031.9);
+        app.ease = Some((before, None));
+    }
+    let mut origins = Vec::new();
+    for frame in 0.. {
+        fixture.frame(vec![]);
+        let space = EaseApp::space(&app);
+        if !space.easing() {
+            break;
+        }
+        assert!((space.view.zoom - zoom).abs() < 1e-12 && space.view.stretch == stretch, "the ease keeps the zoom and the stretch");
+        origins.push(space.view.to_screen(Point::ZERO) * space.pixels_per_point);
+        assert!(frame < 120, "the ease ends");
+    }
+    assert!(origins.len() > 1, "the move eased over several frames");
+    origins
+}
+
+/// An ease frame is put on whole pixels only when both axes are drawn at a whole number of device pixels per document
+/// unit, the stretch counted: a nominal zoom of 1 stretched to 1.5 along y is shown as it is, and a nominal zoom of a
+/// half stretched to 1 along both axes is aligned.
+#[trial]
+fn an_ease_frame_is_put_on_whole_pixels_by_the_scale_each_axis_is_drawn_at() {
+    let whole = |at: &Pos2| (at.x - at.x.round()).abs() < 1e-3 && (at.y - at.y.round()).abs() < 1e-3;
+
+    let plain = eased_origins(1.0, [1.0, 1.0]);
+    assert!(plain.iter().all(whole), "a whole scale along both axes: every frame on whole pixels: {plain:?}");
+
+    let fractional = eased_origins(1.0, [1.0, 1.5]);
+    assert!(!fractional.iter().any(whole), "1.5 device pixels a unit along y: the frames are shown as they are: {fractional:?}");
+
+    let stretched_whole = eased_origins(0.5, [2.0, 2.0]);
+    assert!(stretched_whole.iter().all(whole), "a half stretched to a whole scale: every frame on whole pixels: {stretched_whole:?}");
+}
+
 #[trial]
 fn autoscroll_stops_at_the_shown_image_edge() {
     let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
@@ -1853,4 +1911,43 @@ fn the_wheel_scrolls_during_a_tool_drag_and_the_drag_follows_the_new_view() {
     assert!((last - after.to_doc(next)).hypot() < 1e-3, "the drag's point is read through the scrolled view: {last:?}");
     assert!((last - before.to_doc(next)).hypot() > 1.0, "not through the view before the wheel");
     fixture.release_at(next);
+}
+
+/// The canvas shows an upright view with the document's origin on a whole device pixel at every zoom, as the reference
+/// application keeps it (measured 2026-11-25: 158,188 at 100 % → 258,263 · 308,301 · 358,338 · 383,357 at 66.7, 50,
+/// 33.3 and 25 %); the view the app keeps is not moved.
+#[trial]
+fn the_shown_view_keeps_the_origin_on_whole_pixels_at_every_zoom() {
+    let size = Size::new(600.0, 450.0);
+    // A canvas whose centre lies off the pixel grid, the origin on whole pixels at 100 % (the harness's geometry).
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(959.14, 861.0));
+    let mut view = CanvasView::new(rect, Point::new(300.57, 225.5), 1.0);
+    let origin = |view: CanvasView| craft_ui::canvas::pixel_aligned(view, 1.0).to_screen(Point::ZERO);
+    assert_eq!(origin(view), Pos2::new(179.0, 205.0));
+    for (want, z) in [((279.0, 280.0), 2.0 / 3.0), ((329.0, 318.0), 0.5), ((379.0, 355.0), 1.0 / 3.0), ((404.0, 374.0), 0.25)] {
+        let kept = view;
+        assert!(zoom::step(&mut view, -1, size, 1.0, &ZoomScheme::PHOTOSHOP));
+        assert!((view.zoom - z).abs() < 1e-9, "{}", view.zoom);
+        let o = origin(view);
+        assert!((o.x - want.0).abs() < 1e-3 && (o.y - want.1).abs() < 1e-3, "at {z}: {o:?}; the reference's offsets give {want:?}");
+        assert_eq!(view.center, kept.center, "the kept view's centre stays");
+    }
+    // An origin half way between two pixels goes up and left, as the reference's does: the document centred in a view
+    // of an odd size at 100 %, and its 201 × 151 pixels at a third in two other views.
+    let centred = |x: f32, y: f32, w: f32, h: f32, zoom: f64, stretch: [f64; 2]| {
+        CanvasView::new(egui::Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)), Point::new(300.0, 225.0), zoom).stretch(stretch)
+    };
+    let third = [201.0 / 200.0, 151.0 / 150.0];
+    assert_eq!(origin(centred(42.0, 92.0, 833.0, 643.0, 1.0, [1.0, 1.0])), Pos2::new(158.0, 188.0));
+    assert_eq!(origin(centred(11.0, 58.0, 1242.0, 677.0, 1.0 / 3.0, third)), Pos2::new(531.0, 321.0));
+    assert_eq!(origin(centred(59.0, 109.0, 816.0, 626.0, 1.0 / 3.0, third)), Pos2::new(366.0, 346.0));
+    // Two device pixels per point: whole device pixels, half points.
+    let shown = craft_ui::canvas::pixel_aligned(CanvasView::new(rect, Point::new(300.57, 225.5), 1.0 / 6.0), 2.0).to_screen(Point::ZERO);
+    for v in [shown.x, shown.y] {
+        assert!((v * 2.0 - (v * 2.0).round()).abs() < 1e-3, "{shown:?}");
+    }
+    // A turned view is shown as it is.
+    let mut turned = CanvasView::new(rect, Point::new(300.57, 225.5), 1.0 / 3.0);
+    turned.rotation = 15.0;
+    assert_eq!(craft_ui::canvas::pixel_aligned(turned, 1.0), turned);
 }

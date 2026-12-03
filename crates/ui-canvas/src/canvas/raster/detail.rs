@@ -71,7 +71,7 @@ impl DetailPlan {
     /// The plan for `view` over a base texture of `bounds`: the pixels of it the view shows, and the device zoom of
     /// its finer axis at `pixels_per_point`.
     pub fn in_view(view: &CanvasView, bounds: PixelRect, side: u32, pixels_per_point: f32) -> Option<DetailPlan> {
-        let device_zoom = view.zoom.max(view.zoom_x()) * f64::from(pixels_per_point);
+        let device_zoom = view.zoom_x().max(view.zoom_y()) * f64::from(pixels_per_point);
         Self::of(bounds, side, device_zoom, visible_pixels(view, bounds))
     }
 }

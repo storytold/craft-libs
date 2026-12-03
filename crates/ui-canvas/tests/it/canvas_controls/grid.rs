@@ -108,6 +108,25 @@ fn grid_step_follows_spacing_and_rejects_unusable_values() {
 }
 
 #[trial]
+fn a_stretched_views_grid_reads_the_scale_each_axis_is_drawn_at() {
+    const STEP: f64 = 100.0;
+    let grid = CanvasGrid::new("Grid").spacing((STEP, STEP).into()).crowding(GridCrowding::Hide);
+    let lines = |stretch: [f64; 2]| {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        grid.lines(&CanvasSpace::new(CanvasView::new(rect, Point::new(200.0, 150.0), 0.05).stretch(stretch), 1.0))
+    };
+    // At 5 % the step is five points, under the six-point minimum; an axis drawn twice as large shows it at ten.
+    let tall = lines([1.0, 2.0]);
+    assert!(tall.x.major.is_empty(), "the unstretched axis still crowds");
+    assert!(!tall.y.major.is_empty(), "the axis drawn at ten points a step shows its lines");
+    let wide = lines([2.0, 1.0]);
+    assert!(!wide.x.major.is_empty() && wide.y.major.is_empty(), "and so the other way round");
+    // Crossings need room on both axes, each at the scale it is drawn at.
+    assert!(!tall.crossings && !wide.crossings, "one crowded axis leaves no crossings");
+    assert!(lines([2.0, 2.0]).crossings, "both axes at ten points a step have crossings");
+}
+
+#[trial]
 fn the_grid_colour_follows_the_pixel_below() {
     let grey = |v: f32, alpha: f32| [v, v, v, alpha];
     let row = [grey(0.0, 1.0), grey(1.0, 1.0), grey(0.0, 0.0), grey(0.54, 1.0), grey(0.56, 1.0), grey(0.0, 0.5)];
