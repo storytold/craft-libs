@@ -633,11 +633,8 @@ fn credits_columns_open_readable_and_about_dialog_resizes() {
     fixture.click(&contributors).idle(30);
     let table = fixture.by_label("Table").expect("the View control offers Table");
     fixture.click(&table).idle(30);
-    let name_col = fixture
-        .by_role(Role::COLUMN_HEADER)
-        .into_iter()
-        .find(|cell| fixture.tree().name_of(cell.node) == Some("Name"))
-        .expect("the Name column");
+    let name_col =
+        fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| fixture.tree().name_of(cell.node) == Some("Name")).expect("the Name column");
     assert!(name_col.rect.width() > 120.0, "Name column opens wide enough for @very-long-contributor-name: {}", name_col.rect.width());
 
     let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
