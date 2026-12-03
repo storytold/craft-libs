@@ -230,6 +230,7 @@ impl Pointer for CxCore<'_> {
     }
 
     fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop> {
+        let ordinal = drag::take_ordinal(&self.ctx, self.id);
         if target.requires_pointer() && self.dragging::<P>().is_none() {
             return None;
         }
@@ -237,9 +238,8 @@ impl Pointer for CxCore<'_> {
         let payload = drag::active::<P>(&self.ctx).filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
-        let ordinal = drag::next_ordinal(&self.ctx, self.id);
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
-        drag::register(&self.ctx, self.id, self.response.layer_id, target.mark(&drop), op, self.env.shared_tokens(), reach);
+        drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, target.mark(&drop), op, self.env.shared_tokens(), reach);
         drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
     }
 

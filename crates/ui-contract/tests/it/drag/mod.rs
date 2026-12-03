@@ -46,6 +46,8 @@ struct Seen {
     dropped: Vec<(u32, DropOperation)>,
     /// How each drag the chip started ended: the operation (`None` with no taker) and the release point.
     ended: Vec<(Option<DropOperation>, Pos2)>,
+    /// What each drag the chip started reported as refused, when the refusal is a text.
+    refused: Vec<Option<&'static str>>,
     /// Drops a window-wide target took.
     caught: usize,
 }
@@ -81,7 +83,9 @@ impl Component for Chip<'_> {
             cx.start_drag(Payload(7), self.preview.clone());
         }
         if let Some(end) = cx.drag_ended::<Payload>() {
-            self.seen.borrow_mut().ended.push((end.op, end.at));
+            let mut seen = self.seen.borrow_mut();
+            seen.ended.push((end.op, end.at));
+            seen.refused.push(end.refused_by::<&'static str>().copied());
         }
     }
 
@@ -209,6 +213,158 @@ fn a_plain_egui_widget_starts_a_drag_that_a_contract_target_takes() {
     frames.frame(vec![release(SLOT.center())], &mut show);
     frames.idle(2, &mut show);
     assert_eq!(seen.borrow().dropped, [(7, DropOperation::Move)], "the slot takes the widget's payload once");
+}
+
+/// Takes drops of the payload while `open` is set, as the drop numbered `tag`.
+struct Gate<'a> {
+    open: &'a Cell<bool>,
+    tag: u32,
+}
+
+impl DropTarget<Payload> for Gate<'_> {
+    type Drop = u32;
+
+    fn accept(&self, _: &Payload, _: Pos2, _: DropOperation) -> Option<Self::Drop> {
+        self.open.get().then_some(self.tag)
+    }
+
+    fn mark(&self, _: &Self::Drop) -> DropMark {
+        DropMark::region(SLOT)
+    }
+}
+
+/// Two drop targets over the same rect, the first taking drops while `first` is set and the second while `second` is.
+#[derive(Component)]
+struct Pair<'a> {
+    #[common]
+    common: Common,
+    first: &'a Cell<bool>,
+    second: &'a Cell<bool>,
+    dropped: &'a RefCell<Vec<u32>>,
+}
+
+impl Component for Pair<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PairStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        SLOT.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        for (open, tag) in [(self.first, 1), (self.second, 2)] {
+            if let Some(tag) = cx.drop_target(&Gate { open, tag }) {
+                self.dropped.borrow_mut().push(tag);
+            }
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The drop goes only to the target that won at the release: when that target stops accepting before the delivery pass,
+/// a later target of the same component that starts accepting does not take the drop in its place.
+#[trial]
+fn a_drop_won_by_a_target_that_stops_accepting_does_not_go_to_a_later_target_of_the_same_component() {
+    let seen = RefCell::new(Seen::default());
+    let (first, second) = (Cell::new(true), Cell::new(false));
+    let dropped = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Pair { common: Common::new(), first: &first, second: &second, dropped: &dropped }.id_salt("pair").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    first.set(false);
+    second.set(true);
+    frames.idle(2, &mut show);
+    assert!(dropped.borrow().is_empty(), "the second target never won, so it takes no drop: {:?}", dropped.borrow());
+}
+
+/// Refuses every drop, naming why.
+struct Refuses;
+
+impl DropTarget<Payload> for Refuses {
+    type Drop = ();
+
+    fn accept(&self, _: &Payload, _: Pos2, _: DropOperation) -> Option<Self::Drop> {
+        None
+    }
+
+    fn mark(&self, _: &Self::Drop) -> DropMark {
+        DropMark::region(SLOT)
+    }
+
+    fn refusal(&self, _: &Payload, _: Pos2) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(Arc::new("full"))
+    }
+}
+
+/// A slot that refuses every drop.
+#[derive(Component)]
+struct Full {
+    #[common]
+    common: Common,
+}
+
+impl Component for Full {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FullStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        SLOT.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let _ = cx.drop_target(&Refuses);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The source reads the refusal of the target under a release no target took, but not that of a target a modal shown
+/// later in the release pass holds.
+#[trial]
+fn a_refusal_under_a_modal_shown_in_the_release_pass_is_not_reported() {
+    let seen = RefCell::new(Seen::default());
+    let modal = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Full { common: Common::new() }.id_salt("full").show_at(ui, SLOT);
+        if modal.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("alert").show(ui, |_, _| {});
+        }
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().refused, [Some("full")], "the slot under the release names its refusal");
+
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    modal.set(true);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().refused, [Some("full"), None], "a modal shown in the release pass holds the slot, so it names nothing");
 }
 
 /// The bounds of the text shapes among `shapes`.
