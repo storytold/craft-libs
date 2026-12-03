@@ -9,6 +9,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
 ### craft-vdb
 
 - New crate: OpenVDB (`.vdb`) sparse volumes. Reads file versions 222 to 224 and writes 224:
