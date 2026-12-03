@@ -273,12 +273,17 @@ fn append_attribute<T: Copy>(values: &mut Vec<T>, other: &[T], fill: impl Fn(boo
 }
 
 /// Tangents for `mesh` from [`Mesh::compute_tangents`] on a copy, leaving `mesh` as it is. A mesh
-/// whose indices are out of range gets the default tangent `duplicate_vertex` uses.
-fn tangents_of(mesh: &Mesh) -> Vec<Vec4> {
+/// whose indices are out of range gets the default tangent `duplicate_vertex` uses. With
+/// `fill_normals`, a mesh without normals gets the +Y normals [`Mesh::append`] gives it before the
+/// tangents are computed, so the tangents are orthogonal to the normals the mesh ends up with.
+fn tangents_of(mesh: &Mesh, fill_normals: bool) -> Vec<Vec4> {
     if mesh.indices.iter().any(|&index| index as usize >= mesh.positions.len()) {
         return vec![Vec4::new(1.0, 0.0, 0.0, 1.0); mesh.positions.len()];
     }
     let mut copy = mesh.clone();
+    if fill_normals && copy.normals.is_empty() {
+        copy.normals = vec![Vec3::Y; copy.positions.len()];
+    }
     copy.compute_tangents();
     copy.tangents
 }
@@ -1104,7 +1109,8 @@ impl Mesh {
     /// Its submeshes keep their material indices shifted by this mesh's material count.
     /// Invalid wire sources in `other` fall back to vertex indices for the whole array.
     /// When only one of the meshes has normals, tangents or UVs, the other's vertices get +Y
-    /// normals, tangents computed for that mesh and zero UVs; a nonempty array is appended as it is.
+    /// normals, tangents computed for that mesh against those normals (or its own normals when it
+    /// has them) and zero UVs; a nonempty array is appended as it is.
     /// This mesh's existing wire sources are kept without validation. Call [`Mesh::validate`] on this
     /// mesh before appending: a source that is out of range now can be in range after the append,
     /// and a later `validate` does not report it.
@@ -1123,12 +1129,13 @@ impl Mesh {
             }));
         }
         // When only one side has normals, tangents or UVs, the vertices of the other side get +Y
-        // normals, zero UVs and tangents computed for that side, so each array stays one entry
-        // per vertex.
+        // normals, zero UVs and tangents computed for that side against its final normals, so each
+        // array stays one entry per vertex.
         let (count, other_count) = (base as usize, other.positions.len());
         let side = |own: bool| if own { count } else { other_count };
-        let own_tangents = if self.tangents.is_empty() && !other.tangents.is_empty() { tangents_of(self) } else { Vec::new() };
-        append_attribute(&mut self.tangents, &other.tangents, |own| if own { own_tangents.clone() } else { tangents_of(other) });
+        let fill_normals = !(self.normals.is_empty() && other.normals.is_empty());
+        let own_tangents = if self.tangents.is_empty() && !other.tangents.is_empty() { tangents_of(self, fill_normals) } else { Vec::new() };
+        append_attribute(&mut self.tangents, &other.tangents, |own| if own { own_tangents.clone() } else { tangents_of(other, fill_normals) });
         append_attribute(&mut self.normals, &other.normals, |own| vec![Vec3::Y; side(own)]);
         append_attribute(&mut self.uvs, &other.uvs, |own| vec![Vec2::ZERO; side(own)]);
         self.positions.extend_from_slice(&other.positions);
@@ -4442,8 +4449,8 @@ mod tests {
                 submesh.material = 0;
             }
             mesh.validate().unwrap();
-            let mut tangents = if first.tangents.is_empty() { tangents_of(first) } else { first.tangents.clone() };
-            tangents.extend(if second.tangents.is_empty() { tangents_of(second) } else { second.tangents.clone() });
+            let mut tangents = if first.tangents.is_empty() { tangents_of(first, true) } else { first.tangents.clone() };
+            tangents.extend(if second.tangents.is_empty() { tangents_of(second, true) } else { second.tangents.clone() });
             assert_eq!(mesh.tangents, tangents);
             let mut expected = first_edges.clone();
             expected.extend(second_edges.iter().map(|&(a, b)| (a + 6, b + 6)));
@@ -4467,6 +4474,25 @@ mod tests {
         mesh.append(&side);
         for (tangent, normal) in mesh.tangents.iter().zip(&mesh.normals).skip(4) {
             assert!(tangent.truncate().cross(*normal).length() > 0.5, "{tangent} {normal}");
+        }
+        // A side without normals gets +Y normals, and its tangents are built against those
+        // normals rather than the ones its triangles would give, in either append order.
+        let mut bare =
+            Mesh::from_parts(vec![Vec3::ZERO, Vec3::Y, Vec3::Z], None, vec![Vec2::ZERO, Vec2::X * 1e-30, Vec2::Y * 1e-30], vec![0, 1, 2], "Default")
+                .unwrap();
+        bare.normals.clear();
+        bare.tangents.clear();
+        let mut bare_first = bare.clone();
+        bare_first.append(&quad());
+        let mut quad_first = quad();
+        quad_first.append(&bare);
+        for (mesh, range) in [(&bare_first, 0..3), (&quad_first, 4..7)] {
+            mesh.validate().unwrap();
+            for v in range {
+                assert_eq!(mesh.normals[v], Vec3::Y);
+                let tangent = mesh.tangents[v].truncate();
+                assert!(tangent.cross(Vec3::Y).length() > 0.5, "{v}: {tangent}");
+            }
         }
     }
 
