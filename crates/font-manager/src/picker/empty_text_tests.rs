@@ -22,7 +22,7 @@ fn open(mut filters: FontFilters) -> Fixture {
             .filters(Bind::bound(&mut filters))
             .show(ui);
     });
-    fixture.in_room(Room::Window);
+    fixture.in_room(Room::Window).settle();
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
     fixture
 }

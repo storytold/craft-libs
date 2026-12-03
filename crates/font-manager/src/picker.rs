@@ -4,11 +4,11 @@
 //! list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
 
 pub(crate) mod banner;
-pub(crate) mod rank;
-mod rows;
 #[cfg(feature = "suite")]
 #[path = "picker/empty_text_tests.rs"]
 pub(crate) mod empty_text_tests;
+pub(crate) mod rank;
+mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
