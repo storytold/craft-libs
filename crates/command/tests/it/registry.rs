@@ -236,3 +236,51 @@ fn schema_is_some_for_known_id_and_none_for_unknown() {
 
     assert!(reg.schema("missing.command").is_none());
 }
+
+static DUPLICATE_SPECS: [CommandSpec<(), String>; 3] = [
+    CommandSpec {
+        id: "x.same",
+        label: "A",
+        menu: &[],
+        shortcut: None,
+        alt_shortcuts: &[],
+        params: "a",
+        enabled: enabled_ok,
+        run: run_ok,
+        journal: false,
+    },
+    CommandSpec {
+        id: "x.other",
+        label: "B",
+        menu: &[],
+        shortcut: None,
+        alt_shortcuts: &[],
+        params: "b",
+        enabled: enabled_ok,
+        run: run_ok,
+        journal: false,
+    },
+    CommandSpec {
+        id: "x.same",
+        label: "C",
+        menu: &[],
+        shortcut: None,
+        alt_shortcuts: &[],
+        params: "c",
+        enabled: enabled_ok,
+        run: run_ok,
+        journal: false,
+    },
+];
+
+/// A repeated built-in id lists twice and resolves to the first row, so the later row is a menu
+/// entry that can never run. The registry reports it instead of hiding it.
+#[test]
+fn a_repeated_builtin_id_is_reported_and_resolves_to_the_first_row() {
+    let reg = Registry::new(&DUPLICATE_SPECS);
+    assert_eq!(reg.duplicate_builtin_ids(), vec!["x.same"]);
+    let Some(CommandEntry::Static(spec)) = reg.resolve("x.same") else { panic!("x.same is a built-in row") };
+    assert_eq!(spec.label, "A");
+    // A well formed table reports nothing.
+    assert!(Registry::new(&SPECS).duplicate_builtin_ids().is_empty());
+}

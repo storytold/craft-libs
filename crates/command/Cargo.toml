@@ -10,8 +10,11 @@ repository.workspace = true
 [features]
 # The `conformance` module: a `CommandHost` trait and `run_all`, so each app runs the same checks.
 testing = []
+# `CommandSpec::def` and `CommandView::def`: the keymap's description of a command, built from a row.
+keymap = ["dep:craft-keymap"]
 
 [dependencies]
+craft-keymap = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

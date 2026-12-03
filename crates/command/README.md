@@ -35,3 +35,7 @@ An app's `execute` path calls the hooks in this order:
 ## Features
 
 - `testing`: the `conformance` module. Off by default.
+
+## Keymap description
+
+With the `keymap` feature, `CommandSpec::def(scope)` and `CommandView::def(scope)` build the `craft_keymap::CommandDef` of a command: its label, its menu path ending in the label, and its `shortcut` and `alt_shortcuts` parsed into `Binding`s. A row keeps only what the registry uses (`params`, `enabled`, `run`, `journal`); the keymap, the menus and the command palette read the same description. A shortcut string that is not a binding is a `ShortcutError` that names the command, so an app can check its whole table once.

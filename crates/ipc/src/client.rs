@@ -170,13 +170,51 @@ pub(crate) struct PipeTransport {
     stream: Stream,
     recv_timeout: std::cell::Cell<Option<Duration>>,
     send_timeout: std::cell::Cell<Option<Duration>>,
+    /// Client side only. A nonblocking pipe read that finds no data and one that finds a closed pipe
+    /// both come back as `Ok(0)` (`interprocess` turns `ERROR_NO_DATA` and `ERROR_BROKEN_PIPE` into
+    /// the same EOF), and `peer_creds` keeps answering after the peer is gone. So while a read has
+    /// nothing, the client writes one blank line now and then: a pipe whose peer has closed refuses
+    /// the write, and a live peer skips the blank line. The server side does not probe, because
+    /// its writer is another thread that could be in the middle of a line.
+    probe: bool,
+    last_probe: std::cell::Cell<Option<Instant>>,
 }
+
+/// The least time between two liveness probes of one pipe.
+#[cfg(windows)]
+const PROBE_EVERY: Duration = Duration::from_millis(100);
 
 #[cfg(windows)]
 impl PipeTransport {
     pub(crate) fn new(stream: Stream) -> std::io::Result<Self> {
         stream.set_nonblocking(true)?;
-        Ok(Self { stream, recv_timeout: std::cell::Cell::new(None), send_timeout: std::cell::Cell::new(None) })
+        Ok(Self {
+            stream,
+            recv_timeout: std::cell::Cell::new(None),
+            send_timeout: std::cell::Cell::new(None),
+            probe: false,
+            last_probe: std::cell::Cell::new(None),
+        })
+    }
+
+    /// A client's pipe: reads that find nothing check that the peer is still there.
+    pub(crate) fn probing(mut self) -> Self {
+        self.probe = true;
+        self
+    }
+
+    /// True when the peer has closed the pipe. Always false for a transport that does not probe, and
+    /// between probes.
+    fn peer_is_gone(&mut self) -> bool {
+        if !self.probe || self.last_probe.get().is_some_and(|at| at.elapsed() < PROBE_EVERY) {
+            return false;
+        }
+        self.last_probe.set(Some(Instant::now()));
+        match self.stream.write(b"\n") {
+            Ok(_) => false,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => false,
+            Err(_) => true,
+        }
     }
 
     pub(crate) fn set_timeouts(&self, recv: Duration, send: Duration) {
@@ -203,12 +241,22 @@ impl PipeTransport {
 #[cfg(windows)]
 impl Read for PipeTransport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        Self::poll(self.recv_timeout.get(), || match self.stream.read(buf) {
-            // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe
-            // to EOF. A disconnected pipe has no peer; otherwise retry until the deadline.
-            Ok(0) if !buf.is_empty() && self.stream.peer_creds().is_ok() => Err(std::io::ErrorKind::WouldBlock.into()),
-            result => result,
-        })
+        let timeout = self.recv_timeout.get();
+        let start = Instant::now();
+        loop {
+            match self.stream.read(buf) {
+                // interprocess converts Windows ERROR_NO_DATA on an empty nonblocking pipe to EOF, and
+                // converts a closed pipe to EOF too. No data yet is the usual case: wait, and now and
+                // then check that the peer is still there.
+                Ok(0) if !buf.is_empty() && self.stream.peer_creds().is_ok() && !self.peer_is_gone() => {
+                    if timeout.is_some_and(|limit| start.elapsed() >= limit) {
+                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "named pipe I/O timed out"));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                result => return result,
+            }
+        }
     }
 }
 
@@ -307,7 +355,7 @@ fn open_transport(endpoint: &Endpoint) -> Result<(Transport, bool), LinkError> {
         Endpoint::Pipe { name } => {
             #[cfg(windows)]
             {
-                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name)?)?), true))
+                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name)?)?.probing()), true))
             }
             #[cfg(not(windows))]
             {
