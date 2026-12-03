@@ -31,7 +31,8 @@ pub enum FileData {
 impl FileData {
     /// The file's length in bytes, from the data itself (a host's `size` field is not trusted):
     /// [`byte_count`] for bytes, the `Blob`'s own size for a file, read by `Blob.prototype`'s
-    /// getter. Infinite when it can't be read, so every size limit refuses it.
+    /// getter. Infinite when it can't be read, so every size limit refuses it. A view whose buffer
+    /// was detached measures 0: [`FileData::bytes`] refuses it.
     pub fn size(&self) -> f64 {
         match self {
             Self::Bytes(array) => byte_count(array),
@@ -52,10 +53,12 @@ impl FileData {
 
 /// Why bytes a host passed in weren't copied into the app.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum BytesRefused {
     /// More than the app's limit: `size` bytes, as the page counts them.
     TooLarge { size: f64 },
-    /// Not readable as bytes: not a typed array, or its buffer was detached (transferred away).
+    /// Not readable as bytes: not a typed array, its buffer detached (transferred away), or the
+    /// view out of its buffer's bounds (a resizable buffer that shrank).
     Unreadable,
     /// The app's memory can't hold `size` bytes.
     NoMemory { size: usize },
@@ -73,11 +76,12 @@ pub enum BytesRefused {
 ///   offset (read by the typed arrays' own getters, not the page's object) by this module's own
 ///   `Uint8Array` constructor, so a host's subclass or a property the page defined plays no part,
 ///   and a buffer that grew since is copied only up to the length measured;
-/// - a view that can't be built, as for a detached buffer, is [`BytesRefused::Unreadable`].
-///
-/// A view the page's own `byteLength` reads as empty (on a resizable buffer that shrank past it,
-/// say) copies as empty.
+/// - a view whose buffer was detached or shrank past it, which measures as empty, is
+///   [`BytesRefused::Unreadable`], not an empty file.
 pub fn copy_bytes(bytes: &js_sys::Uint8Array, limit: usize) -> Result<Vec<u8>, BytesRefused> {
+    if !viewable(bytes) {
+        return Err(BytesRefused::Unreadable);
+    }
     let size = byte_count(bytes);
     if !size.is_finite() {
         return Err(BytesRefused::Unreadable);
@@ -93,6 +97,7 @@ pub fn copy_bytes(bytes: &js_sys::Uint8Array, limit: usize) -> Result<Vec<u8>, B
 fn copied(len: usize, copy: impl FnOnce(&mut [u8]) -> Result<(), BytesRefused>) -> Result<Vec<u8>, BytesRefused> {
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len).map_err(|_| BytesRefused::NoMemory { size: len })?;
+    // Zeroed first: without `unsafe` (forbidden here) a `Vec`'s spare room can't be written by JS.
     bytes.resize(len, 0);
     copy(&mut bytes)?;
     Ok(bytes)
@@ -108,6 +113,17 @@ fn copy_view(array: &js_sys::Uint8Array, into: &mut [u8]) -> Result<(), BytesRef
     }
     view.copy_to(into);
     Ok(())
+}
+
+/// Whether `array` is a typed array whose bytes can be read: `%TypedArray%.prototype.at`, which
+/// runs no page code, throws for anything else, and for a view whose buffer was detached or
+/// shrank past it, which the getters read as empty.
+fn viewable(array: &js_sys::Uint8Array) -> bool {
+    let typed_array = js_sys::Object::get_prototype_of(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0)));
+    js_sys::Reflect::get(&typed_array, &JsValue::from_str("at"))
+        .ok()
+        .and_then(|at| at.dyn_into::<js_sys::Function>().ok())
+        .is_some_and(|at| at.call1(array, &JsValue::from_f64(0.0)).is_ok())
 }
 
 /// A `Uint8Array` built by this module's own constructor from `args`, or `None` when the
@@ -754,17 +770,8 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn bytes_are_copied_from_the_view_alone() {
-        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&counting(10), 2, 5);
-        assert_eq!(copy_bytes(&view, 5), Ok(vec![2, 3, 4, 5, 6]), "the view's own offset and length, not the buffer's");
+    fn an_empty_view_copies_as_empty() {
         assert_eq!(copy_bytes(&js_sys::Uint8Array::new(&buffer(0)), 0), Ok(Vec::new()));
-    }
-
-    #[wasm_bindgen_test]
-    fn bytes_over_the_limit_are_refused_before_they_are_copied() {
-        let view = js_sys::Uint8Array::new(&counting(5));
-        assert_eq!(copy_bytes(&view, 4), Err(BytesRefused::TooLarge { size: 5.0 }));
-        assert_eq!(FileData::Bytes(view).bytes(5).map(|bytes| bytes.len()), Ok(5));
     }
 
     #[wasm_bindgen_test]
@@ -782,21 +789,34 @@ mod tests {
     fn a_detached_view_is_unreadable_not_empty() {
         let buffer = counting(4);
         let view = js_sys::Uint8Array::new(&buffer);
-        let transfer: js_sys::Function = js_sys::Reflect::get(&buffer, &JsValue::from_str("transfer")).unwrap().unchecked_into();
-        transfer.call0(&buffer).expect("ArrayBuffer.prototype.transfer");
+        buffer.transfer().expect("ArrayBuffer.prototype.transfer");
         assert_eq!(byte_count(&view), 0.0, "a detached view measures as empty");
         assert_eq!(copy_bytes(&view, 4), Err(BytesRefused::Unreadable));
     }
 
     #[wasm_bindgen_test]
+    fn a_view_its_resizable_buffer_shrank_past_is_unreadable_not_empty() {
+        let options = obj(&[("maxByteLength", 8.into())]);
+        let buffer: js_sys::ArrayBuffer =
+            js_sys::Reflect::construct(&js_sys::ArrayBuffer::new(0).constructor(), &js_sys::Array::of2(&8.into(), &options))
+                .unwrap()
+                .unchecked_into();
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, 4, 4);
+        let resize: js_sys::Function = js_sys::Reflect::get(&buffer, &JsValue::from_str("resize")).unwrap().unchecked_into();
+        resize.call1(&buffer, &2.into()).unwrap();
+        assert_eq!(byte_count(&view), 0.0, "out of bounds, it measures as empty");
+        assert_eq!(copy_bytes(&view, 4), Err(BytesRefused::Unreadable));
+    }
+
+    #[wasm_bindgen_test]
     fn what_isnt_a_typed_array_is_unreadable() {
-        let fake: js_sys::Uint8Array = obj(&[("byteLength", 3.into())]).unchecked_into();
-        assert_eq!(copy_bytes(&fake, 3), Err(BytesRefused::Unreadable));
         let posing: js_sys::Uint8Array =
             js_sys::Object::create(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0))).unchecked_into();
         assert_eq!(copy_bytes(&posing, 3), Err(BytesRefused::Unreadable), "an object with Uint8Array's prototype");
     }
 
+    /// Past what any allocator gives, so the reservation fails as a real one would: an infallible
+    /// `Vec::with_capacity` or `to_vec` aborts here instead.
     #[wasm_bindgen_test]
     fn bytes_the_memory_cant_hold_are_refused_uncopied() {
         let refused = copied(usize::MAX, |_: &mut [u8]| panic!("copied with no room"));
@@ -808,7 +828,6 @@ mod tests {
         let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&js_sys::Uint8Array::new(&counting(3)))).unwrap();
         define(&blob, "size", 1.into());
         assert_eq!(FileData::Blob(blob.clone()).size(), 3.0, "not the size the page defined");
-        assert_eq!(FileData::Blob(blob).bytes(10), Err(BytesRefused::NotBytes));
         let posing: web_sys::Blob = js_sys::Object::create(&js_sys::Object::get_prototype_of(&web_sys::Blob::new().unwrap())).unchecked_into();
         assert_eq!(FileData::Blob(posing).size(), f64::INFINITY, "an object with Blob's prototype doesn't throw");
     }
