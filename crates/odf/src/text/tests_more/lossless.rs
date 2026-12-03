@@ -169,6 +169,31 @@ fn a_save_without_edits_loses_nothing() {
     }
 }
 
+/// The same gate after an edit: a save must lose nothing the edit didn't touch. Our loss checks
+/// once only saved without edits, and missed that one style change rewrote every definition.
+#[test]
+fn a_style_or_list_change_loses_nothing_else() {
+    let edits: [(&str, fn(&mut craft_wordmodel::Document)); 2] = [
+        ("an unused style", |d| {
+            if let Some(st) = std::sync::Arc::make_mut(&mut d.styles).get_mut("Quote") {
+                st.chr.size = Some(13.0);
+            }
+        }),
+        ("a new list", |d| {
+            std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::numbering::ListKind::Bullet);
+        }),
+    ];
+    for s in SAMPLES {
+        for (what, edit) in &edits {
+            let orig = package(&s);
+            let mut d = import(&orig).unwrap();
+            edit(&mut d);
+            let lost = losses(&orig, &export(&d).unwrap());
+            assert!(lost.is_empty(), "{}: lost after changing {what}:\n  {}", s.name, lost.join("\n  "));
+        }
+    }
+}
+
 #[test]
 fn the_gate_sees_a_loss() {
     let with = Sample {
@@ -345,8 +370,14 @@ const SAMPLES: [Sample; 18] = [
 
 /// Whether `xml` is well-formed: every element closed, in order, once.
 fn well_formed(xml: &[u8]) -> bool {
-    let limits =
-        craft_xml::Limits { max_input: usize::MAX, max_depth: usize::MAX, max_nodes: usize::MAX, max_attrs: usize::MAX, max_attrs_total: usize::MAX };
+    let limits = craft_xml::Limits {
+        max_input: usize::MAX,
+        max_depth: usize::MAX,
+        max_nodes: usize::MAX,
+        max_elements: usize::MAX,
+        max_attrs: usize::MAX,
+        max_attrs_total: usize::MAX,
+    };
     craft_xml::Options::default().strict().with_limits(limits).parse(xml).is_ok()
 }
 

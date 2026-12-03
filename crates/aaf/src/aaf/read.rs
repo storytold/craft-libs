@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use craft_timeline::time::{FrameRate, Tick};
+use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_of};
@@ -65,15 +65,37 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
     }
 }
 
+/// Scaling every control point preserves both step and linear interpolation. The
+/// product of two varying envelopes is not in general representable by one curve.
+fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
+    let (gain, scale) = match (inner, outer) {
+        (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
+        _ => return None,
+    };
+    let scaled = |value: f64| {
+        let product = value * scale;
+        product.is_finite().then_some(product)
+    };
+    match gain {
+        Gain::Constant(value) => scaled(*value).map(Gain::Constant),
+        Gain::Varying { linear, points } => {
+            let points = points.iter().map(|(time, value)| Some((*time, scaled(*value)?))).collect::<Option<_>>()?;
+            Some(Gain::Varying { linear: *linear, points })
+        }
+    }
+}
+
 struct R<'a> {
     report: &'a mut Report,
+    options: super::ReadOptions,
     mobs: HashMap<MobId, &'a Obj>,
     essence: HashMap<MobId, &'a [u8]>,
     doc: Document,
     /// (file mob id, slot id, master key) → source index
     sources: HashMap<(MobId, u32, String), usize>,
     /// Composition mobs read as nested compositions: their index in `doc.nested`.
-    nests: HashMap<MobId, usize>,
+    nests: HashMap<(MobId, Option<u32>), usize>,
+    deferred: Option<&'a HashMap<MobId, usize>>,
     /// The compositions being read, outermost first.
     open: Vec<MobId>,
 }
@@ -90,8 +112,19 @@ struct NestClip<'a> {
 /// Compositions nested deeper than this are read as gaps.
 const MAX_NESTING: usize = 16;
 
-pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
+pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Report) -> Result<Document> {
     let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
+    document(&root, options, report, None, |_, _, _| {})
+}
+
+/// Visit the concrete file source behind each model source index, including nested edits.
+pub(super) fn document(
+    root: &Obj,
+    options: &super::ReadOptions,
+    report: &mut Report,
+    deferred: Option<&HashMap<MobId, usize>>,
+    mut file: impl FnMut(usize, MobId, &Obj),
+) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
     let content = header.strong(pid::CONTENT).ok_or_else(|| Error::Parse { format: "AAF", message: "no content storage".into() })?;
     let mut mobs = HashMap::new();
@@ -106,7 +139,17 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
             essence.insert(id, d);
         }
     }
-    let mut r = R { report, mobs, essence, doc: Document::default(), sources: HashMap::new(), nests: HashMap::new(), open: Vec::new() };
+    let mut r = R {
+        report,
+        deferred,
+        options: *options,
+        mobs,
+        essence,
+        doc: Document::default(),
+        sources: HashMap::new(),
+        nests: HashMap::new(),
+        open: Vec::new(),
+    };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
     // only a nested sequence.) Compositions that only use each other in a circle all count. The
@@ -123,12 +166,17 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     let top = if unused.is_empty() { pool } else { unused };
     for c in top {
         r.open.extend(c.mob_id(pid::MOB_ID));
-        let comp = r.composition(c);
+        let comp = r.composition(c, None);
         r.open.clear();
         r.doc.compositions.push(comp);
     }
     if r.doc.compositions.is_empty() {
         return Err(Error::Empty);
+    }
+    for ((id, _, _), index) in &r.sources {
+        if let Some(desc) = r.mobs.get(id).and_then(|mob| mob.strong(pid::ESSENCE_DESCRIPTION)) {
+            file(*index, *id, desc);
+        }
     }
     Ok(r.doc)
 }
@@ -153,14 +201,26 @@ fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
 }
 
 impl R<'_> {
-    fn composition(&mut self, c: &Obj) -> Composition {
+    fn composition(&mut self, c: &Obj, slot: Option<u32>) -> Composition {
         let name = c.string(pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
-        let pic_rate = slots
-            .iter()
-            .filter(|s| s.class == cls::TIMELINE_MOB_SLOT)
-            .find(|s| s.strong(pid::SEGMENT).is_some_and(|g| matches!(data_kind(g), DataKind::Picture | DataKind::Timecode)))
+        let primary_clock = if self.deferred.is_some() {
+            slots
+                .iter()
+                .filter(|s| s.class == cls::TIMELINE_MOB_SLOT && s.strong(pid::SEGMENT).is_some_and(|seg| data_kind(seg) == DataKind::Timecode))
+                .min_by_key(|s| s.u32(pid::PHYSICAL_TRACK_NUMBER) != Some(1))
+        } else {
+            None
+        };
+        let pic_rate = primary_clock
             .and_then(|s| rate_of(s, pid::EDIT_RATE))
+            .or_else(|| {
+                slots
+                    .iter()
+                    .filter(|s| s.class == cls::TIMELINE_MOB_SLOT)
+                    .find(|s| s.strong(pid::SEGMENT).is_some_and(|g| matches!(data_kind(g), DataKind::Picture | DataKind::Timecode)))
+                    .and_then(|s| rate_of(s, pid::EDIT_RATE))
+            })
             .or_else(|| slots.iter().find_map(|s| rate_of(s, pid::EDIT_RATE)))
             .unwrap_or((25, 1));
         let rate = FrameRate::new(pic_rate.0, pic_rate.1);
@@ -184,6 +244,9 @@ impl R<'_> {
         };
         let (mut nv, mut na) = (0, 0);
         for s in slots {
+            if slot.is_some() && s.u32(pid::SLOT_ID) != slot && !primary_clock.is_some_and(|clock| std::ptr::eq(clock, s)) {
+                continue;
+            }
             let Some(seg) = s.strong(pid::SEGMENT) else { continue };
             if s.class == cls::EVENT_MOB_SLOT {
                 let er = rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(pic_rate);
@@ -194,7 +257,9 @@ impl R<'_> {
             let origin = s.i64(pid::ORIGIN).unwrap_or(0);
             match data_kind(seg) {
                 DataKind::Timecode => {
-                    if let Some(tc) = find_class(seg, cls::TIMECODE) {
+                    if primary_clock.is_none_or(|clock| std::ptr::eq(clock, s))
+                        && let Some(tc) = find_class(seg, cls::TIMECODE)
+                    {
                         comp.start_tc = tc.i64(pid::TC_START).unwrap_or(0);
                         comp.drop = tc.u8(pid::TC_DROP).unwrap_or(0) != 0;
                     }
@@ -313,8 +378,17 @@ impl R<'_> {
                     self.report.info("an effect without input was imported as a gap");
                     return vec![CItem::Filler(len)];
                 };
-                let gain = if op == Some(def::MONO_AUDIO_GAIN) {
-                    self.gain(c, len, rate)
+                // Older Craft writers used the MonoAudioPan ID for gain, with a single
+                // Amplitude parameter. Real pan automation must never change clip gain.
+                let parameters = c.objs(pid::PARAMETERS);
+                let legacy_gain =
+                    op == Some(def::MONO_AUDIO_PAN) && matches!(parameters, [p] if p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
+                let gain = if op == Some(def::MONO_AUDIO_GAIN) || legacy_gain {
+                    let gain = self.gain(c, len, rate);
+                    if gain.is_none() {
+                        self.report.warn("audio gain with an unreadable or missing amplitude was bypassed");
+                    }
+                    gain
                 } else {
                     self.report.warn("effects other than audio gain are not imported (their first input is used)");
                     None
@@ -324,14 +398,24 @@ impl R<'_> {
                 fit(&mut items, len);
                 if let Some(g) = gain {
                     match items.as_mut_slice() {
-                        [CItem::Clip(cl)] => cl.gain = Some(g),
+                        [CItem::Clip(cl)] => match &cl.gain {
+                            None => cl.gain = Some(g),
+                            Some(inner) => match compose_gain(inner, &g) {
+                                Some(combined) => cl.gain = Some(combined),
+                                None => self
+                                    .report
+                                    .warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
+                            },
+                        },
                         _ => self.report.warn("audio gain around several clips was not imported"),
                     }
                 }
                 items
             }
             x if x == cls::SELECTOR => {
-                self.report.info("a selector was flattened to its selected input");
+                if self.options.report_flattening {
+                    self.report.info("a selector was flattened to its selected input");
+                }
                 match c.strong(pid::SELECTED) {
                     Some(s) => {
                         let mut items = self.segment(s, rate, kind, depth);
@@ -342,7 +426,9 @@ impl R<'_> {
                 }
             }
             x if x == cls::NESTED_SCOPE => {
-                self.report.info("a nested scope was flattened to its final input");
+                if self.options.report_flattening {
+                    self.report.info("a nested scope was flattened to its final input");
+                }
                 match c.objs(pid::NESTED_SLOTS).last() {
                     Some(s) => {
                         let mut items = self.segment(s, rate, kind, depth);
@@ -360,11 +446,7 @@ impl R<'_> {
     }
 
     fn gain(&mut self, og: &Obj, len: Tick, _rate: (i64, i64)) -> Option<Gain> {
-        let p = og
-            .objs(pid::PARAMETERS)
-            .iter()
-            .find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))
-            .or_else(|| og.objs(pid::PARAMETERS).first())?;
+        let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))?;
         if p.class == cls::CONSTANT_VALUE {
             return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
         }
@@ -388,7 +470,12 @@ impl R<'_> {
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
         let tagged_name = tagged_values(c, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "Clip Name").map(|(_, v)| v);
         let (Some(id), Some(slot)) = (c.mob_id(pid::SOURCE_ID), c.u32(pid::SOURCE_MOB_SLOT_ID)) else { return CItem::Filler(len) };
-        let name = tagged_name.or_else(|| self.mobs.get(&id).and_then(|mob| mob.string(pid::MOB_NAME))).unwrap_or_default();
+        let name = if self.options.infer_clip_name {
+            tagged_name.or_else(|| self.mobs.get(&id).and_then(|mob| mob.string(pid::MOB_NAME)))
+        } else {
+            tagged_name
+        }
+        .unwrap_or_default();
         if id == [0; 32] {
             return CItem::Filler(len);
         }
@@ -401,6 +488,7 @@ impl R<'_> {
             .and_then(|mob| mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot)))
             .and_then(|s| rate_of(s, pid::EDIT_RATE))
             .unwrap_or(rate);
+        let source_rate = if self.options.source_slot_rate { source_rate } else { rate };
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
         match self.resolve(id, slot, start, kind, master_key, 0) {
             Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
@@ -413,7 +501,11 @@ impl R<'_> {
     fn nest_clip(&mut self, c: &Obj, clip: NestClip<'_>) -> CItem {
         let NestClip { mob, mob_id: id, slot_id, rate, kind, name } = clip;
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
-        let index = match self.nests.get(&id) {
+        // A seekable extraction must retain the referenced slot in a multi-track nest.
+        // The editable whole-document reader still exposes the complete nested composition.
+        let selected_slot = self.deferred.map(|_| slot_id);
+        let nest_key = (id, selected_slot);
+        let index = match self.nests.get(&nest_key) {
             Some(&i) => i,
             None => {
                 if self.open.contains(&id) || self.open.len() >= MAX_NESTING {
@@ -421,11 +513,11 @@ impl R<'_> {
                     return CItem::Filler(len);
                 }
                 self.open.push(id);
-                let comp = self.composition(mob);
+                let comp = self.composition(mob, selected_slot);
                 self.open.pop();
                 let i = self.doc.nested.len();
                 self.doc.nested.push(comp);
-                self.nests.insert(id, i);
+                self.nests.insert(nest_key, i);
                 i
             }
         };
@@ -433,7 +525,7 @@ impl R<'_> {
         let slot_rate =
             mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id)).and_then(|s| rate_of(s, pid::EDIT_RATE)).unwrap_or(rate);
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), slot_rate.0, slot_rate.1);
-        let skey = (id, if kind == CKind::Picture { 0 } else { 1 }, "composition".to_string());
+        let skey = (id, selected_slot.unwrap_or(if kind == CKind::Picture { 0 } else { 1 }), "composition".to_string());
         let source = match self.sources.get(&skey) {
             Some(&i) => i,
             None => {
@@ -506,6 +598,7 @@ impl R<'_> {
                 .and_then(|m| m.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(next_slot)))
                 .and_then(|s| rate_of(s, pid::EDIT_RATE))
                 .unwrap_or(rate);
+            let source_rate = if self.options.source_slot_rate { source_rate } else { rate };
             let inner = units_to_ticks(clip.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
             if next == [0; 32] {
                 return None;
@@ -530,7 +623,12 @@ impl R<'_> {
         }
         // a source mob: file (has a file descriptor) or physical (tape / import)
         let desc = mob.strong(pid::ESSENCE_DESCRIPTION);
-        let is_file = desc.is_some_and(|d| d.get(pid::SAMPLE_RATE).is_some() || d.get(pid::LOCATOR).is_some() || self.essence.contains_key(&id));
+        let is_file = desc.is_some_and(|d| {
+            d.get(pid::SAMPLE_RATE).is_some()
+                || d.get(pid::LOCATOR).is_some()
+                || self.essence.contains_key(&id)
+                || self.deferred.is_some_and(|streams| streams.contains_key(&id))
+        });
         if !is_file {
             return None;
         }
@@ -545,7 +643,11 @@ impl R<'_> {
             DataKind::Sound => CKind::Sound,
             _ => kind,
         };
-        let path = d.objs(pid::LOCATOR).iter().find_map(|l| l.string(pid::URL_STRING)).map(|u| locator_path(&u));
+        let path = d
+            .objs(pid::LOCATOR)
+            .iter()
+            .find_map(|l| l.string(pid::URL_STRING))
+            .map(|u| if self.options.decode_relative_locator { locator_path(&u) } else { craft_timeline::path::file_url_to_path(&u) });
         let file_rate = rate_of(d, pid::SAMPLE_RATE).unwrap_or(rate);
         let length = d
             .i64(pid::FILE_LENGTH)
@@ -604,7 +706,8 @@ impl R<'_> {
             if let Some(data) = self.essence.get(&id) {
                 s.embedded = Some(data.to_vec());
                 // embedded essence may be a whole WAVE / AIFF file
-                if let Some((pcm, ch, sr, bits)) = crate::pcm::parse_wav(data) {
+                let pcm = if self.options.permissive_pcm { craft_audio::essence_pcm::parse_wav(data) } else { crate::pcm::parse_wav(data) };
+                if let Some((pcm, ch, sr, bits)) = pcm {
                     s.embedded = Some(pcm);
                     s.file_channels = ch as u32;
                     s.channels = if s.channel.is_some() { 1 } else { ch as u32 };
