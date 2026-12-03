@@ -3,7 +3,7 @@ use std::sync::Arc;
 use craft_font_catalog::{Limits, Os, Source};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{gone, moved};
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{Key, Modifiers};
 
@@ -13,7 +13,8 @@ use crate::FontEnv;
 fn picker() -> Fixture {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     let inter = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
-    catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default()).expect("bundled Inter");
+    let added = catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default());
+    assert!(added.is_ok(), "bundled Inter must load: {added:?}");
     catalog.rescan();
     let mut family = String::from("Inter");
     let mut filters = FontFilters::default();
@@ -24,15 +25,15 @@ fn picker() -> Fixture {
     fixture
 }
 
-fn assert_hover_text(fixture: &mut Fixture, control: &str, tooltip: &str) {
-    let target = fixture.by_label(control).expect(control);
+fn shows_hover_text(fixture: &mut Fixture, control: &str, tooltip: &str) -> bool {
+    let Some(target) = fixture.by_label(control) else { return false };
     fixture.frame(vec![moved(target.center())]).advance(DELAY).settle();
-    assert!(fixture.texts().iter().any(|painted| painted.text == tooltip), "missing hover text: {tooltip}");
+    fixture.texts().iter().any(|painted| painted.text == tooltip)
 }
 
 #[trial]
 fn the_font_field_has_its_search_tooltip() {
-    assert_hover_text(&mut picker(), "Font family", "Search and select fonts");
+    assert!(shows_hover_text(&mut picker(), "Font family", "Search and select fonts"), "the field shows its search tooltip");
 }
 
 #[trial]
@@ -42,14 +43,17 @@ fn the_class_toggle_has_the_same_tooltip_open_or_closed() {
 
     let collapse = "Collapse Class and Tag List";
     assert!(fixture.by_label("All Classes").is_some());
-    assert_hover_text(&mut fixture, collapse, collapse);
+    assert!(shows_hover_text(&mut fixture, collapse, collapse), "the expanded class list shows the collapse tooltip");
 
-    let toggle = fixture.by_label(collapse).expect("class column toggle");
-    fixture.click(&toggle).settle();
+    if let Some(toggle) = fixture.by_label(collapse) {
+        fixture.click(&toggle).settle();
+    }
     assert!(fixture.by_label("All Classes").is_none());
-    assert_hover_text(&mut fixture, collapse, collapse);
+    // A click dismisses the tooltip until the pointer leaves its control.
+    fixture.frame(vec![gone()]).settle();
+    assert!(shows_hover_text(&mut fixture, collapse, collapse), "the collapsed class list shows the same tooltip");
 
     for tooltip in ["Show Variable Fonts", "Show favorite fonts", "Show similar fonts"] {
-        assert_hover_text(&mut fixture, tooltip, tooltip);
+        assert!(shows_hover_text(&mut fixture, tooltip, tooltip), "missing hover text: {tooltip}");
     }
 }
