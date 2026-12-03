@@ -144,6 +144,8 @@ pub(crate) struct Record {
     hidden: bool,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
+    /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
+    synthesized_releases: Vec<egui::PointerButton>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -387,6 +389,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             record.handoff = record.handoff.map(|handoff| HandOff { released: Some(pass), ..handoff });
         }
         let primary = egui::PointerButton::Primary;
+        record.synthesized_releases.clear();
         // A lost primary release already ends the press.
         let release =
             record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || (handed_off && !os_released));
@@ -403,10 +406,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
                 .unwrap_or(Pos2::ZERO);
             for button in &lost {
                 raw_input::push_release(input, *button, at);
+                record.synthesized_releases.push(*button);
             }
         }
         if release {
             raw_input::push_release(input, primary, record.last_pos.unwrap_or(Pos2::ZERO));
+            record.synthesized_releases.push(primary);
         }
         raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
         (release || !lost.is_empty(), handed_off)
@@ -424,6 +429,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         });
     }
     released || located
+}
+
+/// The buttons whose releases the input hook added to the running viewport's events in this pass.
+pub(crate) fn synthesized_releases(ctx: &Context) -> Vec<egui::PointerButton> {
+    PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.synthesized_releases.clone())
 }
 
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a

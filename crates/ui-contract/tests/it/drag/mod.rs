@@ -306,6 +306,127 @@ fn a_drag_held_for_another_windows_target_that_does_not_take_it_ends_at_the_rele
     assert!((at - over).length() < 0.5, "the end is where the button went up, not where the pointer moved on: {at:?}");
 }
 
+/// The chip in the root window and the slot in a child window at (100, 100), and a pointer dragged from the chip to
+/// `over` with the button still down.
+fn cross_window_drag(windows: &Windows, seen: &RefCell<Seen>, over: Pos2) -> impl Fn(Vec<egui::Event>) {
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = move |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Slot { common: Common::new(), seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+            });
+        });
+    };
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+        frame(vec![moved(to)]);
+    }
+    frame(vec![]);
+    frame
+}
+
+/// A drop on another window's target does what the keys held at the release pick: a key pressed before that window's
+/// pass delivers the drop does not change the operation.
+#[trial]
+fn a_drop_in_another_window_takes_the_keys_held_at_the_release() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let over = Pos2::new(350.0, 135.0);
+    let frame = cross_window_drag(&windows, &seen, over);
+    frame(vec![release(over)]);
+    windows.child_modifiers(egui::Modifiers::ALT);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let seen = seen.borrow();
+    assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the drop moves, as no key was held at the release");
+}
+
+/// A drop in another window uses the drag button's release position and modifiers when another button also goes up.
+#[trial]
+fn a_drop_in_another_window_uses_the_drag_buttons_release() {
+    let over = Pos2::new(350.0, 135.0);
+    for other_at in [over, Pos2::new(450.0, 135.0)] {
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let frame = cross_window_drag(&windows, &seen, over);
+        let other = egui::PointerButton::Extra1;
+        frame(vec![egui::Event::PointerButton { pos: over, button: other, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        frame(vec![release(over), egui::Event::PointerButton { pos: other_at, button: other, pressed: false, modifiers: egui::Modifiers::ALT }]);
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let seen = seen.borrow();
+        assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the drag button went up over the target without modifiers");
+        assert_eq!(seen.ended.len(), 1, "the source saw the end once: {:?}", seen.ended);
+        let (_, at) = seen.ended[0];
+        assert!((at - over).length() < 0.5, "the drop is where the drag button went up: {at:?}");
+    }
+}
+
+/// A synthesized release uses the system pointer, and a native release uses its event's position.
+#[trial]
+fn a_drop_in_another_window_locates_native_and_synthesized_releases() {
+    let over = Pos2::new(350.0, 135.0);
+    let away = Pos2::new(450.0, 135.0);
+    for native in [false, true] {
+        let seen = RefCell::new(Seen::default());
+        let system = Arc::new(FakeSystem::new());
+        system.set_buttons_held(Some(craft_ui::testing::windows::HeldButtons::PRIMARY));
+        system.set_pointer(Some([over.x, over.y]));
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let frame = cross_window_drag(&windows, &seen, over);
+        frame(vec![moved(away)]);
+        let desktop = if native { over + Vec2::new(20.0, 0.0) } else { over };
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        system.set_buttons_held(Some(craft_ui::testing::windows::HeldButtons::NONE));
+        frame(if native { vec![release(over)] } else { vec![] });
+        system.set_pointer(Some([away.x, away.y]));
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let seen = seen.borrow();
+        assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the release over the target drops once (native: {native})");
+        assert_eq!(seen.ended.len(), 1, "the source saw the end once: {:?}", seen.ended);
+        let (_, at) = seen.ended[0];
+        assert!((at - over).length() < 0.5, "the drop is where the button went up (native: {native}): {at:?}");
+    }
+}
+
+/// A drop on another window's target lands where the button went up, though the pointer moves on out of the target in
+/// the release's frame and the source window moves before the drop is delivered.
+#[trial]
+fn a_drop_in_another_window_lands_where_the_button_went_up() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let over = Pos2::new(350.0, 135.0);
+    let frame = cross_window_drag(&windows, &seen, over);
+    // The slot spans (300, 110) to (400, 160) on the desktop; this point lies in the other window, right of it.
+    let away = Pos2::new(450.0, 135.0);
+    frame(vec![release(over), moved(away)]);
+    windows
+        .root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::new(40.0, 0.0), Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
+    for _ in 0..3 {
+        frame(vec![moved(away)]);
+    }
+    let seen = seen.borrow();
+    assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the other window's target took the drop once");
+    assert_eq!(seen.ended.len(), 1, "the source saw the end once: {:?}", seen.ended);
+    let (_, at) = seen.ended[0];
+    // The source reads the place in its own window, which now lies 40 points further right on the desktop.
+    let went_up = over - Vec2::new(40.0, 0.0);
+    assert!((at - went_up).length() < 0.5, "the drop is where the button went up, not where the pointer moved on: {at:?}");
+}
+
 /// The chip and the slot, the chip dragged from its centre to `to` over four frames.
 fn drag_chip_to(frames: &mut Frames, to: Pos2, show: &mut impl FnMut(&mut Ui)) {
     let from = CHIP.center();

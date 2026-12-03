@@ -260,6 +260,10 @@ struct Session {
     /// A same-window release, adjudicated against the layers shown in its pass, then delivered in the next.
     /// The pointer and modifiers are those of the release even if the pointer moves on before delivery.
     local_release: Option<(Option<Pos2>, Mods)>,
+    /// A release that a target in another window holds: the pointer as a desktop point (`None` where the source window
+    /// reported no place on the desktop) and the modifiers of the release, which that window's delivery pass reads even
+    /// if the pointer, the keys or the source window moved since.
+    foreign_release: Option<(Option<Pos2>, Mods)>,
     /// A target took the drop.
     taken: bool,
     /// The session carries files from the OS: no button holds it, and the OS ends it by dropping the files or
@@ -414,6 +418,7 @@ pub fn start(
                 mark: None,
                 released: None,
                 local_release: None,
+                foreign_release: None,
                 taken: false,
                 os: false,
                 dropped: None,
@@ -640,6 +645,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         mark: None,
         released: None,
         local_release: None,
+        foreign_release: None,
         taken: false,
         os: true,
         dropped: None,
@@ -681,20 +687,26 @@ pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2>
 
 /// The pointer of the running session in screen space, whatever its payload: the pointer `dragging_of` pairs with a
 /// payload, where the button went up in the pass of its release (`PointerFrame::pick_pos`); for an OS drop, where the
-/// files were dropped in the pass that takes it. `None` without a session or a pointer.
+/// files were dropped in the pass that takes it; for a release a target in another window holds, where the button went
+/// up, mapped into that window (`None` when it lies outside). `None` without a session or a pointer.
 pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
     let frame = pass::root_frame_nr(ctx);
-    let (os, dropped_at, local_release) = board(ctx, |board| {
+    let viewport = pass::current_viewport(ctx);
+    let (os, dropped_at, local_release, foreign_release) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
             (
                 session.os,
                 session.dropped_at.filter(|_| session.dropped == Some(frame)),
-                session.local_release.filter(|_| session.viewport == pass::current_viewport(ctx)),
+                session.local_release.filter(|_| session.viewport == viewport),
+                session.foreign_release.filter(|_| session.viewport != viewport).and_then(|(desktop, _)| desktop),
             )
         })
     })?;
     if let Some((at, _)) = local_release {
         return at;
+    }
+    if let Some(desktop) = foreign_release {
+        return WindowHost::of(ctx).desktop_in(viewport, desktop);
     }
     let own = pointer::frame_raw(ctx).pick_pos;
     if os { dropped_at.or_else(|| os_files_pointer(ctx, pass::current_viewport(ctx), own)) } else { own }
@@ -800,7 +812,7 @@ pub fn next_ordinal(ctx: &Context, owner: Id) -> u32 {
 /// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed.
 pub fn drop_modifiers(ctx: &Context) -> Mods {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
-    board(ctx, |board| board.session.as_ref().and_then(|session| session.local_release.map(|(_, mods)| mods)))
+    board(ctx, |board| board.session.as_ref().and_then(|session| session.local_release.or(session.foreign_release).map(|(_, mods)| mods)))
         .unwrap_or_else(|| pointer::frame(ctx).pick_mods)
 }
 
@@ -1048,6 +1060,15 @@ pub(crate) fn end_pass(ctx: &Context) {
                 board.started += u64::from(board.session.is_some());
             } else if ended_here {
                 session.released = Some(frame);
+                if foreign_target {
+                    let released = raw.releases.iter().rev().find(|released| released.button == session.button);
+                    let desktop = if released.is_some_and(|released| released.synthesized) {
+                        windows::system_pointer(ctx)
+                    } else {
+                        released.map(|released| released.pos).or(raw.pos).and_then(|at| WindowHost::of(ctx).to_desktop(viewport, at))
+                    };
+                    session.foreign_release = Some((desktop, released.map_or(raw.mods, |released| released.mods)));
+                }
                 if take_local {
                     session.local_release = Some((release, raw.pick_mods));
                 }
