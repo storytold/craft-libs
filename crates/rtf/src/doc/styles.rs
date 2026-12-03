@@ -78,18 +78,20 @@ impl Reader {
                 f.h_anchor = anchor_of(w).into();
             }
             "posx" => (f.x, f.x_align) = (points, None),
-            "posnegx" => (f.x, f.x_align) = (-points, None),
+            "posnegx" => (f.x, f.x_align) = (points, None),
             "posxl" => f.x_align = align("left"),
             "posxc" => f.x_align = align("center"),
             "posxr" => f.x_align = align("right"),
             "posxi" => f.x_align = align("inside"),
             "posxo" => f.x_align = align("outside"),
             "posy" => (f.y, f.y_align) = (points, None),
-            "posnegy" => (f.y, f.y_align) = (-points, None),
+            "posnegy" => (f.y, f.y_align) = (points, None),
             "posyt" => f.y_align = align("top"),
             "posyc" => f.y_align = align("center"),
             "posyb" => f.y_align = align("bottom"),
-            "posyil" => f.y_align = align("inside"),
+            "posyin" => f.y_align = align("inside"),
+            // Inline positioning is no alignment, and the offset is the line's own.
+            "posyil" => (f.y, f.y_align) = (0.0, None),
             "posyout" => f.y_align = align("outside"),
             "absw" => f.w = (twips != 0).then_some(points.abs()),
             "absh" => (f.h, f.h_exact) = ((twips != 0).then_some(points.abs()), twips < 0),
@@ -100,6 +102,8 @@ impl Reader {
             "wraptight" => f.wrap = "tight".into(),
             "wrapthrough" => f.wrap = "through".into(),
             "nowrap" => f.wrap = "notBeside".into(),
+            "overlay" => f.wrap = "none".into(),
+            "wrapdefault" => f.wrap = "auto".into(),
             "abslock" => f.anchor_lock = Some(p != Some(0)),
             _ => return false,
         }
@@ -147,8 +151,8 @@ impl Reader {
         p.borders = st.borders.any_visible().then_some(st.borders);
         if st.frame_on {
             let mut frame = st.frame.clone();
-            // RTF's defaults: the column and the paragraph, text wrapping as the layout sees fit.
-            for (field, default) in [(&mut frame.h_anchor, "text"), (&mut frame.v_anchor, "text"), (&mut frame.wrap, "auto")] {
+            // RTF's defaults: the column and the margin, text wrapping as the layout sees fit.
+            for (field, default) in [(&mut frame.h_anchor, "text"), (&mut frame.v_anchor, "margin"), (&mut frame.wrap, "auto")] {
                 if field.is_empty() {
                     *field = default.into();
                 }

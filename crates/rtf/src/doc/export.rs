@@ -113,7 +113,8 @@ impl Marker<'_> {
             match &**b {
                 Block::Para(p) => {
                     let q = self.para(p, Some(note));
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(FBlock::Para));
+                    // With the same extras as the body's paragraphs, so that a note keeps what the body would.
+                    out.extend(model::part_flow(self.doc, &vec![Arc::new(Block::Para(q))], model::FlowOpts { paras: true, ..Default::default() }));
                 }
                 Block::Table(t) if depth < 4 => {
                     for c in t.rows.iter().flat_map(|r| r.cells.iter()) {
@@ -269,14 +270,14 @@ fn frame_words(frame: &craft_wordmodel::props::TextFrame) -> String {
             frame.y,
             "posy",
             "posnegy",
-            [("top", "posyt"), ("center", "posyc"), ("bottom", "posyb"), ("inside", "posyil"), ("outside", "posyout")],
+            [("top", "posyt"), ("center", "posyc"), ("bottom", "posyb"), ("inside", "posyin"), ("outside", "posyout")],
         ),
     ];
     for (align, at, plain, negative, names) in aligned {
         let named = names.iter().find(|(a, _)| align.as_deref() == Some(*a));
         match named {
             Some((_, name)) => words.push((*name, None)),
-            None if at < 0.0 => words.push((negative, Some(twips(-at)))),
+            None if at < 0.0 => words.push((negative, Some(twips(at)))),
             None => words.push((plain, Some(twips(at)))),
         }
     }
@@ -296,6 +297,7 @@ fn frame_words(frame: &craft_wordmodel::props::TextFrame) -> String {
         "tight" => Some("wraptight"),
         "through" => Some("wrapthrough"),
         "notBeside" => Some("nowrap"),
+        "none" => Some("overlay"),
         _ => None,
     };
     words.extend(wrap.map(|name| (name, None)));
