@@ -113,23 +113,27 @@ fn numbers(e: &El, budget: &mut usize) -> Vec<Option<f64>> {
 
 /// Parse a chart part. Returns `None` for something that isn't a chart we can read.
 pub fn read_chart_xml(bytes: &[u8]) -> Option<Chart> {
-    let doc = crate::xmlx::parse(bytes).ok()?;
-    let mut root = doc;
-    crate::xmlx::resolve_mc(&mut root);
-    if !root.is(Local("chartSpace")) {
-        return None;
-    }
-    let mut c = chart_from(&root)?;
+    let mut c = read_chart_model(bytes, false)?;
     c.raw = Some(String::from_utf8_lossy(bytes).into_owned());
     Some(c)
 }
 
+/// The modeled fields, without cloning the source XML into the result.
+pub(super) fn read_chart_model(bytes: &[u8], legacy: bool) -> Option<Chart> {
+    let mut root = crate::xmlx::parse(bytes).ok()?;
+    crate::xmlx::resolve_mc(&mut root);
+    if !root.is(Local("chartSpace")) {
+        return None;
+    }
+    chart_within(&root, MAX_CHART_POINTS, legacy)
+}
+
 pub fn chart_from(root: &El) -> Option<Chart> {
-    chart_within(root, MAX_CHART_POINTS)
+    chart_within(root, MAX_CHART_POINTS, false)
 }
 
 /// [`chart_from`] decoding at most `budget` data slots in all.
-fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
+fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
     let ch = root.child(Local("chart"))?;
     let pa = ch.child(Local("plotArea"))?;
     let mut c = Chart { categories: vec![], series: vec![], title: None, legend: None, gridlines: false, ..Default::default() };
@@ -147,8 +151,7 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
     c.plot_fill = simple_fill(pa.child(Local("spPr")));
 
     let mut kinds: Vec<ChartType> = vec![];
-    // The value axis the first plot group uses is the primary one; a group on another value axis
-    // (a combo chart's line on the right) is on the secondary axis.
+    // A group on a different value axis from the primary one uses a secondary scale.
     let val_map: std::collections::HashMap<&str, bool> = pa
         .children(Local("valAx"))
         .filter_map(|a| {
@@ -158,7 +161,7 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
             ))
         })
         .collect();
-    let primary_val = primary_value_axis(pa, &val_map);
+    let primary_val = primary_value_axis(pa, &val_map, legacy);
     for g in pa.elements() {
         let name = g.local();
         if !name.ends_with("Chart") {
@@ -209,6 +212,32 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
             outline: flag("showOutline"),
         }
     });
+    // Scatter groups have two value axes. Keep their horizontal bounds separately
+    // from the primary category plot's value scale in a combination chart.
+    if !legacy && let Some(g) = pa.elements().find(|g| matches!(g.local(), "scatterChart" | "bubbleChart")) {
+        let ids: Vec<&str> = g.children(Local("axId")).filter_map(|a| a.attr_local("val")).collect();
+        if let Some(ax) = pa.children(Local("valAx")).find(|a| {
+            matches!(a.child(Local("axPos")).and_then(|p| p.attr_local("val")), Some("b" | "t"))
+                && a.child(Local("axId")).and_then(|id| id.attr_local("val")).is_some_and(|id| ids.contains(&id))
+        }) {
+            let bound = |name| {
+                ax.path(&[Local("scaling"), Local(name)])
+                    .and_then(|v| v.attr_local("val"))
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+            };
+            c.x_min = bound("min");
+            c.x_max = bound("max");
+        }
+    }
+    if legacy {
+        for s in &mut c.series {
+            s.scatter_lines = false;
+            if s.marker.as_deref() == Some("none") {
+                s.marker = None;
+            }
+        }
+    }
     let (val_ax, cat_ax) = read_axes(&mut c, pa, &primary_val);
     read_text_styles(&mut c, root, ch, val_ax, cat_ax);
     Some(c)
@@ -223,15 +252,39 @@ fn group_value_axis(val_map: &std::collections::HashMap<&str, bool>, g: &El) -> 
 
 /// The primary value axis is the one on the left (bottom for bar charts); the secondary one
 /// sits on the right or top, or crosses the category axis at its maximum.
-fn primary_value_axis(pa: &El, val_map: &std::collections::HashMap<&str, bool>) -> Option<String> {
+fn primary_value_axis(pa: &El, val_map: &std::collections::HashMap<&str, bool>, legacy: bool) -> Option<String> {
+    let crosses_reversed_category = |a: &El| {
+        let cross_id = a.child(Local("crossAx")).and_then(|c| c.attr_local("val"));
+        cross_id.is_some()
+            && pa.elements().any(|cat| {
+                matches!(cat.local(), "catAx" | "dateAx")
+                    && cat.child(Local("axId")).and_then(|id| id.attr_local("val")) == cross_id
+                    && cat.path(&[Local("scaling"), Local("orientation")]).and_then(|o| o.attr_local("val")) == Some("maxMin")
+            })
+    };
     let secondary_placed = |a: &El| {
-        a.child(Local("crosses")).and_then(|c| c.attr_local("val")) == Some("max")
+        // Crossing at the maximum places a value axis at the normal edge when the
+        // category axis is reversed.
+        (a.child(Local("crosses")).and_then(|c| c.attr_local("val")) == Some("max") && (legacy || !crosses_reversed_category(a)))
             || matches!(a.child(Local("axPos")).and_then(|c| c.attr_local("val")), Some("r" | "t"))
     };
     let val_axes_by_id: std::collections::HashMap<&str, &El> =
         pa.children(Local("valAx")).filter_map(|a| Some((a.child(Local("axId")).and_then(|c| c.attr_local("val"))?, a))).collect();
-    let used: Vec<String> = pa.elements().filter(|g| g.local().ends_with("Chart")).filter_map(|g| group_value_axis(val_map, g)).collect();
-    used.iter().find(|id| val_axes_by_id.get(id.as_str()).is_some_and(|a| !secondary_placed(a))).or(used.first()).cloned()
+    let used: Vec<_> = pa.elements().filter(|g| g.local().ends_with("Chart")).filter_map(|g| Some((g, group_value_axis(val_map, g)?))).collect();
+    let primary_axes = || used.iter().filter(|(_, id)| val_axes_by_id.get(id.as_str()).is_some_and(|a| !secondary_placed(a)));
+    // A reversed horizontal bar plot defines the main scale of a range chart.
+    // The scatter overlay's left axis can also look primary by placement alone.
+    if !legacy
+        && pa.child(Local("scatterChart")).is_some()
+        && let Some((_, id)) = primary_axes().find(|(g, id)| {
+            matches!(g.local(), "barChart" | "bar3DChart")
+                && g.child(Local("barDir")).and_then(|d| d.attr_local("val")) == Some("bar")
+                && val_axes_by_id.get(id.as_str()).is_some_and(|axis| crosses_reversed_category(axis))
+        })
+    {
+        return Some(id.clone());
+    }
+    primary_axes().next().or(used.first()).map(|(_, id)| id.clone())
 }
 
 /// The chart type of a plot group (`name` is its element name), or `None` for an unknown group.
@@ -358,12 +411,22 @@ fn read_error_bars(s: &El, kind: ChartType, budget: &mut usize) -> Option<ErrorB
 /// setting); the first series with categories sets `categories`.
 fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categories: &mut Vec<String>, budget: &mut usize) -> Series {
     let (kind, secondary, group_labels) = group;
+    let sp = s.child(Local("spPr"));
+    let line = simple_line(sp);
+    // A series stroke overrides the scatter group style (MS-OI29500, ST_ScatterStyle).
+    let scatter_lines = kind == ChartType::Scatter
+        && super::scatter_line_override(line.as_ref()).unwrap_or_else(|| {
+            g.child(Local("scatterStyle"))
+                .and_then(|style| style.attr_local("val"))
+                .is_some_and(|style| matches!(style, "line" | "lineMarker" | "smooth" | "smoothMarker"))
+        });
     let mut ser = Series {
         name: s.child(Local("tx")).map(|t| strings(t, budget)).and_then(|v| v.into_iter().next()).unwrap_or_default(),
-        fill: simple_fill(s.child(Local("spPr"))),
-        line: simple_line(s.child(Local("spPr"))),
+        fill: simple_fill(sp),
+        line,
         smooth: on(s.child(Local("smooth"))),
-        marker: s.path(&[Local("marker"), Local("symbol")]).and_then(|m| m.attr_local("val")).filter(|m| *m != "none").map(String::from),
+        marker: s.path(&[Local("marker"), Local("symbol")]).and_then(|m| m.attr_local("val")).map(String::from),
+        scatter_lines,
         kind: Some(kind),
         secondary_axis: secondary,
         ..Default::default()
@@ -686,7 +749,82 @@ fn text_size(e: Option<&El>) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    // Original XML generated here from ECMA-376 chart elements; no user-deck content.
+    const REVERSED_BAR_SCATTER: &[u8] = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>
+          <c:barChart><c:barDir val="bar"/><c:grouping val="stacked"/>
+            <c:ser><c:idx val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>300</c:v></c:pt></c:numLit></c:val></c:ser>
+            <c:axId val="10"/><c:axId val="20"/>
+          </c:barChart>
+          <c:scatterChart><c:scatterStyle val="lineMarker"/>
+            <c:ser><c:idx val="1"/><c:marker><c:symbol val="none"/></c:marker>
+              <c:xVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>350</c:v></c:pt><c:pt idx="1"><c:v>350</c:v></c:pt></c:numLit></c:xVal>
+              <c:yVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>0</c:v></c:pt><c:pt idx="1"><c:v>1</c:v></c:pt></c:numLit></c:yVal>
+            </c:ser><c:axId val="30"/><c:axId val="40"/>
+          </c:scatterChart>
+          <c:valAx><c:axId val="30"/><c:scaling><c:min val="100"/><c:max val="700"/></c:scaling><c:axPos val="b"/><c:crossAx val="40"/></c:valAx>
+          <c:valAx><c:axId val="40"/><c:scaling><c:min val="0"/><c:max val="1"/></c:scaling><c:axPos val="l"/><c:crossAx val="30"/></c:valAx>
+          <c:valAx><c:axId val="20"/><c:scaling><c:min val="100"/></c:scaling><c:axPos val="b"/><c:crossAx val="10"/><c:crosses val="max"/></c:valAx>
+          <c:catAx><c:axId val="10"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:axPos val="r"/><c:crossAx val="20"/></c:catAx>
+        </c:plotArea></c:chart></c:chartSpace>"#;
+
+    #[test]
+    fn reversed_horizontal_bars_keep_their_axis_with_a_scatter_overlay() {
+        let xml = std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap();
+        let start = xml.find("<c:barChart>").unwrap();
+        let middle = xml.find("<c:scatterChart>").unwrap();
+        let end = xml.find("</c:scatterChart>").unwrap() + "</c:scatterChart>".len();
+        let scatter_first = format!("{}{}{}{}", &xml[..start], &xml[middle..end], &xml[start..middle], &xml[end..]);
+        for xml in [xml, scatter_first.as_str()] {
+            let c = super::read_chart_xml(xml.as_bytes()).expect("generated chart");
+            assert_eq!(c.kind, ChartType::Combo);
+            let bars = c.series.iter().find(|s| s.kind == Some(ChartType::StackedBar)).unwrap();
+            let scatter = c.series.iter().find(|s| s.kind == Some(ChartType::Scatter)).unwrap();
+            assert!(!bars.secondary_axis, "bars use the primary value scale");
+            assert!(scatter.secondary_axis, "scatter y values use a separate scale");
+            assert!(c.y_min.is_some_and(|min| min > c.y2_max.unwrap_or_default()));
+            assert!(c.x_max.is_some_and(|max| max > scatter.x_values[0].unwrap_or_default()));
+            assert!(scatter.scatter_lines);
+            assert_eq!(scatter.marker.as_deref(), Some("none"));
+        }
+    }
+
+    #[test]
+    fn unchanged_legacy_reversed_bar_scatter_keeps_its_original_xml() {
+        let mut legacy = read_chart_model(REVERSED_BAR_SCATTER, true).unwrap();
+        assert!(legacy.series[0].secondary_axis);
+        legacy.raw = Some(std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap().to_owned());
+        let mut stored = serde_json::to_value(legacy).unwrap();
+        stored.as_object_mut().unwrap().remove("xMin");
+        stored.as_object_mut().unwrap().remove("xMax");
+        for series in stored["series"].as_array_mut().unwrap() {
+            series.as_object_mut().unwrap().remove("scatterLines");
+        }
+
+        let restored: Chart = serde_json::from_value(stored).unwrap();
+        let (xml, kept) = crate::chart::write::chart_xml(&restored);
+        assert!(kept, "rebuilding the unedited chart would discard its scatter overlay");
+        let back = read_chart_xml(&xml).unwrap();
+        assert!(!back.series[0].secondary_axis);
+        assert!(back.series[1].scatter_lines);
+        assert_eq!(back.series[1].marker.as_deref(), Some("none"));
+    }
+
     use super::*;
+
+    #[test]
+    fn scatter_series_with_no_line_fill_keeps_only_its_markers() {
+        // Original minimal chart with both series sharing the same line-and-marker style.
+        let xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="lineMarker"/>
+            <c:ser><c:idx val="0"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/></c:marker></c:ser>
+            <c:ser><c:idx val="1"/><c:marker><c:symbol val="circle"/></c:marker></c:ser>
+          </c:scatterChart></c:plotArea></c:chart>
+        </c:chartSpace>"#;
+        let chart = read_chart_xml(xml).expect("scatter chart");
+        assert!(!chart.series[0].scatter_lines);
+        assert_eq!(chart.series[0].marker.as_deref(), Some("circle"));
+        assert!(chart.series[1].scatter_lines);
+    }
 
     #[test]
     fn point_count_charges_every_retained_vector() {
@@ -711,7 +849,7 @@ mod tests {
             r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>{sers}</c:barChart></c:plotArea></c:chart></c:chartSpace>"#
         );
         let doc = crate::xmlx::parse(xml.as_bytes()).unwrap();
-        let c = chart_within(&doc, 250_000).unwrap();
+        let c = chart_within(&doc, 250_000, false).unwrap();
         let total: usize = c.series.iter().map(|s| s.values.len()).sum();
         assert!(total <= 250_000, "{total}");
         assert_eq!(c.series.len(), 5);

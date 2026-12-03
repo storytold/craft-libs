@@ -2,7 +2,7 @@
 //! An unchanged chart also keeps the embedded workbook and the other parts it points at.
 
 use crate::chart::{Chart, ChartType, ErrorBars, Series, Trendline, TrendlineType};
-use crate::style::Fill;
+use crate::style::{Fill, Line};
 
 use crate::ns::{NS_A, NS_C, NS_R};
 
@@ -328,7 +328,15 @@ fn series(w: &mut Writer, c: &Chart, s: &Series, i: usize, kind: ChartType, g: G
         w.close();
         w.close();
     } else {
-        sp_pr(w, s.fill.as_ref(), s.line.as_ref());
+        let line = s.line.as_ref();
+        let scatter_line = if g == Group::Scatter && !s.scatter_lines {
+            Some(Line { fill: Some(Fill::None), ..s.line.clone().unwrap_or_default() })
+        } else if g == Group::Scatter {
+            line.filter(|line| line.fill == Some(Fill::None)).map(|line| Line { fill: None, ..line.clone() })
+        } else {
+            None
+        };
+        sp_pr(w, s.fill.as_ref(), scatter_line.as_ref().or(line));
     }
     if g == Group::Stock {
         // High-low-close: the close is a dash on the high-low line; with up/down bars (or a set
@@ -495,6 +503,11 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
         w.tag("c:axId").attr("val", AX_CAT).empty();
         w.open("c:scaling", &[]);
         w.tag("c:orientation").attr("val", "minMax").empty();
+        for (name, bound) in [("c:max", c.x_max), ("c:min", c.x_min)] {
+            if let Some(bound) = bound.filter(|v| v.is_finite()) {
+                w.tag(name).attr("val", bound).empty();
+            }
+        }
         w.close();
         w.tag("c:delete").attr("val", 0).empty();
         w.tag("c:axPos").attr("val", "b").empty();
@@ -597,8 +610,33 @@ fn series_points(c: &Chart, s: &Series, g: Group) -> usize {
     }
 }
 
-fn plot_group(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Series)]) {
+fn plot_groups(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Series)]) {
     let g = group_of(kind);
+    // Apply the cache budget before splitting scatter series so style changes cannot reset it.
+    // Always write the first series; each of its caches is cut at MAX_CACHE_POINTS.
+    let mut left = MAX_EXPORT_POINTS;
+    let mut count = list.len();
+    for (n, (_, s)) in list.iter().enumerate() {
+        let cost = series_points(c, s, g);
+        if n > 0 && cost > left {
+            log::warn!("pptx: chart export stopped after {n} series; the data caches passed {MAX_EXPORT_POINTS} points");
+            count = n;
+            break;
+        }
+        left = left.saturating_sub(cost);
+    }
+    let list = &list[..count];
+    if g == Group::Scatter && !list.is_empty() {
+        // Scatter style applies to the whole group. Split at style changes to preserve series order.
+        for run in list.chunk_by(|(_, a), (_, b)| a.scatter_lines == b.scatter_lines) {
+            plot_group(w, c, kind, g, run);
+        }
+    } else {
+        plot_group(w, c, kind, g, list);
+    }
+}
+
+fn plot_group(w: &mut Writer, c: &Chart, kind: ChartType, g: Group, list: &[(usize, &Series)]) {
     let grouping = if kind.percent() {
         "percentStacked"
     } else if kind.stacked() {
@@ -627,7 +665,10 @@ fn plot_group(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Serie
             w.tag("c:grouping").attr("val", grouping).empty();
         }
         Group::Line | Group::Area => w.tag("c:grouping").attr("val", grouping).empty(),
-        Group::Scatter => w.tag("c:scatterStyle").attr("val", "lineMarker").empty(),
+        Group::Scatter => {
+            let lines = list.first().is_some_and(|(_, s)| s.scatter_lines);
+            w.tag("c:scatterStyle").attr("val", if lines { "lineMarker" } else { "marker" }).empty();
+        }
         Group::Radar => w.tag("c:radarStyle").attr("val", if kind == ChartType::FilledRadar { "filled" } else { "marker" }).empty(),
         _ => {}
     }
@@ -635,17 +676,7 @@ fn plot_group(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Serie
     if g != Group::Stock {
         w.tag("c:varyColors").attr("val", vary).empty();
     }
-    // Each series repeats the categories in its own cache, so the output grows with series times
-    // categories: stop adding series once a group's caches pass the budget (the first is always written).
-    // The first series is always written; each of its caches is cut at MAX_CACHE_POINTS.
-    let mut left = MAX_EXPORT_POINTS;
-    for (n, (i, s)) in list.iter().enumerate() {
-        let cost = series_points(c, s, g);
-        if n > 0 && cost > left {
-            log::warn!("pptx: chart export stopped after {n} series; the data caches passed {MAX_EXPORT_POINTS} points");
-            break;
-        }
-        left = left.saturating_sub(cost);
+    for (i, s) in list {
         series(w, c, s, *i, kind, g);
     }
     if c.data_labels {
@@ -808,7 +839,7 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
                 })
                 .copied()
                 .collect();
-            plot_group(&mut w, c, k, &list);
+            plot_groups(&mut w, c, k, &list);
         }
         axes(&mut w, c, Group::Bar);
     } else {
@@ -835,7 +866,7 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
         ) {
             log::warn!("pptx: {} chart written as a column chart", c.kind.label());
         }
-        plot_group(&mut w, c, main, &indexed);
+        plot_groups(&mut w, c, main, &indexed);
         let g = group_of(main);
         if !matches!(g, Group::Pie | Group::Doughnut) {
             axes(&mut w, c, g);
@@ -1144,9 +1175,294 @@ mod region_map_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scatter_axis_bounds_and_line_style_survive_rebuilt_xml() {
+        for lines in [false, true] {
+            let mut c = crate::chart::Chart::sample(crate::chart::ChartType::Scatter);
+            c.x_min = Some(-2.0);
+            c.x_max = Some(8.0);
+            for series in &mut c.series {
+                series.scatter_lines = lines;
+                series.marker = Some("none".into());
+            }
+            let (xml, kept) = super::chart_xml(&c);
+            assert!(!kept, "the test exercises the rebuilt chart writer");
+            let read = crate::chart::read::read_chart_xml(&xml).expect("written scatter chart");
+            assert_eq!((read.x_min, read.x_max), (c.x_min, c.x_max), "explicit horizontal bounds survive saving");
+            assert!(read.series.iter().all(|s| s.scatter_lines == lines), "scatter line style survives saving");
+            assert!(read.series.iter().all(|s| s.marker.as_deref() == Some("none")), "saving keeps markers hidden");
+            if !lines {
+                assert!(
+                    read.series.iter().all(|s| matches!(s.line.as_ref().and_then(|line| line.fill.as_ref()), Some(Fill::None))),
+                    "scatter series without connecting lines explicitly suppress their line fill"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_scatter_settings_survive_reuse_and_rebuild() {
+        let c = scatter_with_retained_xml();
+        let mut stored = legacy_json(&c);
+
+        let restored: Chart = serde_json::from_value(stored.clone()).unwrap();
+        let (_, kept) = super::chart_xml(&restored);
+        assert!(kept, "an unchanged legacy chart can reuse its original XML");
+        stored["series"].as_array_mut().unwrap().swap(0, 1);
+        let mut reordered: Chart = serde_json::from_value(stored).unwrap();
+        reordered.title = Some("Edited title".into());
+        let (xml, kept) = super::chart_xml(&reordered);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert_eq!(rebuilt.title, reordered.title);
+        assert_eq!((rebuilt.x_min, rebuilt.x_max), (c.x_min, c.x_max));
+        assert_eq!(rebuilt.series[0].name, c.series[1].name);
+        assert!(!rebuilt.series[0].scatter_lines);
+        assert_eq!(rebuilt.series[1].name, c.series[0].name);
+        assert!(rebuilt.series[1].scatter_lines);
+    }
+
+    #[test]
+    fn legacy_line_chart_keeps_manual_plot_layout_until_edited() {
+        // Original chart generated from ECMA-376 chart elements.
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+          <c:chart><c:plotArea>
+            <c:layout><c:manualLayout><c:x val="0.2"/></c:manualLayout></c:layout>
+            <c:lineChart><c:ser><c:idx val="0"/><c:order val="0"/><c:marker><c:symbol val="none"/></c:marker></c:ser></c:lineChart>
+          </c:plotArea></c:chart></c:chartSpace>"#;
+        let mut legacy = crate::chart::read::read_chart_model(xml.as_bytes(), true).unwrap();
+        legacy.raw = Some(xml.into());
+        let stored = legacy_json(&legacy);
+        let mut restored: Chart = serde_json::from_value(stored.clone()).unwrap();
+        let (saved, kept) = super::chart_xml(&restored);
+        assert!(kept);
+        assert!(std::str::from_utf8(&saved).unwrap().contains("manualLayout"));
+        assert_eq!(restored.series[0].marker.as_deref(), Some("none"));
+
+        restored.title = Some("Edited title".into());
+        let (saved, kept) = super::chart_xml(&restored);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&saved).unwrap();
+        assert_eq!(rebuilt.title, restored.title);
+
+        let mut edited_before_migration = stored;
+        edited_before_migration["title"] = serde_json::json!("Earlier edit");
+        let restored: Chart = serde_json::from_value(edited_before_migration).unwrap();
+        let (saved, kept) = super::chart_xml(&restored);
+        assert!(!kept);
+        assert_eq!(crate::chart::read::read_chart_xml(&saved).unwrap().title, restored.title);
+    }
+
+    #[test]
+    fn legacy_scatter_uses_value_formulas_to_match_reordered_namesakes() {
+        let distinct = scatter_with_retained_xml();
+        let mut namesakes = distinct.clone();
+        namesakes.raw = None;
+        for series in &mut namesakes.series {
+            series.name = "Forecast".into();
+        }
+        // Both the name and the value formula of the marker-only series also
+        // appear separately on other series.
+        let mut budget = namesakes.series[1].clone();
+        budget.name = "Budget".into();
+        budget.scatter_lines = true;
+        namesakes.series.push(budget);
+        let (xml, _) = super::chart_xml(&namesakes);
+        let source = crate::chart::read::read_chart_xml(&xml).unwrap();
+        let mut stored = legacy_json(&source);
+        stored["series"].as_array_mut().unwrap().swap(0, 1);
+        // The markers-only style in this legacy series has no stored stroke.
+        stored["series"][0]["line"] = serde_json::Value::Null;
+        let restored: Chart = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(restored.series[0].refs.values, source.series[1].refs.values);
+        assert!(!restored.series[0].scatter_lines);
+        assert!(restored.series[1].scatter_lines);
+
+        // A series that shares a name but lacks a matching formula does not inherit
+        // another series' marker-only style.
+        stored["series"][0]["refs"] = serde_json::json!({});
+        let unmatched: Chart = serde_json::from_value(stored).unwrap();
+        assert!(unmatched.series[0].scatter_lines);
+    }
+
+    #[test]
+    fn legacy_scatter_prefers_value_formulas_after_names_change() {
+        // Original chart generated from ECMA-376 chart elements.
+        let xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+          <c:chart><c:plotArea>
+            <c:scatterChart><c:scatterStyle val="marker"/>
+              <c:ser><c:idx val="0"/><c:tx><c:v>Forecast</c:v></c:tx><c:yVal><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f></c:numRef></c:yVal></c:ser>
+            </c:scatterChart>
+            <c:scatterChart><c:scatterStyle val="lineMarker"/>
+              <c:ser><c:idx val="1"/><c:tx><c:v>Actual</c:v></c:tx><c:yVal><c:numRef><c:f>Sheet1!$C$2:$C$3</c:f></c:numRef></c:yVal></c:ser>
+            </c:scatterChart>
+          </c:plotArea></c:chart>
+        </c:chartSpace>"#;
+        let mut legacy = crate::chart::read::read_chart_xml(xml).unwrap();
+        let marker_formula = legacy.series[0].refs.values.clone();
+        let line_formula = legacy.series[1].refs.values.clone();
+        legacy.series[1].name = legacy.series[0].name.clone();
+        legacy.series[0].name = "Prior forecast".into();
+
+        let restored: Chart = serde_json::from_value(legacy_json(&legacy)).unwrap();
+        let (xml, kept) = super::chart_xml(&restored);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert_eq!(rebuilt.series[0].refs.values, marker_formula);
+        assert_eq!(rebuilt.series[1].refs.values, line_formula);
+        assert!(!rebuilt.series[0].scatter_lines, "the renamed forecast stays marker-only");
+        assert!(rebuilt.series[1].scatter_lines, "the reused name does not hide the actuals' line");
+
+        // A name can still identify a series with no value formula. A conflicting
+        // value formula makes the same name insufficient evidence.
+        legacy.series[0].name = legacy.series[1].name.clone();
+        legacy.series[0].refs.values = None;
+        let same_name: Chart = serde_json::from_value(legacy_json(&legacy)).unwrap();
+        assert!(!same_name.series[0].scatter_lines);
+        legacy.series[0].refs.values = Some("Sheet1!$D$2:$D$3".into());
+        let different_formula: Chart = serde_json::from_value(legacy_json(&legacy)).unwrap();
+        assert!(different_formula.series[0].scatter_lines);
+    }
+
+    #[test]
+    fn legacy_scatter_preserves_stored_line_fill_edits() {
+        let mut c = scatter_with_retained_xml();
+        c.series[0].line = Some(crate::style::Line::none());
+        let visible = crate::style::Line::solid(ColorRef::rgb(Rgba::rgb(20, 40, 60)), 2.0);
+        c.series[1].line = Some(visible.clone());
+
+        let restored: Chart = serde_json::from_value(legacy_json(&c)).unwrap();
+        let (xml, kept) = super::chart_xml(&restored);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(!rebuilt.series[0].scatter_lines, "the stored no-fill edit hides the line");
+        assert!(rebuilt.series[1].scatter_lines, "the stored solid fill shows the line");
+        assert_eq!(rebuilt.series[1].line, Some(visible));
+    }
+
+    #[test]
+    fn scatter_series_stroke_overrides_marker_group_when_rebuilt() {
+        // Original chart generated from ECMA-376 chart elements.
+        let xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="marker"/>
+            <c:ser><c:idx val="0"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln></c:spPr></c:ser>
+            <c:ser><c:idx val="1"/><c:spPr><a:ln w="25400"/></c:spPr></c:ser>
+          </c:scatterChart></c:plotArea></c:chart>
+        </c:chartSpace>"#;
+        let mut imported = crate::chart::read::read_chart_xml(xml).unwrap();
+        assert!(imported.series[0].scatter_lines);
+        assert!(!imported.series[1].scatter_lines, "width alone inherits the marker group style");
+
+        imported.title = Some("Edited title".into());
+        let (xml, kept) = super::chart_xml(&imported);
+        assert!(!kept);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(rebuilt.series[0].scatter_lines);
+        assert_eq!(rebuilt.series[0].line, imported.series[0].line);
+        assert!(!rebuilt.series[1].scatter_lines);
+    }
+
+    #[test]
+    fn legacy_scatter_without_source_xml_defaults_to_connecting_lines() {
+        let c = Chart::sample(ChartType::Scatter);
+        let mut stored = legacy_json(&c);
+        stored["series"][1]["scatterLines"] = serde_json::json!(false);
+        let restored: Chart = serde_json::from_value(stored).unwrap();
+        let (xml, _) = super::chart_xml(&restored);
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(rebuilt.series[0].scatter_lines);
+        assert!(!rebuilt.series[1].scatter_lines);
+    }
+
+    #[test]
+    fn scatter_line_visibility_edits_override_retained_strokes() {
+        let mut c = Chart::sample(ChartType::Scatter);
+        c.series[0].line = Some(crate::style::Line::solid(ColorRef::rgb(Rgba::rgb(20, 40, 60)), 2.0));
+        c.series[0].scatter_lines = true;
+        let (xml, _) = super::chart_xml(&c);
+        let mut imported = crate::chart::read::read_chart_xml(&xml).unwrap();
+        let width = imported.series[0].line.as_ref().unwrap().width;
+        imported.series[0].scatter_lines = false;
+        let (xml, kept) = super::chart_xml(&imported);
+        assert!(!kept);
+        let mut imported = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(!imported.series[0].scatter_lines);
+        assert_eq!(imported.series[0].line.as_ref().unwrap().fill, Some(Fill::None));
+
+        imported.series[0].scatter_lines = true;
+        let (xml, kept) = super::chart_xml(&imported);
+        assert!(!kept);
+        let imported = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(imported.series[0].scatter_lines);
+        assert_eq!(imported.series[0].line.as_ref().unwrap().width, width);
+    }
+
+    fn legacy_json(chart: &Chart) -> serde_json::Value {
+        let mut stored = serde_json::to_value(chart).unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        fields.remove("xMin");
+        fields.remove("xMax");
+        for series in stored["series"].as_array_mut().unwrap() {
+            series.as_object_mut().unwrap().remove("scatterLines");
+        }
+        stored
+    }
+
+    #[test]
+    fn stored_scatter_edits_override_raw_xml() {
+        let mut c = scatter_with_retained_xml();
+        let original_max = c.x_max;
+        c.x_min = None;
+        c.series[0].scatter_lines = false;
+        let mut stored = serde_json::to_value(&c).unwrap();
+        // One absent bound can be recovered independently of the explicit automatic bound.
+        stored.as_object_mut().unwrap().remove("xMax");
+
+        let restored: Chart = serde_json::from_value(stored).unwrap();
+        let (xml, kept) = super::chart_xml(&restored);
+        assert!(!kept, "the original XML still has a minimum and connecting lines");
+        let rebuilt = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert_eq!((rebuilt.x_min, rebuilt.x_max), (None, original_max));
+        assert!(!rebuilt.series[0].scatter_lines);
+    }
+
+    fn scatter_with_retained_xml() -> Chart {
+        let mut c = Chart::sample(ChartType::Scatter);
+        c.x_min = Some(-2.0);
+        c.x_max = Some(8.0);
+        c.series[0].scatter_lines = true;
+        let (xml, _) = super::chart_xml(&c);
+        crate::chart::read::read_chart_xml(&xml).unwrap()
+    }
+
+    #[test]
+    fn scatter_and_bubble_write_horizontal_maximum_before_minimum() {
+        for kind in [ChartType::Scatter, ChartType::Bubble] {
+            let mut c = Chart::sample(kind);
+            c.x_min = Some(-2.0);
+            c.x_max = Some(8.0);
+            let (xml, _) = super::chart_xml(&c);
+            let xml = String::from_utf8(xml).expect("chart XML is UTF-8");
+            let max = xml.find("<c:max ").expect("horizontal maximum");
+            let min = xml.find("<c:min ").expect("horizontal minimum");
+            assert!(max < min, "{kind:?} horizontal maximum must precede the minimum");
+        }
+    }
+
+    #[test]
+    fn scatter_mixed_line_styles_survive_rebuilt_xml_in_series_order() {
+        let mut c = Chart::sample(ChartType::Scatter);
+        c.series[1].scatter_lines = true;
+        let (xml, _) = super::chart_xml(&c);
+        let read = crate::chart::read::read_chart_xml(&xml).expect("written scatter chart");
+        assert_eq!(read.kind, c.kind);
+        let names_and_styles = |chart: &Chart| chart.series.iter().map(|s| (s.name.clone(), s.scatter_lines)).collect::<Vec<_>>();
+        assert_eq!(names_and_styles(&read), names_and_styles(&c));
+    }
+
     use crate::chart::{Chart, ChartType, Series};
     use crate::color::{ColorTransform, Rgba};
-    use crate::style::ColorRef;
+    use crate::style::{ColorRef, Fill};
 
     /// A legend entry's own text (`c:legendEntry/c:txPr`: size, bold, colour) is read, and a
     /// rebuilt part writes it back, in schema order before `c:overlay` (DeckCraft #2067).
