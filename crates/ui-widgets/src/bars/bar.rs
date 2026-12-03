@@ -237,6 +237,14 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Sets its members at `size` in place of the kind's control size, keeping the kind's padding: a dense strip of
+    /// many tool buttons (MaterialCraft's graph toolbar) holds them at the small size, so they sit closer together.
+    #[must_use]
+    pub fn control_size(mut self, size: ControlSize) -> Self {
+        self.props = self.props.child_size(size);
+        self
+    }
+
     /// Spaces the members `gap` apart in place of the kind's spacing: a canvas's task bar can set its members the bar's
     /// control gap (`Gap::Item`) apart.
     #[must_use]
