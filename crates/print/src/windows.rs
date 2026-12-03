@@ -98,6 +98,24 @@ pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {
     }))
 }
 
+/// The most dots per inch a page is drawn at for a driver that renders XPS itself (`Some(true)`),
+/// does not (`Some(false)`), or could not be asked (`None`); `None` is no limit.
+///
+/// A driver that does not render XPS (a v3 driver: most "Universal" PCL and PostScript drivers)
+/// gets its job only after Windows converts the XPS that Direct2D writes into GDI, page by page.
+/// Since pages are drawn at the job's resolution (storytold/winprint.rs#19, #761), whatever is
+/// rasterized reaches that conversion with four times the pixels at 600 dpi as at 300, and on a
+/// v3 Konica Minolta Universal PCL driver jobs printed only their first pages (#4864). 300 dpi
+/// keeps images and rasterized text sharp on paper; Microsoft recommends no more for printed rasters
+/// (<https://learn.microsoft.com/windows/win32/direct2d/improving-direct2d-performance>).
+/// Vector content and text are not drawn at a resolution and stay at the printer's own.
+fn max_render_dpi(xps_driver: Option<bool>) -> Option<u32> {
+    match xps_driver {
+        Some(true) => None,
+        Some(false) | None => Some(winprint::printer::GDI_DRIVER_MAX_RASTER_DPI),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The driver capability queries printer discovery made on this thread, so a test can show
@@ -481,7 +499,11 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(written)?;
         file.write_all(updated.as_deref().unwrap_or(pdf)).map_err(written)?;
         drop(file);
-        let printer = WinPdfPrinter::new(device);
+        let xps_driver = device.is_xps_driver().ok();
+        let mut printer = WinPdfPrinter::new(device);
+        if let Some(dpi) = max_render_dpi(xps_driver) {
+            printer.max_render_dpi(dpi);
+        }
         let jobs = jobs as usize;
         for copy in 0..jobs {
             // winprint converts the ticket to a DEVMODE through the provider before each job's
@@ -577,6 +599,13 @@ pub(crate) mod tests {
                 eprintln!("signed A3 landscape={landscape} binding={duplex:?} survived driver validation and DEVMODE conversion");
             }
         }
+    }
+
+    #[trial]
+    fn pages_for_a_driver_that_does_not_render_xps_are_drawn_at_most_at_300_dpi() {
+        assert_eq!(max_render_dpi(Some(false)), Some(300));
+        assert_eq!(max_render_dpi(None), Some(300));
+        assert_eq!(max_render_dpi(Some(true)), None);
     }
 
     #[trial]
