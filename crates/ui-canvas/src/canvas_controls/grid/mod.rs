@@ -319,15 +319,22 @@ fn mesh_shapes(mesh: Option<Mesh>) -> Vec<Shape> {
     mesh.filter(|mesh| !mesh.is_empty()).map(Shape::mesh).into_iter().collect()
 }
 
-/// The visible half-open device-pixel bounds, snapped document origin, and device pixels per document unit.
+/// The leading edge of the device pixel that contains a document position.
+fn device_cell(origin: f64, at: f64, step: f64) -> f32 {
+    (origin + (at * step).floor()) as f32
+}
+
+/// The half-open bounds of the visible pixel cells, snapped document origin, and device pixels per document unit.
 fn device_geometry(extent: Rect, view: &CanvasView, scale: f32) -> Option<(ScreenRect, Point, Vec2)> {
     // Snap the origin and lines together. A fractional pan must not discard the first row or column.
     let scale = f64::from(scale);
     let origin = view.affine() * Point::ZERO;
     let origin = Point::new((origin.x * scale).round(), (origin.y * scale).round());
     let step = Vec2::new(view.zoom_x() * scale, view.zoom * scale);
-    let project = |x: f64, y: f64| pos2((origin.x + (x * step.x).round()) as f32, (origin.y + (y * step.y).round()) as f32);
-    let (min, max) = (project(extent.x0, extent.y0), project(extent.x1, extent.y1));
+    // The leading clip edge and a grid anchor use the same cell. The cell at a fractional
+    // trailing clip edge is partially visible; an anchor on the trailing document edge is excluded.
+    let min = pos2(device_cell(origin.x, extent.x0, step.x), device_cell(origin.y, extent.y0, step.y));
+    let max = pos2((origin.x + (extent.x1 * step.x).ceil()) as f32, (origin.y + (extent.y1 * step.y).ceil()) as f32);
     (min.is_finite() && max.is_finite() && min.x < max.x && min.y < max.y).then(|| (ScreenRect::from_min_max(min, max), origin, step))
 }
 
@@ -343,11 +350,7 @@ fn pixel_lines(
     for (color, dashed, xs, ys) in [(minor, true, &lines.x.minor, &lines.y.minor), (major, dash_major, &lines.x.major, &lines.y.major)] {
         for (vertical, positions) in [(true, xs), (false, ys)] {
             let point = |along, across| if vertical { pos2(across, along) } else { pos2(along, across) };
-            let (lo, hi, near, far) = if vertical {
-                (bounds.min.y, bounds.max.y, bounds.min.x, bounds.max.x)
-            } else {
-                (bounds.min.x, bounds.max.x, bounds.min.y, bounds.max.y)
-            };
+            let (lo, hi, far) = if vertical { (bounds.min.y, bounds.max.y, bounds.max.x) } else { (bounds.min.x, bounds.max.x, bounds.max.y) };
             // Anchor opaque dashes to even screen pixels so clipping does not shift the pattern.
             let phase = lo.rem_euclid(2.0) * 0.5;
             let (u0, u1) = if dashed { (phase, phase + (hi - lo) * 0.5) } else { (0.25, 0.25) };
@@ -356,9 +359,7 @@ fn pixel_lines(
             let visible = if vertical { extent.x0..extent.x1 } else { extent.y0..extent.y1 };
             let boundary = leading.filter(|_| !dashed).map(|(page, _)| if vertical { page.x } else { page.y });
             for &at in positions {
-                // Check the half-open document bounds before snapping. At a fractional leading
-                // edge the cell containing the line can fall before the first visible pixel.
-                let start = ((zero + (at * pitch).floor()) as f32).max(near);
+                let start = device_cell(zero, at, pitch);
                 if !visible.contains(&at) || start >= far {
                     continue;
                 }
@@ -412,8 +413,8 @@ fn pixel_crossings(lines: &GridLines, color: Color32, scale: f32) -> Option<Mesh
         if !(extent.x0..extent.x1).contains(&point.x) || !(extent.y0..extent.y1).contains(&point.y) {
             continue;
         }
-        let x = ((origin.x + (point.x * step.x).floor()) as f32).max(bounds.min.x);
-        let y = ((origin.y + (point.y * step.y).floor()) as f32).max(bounds.min.y);
+        let x = device_cell(origin.x, point.x, step.x);
+        let y = device_cell(origin.y, point.y, step.y);
         if x < bounds.max.x && y < bounds.max.y {
             let min = pos2(x, y);
             let max = min + egui::Vec2::splat(1.0);
@@ -532,18 +533,28 @@ mod tests {
     }
 
     #[test]
-    fn fractional_bounds_keep_the_leading_lines_and_reject_the_trailing_lines() {
+    fn clipping_at_fractional_grid_positions_keeps_their_device_cells() {
         let view = CanvasView::new(ScreenRect::from_min_max(pos2(0.0, 0.0), pos2(48.0, 48.0)), Point::new(32.0, 32.0), 0.75);
-        let grid = GridLines::document(&view, Rect::new(1.0, 1.0, 17.0, 17.0), Vec2::new(16.0, 16.0), Point::new(1.0, 1.0), 2, GridCrowding::Hide);
-        let mesh = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, true, 1.0, TextureId::Managed(1), None).expect("visible grid");
-        let majors: Vec<_> = mesh.vertices.chunks_exact(4).filter(|quad| quad[0].color == Color32::BLACK).collect();
-        assert_eq!(majors.len(), 2);
-        assert!(majors.iter().all(|quad| edge(quad, 1.0, true, false) == 1.0 && edge(quad, 1.0, false, false) == 1.0));
+        let texture = TextureId::Managed(1);
+        for near in [0.0, 1.0] {
+            let extent = Rect::new(near, near, 17.0, 17.0);
+            let grid = GridLines::document(&view, extent, Vec2::new(16.0, 16.0), Point::new(1.0, 1.0), 2, GridCrowding::Hide);
+            let mesh = pixel_lines(&grid, Color32::BLACK, Color32::GRAY, true, 1.0, texture, None).expect("visible grid");
+            assert_eq!(mesh.texture_id, texture);
+            let majors: Vec<_> = mesh.vertices.chunks_exact(4).filter(|quad| quad[0].color == Color32::BLACK).collect();
+            assert_eq!(majors.len(), 2, "the trailing-edge majors are outside the extent");
+            for major in majors {
+                assert_eq!((edge(major, 1.0, false, false), edge(major, 1.0, true, false)), (0.0, 0.0));
+                let vertical = edge(major, 1.0, false, true) == 1.0;
+                assert!(opaque(major, 1.0, vertical, 6.0));
+                assert!(!opaque(major, 1.0, vertical, 7.0));
+            }
 
-        let dots = pixel_crossings(&grid, Color32::BLACK, 1.0).expect("visible grid");
-        let positions: Vec<_> =
-            dots.vertices.chunks_exact(4).map(|quad| (edge(quad, 1.0, false, false), edge(quad, 1.0, true, false))).collect();
-        assert_eq!(positions, [(1.0, 1.0), (1.0, 6.0), (6.0, 1.0)]);
+            let dots = pixel_crossings(&grid, Color32::BLACK, 1.0).expect("visible grid");
+            let positions: Vec<_> =
+                dots.vertices.chunks_exact(4).map(|quad| (edge(quad, 1.0, false, false), edge(quad, 1.0, true, false))).collect();
+            assert_eq!(positions, [(0.0, 0.0), (0.0, 6.0), (6.0, 0.0)]);
+        }
     }
 
     #[test]
