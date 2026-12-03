@@ -187,6 +187,15 @@ fn list_xml_id(xml: &str) -> Option<String> {
     head.get(at..at + len).map(str::to_string)
 }
 
+/// The `xml:id` of the list that the list markup `xml` (kept as read) goes on after
+/// (`text:continue-list`).
+fn list_continues(xml: &str) -> Option<String> {
+    let head = xml.strip_prefix("<text:list")?.split('>').next()?;
+    let at = head.find("text:continue-list=\"")? + "text:continue-list=\"".len();
+    let len = head.get(at..)?.find('"')?;
+    head.get(at..at + len).map(str::to_string)
+}
+
 /// Paragraph `p` begins with a column break (Word's), which ODF states on the paragraph.
 fn starts_column(p: &Para) -> bool {
     matches!(p.inlines.first(), Some(Inline::Text(t, _)) if t.starts_with(craft_wordmodel::para::COLUMN_BREAK))
@@ -283,6 +292,8 @@ pub(super) struct Writer {
     wraps_opened: std::collections::HashSet<usize>,
     /// Lists kept as read given an `xml:id` (see `kept_run`).
     kept_lists: usize,
+    /// The `xml:id`s of the lists written as read: one going on after another needs it to be.
+    kept_list_ids: std::collections::BTreeSet<String>,
     /// The reference marks (§6.6.2) begun over text in the paragraph being written, to end.
     refs_open: std::collections::BTreeSet<String>,
     /// The file's own package paths, kept as read: names WordCraft's own pictures don't take.
@@ -837,6 +848,11 @@ impl Writer {
     fn kept_run(&mut self, blocks: &[FBlock], i: usize, out: &mut String) -> Option<usize> {
         let Some(FBlock::Para(p)) = blocks.get(i) else { return None };
         let ix = p.index.as_deref()?;
+        // A list going on after another is as read only when that one is: the others are written
+        // anew, under names of their own.
+        if p.list.is_some() && list_continues(&ix.0).is_some_and(|target| !self.kept_list_ids.contains(&target)) {
+            return None;
+        }
         // Its paragraphs' groups whole (one tied to a paragraph since edited writes it anew).
         let run = blocks.get(i..i + ix.1.max(1)).unwrap_or(&[]);
         if !run.iter().all(|b| !matches!(b, FBlock::Para(q) if !self.group_whole(q))) {
@@ -876,6 +892,7 @@ impl Writer {
             if l.list != 0 {
                 self.list_xml.entry(l.list).or_insert_with(|| id.clone());
             }
+            self.kept_list_ids.insert(id.clone());
             self.last_list = Some(id);
         }
         out.push('\n');
