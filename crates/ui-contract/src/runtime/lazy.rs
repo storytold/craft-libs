@@ -218,6 +218,8 @@ pub(crate) struct Measured {
     pub(crate) room: Rect,
     pub(crate) flow: Flow,
     pub(crate) fills: Option<craft_behavior::Axis>,
+    /// The measuring axis filled by its content, independently of the shared axis.
+    pub(crate) content_fills: Option<craft_behavior::Axis>,
 }
 
 impl Measured {
@@ -594,6 +596,8 @@ pub(crate) struct Replay {
     pub(crate) size: Vec2,
     /// The axis its content filled there (`Measured::fills`).
     pub(crate) fills: Option<craft_behavior::Axis>,
+    /// The measuring axis filled by its content, independently of the shared axis.
+    pub(crate) content_fills: Option<craft_behavior::Axis>,
     /// What the sizing run whose measure a sizing run takes handed forward; nothing in another run.
     pub(crate) handed: Handed,
     /// The rect the kept real run takes now.
@@ -693,26 +697,27 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         }
         settled.and_then(|(moved, settled)| {
             // An extent depends on the room's size, not on where the room is.
-            let (size, fills, handed) = match sizing {
+            let (size, fills, content_fills, handed) = match sizing {
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
-                    (measured.size, measured.fills, handed)
+                    (measured.size, measured.fills, measured.content_fills, handed)
                 }
                 None => {
                     let fills = entry.sizes[1].or(entry.sizes[0]).and_then(|measured| measured.fills);
+                    let content_fills = entry.sizes[1].or(entry.sizes[0]).and_then(|measured| measured.content_fills);
                     match entry.sizes[1].filter(|measured| measured.key == settled.key && measured.flow == flow) {
-                        Some(measured) => (measured.size, fills, Handed::default()),
+                        Some(measured) => (measured.size, fills, content_fills, Handed::default()),
                         // A real run's place has the kept run's flow (`Place::shift_to`); a measuring run checks it here.
-                        None => ((settled.place.flow == flow).then(|| settled.rect.size())?, fills, Handed::default()),
+                        None => ((settled.place.flow == flow).then(|| settled.rect.size())?, fills, content_fills, Handed::default()),
                     }
                 }
             };
-            Some((size, fills, handed, moved, settled))
+            Some((size, fills, content_fills, handed, moved, settled))
         })
     });
     // The pointer over it, a press that started on it, the memory of the components it showed, the framework inputs it
     // read and the commands queued for its instances are read outside the store.
-    let (size, fills, handed, Moved { shift, with_clip }, settled) = settled?;
+    let (size, fills, content_fills, handed, Moved { shift, with_clip }, settled) = settled?;
     let rect = shift.rect(settled.rect);
     // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
     // that lay wholly in its clip ran every nested child, which holds at any view.
@@ -732,7 +737,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         }
         return None;
     }
-    Some(Replay { size, fills, handed, rect, shift })
+    Some(Replay { size, fills, content_fills, handed, rect, shift })
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another
@@ -904,7 +909,7 @@ pub(crate) fn note_edit(ctx: &Context, key: BindKey) {
 pub(crate) fn remember(ctx: &Context, owner: Id, id: Id, size: Vec2) {
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(owner), id, frame);
-        entry.sizes[1] = Some(Measured { size, key: Key::None, room: Rect::NOTHING, flow: Flow::default(), fills: None });
+        entry.sizes[1] = Some(Measured { size, key: Key::None, room: Rect::NOTHING, flow: Flow::default(), fills: None, content_fills: None });
         entry.measured_in = Some(pass_nr);
     });
 }
