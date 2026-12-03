@@ -14,6 +14,8 @@ pub mod browser;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
+/// Plan the two passes of manual two-sided printing and handle spooler replies.
+pub mod manual_duplex;
 pub mod spool;
 
 #[cfg(any(test, windows))]
