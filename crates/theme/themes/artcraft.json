@@ -223,6 +223,12 @@
         "text.faint": "#b0b7c1",
         "text.muted": "#cdd2da",
         "text.normal": "#e8ebf0"
+      },
+      "high_contrast": {
+        "dark": {
+          "surface.raised": "#30363f",
+          "text.faint": "#c4cad3"
+        }
       }
     }
   }
