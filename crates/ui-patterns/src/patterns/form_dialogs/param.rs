@@ -11,7 +11,7 @@ use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
 use crate::value_drag::SliderScale;
-use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, NumberCodec};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, IconId, NumberCodec};
 use craft_host::PickRequest;
 use craft_theme::Srgba;
 use egui::{Response, Ui};
@@ -606,6 +606,7 @@ pub(crate) struct RowOptions {
     eyedropper_armed: bool,
     full_width: bool,
     hide_caption: bool,
+    pub(crate) caption_icon: Option<IconId>,
     /// The row or section stands beside the one before it ([`Param::beside`]).
     beside: bool,
     /// The field pairs with the next one in its section ([`Param::beside_next`]).
@@ -1236,6 +1237,13 @@ impl Param {
     #[must_use]
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         self.options.get_or_insert_default().marks = marks.into_iter().map(|(at, label)| (at, label.into())).collect();
+        self
+    }
+
+    /// Draws a decorative icon before the visible field caption. The caption still names the control.
+    #[must_use]
+    pub fn caption_icon(mut self, icon: IconId) -> Self {
+        self.options.get_or_insert_default().caption_icon = Some(icon);
         self
     }
 
