@@ -57,6 +57,58 @@ impl Reader {
         f
     }
 
+    /// A paragraph frame word (`\pvpara`, `\phmrg`, `\posxr`, `\absw`...): recorded in the paragraph's
+    /// frame, which a position or size word makes real. False when `w` is none of them.
+    pub(super) fn frame_word(&mut self, w: &str, p: Option<i32>) -> bool {
+        let twips = p.unwrap_or(0);
+        let points = twips as f32 / 20.0;
+        let f = &mut self.st.frame;
+        let align = |a: &str| Some(a.to_string());
+        // The anchor the last letters of `\pvmrg`, `\phpg`, `\pvpara`... name: the margin, the page, or the text.
+        let anchor_of = |word: &str| match word.get(2..) {
+            Some("mrg") => "margin",
+            Some("pg") => "page",
+            _ => "text",
+        };
+        match w {
+            "pvmrg" | "pvpg" | "pvpara" => {
+                f.v_anchor = anchor_of(w).into();
+            }
+            "phmrg" | "phpg" | "phcol" => {
+                f.h_anchor = anchor_of(w).into();
+            }
+            "posx" => (f.x, f.x_align) = (points, None),
+            "posnegx" => (f.x, f.x_align) = (-points, None),
+            "posxl" => f.x_align = align("left"),
+            "posxc" => f.x_align = align("center"),
+            "posxr" => f.x_align = align("right"),
+            "posxi" => f.x_align = align("inside"),
+            "posxo" => f.x_align = align("outside"),
+            "posy" => (f.y, f.y_align) = (points, None),
+            "posnegy" => (f.y, f.y_align) = (-points, None),
+            "posyt" => f.y_align = align("top"),
+            "posyc" => f.y_align = align("center"),
+            "posyb" => f.y_align = align("bottom"),
+            "posyil" => f.y_align = align("inside"),
+            "posyout" => f.y_align = align("outside"),
+            "absw" => f.w = (twips != 0).then_some(points.abs()),
+            "absh" => (f.h, f.h_exact) = ((twips != 0).then_some(points.abs()), twips < 0),
+            "dxfrtext" => (f.h_space, f.v_space) = (points, points),
+            "dfrmtxtx" => f.h_space = points,
+            "dfrmtxty" => f.v_space = points,
+            "wraparound" => f.wrap = "around".into(),
+            "wraptight" => f.wrap = "tight".into(),
+            "wrapthrough" => f.wrap = "through".into(),
+            "nowrap" => f.wrap = "notBeside".into(),
+            "abslock" => f.anchor_lock = Some(p != Some(0)),
+            _ => return false,
+        }
+        if w.starts_with("pos") || w == "absw" || w == "absh" {
+            self.st.frame_on = true;
+        }
+        true
+    }
+
     /// The paragraph kind `st`'s style names, if it names one.
     pub(super) fn style_kind(&self, st: &St) -> Option<Kind> {
         let name = self.styles.get(&st.style).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
@@ -93,6 +145,16 @@ impl Reader {
         p.page_break = st.pagebb;
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
+        if st.frame_on {
+            let mut frame = st.frame.clone();
+            // RTF's defaults: the column and the paragraph, text wrapping as the layout sees fit.
+            for (field, default) in [(&mut frame.h_anchor, "text"), (&mut frame.v_anchor, "text"), (&mut frame.wrap, "auto")] {
+                if field.is_empty() {
+                    *field = default.into();
+                }
+            }
+            p.extra.get_or_insert_with(Default::default).frame = Some(frame);
+        }
         if let Some(ls) = st.ls {
             let list = self.overrides.get(&ls).and_then(|id| self.lists.get(id));
             let lv = st.ilvl.min(8);

@@ -233,6 +233,78 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     o
 }
 
+/// A paragraph frame as control words: where it is anchored and placed, its size, its distance from
+/// the text and how text wraps beside it.
+fn frame_words(frame: &craft_wordmodel::props::TextFrame) -> String {
+    let twips = |points: f32| if points.is_finite() { (points * 20.0).round() as i32 } else { 0 };
+    // The words as (name, parameter).
+    let mut words: Vec<(&str, Option<i32>)> = Vec::new();
+    words.push((
+        match frame.v_anchor.as_str() {
+            "margin" => "pvmrg",
+            "page" => "pvpg",
+            _ => "pvpara",
+        },
+        None,
+    ));
+    words.push((
+        match frame.h_anchor.as_str() {
+            "margin" => "phmrg",
+            "page" => "phpg",
+            _ => "phcol",
+        },
+        None,
+    ));
+    // A position is an alignment word, or a signed offset in the horizontal and vertical words.
+    let aligned = [
+        (
+            &frame.x_align,
+            frame.x,
+            "posx",
+            "posnegx",
+            [("left", "posxl"), ("center", "posxc"), ("right", "posxr"), ("inside", "posxi"), ("outside", "posxo")],
+        ),
+        (
+            &frame.y_align,
+            frame.y,
+            "posy",
+            "posnegy",
+            [("top", "posyt"), ("center", "posyc"), ("bottom", "posyb"), ("inside", "posyil"), ("outside", "posyout")],
+        ),
+    ];
+    for (align, at, plain, negative, names) in aligned {
+        let named = names.iter().find(|(a, _)| align.as_deref() == Some(*a));
+        match named {
+            Some((_, name)) => words.push((*name, None)),
+            None if at < 0.0 => words.push((negative, Some(twips(-at)))),
+            None => words.push((plain, Some(twips(at)))),
+        }
+    }
+    if let Some(w) = frame.w {
+        words.push(("absw", Some(twips(w))));
+    }
+    if let Some(h) = frame.h {
+        words.push(("absh", Some(if frame.h_exact { -twips(h) } else { twips(h) })));
+    }
+    for (space, name) in [(frame.h_space, "dfrmtxtx"), (frame.v_space, "dfrmtxty")] {
+        if space != 0.0 {
+            words.push((name, Some(twips(space))));
+        }
+    }
+    let wrap = match frame.wrap.as_str() {
+        "around" => Some("wraparound"),
+        "tight" => Some("wraptight"),
+        "through" => Some("wrapthrough"),
+        "notBeside" => Some("nowrap"),
+        _ => None,
+    };
+    words.extend(wrap.map(|name| (name, None)));
+    if frame.anchor_lock == Some(true) {
+        words.push(("abslock", Some(1)));
+    }
+    words.iter().map(|(name, value)| format!("\\{name}{}", value.map(|v| v.to_string()).unwrap_or_default())).collect()
+}
+
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
 
 fn style_num(k: Kind) -> Option<u32> {
@@ -698,6 +770,9 @@ impl Writer {
         if p.page_break {
             out.push_str("\\pagebb");
         }
+        if let Some(frame) = p.extra.as_ref().and_then(|x| x.frame.as_ref()) {
+            out += &frame_words(frame);
+        }
         match p.kind {
             Kind::Quote => out.push_str("\\li720\\ri720\\i"),
             Kind::Code => {
@@ -900,7 +975,8 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // Paragraph formatting beyond the flow's own fields (the frame).
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, paras: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();
