@@ -462,6 +462,12 @@ fn held_at(key: StandInKey, mods: Mods) -> bool {
     }
 }
 
+/// The stand-in a held key lends, Command's before Alt's: one that is set (`command`, `alt`) and whose key `mods`
+/// holds.
+fn lent_stand_in(command: bool, alt: bool, mods: Mods) -> Option<StandInKey> {
+    [(StandInKey::Command, command), (StandInKey::Alt, alt)].into_iter().find(|(key, set)| *set && held_at(*key, mods)).map(|(key, _)| key)
+}
+
 /// The tool the host runs for `tool`, the momentary tool in effect: the set's Hand or Zoom, else `selected`.
 fn run_as<'t>(set: Option<&'t mut Momentary>, tool: Option<MomentaryTool>, selected: &'t mut dyn CanvasTool) -> &'t mut dyn CanvasTool {
     match set {
@@ -636,17 +642,8 @@ impl<'m> ToolHost<'m> {
         pointer::withhold_members(&ctx, pass.id, momentary_tool.is_some());
         // With no gesture and no momentary tool, a held stand-in key makes the stand-in the tool of hover, cursor and
         // paint while the selected tool does not take a primary press.
-        let lent = if state.gesture.is_none() && momentary_tool.is_none() && !takes_primary {
-            [StandInKey::Command, StandInKey::Alt].into_iter().find(|key| {
-                let set = match key {
-                    StandInKey::Command => command_stand_in.is_some(),
-                    StandInKey::Alt => alt_stand_in.is_some(),
-                };
-                set && held_at(*key, input.mods)
-            })
-        } else {
-            None
-        };
+        let free = state.gesture.is_none() && momentary_tool.is_none() && !takes_primary;
+        let lent = free.then(|| lent_stand_in(command_stand_in.is_some(), alt_stand_in.is_some(), input.mods)).flatten();
         let mut run = Run {
             selected: &mut *tool,
             temporary_tool,
