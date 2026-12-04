@@ -593,6 +593,7 @@ impl<'a> Canvas<'a> {
         let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region, &mut motion);
         if let Some(delta) = middle_pan {
             pan(&mut view, delta);
+            self.limit_rotated_pan(cx, &mut view);
             jumped = true;
         }
         let mut swallowing = false;
@@ -757,6 +758,15 @@ impl<'a> Canvas<'a> {
         }
         motion.glide.read(wheel, now, !read.zoomed && self.navigation.touchpad_glide);
         read
+    }
+
+    /// Apply the rotated Hand limit to the canvas's own middle-button pan.
+    fn limit_rotated_pan(&self, cx: &Cx<'_, Self>, view: &mut CanvasView) {
+        if self.navigation.overscroll
+            && let Some(target) = self.scroll_bounds(cx)
+        {
+            CanvasScrollbars::clamp_rotated_overscroll(view, DocRect::from_origin_size(Point::ZERO, target.document), cx.env.scale().0);
+        }
     }
 
     /// One pass of the middle button's autoscroll over `view`: a middle press on the background starts it under

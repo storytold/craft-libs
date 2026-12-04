@@ -53,6 +53,9 @@ const ARROW_HOLD_INTERVAL: f64 = 0.06;
 /// track: the reference application keeps 100 screen pixels at every zoom, on both axes.
 const KEPT_IN_VIEW: f64 = 100.0;
 
+/// The rotated Hand limit in device pixels, independent of the scrollbar's logical-point range.
+const ROTATED_KEPT_PIXELS: f64 = 100.0;
+
 /// The popup of the tip beside a dragged vertical thumb.
 const TIP: &str = "tip";
 
@@ -473,6 +476,51 @@ impl<'a> CanvasScrollbars<'a> {
     /// document smaller than the view is centred in it. True when the view moved (then repaint).
     pub fn clamp(view: &mut CanvasView, doc: DocRect) -> bool {
         Self::clamp_with_margin(view, doc, (0.0, 0.0))
+    }
+
+    /// Keep a rotated document's screen-aligned bounds within reach during an Overscroll-on pan.
+    /// The overlap is 100 device pixels, converted to logical points at the actual display scale.
+    pub(crate) fn clamp_rotated_overscroll(view: &mut CanvasView, doc: DocRect, pixels_per_point: f32) -> bool {
+        let size = view.rect.size();
+        if !doc.is_finite()
+            || doc.width() <= 0.0
+            || doc.height() <= 0.0
+            || !view.rect.is_finite()
+            || !size.is_finite()
+            || size.x <= 0.0
+            || size.y <= 0.0
+            || !view.rotation.is_finite()
+            || view.rotation.abs() < 1e-8
+            || !view.zoom.is_finite()
+            || view.zoom <= 0.0
+            || !pixels_per_point.is_finite()
+            || pixels_per_point <= 0.0
+        {
+            return false;
+        }
+        let image = Rect::from_points(&view.quad(doc));
+        if !image.is_finite() || !image.size().is_finite() || !image.is_positive() {
+            return false;
+        }
+        // A smaller document stays wholly visible. A viewport smaller than the usual margin
+        // can keep at most its own size.
+        let margin = ROTATED_KEPT_PIXELS / f64::from(pixels_per_point);
+        // Bound before casting so even a tiny positive scale cannot overflow the logical margin.
+        let kept = vec2(
+            margin.min(f64::from(image.width())).min(f64::from(size.x)) as f32,
+            margin.min(f64::from(image.height())).min(f64::from(size.y)) as f32,
+        );
+        let offset = view.rect.center() - image.min;
+        let low = kept - size * 0.5;
+        // Binary32 rounding can invert equal-size bounds, including subnormal extents.
+        let high = (image.size() + size * 0.5 - kept).max(low);
+        let wanted = offset.clamp(low, high) - offset;
+        let delta = view.unmap_vec(wanted);
+        if !delta.is_finite() || wanted == Vec2::ZERO {
+            return false;
+        }
+        view.center += delta;
+        true
     }
 
     /// [`clamp`](Self::clamp), with a document larger than the view free to scroll `margin` screen points (across, down)

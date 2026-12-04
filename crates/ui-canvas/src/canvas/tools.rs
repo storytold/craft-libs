@@ -16,7 +16,7 @@ use crate::runtime::env::Label;
 use craft_behavior::PointerButton;
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::crop::normalized_angle;
-use craft_behavior::kurbo::{Rect, Size, Vec2};
+use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
 use craft_behavior::{CancelReason, CanvasView, Cursor, PaintedCursor, ZoomScheme};
 use craft_keymap::{Key, Mods};
 use egui::Pos2;
@@ -443,6 +443,18 @@ impl HandTool {
         pan(&mut next, step);
         Some(next)
     }
+
+    /// Stop both the proposed pan and its momentum when the rotated view reaches its screen margin.
+    fn limit_rotated_pan(&mut self, mut view: CanvasView, cx: &ToolContext<'_>) -> CanvasView {
+        if self.options.overscroll
+            && let Some(space) = cx.space()
+            && let Some(document) = space.document()
+            && super::CanvasScrollbars::clamp_rotated_overscroll(&mut view, Rect::from_origin_size(Point::ZERO, document), space.pixels_per_point)
+        {
+            self.flick.stop();
+        }
+        view
+    }
 }
 
 impl CanvasTool for HandTool {
@@ -461,6 +473,7 @@ impl CanvasTool for HandTool {
         let Some(space) = cx.space() else { return };
         // The glide steps from the view it set, not the shown one, so steps under half a device pixel add up.
         if let Some(view) = self.glide(&space.target(), cx.time) {
+            let view = self.limit_rotated_pan(view, cx);
             cx.pan_view(view, self.scroll_all);
         }
         if self.flick.gliding() {
@@ -483,8 +496,9 @@ impl CanvasTool for HandTool {
         self.last = pointer.pos;
         let mut next = view;
         pan(&mut next, pointer.pos - from);
-        cx.pan_view(next, self.scroll_all);
         self.flick.drag(pointer.time, delta);
+        let next = self.limit_rotated_pan(next, cx);
+        cx.pan_view(next, self.scroll_all);
         if delta != egui::Vec2::ZERO {
             cx.request_repaint();
         }
@@ -499,6 +513,7 @@ impl CanvasTool for HandTool {
         if let Some(view) = self.glide(&next, pointer.time) {
             next = view;
         }
+        let next = self.limit_rotated_pan(next, cx);
         if self.flick.gliding() {
             cx.request_repaint();
         }
