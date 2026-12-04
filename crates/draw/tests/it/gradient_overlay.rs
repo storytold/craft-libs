@@ -48,10 +48,11 @@ fn shown_with(initial: LineGradient, tear_off_distance: Option<f32>) -> Shown {
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
-            let out = GradientOverlay::new("Gradient", Bind::bound(&mut *value))
-                .shared_selection(Bind::bound(&mut *selection))
-                .tear_off_distance(tear_off_distance)
-                .show_at(ui, body.rect);
+            let mut overlay = GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection));
+            if let Some(distance) = tear_off_distance {
+                overlay = overlay.tear_off_distance(distance);
+            }
+            let out = overlay.show_at(ui, body.rect);
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
             out
         });
