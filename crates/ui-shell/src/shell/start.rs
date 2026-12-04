@@ -880,6 +880,8 @@ impl StartScreen<'_> {
             // The page senses its own surface for the empty-room double click, as the other layouts do. The page margin
             // stands beside the column; `size.page.margin` above it and below it.
             let page_stack = Stack::new().fill().pad(Pad::Page).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
+            // The page pads only its sides, so its view is as high as its room.
+            let view = room.height();
             let shown = page_stack.show(ui, |ui, cx| {
                 if cx.surface_double_pressed() {
                     page.push(StartAction::Open);
@@ -887,7 +889,7 @@ impl StartScreen<'_> {
                 let room = ui.available_rect_before_wrap();
                 let width = room.width().min(column);
                 let at = Rect::from_min_size(pos2(room.center().x - width / 2.0, room.top() + margin), vec2(width, room.height()));
-                ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+                let column = ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
                     let _ = Stack::new().id_salt("start-column").gap(Gap::PageSection).fill_width().show(ui, |ui, _| {
                         column_heading(&page, ui, title.as_ref(), subtitle.as_ref());
                         host_sections(ui, StartPlace::BeforeRecent);
@@ -907,7 +909,13 @@ impl StartScreen<'_> {
                         column_links(&page, ui, links_title.as_ref(), links);
                     });
                 });
-                ui.add_space(env.tokens.size.page.margin);
+                let column_rect = column.response.rect;
+                // Under a column that fits the view, the margin takes only the room left under it, so the page does not
+                // scroll to show empty room; under a column taller than the view it takes the whole margin. The room is
+                // measured from the column's bottom edge: the cursor stands an item gap below it.
+                let left = view - (column_rect.bottom() - room.top());
+                let below = if left >= 0.0 { margin.min(left) } else { margin };
+                ui.expand_to_include_y(column_rect.bottom() + below);
             });
             return StartOutput { response: shown.output, actions: actions.into_inner() };
         }

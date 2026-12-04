@@ -217,7 +217,7 @@ impl<C: Component> MeasureCx<'_, C> {
     /// `measure` that reads the width of the column around it (`column_room`, `picture_size`) is not kept: a kept size
     /// reads nothing.
     pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
-        let (scope, follows) = self.scope.scope_key();
+        let (scope, follows) = self.scope.scope_key(self.ui.ctx());
         if !follows {
             return measure();
         }
