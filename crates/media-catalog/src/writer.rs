@@ -8,6 +8,38 @@ use uuid::Uuid;
 use crate::{BwfUmid, Catalog, Error, Identity, Result, at, files};
 
 pub(crate) const STAGING_PREFIX: &str = ".craft-bwf-pending-";
+/// Stable per-folder advisory lock. Never remove it: replacing its inode would split publishers.
+const PUBLISH_LOCK: &str = ".craft-bwf-pending-publish.lock";
+
+/// Acquire every physical destination folder in a stable order before inspecting or publishing.
+/// The open files keep the advisory locks until the transaction, including rollback, finishes.
+fn lock_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) -> Result<Vec<File>> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    // Canonical paths collapse symbolic links. On Unix, bind-mounted aliases can still name the
+    // same directory: key by device and inode so the same lock is never acquired twice and every
+    // process takes distinct directories in the same order, regardless of the path used.
+    let mut paths = std::collections::BTreeMap::new();
+    for folder in folders {
+        let canonical = at(folder, folder.canonicalize())?;
+        #[cfg(unix)]
+        let key = {
+            let metadata = at(&canonical, std::fs::metadata(&canonical))?;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let key = canonical.clone();
+        paths.entry(key).or_insert(canonical);
+    }
+    let mut locks = Vec::with_capacity(paths.len());
+    for folder in paths.into_values() {
+        let path = folder.join(PUBLISH_LOCK);
+        let file = at(&path, File::options().read(true).write(true).create(true).truncate(false).open(&path))?;
+        at(&path, file.lock())?;
+        locks.push(file);
+    }
+    Ok(locks)
+}
 
 /// A representation's identity, chosen before writing so an interrupted job can retry.
 #[derive(Clone, Debug)]
@@ -70,6 +102,7 @@ impl ManagedWave {
     /// On failure the original capture stays at its recoverable name.
     pub fn publish_capture(&self, folder: &Path) -> Result<PublishedWave> {
         use std::io::{Read, Seek};
+        let _locks = lock_folders([folder])?;
         let capture = self.capture_path(folder);
         match std::fs::symlink_metadata(&capture) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.verify(folder),
@@ -169,6 +202,8 @@ impl PendingWave {
     }
 
     pub fn publish(self) -> Result<PublishedWave> {
+        let folder = self.output.path.parent().ok_or_else(|| Error::Invalid("publication has no parent folder".into()))?;
+        let _locks = lock_folders([folder])?;
         self.commit().map(|(output, _)| output)
     }
 
@@ -184,11 +219,22 @@ impl PendingWave {
     /// Publish a multi-file import. If a later file fails, roll back newly created,
     /// still-identical outputs and preserve any pre-existing copies.
     pub fn publish_batch(batch: Vec<Self>) -> Result<()> {
+        Self::publish_batch_inner(batch, || {})
+    }
+
+    fn publish_batch_inner(batch: Vec<Self>, mut after_create: impl FnMut()) -> Result<()> {
+        let folders: Result<Vec<&Path>> =
+            batch.iter().map(|p| p.output.path.parent().ok_or_else(|| Error::Invalid("publication has no parent folder".into()))).collect();
+        let folders = folders?;
+        let _locks = lock_folders(folders)?;
         let mut created: Vec<(ManagedWave, PublishedWave)> = Vec::new();
         for pending in batch {
             let wave = pending.wave.clone();
             match pending.commit() {
-                Ok((out, true)) => created.push((wave, out)),
+                Ok((out, true)) => {
+                    created.push((wave, out));
+                    after_create();
+                }
                 Ok((_, false)) => {}
                 Err(err) => {
                     let mut failures = vec![err.to_string()];
@@ -239,7 +285,56 @@ mod tests {
         assert_eq!(first.verify(root).unwrap().digest, original.digest);
         assert!(!second.path(root).exists());
         assert_eq!(std::fs::read(blocked.path(root)).unwrap(), b"existing recording");
-        assert_eq!(root.read_dir().unwrap().count(), 2);
+        assert_eq!(root.read_dir().unwrap().count(), 3);
+    }
+
+    #[test]
+    fn verification_observes_without_creating_a_lock_file() {
+        let source = tempfile::tempdir().unwrap();
+        let observed = tempfile::tempdir().unwrap();
+        let wave = ManagedWave::new("Room");
+        let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 32]] };
+        let published = wave.prepare(source.path(), &audio, BwfInfo::default(), None).unwrap().publish().unwrap();
+        std::fs::copy(&published.path, wave.path(observed.path())).unwrap();
+        assert_eq!(wave.verify(observed.path()).unwrap().digest, published.digest);
+        assert!(!observed.path().join(PUBLISH_LOCK).exists(), "observation does not write to the folder");
+    }
+
+    #[test]
+    fn concurrent_retry_waits_for_failed_batch_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_path_buf();
+        let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 32]] };
+        let first = ManagedWave::new("Room");
+        let blocked = ManagedWave::new("Other");
+        let prepare = |wave: &ManagedWave| wave.prepare(&folder, &audio, BwfInfo::default(), None).unwrap();
+        let batch = vec![prepare(&first), prepare(&blocked)];
+        let retry = prepare(&first);
+        std::fs::write(blocked.path(&folder), b"existing recording").unwrap();
+        let (entered, observed) = std::sync::mpsc::channel();
+        let mut entered = Some(entered);
+        let mut retry = Some(retry);
+        let mut handle = None;
+        let lock_path = folder.join(PUBLISH_LOCK);
+        assert!(
+            PendingWave::publish_batch_inner(batch, || {
+                let retry = retry.take().unwrap();
+                let entered = entered.take().unwrap();
+                let lock_path = lock_path.clone();
+                handle = Some(std::thread::spawn(move || {
+                    let other = File::options().read(true).write(true).open(lock_path).unwrap();
+                    assert!(other.try_lock().is_err(), "batch still owns the folder lock");
+                    entered.send(()).unwrap();
+                    retry.publish()
+                }));
+                observed.recv().unwrap();
+            })
+            .is_err()
+        );
+        let published = handle.unwrap().join().unwrap().unwrap();
+        assert!(published.path.exists(), "retry remains published after the failed batch rolls back");
+        assert_eq!(first.verify(&folder).unwrap().digest, published.digest);
+        assert_eq!(std::fs::read(blocked.path(&folder)).unwrap(), b"existing recording");
     }
 
     #[test]
