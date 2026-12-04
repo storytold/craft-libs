@@ -2132,7 +2132,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let panels: Vec<PanelKey> = group.panels.iter().map(PanelKey::of).collect();
             key.feed_hash(&(panels, group.active, group.minimized));
         }
-        self.feed_versions(&mut key, column_shows(column, [None, scene.rail_footer]))?;
+        self.feed_column(&mut key, column, [None, scene.rail_footer], in_window)?;
         Some(key.finish())
     }
 
