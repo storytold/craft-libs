@@ -976,6 +976,9 @@ pub struct TableExtra {
     pub fixed: bool,
     /// Its own space above and below, points (ODT's table margins).
     pub space: [Option<f32>; 2],
+    /// How far its left edge stands from the left margin, points, negative past it (ODT's table
+    /// `fo:margin-left`, for a table aligned left or one that reaches past the margins).
+    pub indent: Option<f32>,
     /// How many rows at its top repeat at the top of each page (Word's Repeat as header row;
     /// ODT's `table:table-header-rows`). Its header cells (`FCell::header`) may be more: a
     /// table style's header row is one too.

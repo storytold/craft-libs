@@ -255,6 +255,8 @@ pub(super) struct Writer {
     table_breaks: Vec<bool>,
     /// Each table's own space above and below, points.
     table_spaces: Vec<[Option<f32>; 2]>,
+    /// Each table's left indent, points.
+    table_indents: Vec<Option<f32>>,
     /// Row styles: their `style:table-row-properties` attributes.
     row_styles: Vec<String>,
     /// The master page (and page-number restart) each table in `tables` starts.
@@ -1211,6 +1213,9 @@ impl Writer {
                 .zip(self.table_spaces.get(i).copied().unwrap_or_default())
                 .filter_map(|(k, v)| v.filter(|v| v.is_finite() && *v > 0.0).map(|v| format!(" {k}=\"{}\"", pt(v.min(1584.0)))))
                 .collect();
+            // Standing off the left margin, as it was read (only a table aligned left has it).
+            let indent = self.table_indents.get(i).copied().flatten().filter(|v| v.is_finite() && *v != 0.0 && align == "left");
+            let space = format!("{space}{}", indent.map(|v| format!(" fo:margin-left=\"{}\"", pt(v.clamp(-1584.0, 1584.0)))).unwrap_or_default());
             s.push_str(&format!(
                 "<style:style style:name=\"Table{tn}\" style:family=\"table\"{master}><style:table-properties style:width=\"{}\"{rel} table:align=\"{align}\"{space}{number}{brk}/></style:style>",
                 pt(total)
