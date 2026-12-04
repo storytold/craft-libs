@@ -4,11 +4,12 @@
 #![cfg(feature = "raster")]
 
 use craft_pdf::interpret::InterpreterSettings;
-use craft_pdf::interpret::color::{CmykSimulation, Ink, Plate};
+use craft_pdf::interpret::color::{CmykSimulation, Ink, InkSinkFn, Plate};
 use craft_pdf::{
     open_slice,
     raster::{self, Options, RenderCache},
 };
+use std::sync::{Arc, Mutex};
 
 /// A 40 × 40 pt page with `content` and `resources`, and `objects` numbered from 5 (each a
 /// whole object body: a dictionary, or a dictionary and its stream).
@@ -35,6 +36,11 @@ fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(data);
     out.extend_from_slice(b"\nendstream");
     out
+}
+
+/// The page rendered once with `settings`.
+fn render(pdf: &[u8], settings: &InterpreterSettings) -> Vec<u8> {
+    render_each(pdf, std::slice::from_ref(settings)).remove(0)
 }
 
 /// The page rendered once per settings, sharing one render cache as a separating caller does.
@@ -179,4 +185,115 @@ fn a_non_isolated_knockout_group_multiplies_each_element_with_its_backdrop() {
     assert_eq!(s.at(20, 20), [100, 0, 100, 0], "cyan replaces the magenta, multiplied with the yellow");
     assert_eq!(s.at(32, 8), [100, 0, 100, 0], "cyan multiplied with the yellow");
     assert_eq!(s.at(37, 37), [0, 0, 100, 0], "the page");
+}
+
+/// A type 4 tint transform of `inputs` inputs running `program`, into four CMYK outputs.
+fn cmyk_tint_transform(inputs: usize, program: &str) -> Vec<u8> {
+    let domain = vec!["0 1"; inputs].join(" ");
+    stream(&format!("/FunctionType 4 /Domain [{domain}] /Range [0 1 0 1 0 1 0 1]"), program.as_bytes())
+}
+
+/// A spot ink and its appearance at 100%.
+type SpotSeen = (Ink, [u8; 3]);
+
+/// Every spot ink the page paints with its appearance at 100%, in the order first painted.
+fn spots_seen(pdf: &[u8]) -> Vec<SpotSeen> {
+    let seen: Arc<Mutex<Vec<SpotSeen>>> = Arc::default();
+    let log = seen.clone();
+    let sink: InkSinkFn = Arc::new(move |ink: &Ink, appearance: &dyn Fn(f32) -> [u8; 3]| {
+        let mut log = log.lock().unwrap();
+        if !log.iter().any(|(seen, _)| seen == ink) {
+            log.push((ink.clone(), appearance(1.0)));
+        }
+    });
+    render(pdf, &InterpreterSettings { ink_sink: Some(sink), ..Default::default() });
+    seen.lock().unwrap().clone()
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn device_n_process_components_separate_onto_the_process_plates() {
+    // P1..P4 are the components of the DeviceCMYK process space (ISO 32000-2 §8.6.6.5, Table 72).
+    let space = format!(
+        "[/DeviceN [/P1 /P2 /P3 /P4 /Gold] /DeviceCMYK 5 0 R << /Subtype /NChannel /Process << /ColorSpace /DeviceCMYK /Components [/P1 /P2 /P3 /P4] >> /Colorants << /Gold {GOLD} >> >>]"
+    );
+    let pdf = page_pdf("/N cs 0.2 0.4 0.6 0.8 0.5 scn 0 0 40 40 re f", &format!("/ColorSpace << /N {space} >>"), &[cmyk_tint_transform(5, "{pop}")]);
+    let s = plates(&pdf, &inks(&["Gold", "P1"]), true, None);
+    assert_eq!(s.at(20, 20), [20, 40, 60, 80, 50, 0], "process tints on the process plates, none on a P1 plate");
+    let names: Vec<String> = spots_seen(&pdf).iter().map(|(ink, _)| ink.name().to_owned()).collect();
+    assert_eq!(names, ["Gold"], "P1..P4 are not spot inks");
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn device_n_process_names_are_kept_for_a_process_space_that_is_not_cmyk_or_would_repeat_an_ink() {
+    let tint = || cmyk_tint_transform(2, "{pop pop 0 0 0 0}");
+    let rgb = "[/DeviceN [/P1 /P2] /DeviceCMYK 5 0 R << /Process << /ColorSpace /DeviceRGB /Components [/P1 /P2 /P3] >> >>]";
+    // P1 would become Cyan, which the space already names.
+    let repeat = "[/DeviceN [/Cyan /P1] /DeviceCMYK 5 0 R << /Process << /ColorSpace /DeviceCMYK /Components [/P1 /P2 /P3 /P4] >> >>]";
+    for space in [rgb, repeat] {
+        let pdf = page_pdf("/N cs 1 1 scn 0 0 40 40 re f", &format!("/ColorSpace << /N {space} >>"), &[tint()]);
+        let names: Vec<String> = spots_seen(&pdf).iter().map(|(ink, _)| ink.name().to_owned()).collect();
+        assert!(names.iter().any(|n| n == "P1"), "{space}: {names:?}");
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_device_n_spot_looks_like_its_colorants_separation() {
+    // The tint transform paints Gold alone as no ink at all; `/Colorants` says Gold alone is
+    // GOLD's yellowish alternate (ISO 32000-2 §8.6.6.5, Table 71).
+    let with = |attributes: &str| {
+        let space = format!("[/DeviceN [/Cyan /Gold] /DeviceCMYK 5 0 R {attributes}]");
+        page_pdf("/N cs 0 1 scn 0 0 40 40 re f", &format!("/ColorSpace << /N {space} >>"), &[cmyk_tint_transform(2, "{pop 0 0 0}")])
+    };
+    let separation = page_pdf("/CS0 cs 1 scn 0 0 40 40 re f", &gold_resource(), &[]);
+    let gold = spots_seen(&separation)[0].1;
+    assert_ne!(gold, [255; 3]);
+    assert_eq!(spots_seen(&with(&format!("<< /Colorants << /Gold {GOLD} >> >>")))[0].1, gold);
+    // Without the entry, or with one that names another colorant, the tint transform decides.
+    assert_eq!(spots_seen(&with("<< >>"))[0].1, [255; 3]);
+    let silver = "[/Separation /Silver /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.5] /N 1 >>]";
+    assert_eq!(spots_seen(&with(&format!("<< /Colorants << /Gold {silver} >> >>")))[0].1, [255; 3]);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn device_n_process_components_match_names_by_their_bytes() {
+    // `Gr#FCn` and `Gr#FFn` are different names (ISO 32000-2 §7.3.5) that read alike as text.
+    // Only the first is a process component; the second keeps its own plate.
+    let space = "[/DeviceN [/Gr#FCn /Gr#FFn] /DeviceCMYK 5 0 R << /Process << /ColorSpace /DeviceCMYK /Components [/Gr#FCn /P2 /P3 /P4] >> >>]";
+    let pdf = page_pdf("/N cs 0.2 0.6 scn 0 0 40 40 re f", &format!("/ColorSpace << /N {space} >>"), &[cmyk_tint_transform(2, "{pop pop 0 0 0 0}")]);
+    let s = plates(&pdf, &inks(&["Gr\u{FFFD}n"]), true, None);
+    assert_eq!(s.at(20, 20), [20, 0, 0, 0, 60], "Gr#FCn on cyan, Gr#FFn on its own plate");
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_colorants_entry_is_found_by_the_name_bytes() {
+    let gold = spots_seen(&page_pdf("/CS0 cs 1 scn 0 0 40 40 re f", &gold_resource(), &[]))[0].1;
+    let entry = GOLD.replace("/Gold", "/Gr#FCn");
+    let space = format!("[/DeviceN [/Cyan /Gr#FCn] /DeviceCMYK 5 0 R << /Colorants << /Gr#FCn {entry} >> >>]");
+    let pdf = page_pdf("/N cs 0 1 scn 0 0 40 40 re f", &format!("/ColorSpace << /N {space} >>"), &[cmyk_tint_transform(2, "{pop 0 0 0}")]);
+    assert_eq!(spots_seen(&pdf)[0].1, gold, "the entry under the name's own bytes");
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn colorants_entries_nested_through_each_other_are_read_a_bounded_number_of_times() {
+    // Level i is a DeviceN of six spots whose `/Colorants` entries all name level i + 1 as their
+    // alternate: 6^12 spaces if each entry were read in full.
+    const LEVELS: usize = 12;
+    let names = "/S1 /S2 /S3 /S4 /S5 /S6";
+    let mut objects = vec![cmyk_tint_transform(6, "{pop pop pop pop pop pop 0 0 0 0}")];
+    for level in 0..LEVELS {
+        let alternate = if level + 1 < LEVELS { format!("{} 0 R", level + 7) } else { "/DeviceCMYK".to_owned() };
+        let entries: String = (1..=6).map(|j| format!("/S{j} [/Separation /S{j} {alternate} 5 0 R] ")).collect();
+        objects.push(format!("[/DeviceN [{names}] /DeviceCMYK 5 0 R << /Colorants << {entries}>> >>]").into_bytes());
+    }
+    let pdf = page_pdf("/N cs 1 1 1 1 1 1 scn 0 0 40 40 re f", "/ColorSpace << /N 6 0 R >>", &objects);
+    let start = std::time::Instant::now();
+    let seen = spots_seen(&pdf);
+    assert_eq!(seen.len(), 6);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
 }
