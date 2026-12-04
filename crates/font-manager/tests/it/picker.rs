@@ -1387,7 +1387,9 @@ fn secondary_click_on_a_library_family_records_the_pick_but_its_star_does_not() 
     assert_eq!(state.borrow().family, "Inter");
     assert!(state.borrow().settings.favorites.is_empty());
 
-    let family = fx.texts().iter().find(|text| text.text == "Hack").expect("a visible Hack row").rect.center();
+    let row = fx.by_label("Hack").expect("the accessible Hack option").rect;
+    let family =
+        fx.texts().iter().find(|text| text.text == "Hack" && row.contains(text.rect.center())).expect("the name inside the Hack row").rect.center();
     secondary_click(&mut fx, family);
     assert_eq!(state.borrow().family, "Hack");
     assert_eq!(state.borrow().settings.recent, ["Hack"]);
@@ -1421,13 +1423,23 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     let served = (0..60).map(|i| format!("Zulu Fixture {i:02}")).collect();
     let host = if with_host_row { vec![HostFontRow::action("load", "Load document font")] } else { Vec::new() };
     let (mut fx, state) = library_rig_with_host(served, host);
+    let fonts = fx.by_label("Fonts").expect("the scrollable font list").rect;
     let recent = fx.by_label("Hack").expect("the recent font starts in view");
-    fx.frame(vec![moved(recent.rect.center())]);
+    assert!(fonts.contains(recent.rect.center()), "the recent row starts in the list viewport");
+    fx.frame(vec![moved(fonts.center())]);
     for _ in 0..5 {
         fx.frame(vec![wheel_lines(-6.0)]);
     }
     fx.settle();
-    assert!(!present(&fx, "Hack"), "the open list stays scrolled past its recent group");
+    let fonts = fx.by_label("Fonts").expect("the font list remains open").rect;
+    assert!(
+        fx.by_label("Hack").is_none_or(|row| !fonts.contains(row.rect.center())),
+        "the open list stays scrolled past its recent group even if its preview is still painted"
+    );
+    assert!(
+        fx.texts().iter().any(|text| text.text.starts_with("Zulu Fixture ") && fonts.contains(text.rect.center())),
+        "the list shows later families after scrolling"
+    );
 
     fx.key(Key::Escape, Modifiers::NONE);
     fx.settle();
@@ -1436,6 +1448,8 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     fx.settle();
     let hack = fx.by_label("Hack").expect("reopening brings the recent font back into view").rect;
     let inter = fx.by_label("Inter").expect("the current font is still in the regular list").rect;
+    let fonts = fx.by_label("Fonts").expect("the reopened font list").rect;
+    assert!(fonts.contains(hack.center()) && fonts.contains(inter.center()), "both rows are in the reopened list viewport");
     assert!(hack.top() < inter.top(), "the recent group is above the regular list");
     if with_host_row {
         let host = fx.by_label("Load document font").expect("the host row is still visible").rect;
