@@ -1,8 +1,17 @@
 //! Regression coverage for contextual tab presence.
 
-use craft_ui::tabs::TabPresence;
+use craft_ui::tabs::{TabPresence, TabPresenceFrame};
 use craft_ui::testing::trial;
 use egui::Id;
+
+fn assert_settled(frame: TabPresenceFrame, id: Id, position: usize) {
+    assert_eq!(frame.id, id);
+    assert_eq!(frame.position, position);
+    assert_eq!(frame.visibility, 1.0);
+    assert!(frame.present);
+    assert!(!frame.moving);
+}
+
 #[trial]
 fn outgoing_tabs_reverse_without_duplicates_and_keep_their_last_position() {
     let mut presence = TabPresence::default();
@@ -37,8 +46,6 @@ fn motion_off_invalid_parameters_and_rollback_drop_ghosts_and_settle() {
         presence.update(&[(b, 1)], 1.0, 1.0, true);
         let frames = presence.update(&[(b, 1)], now, duration, motion);
         assert_eq!(frames.len(), 1);
-        let frame = &frames[0];
-        assert_eq!((frame.id, frame.position, frame.visibility), (b, 1, 1.0));
-        assert!(frame.present && !frame.moving);
+        assert_settled(frames[0], b, 1);
     }
 }
