@@ -214,6 +214,9 @@ impl Reader {
     }
 
     pub(super) fn text(&mut self, s: &str) {
+        if self.st.ansi {
+            return;
+        }
         match self.st.dest {
             Dest::Body => {
                 if self.st.hidden {
@@ -339,6 +342,9 @@ impl Reader {
     pub(super) fn ch(&mut self, c: char) {
         if self.skip_chars > 0 {
             self.skip_chars -= 1;
+            return;
+        }
+        if self.st.ansi {
             return;
         }
         self.finish_multibyte();
