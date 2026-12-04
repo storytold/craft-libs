@@ -249,6 +249,7 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-lcp = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -673,6 +674,8 @@ kra = ["dep:craft-kra"]
 latex = ["dep:craft-latex"]
 
 layers = ["dep:craft-layers"]
+
+lcp = ["dep:craft-lcp"]
 
 lottie = ["dep:craft-lottie"]
 
