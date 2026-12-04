@@ -1823,6 +1823,7 @@ dependencies = [
  "craft-kra",
  "craft-latex",
  "craft-layers",
+ "craft-lcp",
  "craft-lottie",
  "craft-macho",
  "craft-markdown",
