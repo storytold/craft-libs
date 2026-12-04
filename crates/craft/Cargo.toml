@@ -119,6 +119,7 @@ craft-metadata = { workspace = true, optional = true }
 craft-metafile = { workspace = true, optional = true }
 craft-midi = { workspace = true, optional = true }
 craft-mime = { workspace = true, optional = true }
+craft-nightly = { workspace = true, optional = true }
 craft-odf = { workspace = true, optional = true }
 craft-ods = { workspace = true, optional = true }
 craft-offcrypto = { workspace = true, optional = true }
@@ -231,12 +232,15 @@ craft-gpu-yuv = { workspace = true, optional = true }
 craft-ipp = { workspace = true, optional = true }
 craft-ppt-binary = { workspace = true, optional = true }
 craft-sqlite = { workspace = true, optional = true }
+craft-snappy = { workspace = true, optional = true }
 craft-audio-dsp = { workspace = true, optional = true }
 craft-sbs = { workspace = true, optional = true }
 craft-shared-vec = { workspace = true, optional = true }
 craft-ease = { workspace = true, optional = true }
 craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
+craft-raster3d = { workspace = true, optional = true }
+craft-media-catalog = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -401,6 +405,7 @@ color = ["dep:craft-color"]
 color-transform = ["dep:craft-color-transform"]
 
 color-ui = ["dep:craft-color-ui", "keymap", "settings", "window", "platform"]
+color-ui-drawingml = ["color-ui", "craft-color-ui/drawingml"]
 
 control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]
@@ -488,6 +493,7 @@ file-formats-ase = ["file-formats", "craft-file-formats/ase"]
 file-formats-avif = ["file-formats", "craft-file-formats/avif"]
 file-formats-designcraft = ["file-formats", "craft-file-formats/designcraft"]
 file-formats-heif = ["file-formats", "craft-file-formats/heif"]
+file-formats-jp2 = ["file-formats", "craft-file-formats/jp2"]
 file-formats-kra = ["file-formats", "craft-file-formats/kra"]
 file-formats-office = ["file-formats", "craft-file-formats/office"]
 file-formats-ora = ["file-formats", "craft-file-formats/ora"]
@@ -589,11 +595,25 @@ image-codecs-avif = ["image-codecs", "craft-image-codecs/avif"]
 image-codecs-avif-decode = ["image-codecs", "craft-image-codecs/avif-decode"]
 image-codecs-cms = ["image-codecs", "craft-image-codecs/cms"]
 image-codecs-corpus = ["image-codecs", "craft-image-codecs/corpus"]
+image-codecs-dds = ["image-codecs", "craft-image-codecs/dds"]
+image-codecs-dicom = ["image-codecs", "craft-image-codecs/dicom"]
+image-codecs-dpx = ["image-codecs", "craft-image-codecs/dpx"]
+image-codecs-exr = ["image-codecs", "craft-image-codecs/exr"]
+image-codecs-fits = ["image-codecs", "craft-image-codecs/fits"]
 image-codecs-heif = ["image-codecs", "craft-image-codecs/heif"]
+image-codecs-iff = ["image-codecs", "craft-image-codecs/iff"]
+image-codecs-jp2 = ["image-codecs", "craft-image-codecs/jp2"]
+image-codecs-jpegls = ["image-codecs", "craft-image-codecs/jpegls"]
 image-codecs-jxl = ["image-codecs", "craft-image-codecs/jxl"]
+image-codecs-jxl-encode = ["image-codecs", "craft-image-codecs/jxl-encode"]
+image-codecs-pnm = ["image-codecs", "craft-image-codecs/pnm"]
 image-codecs-sgi = ["image-codecs", "craft-image-codecs/sgi"]
 image-codecs-sunraster = ["image-codecs", "craft-image-codecs/sunraster"]
+image-codecs-tga = ["image-codecs", "craft-image-codecs/tga"]
 image-codecs-threads = ["image-codecs", "craft-image-codecs/threads"]
+image-codecs-tiff = ["image-codecs", "craft-image-codecs/tiff"]
+image-codecs-webp = ["image-codecs", "craft-image-codecs/webp"]
+image-codecs-xpm = ["image-codecs", "craft-image-codecs/xpm"]
 
 imaging = ["dep:craft-imaging", "color-ui", "keymap"]
 
@@ -621,6 +641,7 @@ jxl-encode = ["jxl", "craft-jxl/encode"]
 
 keymap = ["dep:craft-keymap"]
 keymap-egui = ["keymap", "craft-keymap/egui"]
+keymap-global = ["keymap", "craft-keymap/global"]
 
 kiwi = ["dep:craft-kiwi"]
 
@@ -661,6 +682,8 @@ media-ogg = ["media", "craft-media/ogg"]
 media-serde = ["media", "craft-media/serde"]
 media-vmd = ["media", "craft-media/vmd"]
 
+media-catalog = ["dep:craft-media-catalog"]
+
 media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
 
@@ -688,6 +711,8 @@ midi-serde = ["midi", "craft-midi/serde"]
 
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
+
+nightly = ["dep:craft-nightly"]
 
 odf = ["dep:craft-odf"]
 odf-text = ["odf", "craft-odf/text"]
@@ -798,6 +823,9 @@ quit = ["dep:craft-quit"]
 
 raster-codecs = ["dep:craft-raster-codecs"]
 
+raster3d = ["dep:craft-raster3d"]
+raster3d-parallel = ["raster3d", "craft-raster3d/parallel"]
+
 raw = ["dep:craft-raw"]
 raw-arw = ["raw", "craft-raw/arw"]
 raw-cr2 = ["raw", "craft-raw/cr2"]
@@ -851,6 +879,8 @@ silhouette-studio = ["dep:craft-silhouette-studio"]
 sketch = ["dep:craft-sketch"]
 
 smime = ["dep:craft-smime"]
+
+snappy = ["dep:craft-snappy"]
 
 sniff = ["dep:craft-sniff"]
 

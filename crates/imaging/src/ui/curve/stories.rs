@@ -1,7 +1,7 @@
 //! Stories of the curve editor, the preview and the tone ramp.
 
 use super::graph::{CurveGraph, PLOT};
-use super::{Curve, CurveChannel, CurveEditor, CurvePreview, ToneRamp};
+use super::{Curve, CurveChannel, CurveEditor, CurvePreview, PointHandles, ToneRamp};
 use crate::ui::histogram::{ChannelColor, HistogramData};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Show as _, Validity};
@@ -67,6 +67,20 @@ fn curve_editor_corners(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let points = vec![[0.0, 0.0], [64.0, 160.0], [128.0, 96.0], [192.0, 224.0], [255.0, 255.0]];
     let (curve, curve_at) = data.value_at("contour", Curve::from_parts(points, vec![false, false, true, false, false]));
     CurveEditor::new("Contour", curve_at.bind(curve)).corners().percent().show(ui).into()
+}
+
+/// A value curve: one channel in the accent colour (`ChannelColor::Accent`), round handles (`PointHandles::Round`),
+/// no tone bars and no fields, as a node parameter shows it.
+#[story(CurveEditor<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)), title = "Value curve")]
+fn curve_editor_value(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (curve, curve_at) = data.value_at("value", bent());
+    CurveEditor::new("Curve", curve_at.bind(curve))
+        .channels(&[CurveChannel::new("Value", ChannelColor::Accent)])
+        .handles(PointHandles::Round)
+        .bars(false)
+        .fields(false)
+        .show(ui)
+        .into()
 }
 
 /// Fields in percent of the levels, with the selection kept by the host.

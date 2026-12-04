@@ -2,7 +2,9 @@
 //! click, a press dragged away, the flyout's tear-off bar and the window a torn-off group floats in.
 
 pub(crate) mod drawer;
+pub(crate) mod extras;
 pub(crate) mod locate;
+pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
@@ -317,6 +319,25 @@ fn alt_click_steps_a_slot_and_a_modified_click_is_never_a_double_click() {
     assert_eq!(rig.doubles.get(), 1, "two plain clicks are a double click");
 }
 
+/// The primary button going down or up at `pos` with `modifiers` in the event itself.
+fn primary_with(pos: Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers }
+}
+
+/// A quick Alt-click whose Alt is up again before the frame ends still steps the slot: the click reads the modifiers
+/// of its release, not the ones held when the frame runs.
+#[trial]
+fn an_alt_click_whose_alt_goes_up_in_the_same_frame_steps_the_slot() {
+    let mut rig = rig(true);
+    let at = button(&rig).center();
+    // Nothing is held when the frame runs; the press and the release carry Alt.
+    rig.fixture.hold(Modifiers::NONE);
+    rig.fixture.frame(vec![moved(at), primary_with(at, true, Modifiers::ALT), primary_with(at, false, Modifiers::ALT)]);
+    rig.fixture.idle(2);
+    assert_eq!(*rig.selected.borrow(), [REDO], "the Alt-click picks the next tool, not the shown one");
+    assert!(rig.fixture.by_role(Role::MENU).is_empty(), "an Alt-click opens no flyout");
+}
+
 /// The name of the flyout's tear-off bar.
 const TEAR_OFF: &str = "Tear Off Group";
 
@@ -417,6 +438,42 @@ fn dragging_the_flyout_bar_clicking_it_or_releasing_a_hold_over_it_reports_the_t
     let at = first_button(&plain.fixture).center();
     open_by_context(&mut plain.fixture, at);
     assert!(plain.fixture.by_label(TEAR_OFF).is_none(), "a flyout without tear_off has no bar");
+}
+
+/// The flyout is wide enough for its tear-off bar: the bar is not clipped at the flyout's edge, and the three lines of
+/// its grip paint whole inside the clip they paint under.
+#[trial]
+fn the_flyout_tear_off_bar_is_not_clipped_and_draws_its_grip() {
+    let mut rig = tear_rig(true);
+    let at = first_button(&rig.fixture).center();
+    open_by_context(&mut rig.fixture, at);
+    let bar = bar(&rig.fixture).rect;
+    let grip: Vec<(Rect, Rect)> = rig
+        .fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| (clip, shape.visual_bounding_rect()))
+        .filter(|(_, bounds)| bounds.is_finite() && bounds.width() < bar.width() && bar.expand(1.0).contains_rect(*bounds))
+        .collect();
+    assert_eq!(grip.len(), 3, "the bar paints its three grip lines: {grip:?} in {bar:?}");
+    for (clip, line) in &grip {
+        assert!(clip.width() >= bar.width() - 0.5, "the bar's clip is as wide as the bar, not cut by the flyout's edge: {clip:?} for {bar:?}");
+        assert!(clip.contains_rect(*line), "the grip line paints inside its clip: {line:?} under {clip:?}");
+    }
+}
+
+/// An open flyout with its tear-off bar runs each idle frame once, and the bar runs down the whole height of the rows
+/// beside it.
+#[trial]
+fn an_open_flyout_with_its_tear_off_bar_runs_each_idle_frame_once() {
+    let mut rig = tear_rig(true);
+    let at = first_button(&rig.fixture).center();
+    open_by_context(&mut rig.fixture, at);
+    let passes: Vec<usize> = (0..8).map(|_| rig.fixture.frame(Vec::new()).passes()).collect();
+    assert_eq!(passes, [1; 8], "each idle frame of the open flyout runs one pass");
+    let bar = bar(&rig.fixture).rect;
+    let rows = rig.fixture.by_role(Role::MENU).into_iter().next().expect("the flyout shows its rows").rect;
+    assert!((bar.top() - rows.top()).abs() <= 0.5 && (bar.bottom() - rows.bottom()).abs() <= 0.5, "the bar {bar:?} runs down the rows {rows:?}");
 }
 
 /// Where the pointer holds the window a group floats in, from its top left: on its title row.

@@ -59,6 +59,8 @@ pub enum IconSource<'a> {
     /// A colour from data, painted as a swatch (a guide colour, a matte colour); `None` paints the empty swatch of a
     /// colour the theme decides.
     Swatch(Option<Srgba>),
+    /// A swatch with a diagonal mark for an explicit choice of no colour.
+    NoColorSwatch,
     /// A filled circle as wide as the icon's square, in the spec's colour or ink (`IconSpec::data_color` for a colour
     /// from data).
     Disc,
@@ -88,6 +90,7 @@ impl MemoProps for IconSource<'_> {
                 color.key(key);
             }
             IconSource::Disc => key.write_u32(3),
+            IconSource::NoColorSwatch => key.write_u32(6),
             IconSource::Initial(letter) => {
                 key.write_u32(4);
                 letter.key(key);
@@ -107,6 +110,7 @@ impl std::fmt::Debug for IconSource<'_> {
             IconSource::Glyph(_) => f.write_str("Glyph(..)"),
             IconSource::Swatch(color) => f.debug_tuple("Swatch").field(color).finish(),
             IconSource::Disc => f.write_str("Disc"),
+            IconSource::NoColorSwatch => f.write_str("NoColorSwatch"),
             IconSource::Initial(letter) => f.debug_tuple("Initial").field(letter).finish(),
             IconSource::Mark(badge) => f.debug_tuple("Mark").field(badge).finish(),
         }
@@ -120,7 +124,7 @@ impl PartialEq for IconSource<'_> {
             (IconSource::Svg(a), IconSource::Svg(b)) => a == b,
             (IconSource::Glyph(a), IconSource::Glyph(b)) => std::ptr::addr_eq(*a, *b),
             (IconSource::Swatch(a), IconSource::Swatch(b)) => a == b,
-            (IconSource::Disc, IconSource::Disc) => true,
+            (IconSource::Disc, IconSource::Disc) | (IconSource::NoColorSwatch, IconSource::NoColorSwatch) => true,
             (IconSource::Initial(a), IconSource::Initial(b)) => a == b,
             (IconSource::Mark(a), IconSource::Mark(b)) => a == b,
             _ => false,
@@ -198,6 +202,11 @@ impl<'a> IconSpec<'a> {
     /// the labels after a column of swatches line up.
     pub fn empty_swatch() -> Self {
         IconSpec { source: IconSource::Swatch(None), ..IconSpec::swatch(Srgba::rgb(0.0, 0.0, 0.0)) }
+    }
+
+    /// A swatch crossed by a diagonal to show an explicit choice of no colour.
+    pub fn no_color_swatch() -> Self {
+        IconSpec { source: IconSource::NoColorSwatch, ..IconSpec::empty_swatch() }
     }
 
     /// The first letter of `name` in capitals, in an outlined box, in the panel ink: the icon of something that has
@@ -293,7 +302,7 @@ pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, 
     let square = Rect::from_center_size(rect.center(), vec2(side, side));
     match &spec.source {
         // `Draw::icon` paints swatches with the data-colour fill and initials as text.
-        IconSource::Swatch(_) | IconSource::Initial(_) => {}
+        IconSource::Swatch(_) | IconSource::NoColorSwatch | IconSource::Initial(_) => {}
         IconSource::Disc => {
             painter.circle_filled(square.center(), side / 2.0, color);
         }
@@ -353,9 +362,9 @@ impl SvgIcon {
         (px, stroke_px)
     }
 
-    /// The icon's ink layer in white for a square of `side` points at `ppp`, its alpha from the drawing.
+    /// The icon's silhouette in white for a square of `side` points at `ppp`, its alpha from the drawing.
     pub(crate) fn mask(&self, side: f32, ppp: f32) -> egui::ColorImage {
-        self.layer(side, ppp, svg_set::Layer::Ink)
+        self.layer(side, ppp, svg_set::Layer::Silhouette)
     }
 
     /// The icon's `layer` for a square of `side` points at `ppp`.
@@ -367,13 +376,12 @@ impl SvgIcon {
     /// Paints every layer of the icon in `color` centred in `square`, on whole pixels: a one-ink silhouette (a
     /// cursor's icon).
     pub(crate) fn paint(&self, painter: &Painter, square: Rect, color: Color32) {
-        self.paint_layers(painter, square, LayerInks::single(color));
+        self.paint_layers(painter, square, LayerInks::Single(color));
     }
 
-    /// Paints the icon centred in `square`, on whole pixels, each layer in its ink of `inks`. A catalog icon has only
-    /// the ink layer; an app icon also paints its accent and fixed parts over it. A layer with no part is not painted.
-    /// An app icon with a fill (`AppIcons::with_fills`) paints it under every layer, in the fill's own colour whatever
-    /// the inks.
+    /// Paints the icon centred in `square`, on whole pixels. Layered app icons paint consecutive colour runs in
+    /// document order; single-ink and catalog icons paint one silhouette. Empty runs paint no quad.
+    /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own colour whatever the inks.
     pub(crate) fn paint_layers(&self, painter: &Painter, square: Rect, inks: LayerInks) {
         let ctx = painter.ctx();
         let ppp = ctx.pixels_per_point();
@@ -389,56 +397,62 @@ impl SvgIcon {
             let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
             crate::runtime::egui::textures::paint(painter, texture, rect, uv, tint, egui::CornerRadius::ZERO);
         }
-        let fixed = match inks.fixed {
-            Some(color) => (svg_set::Layer::FixedMask, color),
-            // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: a white tint leaves them unchanged)
-            None => (svg_set::Layer::Fixed, Color32::WHITE),
-        };
-        let layers = [(svg_set::Layer::Ink, inks.ink), (svg_set::Layer::Accent, inks.accent), fixed];
-        let count = if matches!(self.entry, svg_set::Entry::Catalog(_)) { 1 } else { layers.len() };
-        for (layer, color) in layers.into_iter().take(count) {
-            // Each layer is its own texture, so a disabled icon's one-ink fixed layer and the enabled one as drawn
-            // are both kept.
+        let paint = |layer, color| {
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, layer);
             let drawn = || {
                 let image = self.layer(square.width(), ppp, layer);
                 (!image.pixels.iter().all(|pixel| pixel.a() == 0)).then_some(image)
             };
             let Some(texture) = TextureCache::texture_if(ctx, key, drawn) else {
-                continue;
+                return;
             };
             crate::runtime::egui::textures::paint(painter, texture, rect, uv, color, egui::CornerRadius::ZERO);
+        };
+        match inks {
+            LayerInks::Single(color) => paint(svg_set::Layer::Silhouette, color),
+            LayerInks::Layered { ink, .. } if matches!(self.entry, svg_set::Entry::Catalog(_)) => paint(svg_set::Layer::Silhouette, ink),
+            LayerInks::Layered { ink, accent } => {
+                for &(run, class) in svg_set::runs_of(self.entry).iter() {
+                    let color = match class {
+                        svg_set::Class::Ink => ink,
+                        svg_set::Class::Accent => accent,
+                        // design: allow[raw-colour/const](a white tint preserves a fixed run's own colours)
+                        svg_set::Class::Fixed => Color32::WHITE,
+                    };
+                    paint(svg_set::Layer::Run { run, class }, color);
+                }
+            }
         }
     }
 }
 
-/// The inks an icon's layers paint in: the ink layer, the accent layer, and the fixed layer (`None` paints it as
-/// drawn).
+/// The inks an icon paints in; fixed parts retain their drawn colours in the layered look.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LayerInks {
-    ink: Color32,
-    accent: Color32,
-    fixed: Option<Color32>,
+pub(crate) enum LayerInks {
+    /// Every part paints in one ink.
+    Single(Color32),
+    /// Ink and accent parts take their own inks; fixed parts paint as drawn.
+    Layered {
+        /// The ink of unclassed parts.
+        ink: Color32,
+        /// The ink of accent parts.
+        accent: Color32,
+    },
 }
 
 impl LayerInks {
-    /// Every layer in `color`.
-    pub(crate) fn single(color: Color32) -> Self {
-        LayerInks { ink: color, accent: color, fixed: Some(color) }
-    }
-
     /// The inks of an icon painted in `color`: the accent parts in `colors.accent.solid` and the fixed parts as drawn,
     /// except that with `single_ink` (a disabled component) every layer paints in `color`, and with `on_dark` (a strong
     /// fill or scrim, where the accent colour would vanish) the accent parts paint in `color` and the fixed parts stay
     /// as drawn.
     pub(crate) fn of(tokens: &UiTokens, color: Color32, single_ink: bool, on_dark: bool) -> Self {
         if on_dark && !single_ink {
-            return LayerInks { ink: color, accent: color, fixed: None };
+            return LayerInks::Layered { ink: color, accent: color };
         }
         if single_ink {
-            return LayerInks::single(color);
+            return LayerInks::Single(color);
         }
-        LayerInks { ink: color, accent: crate::style::rgba_color(tokens.color.accent.solid), fixed: None }
+        LayerInks::Layered { ink: color, accent: crate::style::rgba_color(tokens.color.accent.solid) }
     }
 }
 

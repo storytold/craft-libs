@@ -6,14 +6,77 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, sample};
-use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientStops, OpacityStop, StopDrop, StopRef, StopRows};
+use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, vec2};
+use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
 const BLUE: Srgba = Srgba::rgb(0.0, 0.0, 1.0);
+
+#[trial]
+fn a_diagonal_ramp_covers_a_rect_with_equal_colour_along_each_contour() {
+    let rect = Rect::from_min_size(pos2(-10.0, 20.0), vec2(80.0, 32.0));
+    let mesh = GradientRamp::diagonal_mesh(rect, &[(0.0, Srgba::BLACK), (1.0, Srgba::WHITE)]).unwrap();
+    assert_eq!(mesh.vertices.first().unwrap().pos, rect.left_top());
+    assert_eq!(mesh.vertices.last().unwrap().pos, rect.right_bottom());
+    let (pairs, remainder) = mesh.vertices.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for [a, b] in pairs {
+        assert_eq!(a.color, b.color);
+        for vertex in [a, b] {
+            let at = ((vertex.pos.x - rect.left()) / rect.width() + (vertex.pos.y - rect.top()) / rect.height()) * 0.5;
+            assert!((f32::from(vertex.color.r()) - at * 255.0).abs() <= 1.0);
+        }
+    }
+    let middle: Vec<_> = mesh.vertices.iter().filter(|v| v.pos == rect.right_top() || v.pos == rect.left_bottom()).collect();
+    assert_eq!(middle.len(), 2);
+    assert_eq!(middle[0].color, middle[1].color);
+    let (triangles, remainder) = mesh.indices.as_chunks::<3>();
+    assert!(remainder.is_empty());
+    let area: f32 = triangles
+        .iter()
+        .map(|[a, b, c]| {
+            let (a, b, c) = (mesh.vertices[*a as usize].pos, mesh.vertices[*b as usize].pos, mesh.vertices[*c as usize].pos);
+            let (ab, ac) = (b - a, c - a);
+            (ab.x * ac.y - ab.y * ac.x).abs() * 0.5
+        })
+        .sum();
+    assert!((area - rect.area()).abs() < 0.01, "the bands must cover the rectangle without gaps");
+}
+
+#[trial]
+fn a_diagonal_ramp_keeps_held_ends_premultiplied_colour_and_hard_steps() {
+    let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(64.0, 64.0));
+    let transparent_red = Srgba::new(1.0, 0.0, 0.0, 0.0);
+    let colors = [(0.125, transparent_red), (0.5, BLUE), (0.5, Srgba::WHITE), (0.875, Srgba::WHITE)];
+    let mesh = GradientRamp::diagonal_mesh(rect, &colors).unwrap();
+    assert_eq!(mesh.vertices.first().unwrap().color, Color32::TRANSPARENT);
+    assert_eq!(mesh.vertices.last().unwrap().color, Color32::WHITE);
+    let hard_step: Vec<_> = mesh.vertices.iter().filter(|v| v.pos == rect.right_top()).map(|v| v.color).collect();
+    assert_eq!(hard_step, [Color32::BLUE, Color32::WHITE]);
+    for vertex in &mesh.vertices {
+        let at = ((vertex.pos.x - rect.left()) / rect.width() + (vertex.pos.y - rect.top()) / rect.height()) * 0.5;
+        if at < 0.5 {
+            assert_eq!(vertex.color.r(), 0, "hidden transparent red cannot bleed into blue");
+            assert_eq!(vertex.color.b(), vertex.color.a());
+        }
+    }
+}
+
+#[trial]
+fn a_diagonal_ramp_refuses_invalid_geometry_and_missing_stops() {
+    let colors = [(0.0, Srgba::BLACK), (1.0, Srgba::WHITE)];
+    let point = pos2(10.0, 20.0);
+    let rect = Rect::from_min_size(point, vec2(64.0, 64.0));
+    assert!(GradientRamp::diagonal_mesh(rect, &[]).is_none());
+    assert!(GradientRamp::diagonal_mesh(rect, &[(f32::NAN, Srgba::BLACK)]).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(point, point), &colors).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(point, pos2(f32::NAN, 64.0)), &colors).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(pos2(-f32::MAX, 0.0), pos2(f32::MAX, 1.0)), &colors).is_none());
+}
 
 fn red_to_blue() -> GradientStops {
     GradientStops::new(vec![ColorStop::new(0.0, RED).with_tag(7), ColorStop::new(1.0, BLUE).with_tag(9)])
@@ -126,6 +189,22 @@ fn a_colour_request_carries_the_rect_of_what_asked() {
     let requested = std::mem::take(&mut rig.seen.borrow_mut().requested);
     let Some(&(2, Some(rect))) = requested.last() else { panic!("the well asks for the selected stop's colour at a place: {requested:?}") };
     assert!(rect.intersects(well.rect), "at the well: {rect:?}, well {:?}", well.rect);
+}
+
+/// A second press on a colour marker requests that stop's picker once, anchored beneath that marker.
+#[trial]
+fn a_double_click_on_a_colour_stop_requests_its_colour() {
+    let mut rig = rig(three(), StopRules::default(), false);
+    let marker = rig.marker("Color stop 2 of 3");
+    let tag = rig.stops.borrow().color[1].tag;
+    rig.fixture.click(&marker).click(&marker).settle();
+    let seen = rig.seen.borrow();
+    let [(index, Some(rect))] = seen.requested.as_slice() else { panic!("one colour request at its marker: {:?}", seen.requested) };
+    let selected = seen.selected.expect("the double-clicked stop is selected");
+    assert_eq!(selected, StopRef::Color(*index), "the requested colour belongs to the selected stop");
+    assert_eq!(rig.stops.borrow().color[*index].tag, tag, "the requested stop is the one under the pointer");
+    assert!(rect.x_range().contains(marker.center().x), "the picker is anchored under the marker");
+    assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
 }
 
 #[trial]
@@ -299,6 +378,39 @@ fn ramp_ends(enabled: bool) -> (Vec<Color32>, Vec<Color32>) {
         .collect();
     let hue = |keep: fn(Color32) -> bool| colors.iter().copied().filter(|&c| c.a() > 0 && keep(c)).collect::<Vec<_>>();
     (hue(|c| c.r() > 0 && c.g() == 0 && c.b() == 0), hue(|c| c.b() > 0 && c.r() == 0 && c.g() == 0))
+}
+
+/// Under `StopFields::Transparency` the selected stop's Transparency is its opacity turned round: a 60 % opaque stop
+/// reads 40 % transparent, a transparency set on the slider leaves the stop that much less opaque, and Remove stop
+/// takes the stop off.
+#[trial]
+fn transparency_stop_fields_edit_the_opacity_turned_round_and_remove_the_stop() {
+    let start = GradientStops::new(vec![
+        ColorStop::new(0.0, Srgba { a: 0.6, ..RED }).with_tag(1),
+        ColorStop::new(0.5, Srgba::BLACK).with_tag(2),
+        ColorStop::new(1.0, BLUE).with_tag(3),
+    ]);
+    let stops = Rc::new(RefCell::new(start));
+    let shared = stops.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut stops = shared.borrow_mut();
+        let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops))
+            .rules(StopRules::new(StopRows::Combined))
+            .stop_fields(StopFields::Transparency)
+            .show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Opacity").is_none() && fixture.by_label("Location").is_none(), "no Opacity or Location field");
+    assert!(fixture.by_label("Position").is_some(), "the location reads as Position");
+    let transparency = fixture.by_label("Transparency").expect("the Transparency slider");
+    let shown = fixture.tree().value_of(transparency.node).unwrap_or_default().to_owned();
+    assert!(shown.starts_with("40"), "a 60 % opaque stop reads 40 % transparent: {shown:?}");
+    fixture.access(AccessActionKind::SetValue(25.0), &transparency).settle();
+    let alpha = stops.borrow().color[0].color.a;
+    assert!((alpha - 0.75).abs() < 1e-3, "25 % transparent leaves the stop 75 % opaque: {alpha}");
+    let remove = fixture.by_label("Remove stop").expect("the Remove stop button");
+    fixture.click(&remove).settle();
+    assert_eq!(stops.borrow().color.iter().map(|s| s.tag).collect::<Vec<_>>(), vec![2, 3], "Remove stop takes the selected stop off");
 }
 
 /// A disabled editor paints its ramp, data painted with its content painter, dimmer than an enabled one, and the
