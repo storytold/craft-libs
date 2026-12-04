@@ -8,7 +8,7 @@ mod full;
 pub(crate) mod screen_pick;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-mod value;
+pub(crate) mod value;
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
-pub use channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, TrackRamp};
 pub(crate) use full::TWO_COLUMNS;
 pub use value::ColorConstraint;
 use value::Rules;
@@ -106,6 +106,8 @@ pub struct ColorPickerOutput {
     pub events: EditEvents<PickedColor>,
     /// The screen-pick button's press this pass.
     pub screen_pick: Option<ScreenPickGesture>,
+    /// The compare block's current half was activated this pass.
+    pub restored: bool,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -181,6 +183,7 @@ struct Collected {
     edits: EditEvents<PickedColor>,
     /// Colours the compare swatch and the warning chips set.
     clicks: Vec<PickedColor>,
+    restored: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
     /// The mode the "Field shows" group picked.
@@ -303,6 +306,10 @@ pub struct ColorPicker<'a> {
     /// picker's first show.
     #[prop(into)]
     compare: Option<Mixed<PickedColor>>,
+    /// The compare block's current half shows no colour (the "no colour" diagonal) and is not a restore button; the
+    /// host has no colour to go back to.
+    #[prop]
+    compare_none: bool,
     warnings: Vec<ColorWarning>,
     /// Applied to every colour before it is reported, after Only Web Colors' snap.
     #[prop(func = "Fn(Srgba) -> Srgba")]
@@ -330,6 +337,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper: false,
             eyedropper_busy: false,
             compare: None,
+            compare_none: false,
             warnings: Vec::new(),
             constrain: None,
             sampled: None,
@@ -388,6 +396,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper,
             eyedropper_busy,
             compare,
+            compare_none,
             warnings,
             constrain,
             sampled,
@@ -401,6 +410,7 @@ impl<'a> ColorPicker<'a> {
             models: models.clone(),
             warnings,
             compare: compare.is_some(),
+            no_current: compare_none,
             alpha,
             dynamic_tracks,
             eyedropper,
@@ -423,8 +433,8 @@ impl<'a> ColorPicker<'a> {
             events: EditEvents::new(),
         };
         let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick }
+        let (events, screen_pick, restored) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, restored }
     }
 }
 
@@ -454,7 +464,7 @@ struct Run<'s, 'a> {
 }
 
 impl<'a> Run<'_, 'a> {
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>) {
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -462,7 +472,9 @@ impl<'a> Run<'_, 'a> {
             Some(held) => held.read(&mut *body).and_then(|held| held.same().copied()).unwrap_or(false),
             None => memo.web,
         };
-        let rules = Rules { web: held_web, constrain: self.constrain.clone() };
+        let exact_rgb =
+            self.models.iter().copied().find(|model| model.id() == "rgb" && model.channel_precision() == craft_theme::ChannelPrecision::Float32);
+        let rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb };
 
         // The Full layout shows a mode its models offer.
         if self.full {
@@ -522,9 +534,9 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().web = on,
             }
             if on {
-                let snapped_rules = Rules { web: true, constrain: self.constrain.clone() };
+                let snapped_rules = Rules { web: true, constrain: self.constrain.clone(), exact_rgb };
                 let snapped = snapped_rules.apply(self.latest.color);
-                if !snapped.same_rgb8(self.latest.color) {
+                if !snapped_rules.same(snapped, self.latest.color) {
                     let next = self.latest.with_color(snapped, &snapped_rules);
                     self.set(body, next);
                 }
@@ -539,7 +551,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick)
+        (std::mem::take(&mut self.events), got.screen_pick, got.restored)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the

@@ -89,7 +89,9 @@ impl<'a> RotateView<'a> {
     }
 
     /// The compass' rect in the top corner of `canvas` where the reading direction ends, a medium thumbnail side
-    /// across (`size.thumb.md`, as the old `compass_rect`), inset from the canvas edges by the stack gap.
+    /// across (`size.thumb.md`, as the old `compass_rect`), inset from the canvas edges by the stack gap. A canvas that
+    /// shows scroll bars passes [`CanvasScrollbars::clear_of`](super::CanvasScrollbars::clear_of) its rect, so the
+    /// vertical bar does not cover the compass.
     pub fn compass_rect(ui: &Ui, canvas: Rect) -> Rect {
         let env = Env::of(ui);
         let corner = if env.direction.is_rtl() { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };

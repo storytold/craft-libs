@@ -65,8 +65,11 @@ pub fn dialog_reply(host: &mut DialogHost, ctx: &Context, method: &str, params: 
         _ => None,
     };
     let result = dialog_method(host, ctx, method, params)?;
-    let held = named.filter(|&id| method == "ui.dialog.confirm" && result.is_ok() && host.held_state(id) == Some(HeldOk::Waiting));
-    Some(match held.and_then(|id| Some((id, host.open_serial(id)?))) {
+    let held = named.filter(|_| method == "ui.dialog.confirm" && result.is_ok()).and_then(|id| {
+        let (open, state) = host.held_state_with_open_serial(id)?;
+        matches!(state, Some(HeldOk::Waiting)).then_some((id, open))
+    });
+    Some(match held {
         Some((dialog, open)) => Reply::AfterHeldOk { dialog, open, refused },
         None => Reply::from_result(result),
     })

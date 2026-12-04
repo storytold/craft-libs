@@ -112,11 +112,12 @@ fn space_lines(out: &mut Lines, space: &SpaceTokens) {
     for (k, v) in [("control", control), ("regular", regular), ("dialog", dialog), ("roomy", roomy), ("chip", chip), ("segment", segment)] {
         out.line(&format!("space.pad.{k}"), len(*v));
     }
-    let Insets { screen, page_side, page_margin, page_gap } = inset;
+    let Insets { screen, page_side, page_margin, page_gap, fit } = inset;
     out.line("space.inset.screen", len(*screen));
     out.line("space.inset.page_side", len(*page_side));
     out.line("space.inset.page_margin", len(*page_margin));
     out.line("space.inset.page_gap", len(*page_gap));
+    out.line("space.inset.fit", len(*fit));
 }
 
 fn size_lines(out: &mut Lines, size: &SizeTokens) {

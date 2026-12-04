@@ -63,6 +63,10 @@ craft-proof Language data, embedded at build time from craft-i18n's language-dat
   THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
   OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
   POSSIBILITY OF SUCH DAMAGE.
+mikktspace 0.3.0 (https://crates.io/crates/mikktspace/0.3.0), a dependency of crates/mesh-ops,
+  is MIT OR Apache-2.0. Its src/generated.rs, a translation of Morten S. Mikkelsen's C
+  MikkTSpace, carries that original's 2011 zlib-style notice, which must not be removed or
+  altered; crates/mesh-ops/ATTRIBUTION.md reproduces it in full.
 crates/text/assets/hyphen/en-us.pat: CC0-1.0, trained from en-us.dic by DesignCraft's trainer.
 crates/text/assets/spell/en-us-scowl-50.txt.deflate: SCOWL (Spell Checker Oriented Word Lists)
   2020.12.07, size 50, American English, Copyright 2000-2018 by Kevin Atkinson, http://wordlist.aspell.net/.
@@ -229,6 +233,37 @@ The colour management module in crates/cms is extracted from:
   Licensed MIT OR Apache-2.0. Its generated ICC profile is dedicated to the public domain
   (CC0-1.0); see ATTRIBUTION.md.
 
+The mesh operations in crates/mesh-ops are moved from:
+- TextureCraft, crates/geom (src/mesh.rs, bvh.rs, primitives.rs, gbuffer.rs, unwrap.rs,
+  camera.rs and their tests), revision 386630ee85cb22679295b24013575d1aecb39ad2.
+  https://github.com/storytold/texturecraft
+  Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors.
+- MaterialCraft, crates/geom/src/mesh.rs (subdivision and its test), revision
+  3133062968b8a1566eda12a357cb06062db16687.
+  https://github.com/storytold/materialcraft
+  Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
+  All licensed MIT OR Apache-2.0.
+
+The image-based lighting in crates/pbr (craft-pbr) is adapted from:
+- TextureCraft, crates/render/src/ibl.rs, revision fe8ee1bdb0243335560d3e726633cc0433ee99fc,
+  copied without its tests to crates/pbr/tests/it/reference/texturecraft.rs.
+  https://github.com/storytold/texturecraft
+  Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors.
+- MaterialCraft, crates/render/src/ibl.rs, revision 4ff5af9af7371613ee37b186e03caf49ee6dbd88,
+  whose differing parts are copied to crates/pbr/tests/it/reference/materialcraft.rs.
+  https://github.com/storytold/materialcraft
+  Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
+The BRDF, environment BRDF and default environment in crates/pbr are adapted from:
+- EffectCraft, crates/render/src/three_d/adv/shade.rs and adv/scene.rs, revision
+  41da144555a1c8ddbbe94876a00259832322d00c, whose shading functions and default environment
+  are copied to crates/pbr/tests/it/reference/effectcraft.rs.
+  https://github.com/storytold/effectcraft
+  Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
+The WGSL text in crates/pbr/src/shade.wgsl is adapted from:
+- EffectCraft, crates/gpu/src/shaders/advanced3d.wgsl, revision
+  f4d45dfef3a280d96aff1d4eb5f1950160adefc2 (above).
+All four sources are licensed MIT OR Apache-2.0. crates/pbr/README.md lists the changes from them.
+
 Optional PDF writer
 
 Krilla 0.8.2 (https://github.com/LaurenzV/krilla), MIT OR Apache-2.0.
@@ -268,10 +303,18 @@ applications retain their own document-font selection and licensing policy.
 linesweeper
 
 linesweeper 0.5.0 (https://crates.io/crates/linesweeper/0.5.0), MIT OR Apache-2.0, is stored in
-vendor/linesweeper with its upstream license files and local patches, to src/sweep/sweep_line.rs,
-src/curve/mod.rs, src/curve/line.rs and docs/sweep.typ. Its manifest names Joe Neeman as author, and
-its LICENSE-MIT reads "Copyright (c) 2018 Raph Levien". See vendor/linesweeper/README.craft.md and
-vendor/linesweeper/SOURCE.json for provenance, the local patches and the files left out.
+vendor/linesweeper with its upstream license files and local changes. Its manifest names Joe Neeman
+as author, and its LICENSE-MIT reads "Copyright (c) 2018 Raph Levien". See
+vendor/linesweeper/README.craft.md and vendor/linesweeper/SOURCE.json for provenance, the local
+changes and the files left out.
+
+kurbo
+
+kurbo 0.13.1 (https://crates.io/crates/kurbo/0.13.1, https://github.com/linebender/kurbo), MIT OR
+Apache-2.0, is stored in vendor/kurbo with its upstream license files and local patches, to
+src/stroke.rs. Its source files carry "Copyright <year> the Kurbo Authors" lines (2018 to 2026),
+and its LICENSE-MIT reads "Copyright (c) 2018 Raph Levien". See vendor/kurbo/README.craft.md and
+vendor/kurbo/SOURCE.json for provenance and the local patches.
 
 Platform lifecycle source provenance
 
@@ -443,3 +486,142 @@ The Y4M range-backed source in crates/media-source/src/y4m.rs adapts FilmCraft's
 original implementation (3f137a7ed420cac79b32145f5243b7f98b31f71c), licensed
 MIT OR Apache-2.0. Source notice retained:
 Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors.
+
+The CPU renderer in crates/raster3d (rasterizer, shading, shadow maps, resolve and encoding) and
+the copy of it in crates/raster3d/tests/it/reference/ are moved from:
+- EffectCraft, crates/render/src/three_d/adv.rs, adv/raster.rs, adv/shade.rs and adv/scene.rs,
+  revision 2f16feb12f4d5ef601b35b2858f9c9a87077f61e, licensed under the MIT License or the Apache
+  License, Version 2.0, at your option.
+  https://github.com/storytold/effectcraft
+  Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
+
+Media catalog SQLite dependencies
+
+The bundled SQLite 3.54.1 database engine is in the public domain.
+https://sqlite.org/copyright.html
+
+rusqlite-0.43.0 and libsqlite3-sys-0.40.0
+Copyright (c) 2014 The rusqlite developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+hashlink-0.12.2
+This work is derived in part from the `linked-hash-map` crate, Copyright (c)
+2015 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+fallible-iterator-0.3.0
+Copyright (c) 2015 The rust-openssl-verify Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+fallible-streaming-iterator-0.1.9
+Copyright (c) 2016 The fallible-streaming-iterator Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+vcpkg-0.2.15
+Copyright (c) 2017 Jim McGrath
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+The camera fit in crates/raster3d/src/camera.rs and the copy of it in
+crates/raster3d/tests/it/reference/pdfcraft.rs are adapted from:
+- PdfCraft, crates/prc-render/src/render.rs and src/vec3.rs, revision
+  4f23ee1c1c2afc6611ca3a71b38162f6259629fb, licensed under the MIT License or the Apache License,
+  Version 2.0, at your option.
+  https://github.com/storytold/pdfcraft
+  Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors.

@@ -6,12 +6,19 @@ pub(crate) mod clipboard;
 pub(crate) mod control_click;
 pub(crate) mod cursor;
 pub(crate) mod derived;
+pub(crate) mod disabled_requests;
 pub(crate) mod elapsed;
 pub(crate) mod env;
 pub(crate) mod fingers;
 pub(crate) mod focus;
+pub(crate) mod fork;
 pub(crate) mod frame;
+pub(crate) mod key_releases;
 pub(crate) mod latch;
+pub(crate) mod layout_memory;
+pub(crate) mod leftover_events;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod lifetime;
 pub(crate) mod memory;
 pub(crate) mod part_request;
 pub(crate) mod paste;
@@ -26,3 +33,4 @@ pub(crate) mod windows;
 pub(crate) mod words;
 
 pub(crate) mod screenshot;
+pub(crate) mod shown;

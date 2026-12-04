@@ -355,8 +355,9 @@ impl W {
 // Reading
 // ---------------------------------------------------------------------------------------------
 
-struct R<'a> {
-    cf: CompoundFile<'a>,
+struct R<'a, 'b> {
+    cf: &'b CompoundFile<'a>,
+    deferred: Option<&'b mut std::collections::HashMap<[u8; 32], usize>>,
     paths: Vec<Vec<u16>>,
     objects: usize,
     materialized_stream_bytes: usize,
@@ -377,9 +378,18 @@ const MAX_PATH_BYTES: usize = 64 << 20;
 /// Parse the object tree of an AAF compound file (the root object).
 pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
     let cf = CompoundFile::open(bytes).map_err(|e| e.to_string())?;
+    read_tree(&cf, None)
+}
+
+pub(super) fn read_tree(cf: &CompoundFile<'_>, deferred: Option<&mut std::collections::HashMap<[u8; 32], usize>>) -> Result<Obj, String> {
     cf.validate_root_chain().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
-    if let Ok(rp) = cf.read_path("referenced properties")
+    let references = if deferred.is_some() {
+        cf.child(0, "referenced properties").map(|id| cf.read_capped(id, MAX_PATH_BYTES as u64)).transpose().map_err(|e| e.to_string())?
+    } else {
+        cf.read_path("referenced properties").ok()
+    };
+    if let Some(rp) = references
         && rp.len() >= 7
     {
         let count = u16::from_le_bytes([rp[1], rp[2]]) as usize;
@@ -396,7 +406,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
             }
         }
     }
-    let mut r = R { cf, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0 };
+    let mut r = R { cf, deferred, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0 };
     r.obj(0, 0)
 }
 
@@ -407,14 +417,14 @@ fn rd_u32(b: &[u8], at: usize) -> Option<u32> {
     b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-impl R<'_> {
+impl R<'_, '_> {
     fn child(&self, parent: usize, name: &str) -> Result<usize, String> {
         self.cf.child(parent, name).ok_or_else(|| bad(format!("missing storage or stream \"{name}\"")))
     }
 
     fn stream(&mut self, parent: usize, name: &str) -> Result<Vec<u8>, String> {
         let id = self.child(parent, name)?;
-        let data = self.cf.read(id).map_err(|e| e.to_string())?;
+        let data = self.cf.read_capped(id, (MAX_MATERIALIZED_STREAM_BYTES - self.materialized_stream_bytes) as u64).map_err(|e| e.to_string())?;
         self.materialized_stream_bytes = self
             .materialized_stream_bytes
             .checked_add(data.len())
@@ -460,6 +470,7 @@ impl R<'_> {
         let mut records = Properties::new(&props).map_err(framing)?;
         // A properties stream can name tens of thousands of ids: do not rescan all earlier ids.
         let mut seen = std::collections::HashSet::with_capacity(records.remaining_count());
+        let mut essence_stream = None;
         while let Some(pid) = records.next_id() {
             if !seen.insert(pid) {
                 return Err(bad("duplicate property id"));
@@ -523,11 +534,27 @@ impl R<'_> {
                 }
                 SF_DATA_STREAM => {
                     let name = utf16_of(v.get(1..).unwrap_or(&[]));
+                    if self.deferred.is_some() {
+                        let id = self.child(entry, &name)?;
+                        if self.cf.entry(id).is_none_or(|e| e.kind != EntryKind::Stream) {
+                            return Err(bad("data stream property does not reference a stream"));
+                        }
+                        if o.class == super::ids::cls::ESSENCE_DATA && pid == super::ids::pid::ESSENCE_STREAM {
+                            essence_stream = Some(id);
+                        }
+                        continue;
+                    }
                     Value::Stream(self.stream(entry, &name)?)
                 }
                 _ => Value::Data(v.to_vec()),
             };
             o.props.push((pid, value));
+        }
+        if let (Some(map), Some(stream)) = (self.deferred.as_mut(), essence_stream) {
+            let id = o.mob_id(super::ids::pid::ESSENCE_MOB_ID).ok_or_else(|| bad("missing essence MobID"))?;
+            if map.insert(id, stream).is_some() {
+                return Err(bad("duplicate embedded essence MobID"));
+            }
         }
         Ok(o)
     }

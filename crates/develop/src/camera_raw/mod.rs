@@ -231,6 +231,8 @@ fn box_mean(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
         }
         out
     });
+    // The vertical bands no longer borrow the horizontal pass.
+    drop(tmp);
     let mut out = vec![0.0f32; w * h];
     for (b, band) in bands.iter().enumerate() {
         let (x0, x1) = (b * BAND, ((b + 1) * BAND).min(w));
@@ -306,14 +308,21 @@ fn guided_fast(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> 
 fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
     let mi = box_mean(i, w, h, r);
     let mp = box_mean(p, w, h, r);
-    let ip: Vec<f32> = i.iter().zip(p).map(|(a, b)| a * b).collect();
-    let ii: Vec<f32> = i.iter().map(|a| a * a).collect();
-    let mip = box_mean(&ip, w, h, r);
-    let mii = box_mean(&ii, w, h, r);
+    let mip = {
+        let ip: Vec<f32> = i.iter().zip(p).map(|(a, b)| a * b).collect();
+        box_mean(&ip, w, h, r)
+    };
+    let mii = {
+        let ii: Vec<f32> = i.iter().map(|a| a * a).collect();
+        box_mean(&ii, w, h, r)
+    };
     let a: Vec<f32> = (0..w * h).map(|k| (mip[k] - mi[k] * mp[k]) / (mii[k] - mi[k] * mi[k] + eps)).collect();
     let b: Vec<f32> = (0..w * h).map(|k| mp[k] - a[k] * mi[k]).collect();
+    drop((mi, mp, mip, mii));
     let ma = box_mean(&a, w, h, r);
+    drop(a);
     let mb = box_mean(&b, w, h, r);
+    drop(b);
     (0..w * h).map(|k| ma[k] * i[k] + mb[k]).collect()
 }
 
@@ -846,12 +855,13 @@ fn sharpening_detail(detail: f32) -> f32 {
 fn detail(px: &mut [[f32; 4]], w: usize, h: usize, d: &Detail) {
     // Work in Y + chroma (BT.709 luma, B−Y, R−Y).
     let mut y: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]])).collect();
+    // Run the guided filter before allocating chroma. Both chroma planes still use the original luminance.
+    let luminance = d.luminance.as_ref().map(|n| (guided(&y, &y, w, h, n.radius, n.eps), n.keep));
     let mut cb: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[2] - l).collect();
     let mut cr: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[0] - l).collect();
-    if let Some(n) = &d.luminance {
-        let smooth = guided(&y, &y, w, h, n.radius, n.eps);
+    if let Some((smooth, keep)) = luminance {
         for i in 0..w * h {
-            y[i] = smooth[i] + (y[i] - smooth[i]) * n.keep;
+            y[i] = smooth[i] + (y[i] - smooth[i]) * keep;
         }
     }
     if let Some(c) = &d.color {
