@@ -23,8 +23,16 @@ struct Rig {
     picked: Cell<Option<NumberPick>>,
     range: Option<RangeInclusive<f64>>,
     presets: Vec<Entry<NumberPick>>,
+    looks: Looks,
+}
+
+/// How the rig's field writes and steps its value.
+#[derive(Clone, Copy, Default)]
+struct Looks {
     /// The field writes whole numbers (`fixed_decimals(0)`).
     whole: bool,
+    /// An arrow step keeps the value's decimals (`step_keeps_decimals`).
+    keeps: bool,
 }
 
 impl Rig {
@@ -36,15 +44,15 @@ impl Rig {
             picked: Cell::new(None),
             range,
             presets: Vec::new(),
-            whole: false,
+            looks: Looks::default(),
         };
         rig.idle(3);
         rig
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        let Rig { frames, value, rect, picked, range, presets, whole } = self;
-        frames.frame(events, |ui| show(ui, value, rect, picked, range, presets, *whole));
+        let Rig { frames, value, rect, picked, range, presets, looks } = self;
+        frames.frame(events, |ui| show(ui, value, rect, picked, range, presets, *looks));
     }
 
     fn idle(&mut self, frames: usize) {
@@ -54,16 +62,16 @@ impl Rig {
     }
 
     fn focus(&mut self) {
-        let Rig { frames, value, rect, picked, range, presets, whole } = self;
+        let Rig { frames, value, rect, picked, range, presets, looks } = self;
         let at = rect.get().center();
-        click(frames, at, &mut |ui| show(ui, value, rect, picked, range, presets, *whole));
+        click(frames, at, &mut |ui| show(ui, value, rect, picked, range, presets, *looks));
         self.idle(2);
     }
 
     fn drag(&mut self, by: Vec2) {
-        let Rig { frames, value, rect, picked, range, presets, whole } = self;
+        let Rig { frames, value, rect, picked, range, presets, looks } = self;
         let from = rect.get().center();
-        drag(frames, from, by, &mut |ui| show(ui, value, rect, picked, range, presets, *whole));
+        drag(frames, from, by, &mut |ui| show(ui, value, rect, picked, range, presets, *looks));
         self.idle(2);
     }
 
@@ -84,7 +92,7 @@ fn show(
     picked: &Cell<Option<NumberPick>>,
     range: &Option<RangeInclusive<f64>>,
     presets: &[Entry<NumberPick>],
-    whole: bool,
+    looks: Looks,
 ) {
     let mut guard = value.borrow_mut();
     let mut field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size");
@@ -94,8 +102,11 @@ fn show(
     if !presets.is_empty() {
         field = field.presets(presets);
     }
-    if whole {
+    if looks.whole {
         field = field.fixed_decimals(0);
+    }
+    if looks.keeps {
+        field = field.step_keeps_decimals();
     }
     let out = field.show(ui);
     rect.set(out.response.rect);
@@ -141,6 +152,24 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
 }
 
+/// A field whose steps keep the value's decimals adds or takes away exactly the step from the value as it is, Shift ten
+/// steps, and stops silently at an end of the range.
+#[trial]
+fn arrows_on_a_field_that_keeps_decimals_step_from_the_value_as_it_is() {
+    let mut rig = Rig::new(2.5, Some(0.0..=14.0));
+    rig.looks.keeps = true;
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(3.5), "up from 2.5 keeps the half");
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(1.5), "down from 3.5 keeps the half");
+    rig.key(Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(rig.value(), Some(11.5), "Shift adds ten steps to the value as it is");
+    rig.key(Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(rig.value(), Some(14.0), "a step past the end stops there");
+}
+
 /// A drag on a field that is not in edit scrubs it; once a click has put it in edit, a drag is the text's.
 #[trial]
 fn a_drag_scrubs_a_field_not_in_edit_and_is_the_text_s_in_edit() {
@@ -161,7 +190,7 @@ fn a_fine_step_moves_only_as_far_as_the_decimals_show() {
     rig.key(Key::ArrowUp, Modifiers::ALT);
     let fine = rig.value().unwrap_or_default() - 5.0;
     let mut whole = Rig::new(5.0, None);
-    whole.whole = true;
+    whole.looks.whole = true;
     whole.focus();
     whole.key(Key::ArrowUp, Modifiers::ALT);
     let plain = whole.value().unwrap_or_default() - 5.0;

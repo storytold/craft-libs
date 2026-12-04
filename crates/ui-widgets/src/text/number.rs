@@ -243,6 +243,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// An arrow key, a step button or an assistive step adds or takes away the step from the value as it is, keeping
+    /// its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The range still
+    /// holds: a step past an end stops there.
+    #[prop(flag)]
+    step_keeps_decimals: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -367,6 +372,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             snap_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
+            step_keeps_decimals: false,
             automatic: false,
             mixed_word: false,
             derived: false,
@@ -752,6 +758,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
+            None if self.step_keeps_decimals => rule.offset(from, notches, scale),
             None => rule.stepped(from, notches, scale),
         };
         if let Some(next) = self.write_number(self.to_stored(next)) {

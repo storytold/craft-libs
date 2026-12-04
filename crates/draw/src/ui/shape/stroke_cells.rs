@@ -88,7 +88,8 @@ impl<'a> StrokeCells<'a> {
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let mut events = Vec::new();
-        let cell = width_cell(&words, &units, pixels_per_inch, appearance);
+        // In a bar, an arrow step keeps the width's decimals; the Appearance section's cell snaps as before.
+        let cell = width_cell(&words, &units, pixels_per_inch, appearance).step_keeps_decimals();
         let hidden = SideLabel::new().kind(LabelKind::Hidden);
         let (width, out_of_range) = Field::new(cell.caption.clone())
             .id_salt(cell.key)

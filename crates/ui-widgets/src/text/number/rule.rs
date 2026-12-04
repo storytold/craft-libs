@@ -8,6 +8,10 @@ use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 
+/// The decimals a step that keeps the value's own is rounded to: enough for any field's, few enough to drop the binary
+/// noise of a sum (0.1 + 0.2).
+const KEPT_DECIMALS: usize = 9;
+
 /// A custom step for a number field or slider whose values lie on a ladder instead of a grid.
 pub struct NumberStepper<'a>(Box<dyn Fn(f64, i32, f64) -> f64 + 'a>);
 
@@ -68,6 +72,12 @@ impl Rule {
             at.floor() + n + 1.0
         };
         self.settle(round_to(multiple * size, decimals_for_step(size)))
+    }
+
+    /// The value `notches` steps of `scale` times the step from `from` as it is, its decimals kept (by 1, 2.5 goes up
+    /// to 3.5 and down to 1.5), held to the range.
+    pub(super) fn offset(&self, from: f64, notches: i32, scale: f64) -> f64 {
+        self.settle(round_to(from + f64::from(notches) * self.step * scale, KEPT_DECIMALS))
     }
 
     /// `value` on the nearest multiple of the step.
