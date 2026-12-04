@@ -242,7 +242,8 @@ that draw their own dialog around the panel use it. `PrintDialog` is Photoshop's
 paper, printable area, image box and marks (when the app gives a `PrintSheet`; without one the dialog shows its
 `message`), the panel, and the app's `PrintSection` rows (`ParamRows`), with Print,
 Cancel and Done in the footer. Dragging the image box reports its total travel from the press in paper points as
-`EditEvents`. `HostedPrint` is the same dialog owned by a `DialogHost`. It holds no discovery closure: it asks with
+`EditEvents`. The window is titled "Print Settings" ("Print" with `PrintLayout::Document`) unless the app sets
+`title`. `HostedPrint` is the same dialog owned by a `DialogHost`. It holds no discovery closure: it asks with
 `take_refresh` (the first pass and each Refresh) and the app answers with `listen`, passing `discover()` or its own
 receiver, so a list that needs the app's session works too. `State::listen` takes the receiver and refuses while a
 discovery or a job runs.
