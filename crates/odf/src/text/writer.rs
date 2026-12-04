@@ -181,17 +181,13 @@ fn close_lists(out: &mut String, stack: &mut Vec<ListPart>, depth: usize) {
 
 /// The `xml:id` of the list markup `xml` (kept as read) begins with, if it does.
 fn list_xml_id(xml: &str) -> Option<String> {
-    let head = xml.strip_prefix("<text:list")?.split('>').next()?;
-    let at = head.find("xml:id=\"")? + "xml:id=\"".len();
-    let len = head.get(at..)?.find('"')?;
-    head.get(at..at + len).map(str::to_string)
+    super::kept::raw_attr(super::kept::start_tag(xml.strip_prefix("<text:list")?), "xml:id").map(str::to_string)
 }
 
 /// The `xml:id` of the list that the list markup `xml` (kept as read) goes on after
 /// (`text:continue-list`).
 fn list_continues(xml: &str) -> Option<String> {
-    let head = xml.strip_prefix("<text:list")?.split('>').next()?;
-    super::kept::raw_attr(head, "text:continue-list").map(str::to_string)
+    super::kept::raw_attr(super::kept::start_tag(xml.strip_prefix("<text:list")?), "text:continue-list").map(str::to_string)
 }
 
 /// Paragraph `p` begins with a column break (Word's), which ODF states on the paragraph.

@@ -523,3 +523,22 @@ fn after_the_first_is_edited(continues: &str) {
     assert!(numbering("Alpha").is_some());
     assert_eq!(numbering("Alpha"), numbering("Beta"), "{continues}: the second list is no longer the first's continuation");
 }
+
+#[test]
+fn a_continuation_is_found_past_a_quoted_greater_than_sign() {
+    let first = r#"<text:list xml:id="part-a" text:style-name="Steps"><text:list-item><text:p>Alpha</text:p></text:list-item></text:list>"#;
+    let second = r#"<text:list xml:id="part-b" x:unknown="a>b" text:continue-list="part-a" text:style-name="Steps"><text:list-item><text:p>Beta</text:p></text:list-item></text:list>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:x="urn:example:x"><office:automatic-styles><text:list-style style:name="Steps"><text:list-level-style-number text:level="1" style:num-format="1"/></text:list-style></office:automatic-styles><office:body><office:text>{first}<text:p>Between</text:p>{second}</office:text></office:body></office:document-content>"#
+    );
+    let mut doc = import(&package(&content, None)).unwrap();
+    // The first list is edited, so it is written anew under another name.
+    doc.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+    let saved = crate::text::tests::content_of(&export(&doc).unwrap());
+    // The second must not keep naming a list that no longer has that name.
+    assert!(!saved.contains(r#"text:continue-list="part-a""#), "{saved}");
+    let back = import(&export(&doc).unwrap()).unwrap();
+    let numbering =
+        |text: &str| back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.ends_with(text)).and_then(|p| p.props.numbering).map(|n| n.num);
+    assert_eq!(numbering("Alpha"), numbering("Beta"), "the second list is no longer the first's continuation");
+}
