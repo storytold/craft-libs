@@ -33,6 +33,7 @@ struct Scene {
     rect: Rect,
     /// How many times the host's leading action was selected.
     leading_actions: usize,
+    leading_action_indices: Vec<usize>,
 }
 
 /// A scene with the frame at its start and no place.
@@ -44,6 +45,7 @@ fn scene() -> Rc<RefCell<Scene>> {
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
         leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }))
 }
 
@@ -95,6 +97,7 @@ fn fixture_inner(scene: &Rc<RefCell<Scene>>, fixed: bool, configure: impl for<'a
             });
             scene.rect = shown.output.rect;
             scene.leading_actions += usize::from(shown.output.leading_action);
+            scene.leading_action_indices.extend(shown.output.leading_action_index);
             shown.output
         });
     });
@@ -340,7 +343,32 @@ fn a_leading_more_action_precedes_the_bar_actions_and_reports_the_pick() {
     assert_eq!(seen(&scene).leading_actions, 0);
     fixture.click(&rows[0]).settle();
     assert_eq!(seen(&scene).leading_actions, 1);
+    assert_eq!(seen(&scene).leading_action_indices, [0]);
     assert!(fixture.by_label("More Properties").is_none(), "the menu has closed");
+}
+
+#[trial]
+fn leading_more_actions_report_the_selected_index_and_do_not_pick_on_escape() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| bar.leading_more_actions(vec!["Apply Cutout".into(), "Preview Mask".into()]));
+    fixture.settle();
+
+    let more = fixture.by_label("More options").expect("the bar has its More button");
+    fixture.click(&more).settle();
+    let rows = ["Apply Cutout", "Preview Mask", "Hide bar", "Reset bar position", "Pin bar position"]
+        .map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the More menu lists {name}")));
+    assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()));
+
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Apply Cutout").is_none(), "Escape dismisses the menu");
+    assert!(seen(&scene).leading_action_indices.is_empty());
+    assert_eq!(seen(&scene).leading_actions, 0);
+
+    pick(&mut fixture, "Preview Mask");
+    assert!(fixture.by_label("Preview Mask").is_none(), "picking an action dismisses the menu");
+    pick(&mut fixture, "Apply Cutout");
+    assert_eq!(seen(&scene).leading_action_indices, [1, 0]);
+    assert_eq!(seen(&scene).leading_actions, 2);
 }
 
 /// Beside the anchor near the canvas's right edge the bar flips to the anchor's other side, and a moved bar whose
@@ -401,6 +429,7 @@ fn a_fixed_task_bar_ignores_a_drag_shows_no_more_menu_and_opens_above_with_no_ro
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
         leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }));
     let mut fixture = fixture(&scene, true);
     fixture.settle();
@@ -464,6 +493,7 @@ fn a_bar_whose_anchor_fills_the_area_keeps_its_members_at_the_bottom_edge() {
             area: Rect::NOTHING,
             rect: Rect::NOTHING,
             leading_actions: 0,
+            leading_action_indices: Vec::new(),
         }));
         let mut fixture = fixture(&scene, fixed);
         fixture.settle();
@@ -519,6 +549,7 @@ fn a_dragged_task_bar_stands_under_the_pointer_in_each_frame_and_writes_its_plac
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
         leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }));
     let mut fixture = fixture(&scene, false);
     fixture.settle();

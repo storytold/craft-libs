@@ -97,7 +97,7 @@ pub struct TaskBar<'a> {
     hang: Hang<'a>,
     place: Bind<'a, TaskBarPlace>,
     rows: Vec<PanelRow>,
-    leading_more_action: Option<Label>,
+    leading_more_actions: Vec<Label>,
     /// Which bar this is: the task bar, a bar over a selection, or a fixed bar.
     #[prop]
     kind: TaskBarKind,
@@ -193,8 +193,10 @@ pub struct TaskBarOutput {
     pub response: Response,
     /// Hide bar was picked from the More menu.
     pub hide: bool,
-    /// The host's leading action was picked from the More menu.
+    /// One of the host's leading actions was picked from the More menu.
     pub leading_action: bool,
+    /// The zero-based index of the host's picked leading action, if any.
+    pub leading_action_index: Option<usize>,
     /// The bar's rect on screen.
     pub rect: Rect,
     /// The bar closed: an outside press, Escape or its anchor going. The caller stops showing it.
@@ -226,7 +228,7 @@ impl TaskBarCx<'_> {
 /// A row of the More menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuPick {
-    Leading,
+    Leading(usize),
     Hide,
     Reset,
     Pin,
@@ -241,7 +243,7 @@ struct MoreMenu {
     pinned: bool,
     /// The host's rows, after the bar's own.
     rows: Vec<PanelRow>,
-    leading_action: Option<Label>,
+    leading_actions: Vec<Label>,
     placed: bool,
     pick: Option<MenuPick>,
 }
@@ -260,16 +262,24 @@ impl MoreMenu {
             (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
         ];
-        let leading = self.leading_action.as_ref();
-        if leading.is_some() {
-            rows.swap(1, 2);
+        let leading = &self.leading_actions;
+        if !leading.is_empty() {
+            // Leading actions use Hide, Reset, Pin regardless of the default menu order.
+            rows.sort_unstable_by_key(|(row, ..)| match row {
+                MenuPick::Hide => 0,
+                MenuPick::Reset => 1,
+                MenuPick::Pin => 2,
+                MenuPick::Leading(_) => 3,
+            });
         }
         let host = &self.rows;
         let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
-            if let Some(label) = leading {
+            for (index, label) in leading.iter().enumerate() {
                 if MenuItem::new(label.clone()).show(ui).ran {
-                    pick = Some(MenuPick::Leading);
+                    pick = Some(MenuPick::Leading(index));
                 }
+            }
+            if !leading.is_empty() {
                 Divider::horizontal().show(ui);
             }
             for (row, icon, name, checked) in rows {
@@ -303,7 +313,7 @@ impl<'a> TaskBar<'a> {
             hang: Hang::Points(anchor),
             place,
             rows: Vec::new(),
-            leading_more_action: None,
+            leading_more_actions: Vec::new(),
             kind: TaskBarKind::Task,
             side: None,
             align: Align::Center,
@@ -333,7 +343,7 @@ impl<'a> TaskBar<'a> {
             hang,
             place: Bind::given(Mixed::Same(TaskBarPlace::default())),
             rows: Vec::new(),
-            leading_more_action: None,
+            leading_more_actions: Vec::new(),
             kind,
             side: None,
             align: Align::Center,
@@ -363,8 +373,14 @@ impl<'a> TaskBar<'a> {
 
     /// Puts a host action above a separator and Hide, Reset, Pin in the More menu.
     /// Selecting it sets [`TaskBarOutput::leading_action`].
-    pub fn leading_more_action(mut self, label: impl Into<Label>) -> Self {
-        self.leading_more_action = Some(label.into());
+    pub fn leading_more_action(self, label: impl Into<Label>) -> Self {
+        self.leading_more_actions(vec![label.into()])
+    }
+
+    /// Sets the host actions above a separator and Hide, Reset, Pin in the More menu, in the given order.
+    /// Selecting one reports its index through [`TaskBarOutput::leading_action_index`]. An empty list keeps the default menu.
+    pub fn leading_more_actions(mut self, labels: Vec<Label>) -> Self {
+        self.leading_more_actions = labels;
         self
     }
 
@@ -383,7 +399,7 @@ impl<'a> TaskBar<'a> {
             hang,
             mut place,
             rows,
-            leading_more_action,
+            leading_more_actions,
             kind,
             side,
             align,
@@ -442,7 +458,7 @@ impl<'a> TaskBar<'a> {
             offered: movable,
             pinned: held.pinned,
             rows,
-            leading_action: leading_more_action,
+            leading_actions: leading_more_actions,
             placed: false,
             pick: None,
         };
@@ -490,10 +506,15 @@ impl<'a> TaskBar<'a> {
                 let _ = shown.settle(|cx, _| place.reborrow().write(cx, &event));
             }
         }
+        let leading_action_index = match pick {
+            Some(MenuPick::Leading(index)) => Some(index),
+            _ => None,
+        };
         let output = TaskBarOutput {
             response: shown.output.response,
             hide: pick == Some(MenuPick::Hide),
-            leading_action: pick == Some(MenuPick::Leading),
+            leading_action: leading_action_index.is_some(),
+            leading_action_index,
             rect,
             closed: shown.output.closed.is_some(),
         };
