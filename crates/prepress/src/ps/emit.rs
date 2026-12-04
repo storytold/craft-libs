@@ -776,10 +776,13 @@ fn coverage(geometry: &GradientGeometry, bounds: Rect) -> Option<BezPath> {
     let reach = |from: Point| corners.iter().map(|c| (*c - from).hypot()).fold(0.0_f64, f64::max) + 1.0;
     let (u, n) = (dc / len, Vec2::new(-dc.y, dc.x) / len);
     let mut cone = BezPath::new();
-    if dr.abs() <= 1e-9 * len {
-        if *start_radius <= 0.0 {
-            return Some(cone);
-        }
+    if start_radius.max(*end_radius) <= 0.0 {
+        // Two points: nothing is painted.
+        return Some(cone);
+    }
+    // A radius that hardly changes is a strip; a zero start radius with any change is the wedge
+    // from the start centre, however narrow.
+    if dr.abs() <= 1e-9 * len && *start_radius > 0.0 {
         let d = reach(*start);
         let (r0, a, b) = (*start_radius, *start - u * d, *start + u * d);
         cone.move_to(a - n * r0);
@@ -942,6 +945,12 @@ mod tests {
         assert!(!strip.contains(Point::new(5.0, 2.5)));
         // The radius grows faster than the center moves: each circle holds the one before.
         assert!(coverage(&radial(0.0, 20.0), bounds).is_none(), "nested circles cover everything");
+        // From a point, a radius change too small for the strip is still the wedge from that
+        // point, not nothing; two points paint nothing.
+        let thin = coverage(&radial(0.0, 5e-9), bounds).unwrap();
+        assert!(thin.contains(Point::new(30.0, 0.0)), "along the axis past the start point");
+        assert!(!thin.contains(Point::new(30.0, 1.0)) && !thin.contains(Point::new(-30.0, 0.0)));
+        assert!(coverage(&radial(0.0, 0.0), bounds).unwrap().is_empty());
     }
 
     #[test]
