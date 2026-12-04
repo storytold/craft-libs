@@ -622,6 +622,30 @@ fn a_keyed_metadata_field_names_its_own_row() {
     assert!(!row.contains(make.rect.center()), "the keyed row is not the Make field");
 }
 
+/// In a field picker a plain click on a field's row flips its check, as a check box's label does, again on the row
+/// already picked; a click on the check box itself flips it once.
+#[trial]
+fn a_click_on_a_picker_fields_row_flips_its_check_once() {
+    let chosen = Rc::new(RefCell::new(vec!["Make".to_owned(), "Model".to_owned()]));
+    let held = chosen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = ["Make", "Model", "Lens"].map(|name| MetadataRow::new(name, "")).to_vec();
+        let groups = vec![MetadataGroup::new("", rows)];
+        let mut keys = held.borrow_mut();
+        let _ = MetadataTable::new("Columns", &groups).choose(Bind::bound(&mut *keys)).show(ui);
+    });
+    fixture.room(egui::Vec2::new(400.0, 300.0)).settle();
+    let model = fixture.by_label("Model").expect("the Model row");
+    fixture.click(&model).settle();
+    assert!(!chosen.borrow().iter().any(|key| key == "Model"), "a click on the row unchecks it: {:?}", chosen.borrow());
+    let model = fixture.by_label("Model").expect("the Model row");
+    fixture.click(&model).settle();
+    assert!(chosen.borrow().iter().any(|key| key == "Model"), "a second click on the picked row checks it again: {:?}", chosen.borrow());
+    let lens = fixture.by_role(Role::CHECK_BOX).get(2).expect("the Lens check box").clone();
+    fixture.click(&lens).settle();
+    assert!(chosen.borrow().iter().any(|key| key == "Lens"), "a click on the check box checks it, once: {:?}", chosen.borrow());
+}
+
 /// A `Content` column of a table with no rows is as wide as its header label: the label shows whole, not elided.
 #[trial]
 fn an_empty_tables_content_column_shows_its_whole_header() {
