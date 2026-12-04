@@ -442,6 +442,12 @@ impl SizedPages {
     fn new(width: u16, height: u16) -> Self {
         SizedPages { fake: FakeThumbSource::new().aspect(u32::from(width), u32::from(height)), width, height }
     }
+
+    /// Every picture fails to render.
+    fn failing(width: u16, height: u16) -> Self {
+        let fake = FakeThumbSource::new().aspect(u32::from(width), u32::from(height)).failing(0..2);
+        SizedPages { fake, width, height }
+    }
 }
 
 impl ThumbSource<usize> for SizedPages {
@@ -464,12 +470,9 @@ impl PageSource for SizedPages {
     }
 }
 
-/// The frame and the paper of the unselected second page of a two-page grid in `arrangement`, and the colour of the
+/// The rects painted in the unselected second page's tile of a two-page grid in `arrangement`, and the colour of the
 /// panel the grid lies on.
-fn frame_of_second_page(
-    pages: impl PageSource + 'static,
-    arrangement: ThumbnailArrangement,
-) -> (egui::epaint::RectShape, egui::epaint::RectShape, egui::Color32) {
+fn rects_of_second_page(pages: impl PageSource + 'static, arrangement: ThumbnailArrangement) -> (Vec<egui::epaint::RectShape>, egui::Color32) {
     let mut picked = Selection::default();
     let panel = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
     let seen = Rc::clone(&panel);
@@ -487,6 +490,16 @@ fn frame_of_second_page(
         .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
         .filter(|rect| tile.contains_rect(rect.rect))
         .collect();
+    (rects, panel.get())
+}
+
+/// The frame and the paper of the unselected second page of a two-page grid in `arrangement`, and the colour of the
+/// panel the grid lies on.
+fn frame_of_second_page(
+    pages: impl PageSource + 'static,
+    arrangement: ThumbnailArrangement,
+) -> (egui::epaint::RectShape, egui::epaint::RectShape, egui::Color32) {
+    let (rects, panel) = rects_of_second_page(pages, arrangement);
     // The picture is the biggest painted fill in the tile; the frame is a visible line stroked round it (not a
     // check box's edge or the selection border, which is clear at rest).
     let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned().expect("the picture");
@@ -495,7 +508,35 @@ fn frame_of_second_page(
         .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.contains_rect(paper.rect))
         .cloned()
         .expect("a visible line round the picture");
-    (frame, paper, panel.get())
+    (frame, paper, panel)
+}
+
+/// While a page's picture failed, the placeholder in its place is the page's shape, so Organize's frame (which hugs
+/// the page) and the placeholder's own edge are one line: no grey block stands taller than the frame and covers
+/// its top and bottom lines.
+#[trial]
+fn the_organize_frame_hugs_a_placeholder_too() {
+    let (rects, _) = rects_of_second_page(SizedPages::failing(842, 595), ThumbnailArrangement::Organize);
+    // The visible lines as long as a page's edge (the check box's is short).
+    let lines: Vec<_> = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.width() > 40.0).collect();
+    assert!(!lines.is_empty(), "a line is drawn round the page");
+    let first = lines[0].rect;
+    for line in &lines {
+        let off =
+            [line.rect.left() - first.left(), line.rect.top() - first.top(), line.rect.right() - first.right(), line.rect.bottom() - first.bottom()];
+        assert!(off.iter().all(|gap| gap.abs() <= 1.0), "the lines {:?} and {:?} are one rect (off by {off:?})", line.rect, first);
+    }
+    let placeholder = rects
+        .iter()
+        .filter(|rect| rect.fill.a() > 0 && rect.rect.width() > 40.0)
+        .max_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+        .expect("the placeholder");
+    assert!(
+        placeholder.rect.height() <= first.height() + 1.0 && placeholder.rect.width() <= first.width() + 1.0,
+        "the placeholder {:?} lies within the frame {:?}",
+        placeholder.rect,
+        first
+    );
 }
 
 /// An unselected thumbnail is framed at rest: a line is stroked round its picture that shows against the panel and

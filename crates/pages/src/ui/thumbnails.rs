@@ -30,7 +30,7 @@ use craft_ui::contract::{
     ReorderMove, ReorderRule, Show as _, ShowCollection as _, Sizing,
 };
 use craft_ui::list::{ThumbAspect, ToggleState};
-use craft_ui::primitives::textures::{Priority, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, texture_side};
+use craft_ui::primitives::textures::{Priority, TextureState, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, fit_rect, texture_side};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::{Env, Label};
@@ -39,7 +39,7 @@ use craft_ui::tile_grid::{
     CaptionPlace, GridEvent, GridZoom, PictureEdge, TailRow, ThumbnailSlider, Tile, TileActionPlace, TileGrid, TileGroup, TileMark, TilePartEvent,
     TileZoom,
 };
-use egui::{Id, Pos2, Response, Ui};
+use egui::{Id, Pos2, Response, Ui, vec2};
 
 /// The thumbnail zoom: 0.5 to 1.5 of the card thumbnail in steps of 0.25, 1 by default (PdfCraft's
 /// `THUMBNAIL_ZOOM_RANGE` and its minus and plus step). The size row's [`ThumbnailSlider`] and the grid's zoom keys
@@ -515,7 +515,13 @@ impl<'a> PageThumbnails<'a> {
                 let ctx = cx.painter.ctx().clone();
                 let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.painter.pixels_per_point());
                 let state = thumbs.state(&ctx, source, &page, &request, Priority::VISIBLE);
-                thumbs.paint(cx, rect, &state, &ThumbPaint::default().paper(paper));
+                // A picture fits itself into the cell; a placeholder (loading, missing or failed) is the page's shape too,
+                // so it fills the page's fitted rect, where Organize's frame lies, not the whole portrait cell.
+                let shown = match state {
+                    TextureState::Ready(_) | TextureState::Loading { stand_in: Some(_), .. } => rect,
+                    _ => fit_rect(rect, vec2(aspect_of(source, page), 1.0)),
+                };
+                thumbs.paint(cx, shown, &state, &ThumbPaint::default().paper(paper));
             })
         });
 

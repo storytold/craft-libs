@@ -752,8 +752,8 @@ impl<'a> Tile<'a> {
     }
 
     /// What a tile adds around its picture: its padding, the caption band under the picture or the column at its
-    /// reading start. A tile grid sizes a tile as the picture plus this. It assumes an open tile (no selection ring
-    /// standing off the picture, as `PictureEdge::Framed` gives): use [`Tile::around`]'s grid sizing for a framed one.
+    /// reading start. A tile grid sizes a tile as the picture plus this. It assumes an open tile: no selection ring
+    /// standing off the picture, as a framed non-band tile has.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
         Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false, 1).around(place, detail)
     }
