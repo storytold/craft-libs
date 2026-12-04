@@ -462,3 +462,62 @@ fn end_actions_sit_between_new_bin_and_the_end_edge_and_report_first() {
         assert_eq!(got, Some(want), "a click reports the button's own place");
     }
 }
+
+/// One item at the root, 10, whose source has no picture (a sound); with `glyph` its kind's glyph (the framework's
+/// film glyph stands in for an app's own sound glyph).
+struct Sound {
+    glyph: bool,
+}
+
+impl BinModel<u32> for Sound {
+    fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
+        if parent.is_none() {
+            out.push(BinEntry::Item(10));
+        }
+    }
+
+    fn item(&self, _: &u32, item: &mut BinItem) {
+        item.name = "Narration.wav".to_owned();
+        item.icon = self.glyph.then(|| craft_behavior::IconId::new("film"));
+    }
+
+    fn cell(&self, _: &u32, _: &ColumnKey) -> String {
+        String::new()
+    }
+
+    fn is_bin(&self, _: &u32) -> bool {
+        false
+    }
+
+    fn parent(&self, _: &u32) -> Option<u32> {
+        None
+    }
+
+    fn count(&self, _: &u32) -> usize {
+        0
+    }
+}
+
+/// The shapes the Icon view paints for an item whose source has no picture, with or without its kind's glyph.
+fn no_picture_shapes(glyph: bool) -> usize {
+    fn count(shapes: &[egui::Shape]) -> usize {
+        shapes.iter().map(|shape| if let egui::Shape::Vec(inner) = shape { count(inner) } else { 1 }).sum()
+    }
+    let mut state = BinState::<u32>::default();
+    state.settings.view = BinView::Icon;
+    let source = craft_ui::primitives::textures::FakeThumbSource::new().blank([10u32]);
+    let mut fixture = Fixture::new(move |ui| {
+        let options = craft_ui::primitives::textures::ThumbnailOptions::default();
+        let thumbs = craft_ui::primitives::textures::Thumbnails::<u32>::in_context(ui.ctx(), "bin-no-picture", options);
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Sound { glyph }).thumbnails(&thumbs, &source).show(ui);
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    count(&fixture.frame_shapes())
+}
+
+/// An item whose source has no picture (a sound) shows its kind's glyph on its tile instead of a blank picture.
+#[trial]
+fn an_item_with_no_picture_shows_its_kinds_glyph_on_its_tile() {
+    let blank = no_picture_shapes(false);
+    assert!(no_picture_shapes(true) > blank, "the glyph adds to the {blank} shapes of a blank tile");
+}

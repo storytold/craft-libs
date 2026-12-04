@@ -158,7 +158,8 @@ pub struct TileBadge {
     pub slot: BadgeSlot,
     /// What the badge shows.
     pub kind: BadgeKind,
-    /// The tone of a text badge.
+    /// The tone of a text badge; a glyph badge in a tone other than the neutral one draws its glyph in that tone's ink
+    /// (a media bin's light accent glyphs).
     pub tone: Tone,
     /// The tooltip, also a part of the tile's accessible name.
     pub tip: Option<Label>,
