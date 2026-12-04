@@ -738,8 +738,8 @@ impl Env {
     /// memoized view shown in it inherits beyond them (`Scoped::scope_key`). `None` where the scope holds an input a key
     /// cannot follow, so a value kept under the key would go stale.
     #[doc(hidden)]
-    pub fn inherited_key(&self) -> Option<u128> {
-        let (scope, follows) = self.scope_key();
+    pub fn inherited_key(&self, ctx: &Context) -> Option<u128> {
+        let (scope, follows) = self.scope_key(ctx);
         follows.then(|| {
             let mut key = crate::contract::MemoKey::new();
             key.feed_hash(&(self.key, scope));
