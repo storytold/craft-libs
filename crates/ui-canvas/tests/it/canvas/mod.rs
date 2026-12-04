@@ -26,6 +26,8 @@ pub(crate) mod raster;
 
 pub(crate) mod rulers;
 
+pub(crate) mod rotate_compass_overlay;
+
 pub(crate) mod scrollbars;
 
 pub(crate) mod snap;
