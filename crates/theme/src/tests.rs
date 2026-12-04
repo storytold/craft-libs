@@ -127,6 +127,26 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
     }
 }
 
+/// FilmCraft's dark Studio draws its info tone in its own blue accent family, as its production event glyphs were, not
+/// in the theme's lavender info seed; its info ink stays readable on the panel and its solid carries text.
+#[test]
+fn filmcraft_studio_dark_info_tone_follows_its_blue_accent() {
+    let theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.studio").unwrap();
+    let app = theme.apps.keys().find(|app| app.as_str() == "filmcraft").unwrap();
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let (own, plain) = (resolve(theme, appearance, Some(app)).tokens, resolve(theme, appearance, None).tokens);
+    for token in [ColorToken::StatusInfoFg, ColorToken::StatusInfoOnNeutral, ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidPressed] {
+        let [r, g, b, _] = own.color(token).0;
+        assert!(b > g && g > r, "{token:?} is blue, not the lavender seed: {r},{g},{b}");
+        assert_ne!(own.color(token), plain.color(token), "{token:?} differs from the theme's own info");
+    }
+    assert!(contrast_ratio(own.color(ColorToken::StatusInfoFg), own.color(ColorToken::SurfacePanel)) >= 4.5);
+    for solid in [ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidHover, ColorToken::StatusInfoSolidPressed] {
+        assert!(contrast_ratio(own.color(ColorToken::TextOnStatus), own.color(solid)) >= 4.5, "text on {solid:?}");
+    }
+}
+
 /// FilmCraft's own blocks keep its plain sliders' knob round, as its production sliders were; its faders take the tab
 /// cap by asking for it (`SliderThumb::Cap`), so an app shape that made every knob a tab would cap every slider.
 #[test]
