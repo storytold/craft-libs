@@ -2761,7 +2761,9 @@ fn a_long_label_is_cut_in_the_middle_under_elide_middle_and_at_the_end_otherwise
         let mut fixture = Fixture::new(move |ui| {
             let keys = [0_usize];
             let source = keyed(&keys, |key: &usize| *key);
-            let out = List::new("Layers").show_items(ui, &source, &mut |_, _| ListRow::new(NAME).elide_middle(middle));
+            // The default case leaves the option unset, so it checks `ListRow::new`'s own default.
+            let row = || if middle { ListRow::new(NAME).elide_middle(true) } else { ListRow::new(NAME) };
+            let out = List::new("Layers").show_items(ui, &source, &mut |_, _| row());
             list.set(out.response.rect);
         });
         fixture.room(Vec2::new(200.0, 100.0));
