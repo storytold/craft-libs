@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{EditEvent, Mixed, RulerUnits};
+use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::Bind;
@@ -402,4 +402,40 @@ fn an_edit_ended_by_a_new_edit_target_leaves_the_new_box_alone() {
     assert_eq!(*rows[1].borrow(), second, "the scrub's end leaves the new target's box alone");
     fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
     assert_eq!(*rows[1].borrow(), second, "the release after the change commits nothing to the new box");
+}
+
+/// A caption scrub that previews on the box, ended by the app's Undo, leaves the box the Undo restored: the box the
+/// scrub began from is not written over it, and the release commits nothing.
+#[trial]
+fn a_scrub_ended_by_an_undo_keeps_the_undone_box() {
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let undone = TransformRow::new(BoxState::from_rect(Rect::new(300.0, 50.0, 420.0, 130.0)), 0.0);
+    let row = Rc::new(RefCell::new(first));
+    let shown_row = Rc::clone(&row);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let shown_events = Rc::clone(&events);
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let row = &mut *shown_row.borrow_mut();
+        shown_events.borrow_mut().extend(TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).show(ui).events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0));
+    fixture.settle();
+    assert_ne!(*row.borrow(), first, "the scrub previews on the box");
+    // The app's Undo cancels every running gesture before it changes the document.
+    craft_ui::runtime::edit::cancel_all(fixture.ctx(), CancelReason::UndoDuringGesture);
+    *row.borrow_mut() = undone;
+    fixture.settle();
+    assert_eq!(*row.borrow(), undone, "the scrub's end leaves the box the Undo restored");
+    assert!(
+        matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::UndoDuringGesture, before: None, .. })),
+        "the scrub ends with an Undo cancellation without a prior value: {:?}",
+        events.borrow()
+    );
+    events.borrow_mut().clear();
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*row.borrow(), undone, "the release after the Undo commits nothing");
+    assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the release emits no commit: {:?}", events.borrow());
 }
