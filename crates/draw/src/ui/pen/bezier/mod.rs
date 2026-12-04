@@ -22,7 +22,7 @@ use craft_behavior::{
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_click};
-use craft_ui::canvas_controls::{Marquee, MarqueeLook, line_run, path_runs};
+use craft_ui::canvas_controls::{Marquee, MarqueeLook, line_run};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
