@@ -567,7 +567,8 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
 }
 
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
-/// parent's flow past a rect, so a sibling shown after it lies past it.
+/// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
+/// unless it is the collection item its scope shows.
 pub(crate) fn show_container_taking<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
@@ -575,9 +576,16 @@ pub(crate) fn show_container_taking<C: Container, R>(
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
     let place = Env::of(ui);
+    let inert = {
+        let comp = held(slot);
+        let id = next_id(&*comp, ui);
+        !place.item_facts.as_ref().is_some_and(|item| item.item == id) && comp.inert()
+    };
     let shown = show_container(slot, ui, (ShowAt::Rect(rect), place.clone()), body, None);
-    crate::layout::close_flow_start(ui.ctx(), &place);
-    crate::runtime::egui::alloc::advance_past(ui, rect);
+    if !inert {
+        crate::layout::close_flow_start(ui.ctx(), &place);
+        crate::runtime::egui::alloc::advance_past(ui, rect);
+    }
     shown
 }
 

@@ -245,7 +245,8 @@ pub enum MeterOrientation {
 /// level in dB limited to the scale, and whose minimum and maximum are the scale's floor and
 /// ceiling. `value_text` adds a spoken value such as a translated "-12.0 dB".
 /// Non-finite, non-positive or excessively large dimensions (over 4096 points) produce an
-/// inert zero-size response without painting or registering an accessibility node.
+/// inert zero-size response without painting or registering an accessibility node, except when
+/// the meter is the item a collection row shows, which takes the row's size.
 #[derive(Clone, crate::contract::Component, crate::contract::Props)]
 pub struct LevelMeter {
     #[common]

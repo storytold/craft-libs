@@ -274,6 +274,28 @@ fn an_inert_content_container_neither_measures_its_body_nor_widens_its_parent() 
 }
 
 #[trial]
+fn an_inert_container_shown_taking_room_leaves_the_flow_where_it_was() {
+    for inert in [false, true] {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let (mut before, mut after) = (egui::Pos2::ZERO, egui::Pos2::ZERO);
+        frames.frame(vec![], |ui| {
+            before = ui.cursor().min;
+            let rect = Rect::from_min_size(before, Vec2::new(100.0, 40.0));
+            let mut container = Hooked::new(&log);
+            container.inert = inert;
+            container.show_at_taking_room(ui, rect, |_, _| {});
+            after = ui.cursor().min;
+        });
+        if inert {
+            assert_eq!(after, before, "an inert container takes no room");
+        } else {
+            assert!(after.y >= before.y + 40.0, "a shown container takes its rect: {before:?} -> {after:?}");
+        }
+    }
+}
+
+#[trial]
 fn explicitly_inert_pointer_leaves_and_containers_have_no_nodes_or_hit_targets() {
     use craft_ui::testing::pointer::moved;
     use egui::{Pos2, Ui};
