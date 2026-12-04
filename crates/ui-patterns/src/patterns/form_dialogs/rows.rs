@@ -1008,6 +1008,7 @@ impl<'p> Pass<'p> {
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
+                .popup_slider_close_on_enter(line.param.option().popup_slider_close_on_enter)
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
