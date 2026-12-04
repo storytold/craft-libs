@@ -18,5 +18,5 @@ pub use switcher::{SwitcherActions, SwitcherKind, WorkspaceSwitcher, WorkspaceSw
 pub use words::WorkspaceDialogWords;
 pub use workspace_dialogs::{
     DeleteWorkspaceDialog, DeleteWorkspaceDialogOutput, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, EditWorkspacesOutput,
-    HostedDeleteWorkspace, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, NewWorkspaceDialogOutput,
+    HostedDeleteWorkspace, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, NewWorkspaceDialogOutput, WorkspaceRemoval,
 };

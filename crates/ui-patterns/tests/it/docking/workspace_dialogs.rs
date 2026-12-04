@@ -218,6 +218,43 @@ fn edit_workspaces_stays_open_and_reports_rename_delete_and_restore() {
     assert_eq!(*actions.borrow(), expected, "each action is reported once, with its workspace");
 }
 
+// FilmCraft's Edit Workspaces (`WorkspaceRemoval::Switching`): one button that reads Restore Original on a changed
+// built-in workspace and Delete otherwise, and runs the action it names; the two never stand side by side.
+#[trial]
+fn a_switching_removal_button_names_and_runs_restore_or_delete_by_the_picked_workspace() {
+    use craft_ui::patterns::dock::WorkspaceRemoval;
+    let mut set = workspaces();
+    set.builtin.push(NamedWorkspace::new("painting", "Painting", Workspace::default()));
+    set.overrides.insert("painting".to_owned(), Workspace::default());
+    let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();
+    let seen = Rc::clone(&actions);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = EditWorkspacesDialog::new(&set).opened(Bind::given(true)).removal(WorkspaceRemoval::Switching).show(ui);
+        seen.borrow_mut().extend(shown.action);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let pick = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&target).idle(6);
+    };
+
+    pick(&mut fixture, "Essentials");
+    assert!(fixture.by_label("Restore Original").is_none(), "a built-in without an override shows Delete alone");
+    assert!(disabled(&fixture, "Delete"), "and Delete waits");
+
+    pick(&mut fixture, "Painting");
+    assert!(fixture.by_label("Delete").is_none(), "a changed built-in shows Restore Original in Delete's place");
+    assert!(!disabled(&fixture, "Restore Original"), "and offers it");
+    pick(&mut fixture, "Restore Original");
+
+    pick(&mut fixture, "Review");
+    assert!(fixture.by_label("Restore Original").is_none(), "a saved workspace shows Delete alone");
+    pick(&mut fixture, "Delete");
+
+    let expected = [EditWorkspacesAction::RestoreOriginal("painting".to_owned()), EditWorkspacesAction::Delete("review".to_owned())];
+    assert_eq!(*actions.borrow(), expected, "the button runs the action it names");
+}
+
 // The caps switcher shows the current name upper-cased for the interface language (a Turkish i keeps its dot), and a
 // click opens the same list as the select: the names as they are, the header rows, and a pick reported as switched.
 #[trial]

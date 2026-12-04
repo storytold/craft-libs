@@ -437,6 +437,17 @@ impl EditWorkspaces {
     }
 }
 
+/// How Edit Workspaces offers Delete and Restore Original.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WorkspaceRemoval {
+    /// Two buttons, each enabled by the selected workspace's kind.
+    #[default]
+    Separate,
+    /// FilmCraft's: one button, Restore Original on a changed built-in workspace and Delete otherwise.
+    Switching,
+}
+
 /// An action the user ran in [`EditWorkspacesDialog`]; the host runs it on the workspace set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -483,7 +494,8 @@ impl Outcome for EditWorkspacesOutput {
 /// Edit Workspaces…: the workspaces of the set in a list manager with Rename, Close, Delete and Restore Original.
 ///
 /// - A saved workspace offers Rename and Delete (the current one too, by the rule [`DeleteWorkspaceDialog`] uses);
-///   a built-in workspace offers neither, and Restore Original while the set holds an override for it.
+///   a built-in workspace offers neither, and Restore Original while the set holds an override for it. Delete and
+///   Restore Original are two buttons, or one that switches by the selected workspace ([`WorkspaceRemoval`]).
 /// - Rename (also Enter or a double click on a saved row) starts the row's in-place rename; its commit is the action.
 /// - The dialog stays open after an action and reports it in [`EditWorkspacesOutput::action`] for that pass; the
 ///   host runs it on the set (`WorkspaceSet::rename`, `delete` and `restore_original` with its live workspace) and
@@ -499,20 +511,23 @@ pub struct EditWorkspacesDialog<'a, P> {
     /// Binds the name box to `value`; without it the dialog keeps the text.
     #[prop(name = "value")]
     bound: Option<Bind<'a, EditWorkspaces>>,
+    /// How Delete and Restore Original are offered.
+    #[prop]
+    removal: WorkspaceRemoval,
 }
 
 impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
     /// Edit Workspaces over `set`.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        EditWorkspacesDialog { set, open: None, bound: None }
+        EditWorkspacesDialog { set, open: None, bound: None, removal: WorkspaceRemoval::default() }
     }
 
     /// Shows the dialog and reports the action run.
     pub fn show(self, ui: &mut Ui) -> EditWorkspacesOutput {
-        let EditWorkspacesDialog { set, open, mut bound } = self;
+        let EditWorkspacesDialog { set, open, mut bound, removal } = self;
         let env = Env::of(ui);
         let words = env.words::<WorkspaceDialogWords>();
-        let actions = edit_actions(&env.words::<ListManagerWords>(), &words);
+        let actions = edit_actions(&env.words::<ListManagerWords>(), &words, removal);
         let close = env.words::<CommonWords>().close.clone();
         // A binding that holds a value lends its name to the name box for the pass; a kept one leaves the text to the
         // list manager's own memory.
@@ -562,13 +577,15 @@ fn edit_entries<P>(set: &WorkspaceSet<P>) -> Vec<ListManagerEntry> {
 }
 
 /// The buttons of Edit Workspaces. The list manager lays out the first, then Close, then the rest, and Enter and a
-/// double click run the first: Rename, Close, Delete, Restore Original. Every one keeps the dialog open.
-fn edit_actions(list: &ListManagerWords, words: &WorkspaceDialogWords) -> Vec<ListManagerAction> {
-    vec![
-        ListManagerAction::rename(list).kind(SAVED),
-        ListManagerAction::delete(list).kind(SAVED),
-        ListManagerAction::new(RESTORE, words.restore_original.clone(), ActionEnabled::OnEntry { kind: Some(OVERRIDDEN) }).keeps_open(),
-    ]
+/// double click run the first: Rename, Close, Delete, Restore Original, the last two one button under
+/// [`WorkspaceRemoval::Switching`]. Every one keeps the dialog open.
+fn edit_actions(list: &ListManagerWords, words: &WorkspaceDialogWords, removal: WorkspaceRemoval) -> Vec<ListManagerAction> {
+    let delete = ListManagerAction::delete(list).kind(SAVED);
+    let restore = ListManagerAction::new(RESTORE, words.restore_original.clone(), ActionEnabled::OnEntry { kind: Some(OVERRIDDEN) }).keeps_open();
+    match removal {
+        WorkspaceRemoval::Separate => vec![ListManagerAction::rename(list).kind(SAVED), delete, restore],
+        WorkspaceRemoval::Switching => vec![ListManagerAction::rename(list).kind(SAVED), delete.or(restore)],
+    }
 }
 
 /// The action a list manager choice of Edit Workspaces asks the host to run; `None` for a choice with no entry.
@@ -599,7 +616,8 @@ impl<P: Clone> HostedEditWorkspaces<P> {
     /// Edit Workspaces over a copy of `set`.
     pub fn new(set: &WorkspaceSet<P>) -> Self {
         let words = WorkspaceDialogWords::default();
-        let list = HostedListManager::new(EDIT_KEY, words.edit_title.clone(), words.name.clone(), edit_actions(&ListManagerWords::default(), &words))
+        let actions = edit_actions(&ListManagerWords::default(), &words, WorkspaceRemoval::default());
+        let list = HostedListManager::new(EDIT_KEY, words.edit_title.clone(), words.name.clone(), actions)
             .cancel_label(CommonWords::default().close.clone())
             .automation_key(EDIT_KEY)
             .entries(edit_entries(set));
@@ -611,6 +629,13 @@ impl<P: Clone> HostedEditWorkspaces<P> {
     #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.list = self.list.automation_key(key);
+        self
+    }
+
+    /// Offers Delete and Restore Original as `removal` says.
+    #[must_use]
+    pub fn removal(mut self, removal: WorkspaceRemoval) -> Self {
+        self.list.set_actions(edit_actions(&ListManagerWords::default(), &WorkspaceDialogWords::default(), removal));
         self
     }
 

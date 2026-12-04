@@ -641,6 +641,12 @@ impl FooterButton {
         self.enabled = on;
     }
 
+    /// Sets the label, for a rule that runs while the footer is shown (`Dialog::settle_buttons`): a button that runs
+    /// one of two actions by what is selected names the one it runs.
+    pub fn set_label(&mut self, label: impl Into<Label>) {
+        self.label = label.into();
+    }
+
     /// Whether the button can be activated.
     pub const fn is_enabled(&self) -> bool {
         self.enabled

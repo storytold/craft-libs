@@ -1,6 +1,6 @@
 //! Stories of New Workspace, Delete Workspace and Edit Workspaces.
 
-use super::{DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, NewWorkspaceDialog};
+use super::{DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, NewWorkspaceDialog, WorkspaceRemoval};
 use crate::buttons::Button;
 use crate::contract::{Bind, Show as _, clicked};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
@@ -37,11 +37,16 @@ const OPEN: &str = "Edit Workspaces…";
 /// Edit Workspaces over `start`, closed until its button opens it. The story is the host: it runs each reported action
 /// on its set and live workspace, and the dialog shows the changed set from the next pass.
 fn edit_workspaces(ui: &mut Ui, data: &mut StoryData, start: fn() -> WorkspaceSet<u32>) -> StoryOutput {
+    edit_workspaces_as(ui, data, start, WorkspaceRemoval::Separate)
+}
+
+/// [`edit_workspaces`], offering Delete and Restore Original as `removal` says.
+fn edit_workspaces_as(ui: &mut Ui, data: &mut StoryData, start: fn() -> WorkspaceSet<u32>, removal: WorkspaceRemoval) -> StoryOutput {
     let (((set, live), _), (open, open_at)) = data.pair_at(("set", (start(), Workspace::<u32>::default())), ("open", false));
     if clicked(&Button::new(OPEN).show(ui)) {
         *open = true;
     }
-    let shown = EditWorkspacesDialog::new(set).opened(open_at.bind(&mut *open)).show(ui);
+    let shown = EditWorkspacesDialog::new(set).opened(open_at.bind(&mut *open)).removal(removal).show(ui);
     // A refused action (a name another workspace has) leaves the set as it was; the dialog stays open either way.
     let _ = match &shown.action {
         Some(EditWorkspacesAction::Rename { id, name }) => set.rename(id, name),
@@ -108,4 +113,11 @@ fn edit_workspaces_dialog_saved(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
 #[story(EditWorkspacesDialog<'static, u32>, covers = [], drive = Drive::Custom(open_on_override))]
 fn edit_workspaces_dialog_with_override(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     edit_workspaces(ui, data, overridden)
+}
+
+/// FilmCraft's one switching button (`WorkspaceRemoval::Switching`) on a built-in workspace with a saved override: it
+/// reads Restore Original, where a saved workspace's reads Delete.
+#[story(EditWorkspacesDialog<'static, u32>, covers = [], drive = Drive::Custom(open_on_override), title = "Switching removal")]
+fn edit_workspaces_dialog_switching(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    edit_workspaces_as(ui, data, overridden, WorkspaceRemoval::Switching)
 }
