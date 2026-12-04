@@ -440,10 +440,17 @@ impl<'a> Crate<'a> {
             }
         }
         if let Some(rep) = samples {
-            if prop.value.is_none() {
-                prop.value = self.value(rep, budget)?;
-            }
             prop.samples = self.time_samples(rep, budget)?;
+            if prop.value.is_none() {
+                // The first retained sample (value blocks are dropped), as the .usda reader does.
+                prop.value = match prop.samples.first() {
+                    Some((_, v)) => {
+                        budget.take(heap_size(v))?;
+                        Some(v.clone())
+                    }
+                    None => self.value(rep, budget)?,
+                };
+            }
         }
         if let Some(spec) = layer.prims.get_mut(owner) {
             spec.props.insert(el.name.clone(), prop);
@@ -576,9 +583,13 @@ impl<'a> Crate<'a> {
                 return self.value_at_depth(c.u64()?, budget, 1);
             }
             _ => match codec::numeric(t) {
-                Some((s, comps)) if inlined => Val::Num(inline_numeric(t, s, comps, payload)),
+                Some((s, comps)) if inlined => {
+                    budget.take(8 * comps)?;
+                    Val::Num(inline_numeric(t, s, comps, payload))
+                }
                 Some((s, comps)) if array => self.numeric_array(t, s, comps, payload, compressed, budget)?,
                 Some((s, comps)) => {
+                    budget.take(8 * comps)?;
                     let mut c = self.at(payload)?;
                     let raw = c.bytes(s.size() * comps)?;
                     let mut v: Vec<f64> = raw.chunks_exact(s.size()).map(|b| scalar(s, b)).collect();
@@ -732,6 +743,14 @@ impl<'a> Crate<'a> {
 
 /// A numeric value stored in the rep itself: 32-bit scalars (doubles as floats, 64-bit ints as
 /// 32-bit), vectors as int8 components and matrices as int8 diagonals.
+/// Heap bytes of a decoded value, charged as the decoders charge them.
+fn heap_size(v: &Val) -> usize {
+    match v {
+        Val::Num(n) => 8 * n.len(),
+        Val::Tok(x) | Val::Path(x) => x.iter().map(|s| s.len() + 24).sum(),
+    }
+}
+
 fn inline_numeric(t: u8, s: Scalar, comps: usize, payload: u64) -> Vec<f64> {
     let bytes = payload.to_le_bytes();
     let i8s = |n: usize| bytes.iter().take(n).map(|b| f64::from(*b as i8)).collect::<Vec<f64>>();

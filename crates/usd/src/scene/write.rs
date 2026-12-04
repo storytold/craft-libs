@@ -1126,4 +1126,38 @@ mod tests {
             assert_eq!(prop.samples, vec![(1.0, Val::Num(vec![1.0, 2.0, 3.0]))]);
         }
     }
+
+    /// A Crate file whose time samples open with a value block (type 51).
+    #[test]
+    fn a_blocked_first_sample_leaves_the_next_one_as_the_value() {
+        let mut w = Writer::new();
+        let (wp, wt) = w.add_path(0, "/", "W", false);
+        let d = w.prop_path((wp, &wt), "d");
+        w.root_spec(&UsdLayer::new(UsdPrim::new("W", "Xform"))).unwrap();
+        let xform = rep(ty::TOKEN, codec::IS_INLINED, u64::from(w.token("Xform")));
+        w.spec(wp, SPEC_PRIM, vec![("specifier", rep(ty::SPECIFIER, codec::IS_INLINED, 0)), ("typeName", xform)]);
+        let mut times = 2u64.to_le_bytes().to_vec();
+        times.extend(le(&[0.0, 10.0]));
+        let times = rep(ty::DOUBLE_VECTOR, 0, w.raw(&times));
+        let five = w.value(&UsdValue::Double(5.0)).unwrap();
+        let block = rep(51, codec::IS_INLINED, 0);
+        let mut t = 8i64.to_le_bytes().to_vec();
+        t.extend_from_slice(&times.to_le_bytes());
+        t.extend_from_slice(&8i64.to_le_bytes());
+        t.extend_from_slice(&2u64.to_le_bytes());
+        t.extend_from_slice(&block.to_le_bytes());
+        t.extend_from_slice(&five.to_le_bytes());
+        let samples = rep(ty::TIME_SAMPLES, 0, w.raw(&t));
+        let double = rep(ty::TOKEN, codec::IS_INLINED, u64::from(w.token("double")));
+        w.spec(d, SPEC_ATTRIBUTE, vec![("typeName", double), ("timeSamples", samples)]);
+        let bytes = w.finish().unwrap();
+
+        let layer = read_layer(&bytes).unwrap();
+        let prop = layer.prims.iter().find(|p| p.path == "/W").unwrap().props.get("d").unwrap().clone();
+        assert_eq!(prop.samples, vec![(10.0, Val::Num(vec![5.0]))]);
+        assert_eq!(prop.value, Some(Val::Num(vec![5.0])), "the first retained sample, as in .usda");
+        let text = "#usda 1.0\ndef Xform \"W\"\n{\n    double d.timeSamples = {\n        0: None,\n        10: 5,\n    }\n}\n";
+        let from_text = read_layer(text.as_bytes()).unwrap();
+        assert_eq!(from_text.prims.iter().find(|p| p.path == "/W").unwrap().props.get("d").unwrap().value, prop.value);
+    }
 }

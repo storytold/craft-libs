@@ -297,3 +297,19 @@ fn each_time_sample_is_charged_at_its_in_memory_size() {
         assert!(limit - budget.0 >= n as usize * pair, "{label}: charged {} for {n} samples of {pair} bytes", limit - budget.0);
     }
 }
+
+#[test]
+fn each_usdc_sample_value_is_charged_for_its_numbers() {
+    let n = 200;
+    let m = [[2.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0], [1.0, 2.0, 3.0, 1.0]];
+    let samples = (0..n).map(|i| (f64::from(i), UsdValue::Matrix4d(m))).collect();
+    let mut root = UsdPrim::new("W", "Xform");
+    root.attrs.push(UsdAttr::new("m", "matrix4d", None).with_samples(samples));
+    let bytes = write_usdc(&UsdLayer::new(root)).unwrap();
+    let limit = 1 << 30;
+    let mut budget = Budget::with_limit(limit);
+    let back = read_layer_with_budget(&bytes, &mut budget).unwrap();
+    assert_eq!(back.prims.iter().find(|p| p.path == "/W").unwrap().props.get("m").unwrap().samples.len(), n as usize);
+    let per_sample = std::mem::size_of::<(f64, Val)>() + 16 * 8;
+    assert!(limit - budget.0 >= n as usize * per_sample, "charged {} for {n} matrix samples", limit - budget.0);
+}
