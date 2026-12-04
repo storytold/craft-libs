@@ -209,15 +209,17 @@ struct Entry {
 
 /// What a run that showed a child measured: the extent it took, the key of the content it showed, the room it was
 /// offered (`Rect::NOTHING` for a collection row, whose extent its collection reports), the flow of the body around
-/// it (the default for a collection row) and the axis that body shares which a memoized view's content filled, which
-/// makes the view one of the children that fill the body (`layout::fill_size`).
+/// it (the default for a collection row) and the axis that body shares which a memoized view's content filled, with the
+/// filling child's weight, which makes the view one of the children that fill the body (`layout::fill_size`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Measured {
     pub(crate) size: Vec2,
     pub(crate) key: Key,
     pub(crate) room: Rect,
     pub(crate) flow: Flow,
-    pub(crate) fills: Option<craft_behavior::Axis>,
+    pub(crate) fills: Option<(craft_behavior::Axis, f32)>,
+    /// The measuring axis filled by its content, independently of the shared axis.
+    pub(crate) content_fills: Option<craft_behavior::Axis>,
 }
 
 impl Measured {
@@ -243,6 +245,9 @@ pub(crate) struct Place {
     /// Whether the pass built AccessKit nodes (`access::builds_nodes`): a run with AccessKit off keeps no nodes, which a
     /// pass with it on must show, and AccessKit turns on mid-session (a screen reader starts, automation reads the tree).
     pub(crate) access: bool,
+    /// While the pass builds AccessKit nodes, the mapping their bounds take out of a transformed body's layer
+    /// (`areas::to_parent`): a pan or zoom of the body moves the bounds and nothing in the layer.
+    pub(crate) access_map: Option<egui::emath::TSTransform>,
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
@@ -270,7 +275,7 @@ struct Moved {
 
 impl Place {
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, the layer, layout, scale, font atlas, AccessKit state, opacity, flow and environment are the ones the run
+    /// its size, the layer, layout, scale, font atlas, AccessKit state and access mapping, opacity, flow and environment are the ones the run
     /// had. A record
     /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
@@ -291,6 +296,7 @@ impl Place {
             && now.pixels_per_point == self.pixels_per_point
             && now.atlas == self.atlas
             && now.access == self.access
+            && now.access_map == self.access_map
             && now.opacity == self.opacity
             && now.env == self.env
             && now.flow == self.flow;
@@ -563,8 +569,9 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
 }
 
 /// The axis the content of the memoized view `id` filled in its last run of this kind (`sizing`), else of the other
-/// kind: the run of this pass once one ran, else the kept one. `None` before any run showed it.
-pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<craft_behavior::Axis> {
+/// kind, with the filling child's weight: the run of this pass once one ran, else the kept one. `None` before any run
+/// showed it.
+pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32)> {
     let (own, other) = (usize::from(!sizing), usize::from(sizing));
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
 }
@@ -592,8 +599,10 @@ pub(crate) fn replay(ctx: &Context, id: Id) {
 pub(crate) struct Replay {
     /// The extent its kept run takes in a run of this kind.
     pub(crate) size: Vec2,
-    /// The axis its content filled there (`Measured::fills`).
-    pub(crate) fills: Option<craft_behavior::Axis>,
+    /// The axis its content filled there, with the filling child's weight (`Measured::fills`).
+    pub(crate) fills: Option<(craft_behavior::Axis, f32)>,
+    /// The measuring axis filled by its content, independently of the shared axis.
+    pub(crate) content_fills: Option<craft_behavior::Axis>,
     /// What the sizing run whose measure a sizing run takes handed forward; nothing in another run.
     pub(crate) handed: Handed,
     /// The rect the kept real run takes now.
@@ -619,10 +628,10 @@ pub(crate) struct Replay {
 ///   collection's row among them, leaves it alone, and a move onto another part, in or out runs it; while it is under
 ///   the pointer, the modifiers are the ones its run saw; the pointer did not move in a rect its run follows the
 ///   pointer in (`pointer::follows_pointer`, which a hover position read marks), now or then; no wheel share or owed
-///   ease of this pass goes to a taker it registered; no tap of this pass lies in it; while a drag session runs, the
-///   pointer is not over it or an overlay layer it shows;
-/// - no press that is held started on it or an overlay layer it shows, none of its widgets is dragged, and none of
-///   that held in its last run;
+///   ease of this pass goes to a taker it registered; no tap of this pass lies in it, outside a rect it left to content
+///   shown after it (`replay::hole`); while a drag session runs, the pointer is not over it or an overlay layer it shows;
+/// - no press that is held started on it, outside such a rect, or on an overlay layer it shows, none of its widgets is
+///   dragged, and none of that held in its last run;
 /// - the focus is where its run left it (`replay::Held`: the same stop and egui widget of it, or none), and while the
 ///   focus is in it no key, text, IME, clipboard or AccessKit event came (`Input::Sent`, which such a run reads);
 /// - none of its stops is the target of a focus request, now or in its last run;
@@ -665,6 +674,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                     let facts = &settled.record.facts;
                     // A run of this frame read the values edited before it started.
                     let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
+                    // A dragged widget of the run is read outside the store, with the press's origin (`dragged_widget`).
                     (settled.frame < frame || settled.pass < pass_nr)
                         && settled.key == key
                         && !settled.engaged
@@ -673,7 +683,6 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                         && facts.quiet(now, edited.as_ref())
                         && !settled.record.focus.stop_ids().any(|stop| revealed == Some(stop) || routed.contains(&stop))
                         && !routed.iter().any(|id| settled.record.widgets.contains(id) || settled.record.facts.node_owners.contains(id))
-                        && !dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
                         && focused.within(&settled.record.focus, &settled.record.widgets) == settled.record.held
                 });
                 if real {
@@ -693,33 +702,37 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         }
         settled.and_then(|(moved, settled)| {
             // An extent depends on the room's size, not on where the room is.
-            let (size, fills, handed) = match sizing {
+            let (size, fills, content_fills, handed) = match sizing {
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
-                    (measured.size, measured.fills, handed)
+                    (measured.size, measured.fills, measured.content_fills, handed)
                 }
                 None => {
                     let fills = entry.sizes[1].or(entry.sizes[0]).and_then(|measured| measured.fills);
+                    let content_fills = entry.sizes[1].or(entry.sizes[0]).and_then(|measured| measured.content_fills);
                     match entry.sizes[1].filter(|measured| measured.key == settled.key && measured.flow == flow) {
-                        Some(measured) => (measured.size, fills, Handed::default()),
+                        Some(measured) => (measured.size, fills, content_fills, Handed::default()),
                         // A real run's place has the kept run's flow (`Place::shift_to`); a measuring run checks it here.
-                        None => ((settled.place.flow == flow).then(|| settled.rect.size())?, fills, Handed::default()),
+                        None => ((settled.place.flow == flow).then(|| settled.rect.size())?, fills, content_fills, Handed::default()),
                     }
                 }
             };
-            Some((size, fills, handed, moved, settled))
+            Some((size, fills, content_fills, handed, moved, settled))
         })
     });
     // The pointer over it, a press that started on it, the memory of the components it showed, the framework inputs it
     // read and the commands queued for its instances are read outside the store.
-    let (size, fills, handed, Moved { shift, with_clip }, settled) = settled?;
+    let (size, fills, content_fills, handed, Moved { shift, with_clip }, settled) = settled?;
     let rect = shift.rect(settled.rect);
     // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
     // that lay wholly in its clip ran every nested child, which holds at any view.
     let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = rect.intersect(shift.clip);
-    if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays)
-        || pointer_reaches(ctx, &settled, shown, shift.offset)
+    // The rects the run left to content shown after it, moved with the record.
+    let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
+    if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays, &holes)
+        || dragged_widget(ctx, &settled, dragged, &holes)
+        || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
         || moved(ctx, &settled, view)
     {
@@ -732,7 +745,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         }
         return None;
     }
-    Some(Replay { size, fills, handed, rect, shift })
+    Some(Replay { size, fills, content_fills, handed, rect, shift })
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another
@@ -748,20 +761,40 @@ fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<Vi
         || crate::runtime::overlay::close_queued(ctx, &facts.layers)
 }
 
-/// Whether a press that is held started in `rect` (shown) on `layer` or in one of the overlay layers `overlays` shown,
-/// with the layer the top layer at its origin, so a press on an overlay above the view leaves it alone.
-fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLayer]) -> bool {
+/// Whether a press that is held started in `rect` (shown) on `layer`, outside the rects `holes` (on `layer`) the run left
+/// to content shown after it, or in one of the overlay layers `overlays` shown, with the layer the top layer at its
+/// origin, so a press on an overlay above the view leaves it alone. A press that started in a hole is the later
+/// content's wherever it drags to: a stroke that leaves a canvas is still the canvas's; a drag that started on the view
+/// (a tab) runs it wherever it goes, as before.
+fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLayer], holes: &[Rect]) -> bool {
     let Some(origin) = input_state::held_press_origin(ctx) else { return false };
-    let on = |layer: Layer, rect: Rect| {
-        let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
-        screen.contains(origin) && ctx.layer_id_at(origin) == Some(layer)
-    };
-    on(layer, rect) || overlays.iter().any(|shown| on(shown.layer, shown.rect))
+    (on_layer(ctx, layer, rect, origin) && !in_hole(ctx, layer, holes, origin))
+        || overlays.iter().any(|shown| on_layer(ctx, shown.layer, shown.rect, origin))
+}
+
+/// Whether egui's dragged widget is one of the kept run `settled`'s, outside the rects `holes` (on the run's layer) the
+/// run left to content shown after it: egui gives a drag to the widget under the press that takes one, and a press that
+/// began in a hole over content that takes none lands on the run's widget around it, which shows nothing there.
+fn dragged_widget(ctx: &Context, settled: &Settled, dragged: Option<Id>, holes: &[Rect]) -> bool {
+    dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
+        && !input_state::held_press_origin(ctx).is_some_and(|origin| in_hole(ctx, settled.place.layer, holes, origin))
+}
+
+/// Whether `at` (screen points) lies in `rect` on `layer`, with the layer the top layer there.
+fn on_layer(ctx: &Context, layer: Layer, rect: Rect, at: egui::Pos2) -> bool {
+    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
+    screen.contains(at) && ctx.layer_id_at(at) == Some(layer)
+}
+
+/// Whether `at` (screen points) lies in one of the rects `holes` on `layer` (`replay::hole`), with the layer the top
+/// layer there: an overlay above the hole takes the point from it.
+fn in_hole(ctx: &Context, layer: Layer, holes: &[Rect], at: egui::Pos2) -> bool {
+    holes.iter().any(|hole| on_layer(ctx, layer, *hole, at))
 }
 
 /// Whether the pointer input of this pass reaches the kept run `settled`, which replays at `rect` (shown), moved by
-/// `offset`: the pointer rules of `settled`.
-fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2) -> bool {
+/// `offset`, with `holes` the rects (moved) it left to content shown after it: the pointer rules of `settled`.
+fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, holes: &[Rect]) -> bool {
     let facts = &settled.record.facts;
     let sensed = crate::runtime::pointer::sensed(ctx, &facts.sensors, &settled.record.widgets);
     let changed = |input: Input| inputs::generation(ctx, input) != settled.seen[input as usize];
@@ -774,8 +807,9 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2) -
     let layer = settled.place.layer;
     let over = |layer: Layer, rect: Rect| ctx.rect_contains_pointer(layer, rect);
     let dragged = crate::runtime::drag::running(ctx) && (over(layer, rect) || facts.overlays.iter().any(|shown| over(shown.layer, shown.rect)));
-    let tapped = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.multi_tap))
-        .is_some_and(|tap| ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect).contains(tap.at));
+    let tapped = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.multi_tap)).is_some_and(|tap| {
+        ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect).contains(tap.at) && !in_hole(ctx, layer, holes, tap.at)
+    });
     sensed != settled.sensed
         || (!sensed.is_empty() && changed(Input::Modifiers))
         || follows
@@ -857,7 +891,8 @@ pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rec
     let pointer = crate::runtime::pointer::hover_point(ctx);
     let mut settled =
         Settled { record, frame: 0, place, rect, engaged: engaged_now, sensed, pointer, key, pass: 0, edits, output, lives, seen, view };
-    settled.engaged |= pressed(ctx, place.layer, rect.intersect(place.clip), &settled.record.facts.overlays);
+    let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect).collect();
+    settled.engaged |= pressed(ctx, place.layer, rect.intersect(place.clip), &settled.record.facts.overlays, &holes);
     with(ctx, |store, pass_nr, frame| {
         settled.frame = frame;
         settled.pass = pass_nr;
@@ -904,7 +939,7 @@ pub(crate) fn note_edit(ctx: &Context, key: BindKey) {
 pub(crate) fn remember(ctx: &Context, owner: Id, id: Id, size: Vec2) {
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(owner), id, frame);
-        entry.sizes[1] = Some(Measured { size, key: Key::None, room: Rect::NOTHING, flow: Flow::default(), fills: None });
+        entry.sizes[1] = Some(Measured { size, key: Key::None, room: Rect::NOTHING, flow: Flow::default(), fills: None, content_fills: None });
         entry.measured_in = Some(pass_nr);
     });
 }
