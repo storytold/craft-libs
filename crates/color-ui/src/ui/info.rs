@@ -52,6 +52,8 @@ craft_ui::words! {
         length2: "info.length2" = "L2";
         /// The document size template.
         document: template "info.document" = "Doc: {width} x {height}";
+        /// The document memory sizes template, flattened first and with layers second.
+        document_sizes: template "info.documentSizes" = "Doc: {flattened}/{layered}";
         no_document: "info.noDocument" = "No document";
     }
 }
@@ -129,8 +131,10 @@ pub struct InfoReadings<'a> {
     pub extent: Option<[Label; 2]>,
     /// The Ruler tool's measure, while it has a ruler.
     pub measure: Option<InfoMeasure>,
-    /// The document's size; `None` is the no-document state.
+    /// The document's dimensions; `None` is the no-document state.
     pub document: Option<[u32; 2]>,
+    /// The document's memory sizes to show in place of its dimensions, when a document is present.
+    pub document_sizes: Option<InfoDocumentSizes>,
     /// The colour samplers' readouts with their position labels.
     pub samplers: &'a [(SamplerReadout, [Label; 2])],
 }
@@ -169,10 +173,17 @@ impl<'a> InfoReadings<'a> {
         self
     }
 
-    /// Sets the document size.
+    /// Sets the document's dimensions and whether a document is present.
     #[must_use]
     pub fn document(mut self, document: Option<[u32; 2]>) -> Self {
         self.document = document;
+        self
+    }
+
+    /// Sets the optional memory sizes displayed in place of the dimensions.
+    #[must_use]
+    pub fn document_sizes(mut self, sizes: Option<InfoDocumentSizes>) -> Self {
+        self.document_sizes = sizes;
         self
     }
 
@@ -184,10 +195,24 @@ impl<'a> InfoReadings<'a> {
     }
 }
 
+/// The memory sizes of a flattened document and a document with layers, as formatted by the app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InfoDocumentSizes {
+    flattened: Label,
+    layered: Label,
+}
+
+impl InfoDocumentSizes {
+    /// The app's formatted sizes, flattened first and with layers second.
+    pub fn new(flattened: impl Into<Label>, layered: impl Into<Label>) -> Self {
+        InfoDocumentSizes { flattened: flattened.into(), layered: layered.into() }
+    }
+}
+
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
 /// (in percent), the Ruler tool's measure (the angle A beside the length L, or a protractor's arms L1 and L2 stacked
-/// beside it), X/Y beside W/H, the document size, then a position block and a colour block per sampler; a dash for a
-/// missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// beside it), X/Y beside W/H, the document's dimensions or memory sizes, then a position block and a colour block per
+/// sampler; a dash for a missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -330,7 +355,10 @@ impl<'a> InfoPanel<'a> {
                         block(ui, readings);
                     }
                 }
-                let size = words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]);
+                let size = match &readings.document_sizes {
+                    Some(sizes) => words.document_sizes.fill(&[("flattened", sizes.flattened.as_str()), ("layered", sizes.layered.as_str())]),
+                    None => words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]),
+                };
                 Divider::horizontal().show(ui);
                 Text::new(Label::from(size)).show(ui);
                 for (readout, position) in readings.samplers {
