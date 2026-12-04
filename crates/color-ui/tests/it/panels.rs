@@ -1719,3 +1719,22 @@ fn the_color_guide_variation_cells_stand_apart() {
     let below = cells.iter().find(|cell| cell.top() > first.center().y).expect("a second row of cells");
     assert!(below.top() >= first.bottom() + 1.0, "a gap lies between two rows: {first:?}, {below:?}");
 }
+
+#[trial]
+fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
+    use craft_color_ui::ui::{InfoDocumentSizes, InfoPanel, InfoReadings};
+
+    let sizes = Some(InfoDocumentSizes::new("351.6K", "468.8K"));
+    let cases = [(Some([400, 300]), sizes.clone(), "Doc: 351.6K/468.8K"), (Some([400, 300]), None, "Doc: 400 x 300"), (None, sizes, "No document")];
+    for (document, sizes, expected) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            let readings = InfoReadings::new().document(document).document_sizes(sizes.clone());
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let lines: Vec<_> =
+            fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| text.starts_with("Doc:") || *text == "No document").collect();
+        assert_eq!(lines, [expected]);
+        assert!(fixture.by_label(expected).is_some(), "the readout is available to assistive technology");
+    }
+}

@@ -647,6 +647,7 @@ impl ContentAwareFillWorkspace {
                 match command {
                     FillCommands::Smaller => self.options.step_size(false),
                     FillCommands::Larger => self.options.step_size(true),
+                    FillCommands::CycleToolMode if fired.phase == FirePhase::Press => self.options.cycle_mode(self.tool),
                     FillCommands::HideTint => self.tint_hidden = !self.tint_hidden,
                     _ => {}
                 }
