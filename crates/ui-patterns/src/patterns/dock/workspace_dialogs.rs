@@ -82,7 +82,8 @@ pub struct NewWorkspaceDialog<'a, P> {
     /// Binds the name and captures to `value`.
     #[prop(name = "value")]
     bound: Option<Bind<'a, NewWorkspace>>,
-    /// Keys the dialog `key` (q403): the name box `<key>.name`, the footer `<key>.ok` and `<key>.cancel`.
+    /// Keys the dialog `key` (a plain builder, as a pattern has no common props): the name box `<key>.name`, the
+    /// footer `<key>.ok` and `<key>.cancel`.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
 }

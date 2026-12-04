@@ -1240,8 +1240,8 @@ impl Component for TrackRow<'_> {
             match action.on {
                 Some(on) => {
                     let face = ToggleButton::new(action.label.to_owned(), Bind::given(on)).icon(icon).icon_only().size(ControlSize::Sm);
-                    // An armed record button lights as the record switch does (q782); unarmed it is the header's plain
-                    // glyph, not the transport Record's tinted rest.
+                    // An armed record button lights as the record switch does under the status tones; unarmed it is
+                    // the header's plain glyph, not the transport Record's tinted rest.
                     let face = match action.kind {
                         ActionKind::Record if on => face.meaning(SwitchMeaning::Record),
                         ActionKind::Record | ActionKind::Plain => face,

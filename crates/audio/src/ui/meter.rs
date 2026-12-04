@@ -223,7 +223,8 @@ impl Default for MeterZones {
 /// Meters side by side with a dB scale (a step: the first of `steps` whose labels do not overlap), the names under them
 /// when tall enough and an optional M/S/I/TP readout box. One `arrange(room, cx)`; nothing overlaps. Keys are
 /// `<key>.channel.<name>`, `<key>.scale` and `<key>.loudness`.
-// PLAN: The unowned gallery catalog classifies every family-crate leaf as a control; MeterBridge belongs among composites.
+// The gallery catalog lists every leaf of a family crate as a control, so MeterBridge shows among the controls although it
+// is a composite; the catalog has no way yet to name a family crate's composites.
 #[must_use = "show the bridge"]
 #[derive(Component, Props)]
 pub struct MeterBridge<'a> {

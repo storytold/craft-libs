@@ -213,8 +213,8 @@ pub enum LineOwner {
 /// modes, a width the clip already has, and a `settled_width` that is no finite positive width give the plain tiles,
 /// `tile_width` wide.
 // filmcraft: crates/ui-egui/src/panels/timeline/clips.rs:176 `zoomed_thumbnail_tiles`.
-// PLAN: tl.T26 lists x0 and x1 as two arguments (eight in all); the workspace denies clippy::too_many_arguments past
-// seven, so the clip's ends come as one `(x0, x1)` pair. timeline-w13's caller passes `(x0, x1)`.
+// The clip's ends come as one `(x0, x1)` pair: as two arguments they would make eight, and the workspace denies
+// clippy::too_many_arguments past seven.
 pub fn eased_thumbnail_tiles(
     mode: ThumbnailMode,
     clip: (f32, f32),
@@ -975,8 +975,7 @@ impl<'a> ClipLane<'a> {
         if !self.locked {
             if !self.transitions.is_empty() {
                 events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
-                // PLAN: ef.C30 `TransitionSpanEvents::context: Option<(u64, Rect, Option<Pos2>)>` (review ruling q-w1#4) is
-                // effects-w4's field in transition.rs; the span's own secondary click is the transition's menu.
+                // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
                 events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
             }
             self.run_lines(cx, axis, look, &geometry, &mut events);

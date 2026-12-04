@@ -217,7 +217,7 @@ pub struct StandardPrompt {
     #[prop(into)]
     automation_key: Option<Arc<str>>,
     /// The footer button keys `answer_key` names in place of `ok`, `cancel` and `alternate`.
-    // PLAN: a Vec, not the sheet's SmallVec: ui-panels has no smallvec dependency, and a prompt names one or two keys.
+    // A Vec: ui-panels has no smallvec dependency, and a prompt names one or two keys.
     answer_keys: Vec<(PromptChoice, &'static str)>,
 }
 

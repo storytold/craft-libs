@@ -211,8 +211,8 @@ impl<'a> ValueLine<'a> {
     /// The line `info` of `owner`, in `band`. The band spans the lane's width (its left is the time area's left edge,
     /// which [`TimeAxis::x_of`] measures from) and the height the line's 0 to 1 positions span; the line itself runs
     /// from its first point's time to its last's.
-    // PLAN: the signature carries no lane rect, so `band` must be lane-wide for the times to land; a clip's band is the
-    // lane's width over the clip's line height (timeline-w1 builds it).
+    // The signature carries no lane rect, so `band` must be lane-wide for the times to land; a clip's band is the
+    // lane's width over the clip's line height.
     pub fn new(owner: LineOwner, info: ValueLineInfo<'a>, band: Rect) -> Self {
         ValueLine { owner, info, band }
     }

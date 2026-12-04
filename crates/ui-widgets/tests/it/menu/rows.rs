@@ -633,7 +633,7 @@ fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_
     assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
 }
 
-/// A menu row's shortcut reads at its label's size, as a native menu's does (q802), not in the smaller caption a `Kbd`
+/// A menu row's shortcut reads at its label's size, as a native menu's does, not in the smaller caption a `Kbd`
 /// takes elsewhere.
 #[trial]
 fn a_menu_rows_shortcut_and_label_share_one_text_size() {

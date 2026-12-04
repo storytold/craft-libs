@@ -1599,7 +1599,7 @@ fn a_line_of_rows_beside_each_other_keeps_one_line_in_a_dialog_with_room() {
     );
 }
 
-/// FilmCraft's Project Settings scratch disks (dg-B4): a folder field with its Browse part and a button beside it share
+/// FilmCraft's Project Settings scratch disks: a folder field with its Browse part and a button beside it share
 /// one line, as production's, though a full-width path note under them is what widens the dialog.
 #[trial]
 fn a_browse_field_and_the_button_beside_it_keep_one_line_over_a_wide_note() {

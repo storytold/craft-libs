@@ -1,4 +1,4 @@
-//! Trials of the response plot and its nodes (audio-w4).
+//! Trials of the response plot and its nodes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;

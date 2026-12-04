@@ -162,8 +162,8 @@ fn a_surround_strip_is_no_wider_than_a_stereo_strip() {
     assert!(parts[1..].iter().all(|field| !parts[0].intersect(*field).is_positive()), "the puck overlaps a field: {parts:?}");
 }
 
-/// Production's 5.1 pad is a square beside the Center and LFE fields (q724); measured at a wider width than the strip
-/// leaves it, the port's pad stood tall and narrow.
+/// The 5.1 pad is a square beside the Center and LFE fields, so the panner fits a narrow mixer strip; measured at a
+/// wider width than the strip leaves it, the pad stood tall and narrow.
 #[trial]
 fn a_surround_pad_in_a_strip_is_square() {
     let (_, parts) = least_strip(true);
@@ -379,7 +379,7 @@ fn tall_strip_rects() -> (Rect, Rect) {
     (rect("Slot 0.11"), rect("Audio 0"))
 }
 
-/// Production's mixer kept its strips their content's height and scrolled them when the view was shorter (q722); a strip
+/// A mixer keeps its strips at least their content's height and scrolls them when the view is shorter; a strip
 /// that took only the view's height painted its footer (the track name) over its upper sections.
 #[trial]
 fn a_strip_taller_than_the_view_keeps_its_content_height_and_scrolls() {

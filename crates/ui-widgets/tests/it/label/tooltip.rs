@@ -205,7 +205,7 @@ fn texts_added_by_tab(show: impl Fn(&mut Ui) + 'static) -> Vec<String> {
 
 /// A component does not take a part's cut text as its own tooltip: a rest on the row away from the clip does not show
 /// the clip's name, and the keyboard on the root of a component with parts shows no tooltip, neither the clip's name
-/// nor the row's label hung under the whole row (q794). A single control whose label is cut still shows it whole, on a
+/// nor the row's label hung under the whole row. A single control whose label is cut still shows it whole, on a
 /// rest and on the keyboard.
 #[trial]
 fn a_component_with_parts_takes_no_parts_cut_text_as_its_tooltip() {

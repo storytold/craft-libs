@@ -176,7 +176,7 @@ fn kept_rig(query: &str, min_rows: Option<u16>) -> Rect {
     fixture.by_label("New Group").expect("the footer's New Group button shows").rect
 }
 
-/// FilmCraft's Preset Manager (ex-B1): a search that leaves one preset keeps the list's height under `min_rows`, so
+/// FilmCraft's Preset Manager: a search that leaves one preset keeps the list's height under `min_rows`, so
 /// the dialog around it keeps its size; without it the list takes its rows' height.
 #[trial]
 fn min_rows_keeps_the_lists_height_as_a_search_hides_presets() {
