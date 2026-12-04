@@ -57,6 +57,9 @@ pub struct FooterBar {
     /// whose edge is [`FooterEdge::Ruled`].
     #[style_key]
     ruled: bool,
+    /// The bar stands a section gap below the body, with no rule: a body bar whose edge is [`FooterEdge::Spaced`].
+    #[style_key]
+    spaced: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
     /// default button (the first enabled `Accept` one) like a click on it.
     #[prop(name = "enter_activates")]
@@ -700,6 +703,10 @@ pub enum FooterEdge {
     /// panel actions has: a panel whose footer holds settings that apply to the whole panel (a clip's volume under
     /// its sections).
     Ruled,
+    /// A section gap above the content, with no rule: a panel whose footer holds its actions under a body that
+    /// scrolls (Text to Speech's Preview and Add to timeline), so what the body's view cuts at its edge stands clear
+    /// of them.
+    Spaced,
 }
 
 #[derive(Default)]
@@ -737,6 +744,7 @@ impl FooterBar {
             props: ContainerProps::new().sizing(Sizing::FillWidth).layout(BodyLayout::row().align(RowAlign::End)),
             content: Content::Body,
             ruled: false,
+            spaced: false,
             enter: false,
             column: false,
             one_line: false,
@@ -760,6 +768,7 @@ impl FooterBar {
     #[must_use]
     pub fn edge(mut self, edge: FooterEdge) -> Self {
         self.ruled = self.ruled || edge == FooterEdge::Ruled;
+        self.spaced = edge == FooterEdge::Spaced;
         self
     }
 
@@ -1023,6 +1032,7 @@ impl FooterBar {
             props: self.props.clone(),
             content: Content::Body,
             ruled: self.ruled,
+            spaced: self.spaced,
             enter: false,
             column: self.column,
             one_line: self.one_line,
@@ -1227,6 +1237,8 @@ impl Component for FooterBar {
     fn style(cx: &StyleCx<'_>, key: FooterBarStyleKey) -> FooterBarStyle {
         if key.ruled {
             FooterBarStyle { metrics: Metrics::new().padding(Insets::vertical(cx.tokens.space.pad.control)), rule: true }
+        } else if key.spaced {
+            FooterBarStyle { metrics: Metrics::new().padding(Insets::new(0.0, 0.0, cx.tokens.space.gap.section, 0.0)), rule: false }
         } else {
             FooterBarStyle::default()
         }

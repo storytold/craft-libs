@@ -69,7 +69,8 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 /// - Selected: `selected(true)` draws an accent ring inside the panel's edge, so a host can mark the picked panel.
 /// - Framed: `framed()` outlines the panel's edge in the border line colour.
 /// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it,
-///   and `footer_edge(FooterEdge::Ruled)` rules off any other footer.
+///   `footer_edge(FooterEdge::Ruled)` rules off any other footer, and `footer_edge(FooterEdge::Spaced)` stands it a
+///   section gap below the body's view.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Panel<'a> {
