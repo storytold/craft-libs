@@ -47,6 +47,15 @@ const A7V_9050_LEN: usize = 256;
 /// More releases than a shutter is rated for many times over: a value past it is not a count.
 const MAX_COUNT: u32 = 10_000_000;
 
+/// Whether a camera as the catalog names it (`"SONY ILCE-7M5"`: the Exif Make, a space, the Model) is one whose files
+/// are known to say which shutter took them, so a photo from any other camera is never opened to look.
+pub fn camera_supported(camera: &str) -> bool {
+    let mut words = camera.split_whitespace();
+    words.next().is_some_and(|m| m.eq_ignore_ascii_case("SONY"))
+        && words.next().is_some_and(|m| m.eq_ignore_ascii_case("ILCE-7M5"))
+        && words.next().is_none()
+}
+
 /// The shutter a file's maker note records, or `None` (another maker or body, or no record of it). `data` is the
 /// TIFF stream the maker note's offsets refer to (a whole raw, or an Exif block).
 pub fn read(data: &[u8], tiff: &Tiff, make: Option<&str>, model: Option<&str>) -> Option<Shutter> {
