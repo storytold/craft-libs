@@ -2,13 +2,19 @@
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
 use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
-use craft_ui::patterns::presets::{PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::list::ThumbAspect;
+use craft_ui::patterns::presets::{
+    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
+};
+use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::drag;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, UiBuilder, pos2, vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const GROUP: u32 = 100;
 const ALPHA: u32 = 1;
@@ -64,6 +70,46 @@ fn a_preset_released_over_the_zone_reports_drop_at_and_nothing_else_does() {
         assert_eq!(drops, expected.into_iter().collect::<Vec<_>>(), "{row} released at {at:?}");
         assert_eq!(marked, expected.is_some(), "{row} over {at:?} shows the zone's mark only where it drops");
     }
+}
+
+#[trial]
+fn list_style_changes_row_size_and_text_only_does_not_paint_thumbnails() {
+    let style = Rc::new(Cell::new(PresetListStyle::Zoom));
+    let style_in_view = Rc::clone(&style);
+    let paints = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&paints);
+    let thumbnail = FacePaint::new(17, move |_, _| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let rows = PresetSource::new(
+        thumbnail,
+        PresetFns::new(|thumbnail, _| {
+            vec![PresetRow::item(ALPHA, "Alpha", 0).preview_face(ThumbAspect::SQUARE, thumbnail.clone()), PresetRow::item(2, "Beta", 0)]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(style_in_view.get()).show(ui);
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let step = |fixture: &Fixture| {
+        let from = fixture.by_label("Alpha").expect("Alpha row").center();
+        let to = fixture.by_label("Beta").expect("Beta row").center();
+        to.y - from.y
+    };
+    let original = step(&fixture);
+    assert!(paints.swap(0, Ordering::Relaxed) > 0, "the default list paints the preview");
+    let mut resize = |choice| {
+        style.set(choice);
+        fixture.frame(Vec::new()).settle();
+        step(&fixture)
+    };
+    let text = resize(PresetListStyle::TextOnly);
+    assert_eq!(paints.load(Ordering::Relaxed), 0, "Text Only paints no preview");
+    let small = resize(PresetListStyle::ThumbnailRows(24));
+    let large = resize(PresetListStyle::ThumbnailRows(34));
+    assert!(text < small && small < large, "{text} < {small} < {large}");
+    assert_eq!(resize(PresetListStyle::Zoom), original);
 }
 
 /// Find matches a row's `search_name` beside its label: in both views, a preset shown as "Rot" with the search name
@@ -487,6 +533,50 @@ fn a_pointer_move_beside_the_browser_replays_it() {
             fixture.frame(vec![pointer::moved(pos2(360.0, 100.0 + step as f32 * 10.0))]);
             assert_eq!(runs(&fixture), (0, 1), "{view:?}: pointer move {step} beside the browser replays its view");
         }
+    }
+}
+
+/// A browser with the host's closures (row menu rows, a drop rule and a drag payload) keys its presets view by the
+/// version the host gives for them: at rest the view replays in every pass, a new version runs it once, and the frame
+/// after replays again. Without a version the view runs in every pass.
+#[trial]
+fn a_browser_with_host_closures_replays_while_their_version_holds() {
+    use craft_ui::contract::Entry;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    for versioned in [true, false] {
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1), PresetRow::item(2, "Beta", 1)]),
+        );
+        let mut state = PresetState::<u32>::new();
+        let version = Rc::new(Cell::new(1_u64));
+        let shown = Rc::clone(&version);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let browser = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(PresetView::List)
+                    .row_items(|_| vec![Entry::new(String::from("options"), "Options…")])
+                    .takes_drop(PresetDrop::new::<u8>(DropPlace::Onto, |_, _| true))
+                    .drag_payload(|_: &ListDrag<u32>| Some(0_u8));
+                let browser = if versioned { browser.host_version(shown.get()) } else { browser };
+                let _ = browser.show(ui);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle().idle(2);
+        let ran = |fixture: &Fixture| {
+            last_frame_memo_runs(fixture.ctx()).iter().filter(|(name, _, run)| name.contains("ListProps") && *run == MemoRun::Ran).count()
+        };
+        fixture.frame(Vec::new());
+        if !versioned {
+            assert!(ran(&fixture) > 0, "without a version the presets view runs in an idle pass");
+            continue;
+        }
+        assert_eq!(ran(&fixture), 0, "the presets view replays while the host's version holds");
+        version.set(2);
+        fixture.frame(Vec::new());
+        assert!(ran(&fixture) > 0, "a new version runs the presets view");
+        fixture.idle(2).frame(Vec::new());
+        assert_eq!(ran(&fixture), 0, "and the view replays again under the new version");
     }
 }
 

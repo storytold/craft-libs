@@ -54,7 +54,7 @@ name = "ToggleButton"
 old = "craft_ui::controls::toggle_button::ToggleButton"
 new = "craft_ui::buttons::ToggleButton"
 status = "moved"
-note = "`ToggleButton::new(label, Bind::bound(&mut on))` in place of `new(label, &mut on)`; output `EditResponse<bool>`."
+note = "`ToggleButton::new(label, Bind::bound(&mut on))` in place of `new(label, &mut on)`; output `ToggleButtonOutput { edit, clicks }`, which derefs to `EditResponse<bool>`."
 
 [[type]]
 name = "SplitButton"

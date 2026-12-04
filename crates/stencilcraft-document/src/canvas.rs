@@ -12,6 +12,10 @@ use crate::{Board, DocError, Document, Shape};
 pub const MAX_PAGES: usize = 100;
 /// Most ruler guides a document may hold.
 pub const MAX_GUIDES: usize = 1000;
+/// Widest line weight a shape may have, millimetres.
+pub const MAX_STROKE_MM: f64 = 100.0;
+/// Widest text wrap width, millimetres (a 10 m roll).
+pub const MAX_WRAP_MM: f64 = 10_000.0;
 /// Most groups a document may hold.
 pub const MAX_GROUPS: usize = 100_000;
 /// Deepest group nesting accepted.
@@ -162,11 +166,14 @@ pub struct Grid {
     pub subdivisions: u32,
     #[serde(default)]
     pub visible: bool,
+    /// Isometric lines (at 30° and 150°, plus verticals) instead of a square grid.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub isometric: bool,
 }
 
 impl Default for Grid {
     fn default() -> Self {
-        Self { spacing_mm: 10.0, subdivisions: 1, visible: false }
+        Self { spacing_mm: 10.0, subdivisions: 1, visible: false, isometric: false }
     }
 }
 
@@ -291,6 +298,30 @@ fn check_setup(setup: &PageSetup, what: &str) -> Result<(), DocError> {
     check_color(setup.color.as_deref(), what)
 }
 
+/// How deep a Combine's or Flatten's stored members may nest.
+const MAX_MEMBER_DEPTH: usize = 64;
+
+/// A shape's line width and text wrap width are in range, and so are those of the shapes a
+/// Combine or Flatten keeps inside it.
+fn check_widths(shape: &crate::Shape, depth: usize) -> Result<(), DocError> {
+    let bad = |message: String| Err(DocError::Model(message));
+    if depth > MAX_MEMBER_DEPTH {
+        return bad(format!("shape {}: grouped members nest deeper than {MAX_MEMBER_DEPTH}", shape.id));
+    }
+    if shape.production.stroke_width_mm.is_some_and(|w| !(w.is_finite() && (0.0..=MAX_STROKE_MM).contains(&w))) {
+        return bad(format!("shape {}: line width must be 0-{MAX_STROKE_MM} mm", shape.id));
+    }
+    if shape.text.as_ref().and_then(|t| t.wrap_width_mm).is_some_and(|w| !(w.is_finite() && w > 0.0 && w <= MAX_WRAP_MM)) {
+        return bad(format!("shape {}: text wrap width must be above 0 and at most {MAX_WRAP_MM} mm", shape.id));
+    }
+    if let Some(group) = &shape.production.group {
+        for member in &group.members {
+            check_widths(member, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
 impl Document {
     /// Pages, guides, grid, snapping, colours, metadata and groups: finite, within caps,
     /// and groups form a forest (unknown shape members are allowed: they are pruned).
@@ -319,9 +350,18 @@ impl Document {
         if !(0.0..=1000.0).contains(&self.snap.tolerance_mm) {
             return bad("snap: tolerance must be 0-1000 mm".to_string());
         }
+        for shape in &self.shapes {
+            check_widths(shape, 0)?;
+        }
         for layer in &self.layers {
             check_name(&layer.name, "layer name")?;
-            check_color(layer.color.as_deref(), "layer colour")?;
+        }
+        for op in &self.operations {
+            check_name(&op.name, "operation name")?;
+            check_color(op.color.as_deref(), "operation colour")?;
+            if let Some(icon) = op.icon.as_deref() {
+                check_name(icon, "operation icon")?;
+            }
         }
         check_name(&self.meta.title, "title")?;
         if self.meta.notes.len() > MAX_NOTES_BYTES {
@@ -371,14 +411,18 @@ impl Document {
         Ok(())
     }
 
-    /// Whether shape `id` may not be edited: the shape or its layer is locked.
+    /// Whether shape `id` may not be edited: the shape is locked, or any layer or
+    /// operation whose `members` contain it is locked.
     pub fn shape_locked(&self, id: u64) -> bool {
-        self.layers.iter().any(|layer| layer.shapes.iter().any(|s| s.id == id && (s.locked || layer.locked)))
+        let shape_locked = self.get_shape(id).is_some_and(|s| s.locked);
+        shape_locked
+            || self.layers.iter().any(|layer| layer.locked && layer.members.contains(&id))
+            || self.operations.iter().any(|op| op.locked && op.members.contains(&id))
     }
 
-    /// Index of the layer holding shape `id`.
+    /// Index of the first layer whose `members` contain shape `id`.
     pub fn layer_of_shape(&self, id: u64) -> Option<usize> {
-        self.layers.iter().position(|layer| layer.shapes.iter().any(|s| s.id == id))
+        self.layers.iter().position(|layer| layer.members.contains(&id))
     }
 
     pub fn group(&self, id: u64) -> Option<&Group> {
@@ -418,12 +462,12 @@ impl Document {
                 }
             }
         }
-        self.shapes().map(|(_, s)| s.id).filter(|s| members.contains(s)).collect()
+        self.shapes().map(|s| s.id).filter(|s| members.contains(s)).collect()
     }
 
     /// The groups without members that no longer exist; groups left empty go too.
     pub fn pruned_groups(&self) -> Vec<Group> {
-        let shapes: BTreeSet<u64> = self.shapes().map(|(_, s)| s.id).collect();
+        let shapes: BTreeSet<u64> = self.shapes().map(|s| s.id).collect();
         let mut groups = self.groups.clone();
         loop {
             let before: usize = groups.iter().map(|g| g.children.len() + 1).sum();
@@ -473,11 +517,18 @@ impl Document {
         out.pages.clear();
         out.guides.clear();
         let shift = kurbo::Affine::translate((-page.x_mm, -page.y_mm));
+        // Retain the page's shapes (unassigned shapes are never dropped), move each
+        // surviving path to the page origin exactly once, then prune memberships.
+        out.shapes.retain(|s| self.page_of_shape(s) == index);
+        for shape in &mut out.shapes {
+            shape.path.apply_affine(shift);
+        }
+        let live: BTreeSet<u64> = out.shapes.iter().map(|s| s.id).collect();
         for layer in &mut out.layers {
-            layer.shapes.retain(|s| self.page_of_shape(s) == index);
-            for shape in &mut layer.shapes {
-                shape.path.apply_affine(shift);
-            }
+            layer.members.retain(|id| live.contains(id));
+        }
+        for op in &mut out.operations {
+            op.members.retain(|id| live.contains(id));
         }
         out.groups = out.pruned_groups();
         Some(out)
@@ -499,9 +550,16 @@ impl Document {
         if empty_len > max_bytes {
             return String::new();
         }
+        let mut shapes = std::collections::HashMap::with_capacity(self.shapes.len());
+        for shape in &self.shapes {
+            shapes.entry(shape.id).or_insert(shape);
+        }
         let mut remaining = max_bytes - empty_len;
-        'layers: for layer in self.layers.iter().filter(|l| l.is_output()) {
-            for shape in layer.shapes.iter().filter(|s| !s.hidden) {
+        'layers: for op in self.operations.iter().filter(|o| o.is_output()) {
+            for id in &op.members {
+                let Some(shape) = shapes.get(id).copied().filter(|s| !s.hidden) else {
+                    continue;
+                };
                 let mut element = craft_svg::write::SvgWriter::fragment();
                 element.line(2);
                 element.tag("path").attr("d", craft_svg::write::path_data_fixed(&shape.path, 2)).empty();

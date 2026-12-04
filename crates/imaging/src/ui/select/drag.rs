@@ -69,9 +69,13 @@ pub fn drag_kind(probe: &dyn SelectionProbe, at: Point, mods: Mods, bar: Selecti
 }
 
 /// The cursor over the selection for a press with `mods`, or `None` for the tool's own: `Outline` shows the move
-/// cursor, `Pixels` the arrow with the scissors badge (the copy badge for Cmd+Alt), a floating piece the plain arrow
-/// (the copy badge for Cmd+Alt). While `dragging`, `Outline` keeps the move cursor and `Pixels` shows the hollow
+/// cursor, `Pixels` the arrow with the scissors badge (the probe's [`uncut_layer_cursor`] when the active layer has no
+/// pixels to cut; the copy badge for Cmd+Alt), a floating piece the plain arrow
+/// (the copy badge for Cmd+Alt). Cmd+Shift shows what Cmd alone would, though the press does not cut
+/// (`drag_kind` answers `None` for it); not over a floating piece. While `dragging`, `Outline` keeps the move cursor and `Pixels` shows the hollow
 /// arrowhead.
+///
+/// [`uncut_layer_cursor`]: SelectionProbe::uncut_layer_cursor
 pub fn cursor_over(
     probe: &dyn SelectionProbe,
     at: Point,
@@ -87,11 +91,19 @@ pub fn cursor_over(
     }
     // `drag_kind` answers over a floating piece only on the piece.
     let on_piece = probe.floating();
+    // Cmd+Shift shows the scissors where Cmd alone would cut, though its press is not a cut.
+    if mods.cmd && mods.shift && !mods.alt && !on_piece {
+        let cmd = Mods { shift: false, ..mods };
+        return matches!(drag_kind(probe, at, cmd, bar, rule), Some(DragKind::Pixels { copy: false }))
+            .then(|| probe.uncut_layer_cursor().unwrap_or_else(|| PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into()));
+    }
     Some(match drag_kind(probe, at, mods, bar, rule)? {
         DragKind::Pixels { copy: true } => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Copy).into(),
         _ if on_piece => CursorIcon::Default.into(),
         DragKind::Outline => CursorIcon::Move.into(),
-        DragKind::Pixels { copy: false } => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into(),
+        DragKind::Pixels { copy: false } => {
+            probe.uncut_layer_cursor().unwrap_or_else(|| PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into())
+        }
     })
 }
 
