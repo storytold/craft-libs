@@ -91,6 +91,29 @@ fn notice_centred_actions_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput 
         .into()
 }
 
+/// A feature's empty state (`EmptyStateLook::Feature`, set at the app's root; FilmCraft's): a larger picture, the
+/// title in the heading role and wider buttons.
+#[story(Notice<'static>, covers = [], drive = Drive::Never, title = "Feature empty state")]
+fn notice_centred_feature(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::EmptyStateLook::Feature);
+        },
+        |ui| {
+            Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+                .layout(NoticeLayout::Centred)
+                .centred_actions(super::CentredActions::Column)
+                .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("image"))))
+                .title("Add captions")
+                .action(NoticeAction::new("Create new caption track"))
+                .action(NoticeAction::new("Import captions file\u{2026}"))
+                .show(ui)
+                .into()
+        },
+    )
+}
+
 /// The command shown unavailable in the notice story.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
 #[command(prefix = "noticeStory", story)]
