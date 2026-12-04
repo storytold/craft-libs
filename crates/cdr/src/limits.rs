@@ -24,7 +24,8 @@ pub struct Limits {
     pub coordinates: usize,
     /// Arguments of one `loda` record.
     pub arguments: usize,
-    /// Dashes of all outlines together, an outline's counted again for every shape that uses it.
+    /// Dashes of all outlines together, an outline's counted again for every shape and every run
+    /// of text that uses it.
     /// Past them a shape's outline is solid, with a warning.
     pub dashes: usize,
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
@@ -32,6 +33,9 @@ pub struct Limits {
     /// `trfd` runs once per read and counts every chunk it looks at. Past them a container's group
     /// is left out, with a warning.
     pub clipped_chunks: usize,
+    /// Characters and character styles of all text together, counted before they are read. Past
+    /// them a text object is left out, with a warning.
+    pub text: usize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,6 +56,7 @@ impl Default for Limits {
             arguments: 64,
             dashes: 16_000_000,
             clipped_chunks: 2_000_000,
+            text: 4_000_000,
         }
     }
 
@@ -69,6 +74,7 @@ impl Default for Limits {
             arguments: 64,
             dashes: 8_000_000,
             clipped_chunks: 2_000_000,
+            text: 2_000_000,
         }
     }
 }
@@ -83,13 +89,14 @@ pub(crate) struct Budget {
     coordinates: usize,
     dashes: usize,
     clipped_chunks: usize,
+    text: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
 
 impl Budget {
     pub(crate) fn new(limits: Limits) -> Self {
-        Budget { limits, inflated: 0, chunks: 0, objects: 0, coordinates: 0, dashes: 0, clipped_chunks: 0, refused: false }
+        Budget { limits, inflated: 0, chunks: 0, objects: 0, coordinates: 0, dashes: 0, clipped_chunks: 0, text: 0, refused: false }
     }
 
     /// Whether a request for coordinates was refused since the last call, which tells a shape
@@ -151,6 +158,23 @@ impl Budget {
         match self.dashes.checked_add(n).filter(|&t| t <= self.limits.dashes) {
             Some(t) => {
                 self.dashes = t;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Characters and character styles of text the read may still take.
+    pub(crate) fn text_left(&self) -> usize {
+        self.limits.text.saturating_sub(self.text)
+    }
+
+    /// `n` more characters or character styles of text, or `false` past the limit (nothing is
+    /// taken then).
+    pub(crate) fn take_text(&mut self, n: usize) -> bool {
+        match self.text.checked_add(n).filter(|&t| t <= self.limits.text) {
+            Some(t) => {
+                self.text = t;
                 true
             }
             None => false,
