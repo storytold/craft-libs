@@ -55,7 +55,7 @@ fn print_jobs_reach_lp_on_stdin_never_through_a_shared_temp_folder() {
     let auto = if cfg!(target_os = "macos") { " -o AP_D_InputSlot=" } else { "" };
     assert_eq!(
         args.unwrap(),
-        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false{auto}"),
+        format!("-n 1 -t memo.pdf -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"),
         "no file argument: lp reads the job from stdin"
     );
     assert!(stdin.unwrap() == pdf, "lp receives the whole job on stdin");
@@ -152,10 +152,10 @@ fn a_job_naming_no_tray_asks_macos_for_auto_select() {
         let job = Job { options: options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Job::default() };
         spool::lp_args_for(&job, apple).join(" ")
     };
-    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false {auto}"));
+    assert_eq!(args(&[], true), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none {auto}"));
     assert!(args(&[("EFMediaType", "Heavy1")], true).ends_with(&format!("-o EFMediaType=Heavy1 {auto}")), "other options are not a tray");
     // A tray the job names is the tray: CUPS would prefer it to Auto Select anyway.
-    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o InputSlot=Tray3"));
+    assert!(args(&[("InputSlot", "Tray3")], true).ends_with("-o fit-to-page=false -o print-scaling=none -o InputSlot=Tray3"));
     assert!(!args(&[("inputslot", "Tray3")], true).contains("AP_D_InputSlot"), "CUPS option names ignore case");
     assert_eq!(args(&[("AP_D_InputSlot", "Tray3")], true).matches("AP_D_InputSlot").count(), 1, "the caller's own is not doubled");
     // Auto Select is no tray at all, and neither is a value lp can't be given.
@@ -441,4 +441,18 @@ fn driver_settings_reach_only_the_windows_job() {
     assert_eq!(moved[7], "driver-settings=Office (east) (another printer: not used)");
     let none = spool::windows_preview(&job, None);
     assert_eq!(none[7], "driver-settings=Office (east) (no default printer: not used)");
+}
+
+/// Exact-size keeps legacy CUPS compatibility and overrides default IPP scaling; shrink-to-fit is unchanged.
+#[trial]
+fn each_scaling_reaches_cups_as_exactly_these_options() {
+    let args = |scaling: Scaling, apple: bool| spool::lp_args_for(&Job { scaling, ..Job::default() }, apple).join(" ");
+    for (apple, auto) in [(false, ""), (true, " -o AP_D_InputSlot=")] {
+        assert_eq!(args(Scaling::Exact, apple), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"));
+        assert_eq!(args(Scaling::ShrinkToFit, apple), format!("-n 1 -t Craft -o collate=true -o print-scaling=auto-fit{auto}"));
+    }
+    // A job asks for one scaling only: CUPS keeps the last of a repeated option.
+    for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+        assert_eq!(lp_args(&Job { scaling, ..Job::default() }).iter().filter(|a| a.starts_with("print-scaling=")).count(), 1);
+    }
 }

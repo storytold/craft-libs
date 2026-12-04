@@ -184,10 +184,19 @@ pub(crate) struct PopupOpen<'a> {
 
 /// Opens the popup window of a layer opened in the running viewport (its opener) and runs `body` in its pass. The
 /// window is a viewport mount without a container: it opens at `open.rect` and follows it, and the opener gets the OS
-/// focus back when it closes ([`close_popup`]).
+/// focus back when it closes ([`close_popup`]). When a window that takes the focus opens, the app is not away while the
+/// focus is on its way to it.
 pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) {
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
-    PerViewport::<Record>::with(ctx, viewports::viewport_id(open.id), |record| record.opener = Some(opener));
+    let viewport = viewports::viewport_id(open.id);
+    let opening = PerViewport::<Record>::with(ctx, viewport, |record| record.opener.replace(opener).is_none());
+    if opening && open.spec.takes_focus {
+        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_opening.retain(|(popup, _)| *popup != viewport);
+            shared.focus_opening.push((viewport, due));
+        });
+    }
     let mount = ViewportOpen {
         id: open.id,
         title: "",
@@ -221,6 +230,7 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
 /// from takes the focus back. Once per close; a layer that never showed in a popup does nothing.
 pub(crate) fn close_popup(ctx: &Context, id: Id) {
     let viewport = viewports::viewport_id(id);
+    shared(ctx, |shared| shared.focus_opening.retain(|(popup, _)| *popup != viewport));
     let closed = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
         record.opener.take().filter(|_| focused)
