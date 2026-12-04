@@ -27,7 +27,8 @@ pub enum DrawingCursorLook {
     /// Draw the pointer in the theme's cursor and halo colours.
     #[default]
     Themed,
-    /// Black selection arrow, white direct-selection arrow and hand, and a cross with an open centre.
+    /// Black selection arrow, white direct-selection arrow and hand, a cross with an open centre, and the precise
+    /// painting crosshair in black on a white halo.
     Monochrome,
 }
 
@@ -48,10 +49,12 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             PaintedCursor::Arrow { .. }
                 | PaintedCursor::Hand
                 | PaintedCursor::Crosshair
+                | PaintedCursor::PreciseCrosshair
                 | PaintedCursor::Tool { .. }
                 | PaintedCursor::PointerTool { .. }
         );
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
+    let black = cross || matches!(cursor, PaintedCursor::Tool { .. } | PaintedCursor::PreciseCrosshair);
     let tone = match cursor {
         PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } => *tone,
         _ => RingTone::Themed,
@@ -64,7 +67,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
         _ if monochrome => {
             // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
-            if cross || matches!(cursor, PaintedCursor::Tool { .. }) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
+            if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
         }
         _ => themed,
     };
@@ -95,6 +98,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             themed_badge(&mut pen, themed, *badge);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
+        PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, if monochrome { pen.fill } else { ink }),
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
@@ -173,6 +177,11 @@ const ARROW_TRIANGLES: [[usize; 3]; 5] = [[0, 1, 2], [0, 2, 5], [0, 5, 6], [2, 3
 const ARROW_TIP_ANGLE: f32 = 11.0 * PI / 8.0;
 /// The path-text pointer's triangle toward a grabbable start; the end's is its mirror.
 const GRAB_TRIANGLE: [[f32; 2]; 3] = [[3.0, -4.0], [8.0, 0.0], [3.0, 4.0]];
+/// The precise crosshair: its arms run from the first to the second distance from the hotspot, and its centre dot is
+/// twice this across. A one-point line and dot leave an empty three-point gap between them, the whole 17 points
+/// across. The distances are for a hairline of a point or less; a thicker hairline scales them with it.
+const PRECISE_ARM: [f32; 2] = [3.5, 8.5];
+const PRECISE_DOT: f32 = 0.5;
 /// The top-left corner of the tool icon beside a crosshair.
 const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
 /// The top-left corner of the tool icon beside an arrow: under the arrow's body, which is drawn over it.
@@ -317,6 +326,26 @@ pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
         return;
     }
     pen.lines(width, color, &[Line::Segment(v([-arm, 0.0]), v([arm, 0.0])), Line::Segment(v([0.0, -arm]), v([0.0, arm]))]);
+}
+
+/// The precise painting crosshair: a dot of `width` on the hotspot and four arms of `width` in `color` that stop short
+/// of it, each over a halo a hairline wider on every side, ends included, so the gap stays empty on any ground. Rules,
+/// so the one-pixel marks stay crisp at every scale.
+pub(crate) fn precise_crosshair(pen: &Pen, width: f32, color: Color32) {
+    // The dot's halo ends at `PRECISE_DOT * width + thin` and the arms' halos start at `from - thin`. Scaled by the
+    // hairline once it is over a point, `from` keeps them at least a hairline apart (`width` is the hairline): the gap stays.
+    let [from, to] = PRECISE_ARM.map(|at| at * pen.thin.max(1.0));
+    let dot = PRECISE_DOT * width;
+    for (grow, width, color) in [(pen.thin, width + pen.thin * 2.0, pen.halo), (0.0, width, color)] {
+        if color.a() == 0 {
+            continue;
+        }
+        let stroke = Stroke::new(width, color);
+        pen.push(Mark::Rule(v([-dot - grow, 0.0]), v([dot + grow, 0.0]), stroke));
+        for axis in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+            pen.push(Mark::Rule(axis * (from - grow), axis * (to + grow), stroke));
+        }
+    }
 }
 
 /// A brush tip's marks on the pointer: the centre mark when `centre`, a crosshair of `PaintedCursor::CENTRE_ARM` arms

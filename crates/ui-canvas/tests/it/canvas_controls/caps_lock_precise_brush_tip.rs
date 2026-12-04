@@ -28,7 +28,7 @@ fn cursor(painting: PaintingCursor, caps_lock: bool, centre: bool) -> Cursor {
 }
 
 fn crosshair() -> Cursor {
-    Cursor::Painted(PaintedCursor::Crosshair)
+    Cursor::Painted(PaintedCursor::PreciseCrosshair)
 }
 
 #[trial]

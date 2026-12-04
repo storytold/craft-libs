@@ -121,6 +121,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     let ring = vec![Pos2::new(-8.0, -4.0), Pos2::new(8.0, -4.0), Pos2::new(0.0, 9.0)];
     for cursor in [
         PaintedCursor::Crosshair,
+        PaintedCursor::PreciseCrosshair,
         PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
         PaintedCursor::outline(vec![ring]).marked(true, None),
         PaintedCursor::Hand,
@@ -292,7 +293,8 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
     }
 }
 
-/// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand.
+/// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
+/// painting crosshair is black on a white halo, its gap round the centre dot kept.
 #[trial]
 fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     use craft_ui::primitives::DrawingCursorLook;
@@ -305,6 +307,7 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::arrow(true),
         PaintedCursor::Hand,
         PaintedCursor::Crosshair,
+        PaintedCursor::PreciseCrosshair,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
     ] {
         let image = painted(&mut frames, cursor.clone()).image.unwrap();
@@ -316,6 +319,12 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
             let [x, y] = image.hotspot;
             assert_eq!(alpha(&image, x, y), 0);
             assert!(alpha(&image, x + 10, y) > 200 && alpha(&image, x, y + 10) > 200);
+        }
+        if cursor == PaintedCursor::PreciseCrosshair {
+            // On an arm, halfway out (scale 2): the black core, not the theme's light cursor colour.
+            let [x, y] = image.hotspot.map(i32::from);
+            let arm = pixel(&image, x + 12, y);
+            assert!(arm[3] > 200 && arm[0] < 30, "the precise crosshair's arm is black: {arm:?}");
         }
     }
 }
