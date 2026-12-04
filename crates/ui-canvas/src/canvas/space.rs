@@ -42,8 +42,10 @@ pub struct CanvasSpace {
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
     /// measuring pass.
     picture: Option<PaintSlot>,
-    wheel: Option<craft_behavior::Wheel>,
+    wheel: Option<(craft_behavior::Wheel, Option<crate::runtime::wheel::ClaimToken>)>,
     zoom_anchor: Option<Pos2>,
+    rotation_reset: bool,
+    pinch_pan: Vec2,
 }
 
 impl CanvasSpace {
@@ -68,18 +70,40 @@ impl CanvasSpace {
             picture: None,
             wheel: None,
             zoom_anchor: None,
+            rotation_reset: false,
+            pinch_pan: Vec2::ZERO,
         }
     }
 
     /// The wheel share the canvas read this pass, for a body that pages by wheel to read once.
     pub fn wheel(&self) -> Option<craft_behavior::Wheel> {
-        self.wheel
+        self.wheel.map(|(wheel, _)| wheel)
     }
 
-    /// This space with the wheel share the canvas read this pass.
+    /// An explicit Reset Rotation ends a Rotate View drag, even if the angle was already zero. Keep the action
+    /// separate from the angle so a normal drag through zero continues.
+    pub(crate) fn rotation_reset(&self) -> bool {
+        self.rotation_reset
+    }
+
+    #[must_use]
+    pub(crate) fn with_rotation_reset(mut self, reset: bool) -> Self {
+        self.rotation_reset = reset;
+        self
+    }
+
+    /// This space with the wheel share the canvas read.
     #[must_use]
     pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>) -> Self {
-        self.wheel = wheel;
+        self.wheel = wheel.map(|wheel| (wheel, None));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_wheel_token(mut self, token: Option<crate::runtime::wheel::ClaimToken>) -> Self {
+        if let Some((_, claim)) = self.wheel.as_mut() {
+            *claim = token;
+        }
         self
     }
 
@@ -191,6 +215,16 @@ impl CanvasSpace {
         }
     }
 
+    /// Paints an overlay in the current scope's surface ink, clipped to the canvas and the enclosing clip.
+    /// Data colours inherit disabled treatment; this entry carries no input or layout state between passes.
+    pub fn paint_overlay(&self, ui: &egui::Ui, paint: impl FnOnce(&crate::primitives::Draw<'_>, &crate::style::StyleCx<'_>)) {
+        let env = crate::runtime::env::Env::of(ui);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(self.view.rect));
+        let content = crate::primitives::ContentPainterCx::new(painter, &env, env.ink);
+        let style = content.style_cx();
+        content.with_draw(|draw| paint(draw, &style));
+    }
+
     /// The zoom scheme of the root env, published for the body and the tool: the rungs, range and 100 % they zoom by.
     pub fn zoom_scheme(&self) -> ZoomScheme {
         self.zoom_scheme
@@ -273,6 +307,17 @@ impl CanvasSpace {
         self
     }
 
+    /// Pan in screen points that accompanied this pass's anchored pinch. A body that rebuilds its
+    /// own layout around the zoom anchor applies this translation afterward.
+    pub fn pinch_pan(&self) -> Vec2 {
+        self.pinch_pan
+    }
+
+    pub(super) fn with_pinch_pan(mut self, pan: Vec2) -> Self {
+        self.pinch_pan = pan;
+        self
+    }
+
     /// The page keys the canvas left to its body in this pass ([`Canvas::keys_to_body`](super::Canvas)).
     pub fn keys(&self) -> BodyKeys {
         self.keys
@@ -296,6 +341,29 @@ impl CanvasSpace {
             nudge.is_some()
         });
         nudge
+    }
+
+    /// Claims this pass's wheel share ([`wheel`](Self::wheel)) for the canvas's body, recording `spent`, the part of
+    /// the claimed motion the body used up, in its own unit, and returning whether the claim succeeded. The gesture's
+    /// later shares carry `Wheel::claimed` and count only the claimed shares in `claimed_gathered`,
+    /// `claimed_zoom_gathered` and `claimed_spent`, so a body that turns a gesture into steps keeps no state of its
+    /// own. A second claim in the same pass replaces the first.
+    /// The canvas must own the gesture and have a share in the running pass. A share returned by `wheel` can belong
+    /// to a gesture another scroller owns; that share cannot be claimed. A snapshot from another share cannot claim the
+    /// running pass's share, including after a viewport is recreated. The body should act only on an accepted claim.
+    pub fn claim_wheel(&self, ctx: &egui::Context, spent: Vec2) -> bool {
+        if let (Some(canvas), Some((_, Some(token)))) = (self.canvas, self.wheel) {
+            return crate::runtime::wheel::claim(ctx, canvas, token, spent);
+        }
+        false
+    }
+
+    /// Marks the running wheel gesture as begun or gone on under a modal, for one of the app's own modal windows that
+    /// the wheel service does not see. The gesture's later shares carry `Wheel::modal` until it ends.
+    pub fn mark_wheel_modal(&self, ctx: &egui::Context) {
+        if let Some(canvas) = self.canvas {
+            crate::runtime::wheel::mark_modal(ctx, canvas);
+        }
     }
 
     /// Device pixels per document unit (1 is 100 %) of the view at this scale.
@@ -472,8 +540,10 @@ pub(super) fn publish(values: &mut AppValues, space: Option<CanvasSpace>) {
 /// A canvas control registers its parts in the canvas root's screen space: it maps document geometry with
 /// `space.view.to_screen` (and screen positions back with `to_doc`) and shows itself at the canvas rect, so it works
 /// under any rotation, flip or aspect. The body's layer transform exists only for an unrotated, unmirrored,
-/// square view (`CanvasView::layer_transform`), for bodies of node-graph components that keep canvas-space geometry;
-/// a control that registers in screen space must not also read through it.
+/// square view (`CanvasView::layer_transform`), for bodies of node-graph components that keep canvas-space geometry:
+/// it applies from the body's min, so a document point shown through it lands where `to_screen` puts it, and a
+/// collection shown through it builds the items its transformed viewport shows. A control that registers in screen
+/// space must not also read through it.
 pub fn canvas_space(env: &EnvView<'_>) -> Option<CanvasSpace> {
     env.get::<InCanvas>().0
 }

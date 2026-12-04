@@ -1,8 +1,8 @@
 //! `Slider`: a thumb on a track over an `f64` range. A press on the thumb grabs it and a drag moves it by the pointer's
-//! travel; a press on the track jumps the thumb there; arrows, the wheel and AccessKit step the value; a double click
-//! or the reset intent restores the binding's reset value. The vertical wheel steps it while it is focused or armed, so
-//! a panel scrolls over it; inside a `WheelScope::Free` scope (an adjustment dialog) without focus too. The track maps
-//! positions to values through a [`SliderScale`], linear by default.
+//! travel; a press on the track, or any press while the value is mixed, jumps the thumb there; arrows, the wheel and
+//! AccessKit step the value; a double click or the reset intent restores the binding's reset value. The vertical wheel
+//! steps it while it is focused or armed, so a panel scrolls over it; inside a `WheelScope::Free` scope (an adjustment
+//! dialog) without focus too. The track maps positions to values through a [`SliderScale`], linear by default.
 
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
@@ -11,6 +11,7 @@ use crate::contract::{
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
 use craft_behavior::intent::{MoveMods, NavMove};
@@ -62,6 +63,20 @@ struct Held {
     press: Option<Press>,
 }
 
+/// The one zero-origin model grid both input policies land on: rounded to `step` from zero, then clamped to `bounds`.
+/// A step that is not finite and positive selects no grid.
+fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> {
+    if !(step.is_finite() && step > 0.0) {
+        return None;
+    }
+    let ticks = value / step;
+    // A quantum below the value's representable resolution need not produce an infinite intermediate.
+    let landed = if ticks.is_finite() { ticks.round() * step } else { value };
+    let landed = if landed.is_finite() { landed } else { value };
+    // Overflow reaches the finite bound; NaN has the same deterministic minimum landing as the key policy.
+    Some(if landed.is_nan() { bounds.0 } else { landed.clamp(bounds.0, bounds.1) })
+}
+
 /// A slider over `range`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Slider<'a> {
@@ -89,6 +104,7 @@ pub struct Slider<'a> {
     /// The shape of the thumb.
     #[prop]
     thumb: SliderThumb,
+    hide_empty_thumb: bool,
     marks: Marks,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
@@ -99,6 +115,18 @@ pub struct Slider<'a> {
     /// down. Presses on the thumb and keyboard, wheel and editor input do not change.
     #[prop]
     track_press: TrackPress,
+    /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
+    #[prop]
+    key_policy: Option<ScalarKeyPolicy>,
+    /// A SliderField declares the full real row; its child must not register a competing track-only row.
+    scalar_delegate: bool,
+    /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
+    #[prop]
+    pointer_modifiers: craft_behavior::DragModifiers,
+    /// Optional zero-origin model grid for thumb/track pointer values only. None keeps original track snapping.
+    /// A non-positive or non-finite quantum is ignored. Keys, wheel, accessibility and editors are independent.
+    #[prop(quantity = "step")]
+    pointer_model_step: Option<f64>,
     /// The value as the caller words it ("50 %"), in place of the slider's own value text: the number in the step's
     /// decimals, in one decimal without a step, or at the local step's precision with a custom stepper. Assistive
     /// technology reads it, and so does a viewer that shows the value beside the slider.
@@ -157,14 +185,42 @@ impl<'a> Slider<'a> {
             scale: SliderScale::Linear,
             fill: true,
             thumb: SliderThumb::Round,
+            hide_empty_thumb: false,
             marks: Marks::default(),
             wheel_step: None,
             track_press: TrackPress::OnRelease,
+            key_policy: None,
+            scalar_delegate: false,
+            pointer_modifiers: craft_behavior::DragModifiers::default(),
+            pointer_model_step: None,
             value_text: None,
             track_face: None,
             trim: None,
             short: false,
         }
+    }
+
+    /// The composite owns interest and consumes scalar moves; this child still paints its own real slider/AX node.
+    pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
+        self.key_policy = Some(policy);
+        self.scalar_delegate = true;
+        self
+    }
+
+    /// Keep the track when a disabled composite supplies no display value.
+    pub(crate) fn hide_empty_thumb(mut self) -> Self {
+        self.hide_empty_thumb = true;
+        self
+    }
+
+    /// Adds in model units, then uses the explicitly selected model grid or the unchanged original track grid.
+    pub(crate) fn scalar_nudged(&self, policy: ScalarKeyPolicy, value: Option<f64>, movement: NavMove, modifiers: MoveMods) -> Option<f64> {
+        let scale = self.track_scale();
+        let offset = policy.offset(movement, modifiers)?;
+        if let Some(step) = policy.model_quantum() {
+            return model_grid_landing(value.unwrap_or_else(|| scale.middle()) + offset, step, (scale.min, scale.max));
+        }
+        Some(scale.snap(value.unwrap_or_else(|| scale.middle()) + offset))
     }
 
     /// Values the thumb snaps to when a drag or a press brings it near, drawn as marks under the track. A mark outside
@@ -239,6 +295,12 @@ impl Component for Slider<'_> {
     fn style(cx: &StyleCx<'_>, key: SliderStyleKey) -> SliderStyle {
         let control = cx.control();
         let length = if key.short { cx.tokens.size.length.short } else { cx.tokens.size.length.track };
+        // Over a picture the thumb is a small dot in the scrim's ink, so the picture reads round it.
+        let (knob, thumb) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+            (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md))
+        } else {
+            (track::knob(cx), track::knob_size(cx))
+        };
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new().min_size(Vec2::new(length, control.height)).least_width(control.height),
@@ -246,9 +308,9 @@ impl Component for Slider<'_> {
             mark_text: track::mark_text(cx),
             track: cx.track(),
             space: MarkSpace::new(cx),
-            knob: track::knob(cx),
+            knob,
             ring: ThumbRing::new(cx),
-            thumb: track::knob_size(cx),
+            thumb,
             band: cx.tokens.size.ramp.bar,
             length,
             trim: cx.color(cx.tokens.color.status.warn.fg),
@@ -304,9 +366,20 @@ impl Component for Slider<'_> {
         let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl };
         let pick = along.pick(false);
         let marks = &self.marks;
-        let at = |position: f64| marks.snapped(&scale, length, position).unwrap_or_else(|| scale.snap(scale.at_position(position)));
+        let at = |position: f64| {
+            if let Some(next) = self.pointer_model_step.and_then(|step| {
+                model_grid_landing(marks.snapped(&scale, length, position).unwrap_or_else(|| scale.at_position(position)), step, bounds)
+            }) {
+                return next;
+            }
+            marks.snapped(&scale, length, position).unwrap_or_else(|| scale.snap(scale.at_position(position)))
+        };
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| scale.middle());
-        let press_at = |cx: &Cx<'_, Self>, x: f32| pick.press(&[along.x(scale.position(current(cx)))], x);
+        // A mixed value has no thumb to grab, so a press anywhere jumps it to the pointer: a click sets that value.
+        let press_at = |cx: &Cx<'_, Self>, x: f32| match cx.value() {
+            Some(value) => pick.press(&[along.x(scale.position(*value))], x),
+            None => Some(Press::Jump(0)),
+        };
         // Multi-clicks keep the legacy track path: reset wins on Down, and a later drag
         // can still begin from the reset value through the existing DragStart handling.
         let follow_track_on_down = self.track_press == TrackPress::OnPress
@@ -345,19 +418,27 @@ impl Component for Slider<'_> {
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
                     let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, start.origin.x) };
-                    *cx.memory::<Held>() = held;
+                    *cx.memory::<Held>() = held.clone();
                     cx.begin();
+                    // The move that crossed the slop is the drag's first move: it lands in this pass.
+                    if let Some(next) = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true)) {
+                        cx.propose(at(next));
+                    }
                 }
                 PressPhase::Drag { .. } => {
                     let held = cx.memory::<Held>().clone();
-                    if let Some(next) = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true)) {
+                    if let Some(next) =
+                        held.press.and_then(|press_of| travel.value_with_modifiers(press_of, held.from, &press, true, self.pointer_modifiers))
+                    {
                         cx.propose(at(next));
                     }
                 }
                 PressPhase::Release { start, click, .. } => {
                     if cx.gesture().is_some() {
                         let held = cx.memory::<Held>().clone();
-                        if let Some(next) = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true)) {
+                        if let Some(next) =
+                            held.press.and_then(|press_of| travel.value_with_modifiers(press_of, held.from, &press, true, self.pointer_modifiers))
+                        {
                             cx.propose(at(next));
                         }
                         cx.commit();
@@ -366,8 +447,8 @@ impl Component for Slider<'_> {
                         && let Some(jump @ Press::Jump(_)) = press_at(&*cx, start.origin.x)
                         && let Some(next) = travel.value(jump, 0.0, &press, false)
                     {
-                        // A press on the track jumps to the pointer; a click on the thumb changes nothing. A second
-                        // click is the reset, which the pipeline applies.
+                        // A press on the track, or on a mixed slider, jumps to the pointer; a click on the thumb
+                        // changes nothing. A second click is the reset, which the pipeline applies.
                         cx.set(at(next));
                     }
                 }
@@ -389,6 +470,19 @@ impl Component for Slider<'_> {
                 cx.commit();
             }
             if let Some(next) = self.key_value(cx.value().copied(), &scale, mv, mods) {
+                cx.set(next);
+            }
+        }
+        while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
+            if pressing || !cx.resolved.enabled || cx.resolved.read_only {
+                continue;
+            }
+            if let Some(policy) = self.key_policy.filter(|policy| policy.is_valid())
+                && let Some(next) = self.scalar_nudged(policy, cx.value().copied(), movement, modifiers)
+            {
+                if cx.in_wheel_run() {
+                    cx.commit();
+                }
                 cx.set(next);
             }
         }
@@ -421,11 +515,17 @@ impl Component for Slider<'_> {
             Some(value) => Numeric::new(*value, range),
             None => Numeric::empty(range),
         };
-        if let Some(stepper) = &self.stepper {
-            let can_step = |steps| ladder_value(stepper, &scale, cx.value().copied(), steps).is_some();
-            access.numeric(numeric).variable_steps(can_step(1.0), can_step(-1.0));
-        } else {
-            access.numeric(numeric.step(scale.small()));
+        // A stepper's ladder decides which ways the row can step, and a fixed step would contradict it; otherwise a key
+        // policy's own amount is the step the row reports, else the scale's small step.
+        match &self.stepper {
+            Some(stepper) => {
+                let can_step = |steps| ladder_value(stepper, &scale, cx.value().copied(), steps).is_some();
+                access.numeric(numeric).variable_steps(can_step(1.0), can_step(-1.0));
+            }
+            None => {
+                let step = self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or_else(|| scale.small());
+                access.numeric(numeric.step(step));
+            }
         }
     }
 
@@ -463,6 +563,13 @@ impl Component for Slider<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if !self.scalar_delegate
+            && cx.resolved.enabled
+            && !cx.resolved.read_only
+            && let Some(policy) = self.key_policy.filter(|policy| policy.is_valid())
+        {
+            register_scalar(&cx.core.ctx, ScalarRow::new(cx.id, cx.id, policy, cx.visible, cx.response.layer_id));
+        }
         let style = cx.style;
         let flow = cx.flow;
         let scale = self.track_scale();
@@ -486,6 +593,9 @@ impl Component for Slider<'_> {
         track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
         if let Some(span) = self.trim {
             track::paint_trim(&draw, span, &scale, along, style.thumb.y, style.trim);
+        }
+        if self.hide_empty_thumb && value.is_none() {
+            return;
         }
         // A press anywhere on the slider moves the thumb, so hovering anywhere on it lights the thumb.
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().press);

@@ -8,26 +8,31 @@ use craft_behavior::placement::Placement;
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::Role;
-use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
+use craft_ui::contract::{Bind, BodyCx, DropMark, Entry, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{DockConfig, DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::menu::{GroupItem, Menu, MenuItem, PanelRow};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::pickers::Select;
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, FirePhase, Scope};
 use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::{drag, keys};
 use craft_ui::testing::access::{AccessTree, focused_key};
 use craft_ui::testing::focus::key_release;
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{gone, moved, press, release, secondary};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::{FakeSystem, HeldButtons};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, TextField};
 use craft_ui_test_kit::windows::{AppKitWindow, FilesOver, Out, Windows};
 use egui::{
     Event, HoveredFile, Key, Modifiers, Pos2, Rect, Shape, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The root window and the palette overlap; the palette is the larger.
@@ -522,6 +527,50 @@ fn a_native_palette_the_app_moves_follows_the_system_pointer_not_a_stale_event()
         }
     }
     assert_eq!(window.min + ROW_AT.to_vec2(), desktop, "the window lands where the pointer let go");
+}
+
+/// While the app moves a native palette by its title row, the dock records no placement, though the OS window reports
+/// a new place in every pass: the workspace takes no edit per pass of the drag, and records where the window was let
+/// go once the move ends.
+#[trial]
+fn a_native_palette_records_its_place_once_its_move_ends_and_not_in_each_pass_of_it() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Linux, Arc::clone(&system));
+    let mut window = FLOAT_AT;
+    let mut desktop = FLOAT_AT.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    let recorded = |actions: &[Action<u32>]| actions.iter().filter(|action| matches!(action, Action::SetNative { .. })).count();
+    // Each frame, the OS puts the window where the app sent it, and the window reports that place in the next.
+    let frame = |dock: &mut NativeDock, window: &mut Rect, events: Vec<Event>| {
+        let (actions, commands) = dock.frame(events);
+        if let Some(to) = outer_positions(&commands).last() {
+            *window = Rect::from_min_size(*to, window.size());
+            dock.windows.child_info(info(true, *window));
+        }
+        actions
+    };
+    for events in [vec![moved(ROW_AT)], vec![press(ROW_AT)]] {
+        frame(&mut dock, &mut window, events);
+    }
+    // Away from the main window, so the release docks nothing.
+    let step = Vec2::new(40.0, 25.0);
+    let mut during = 0;
+    for _ in 0..6 {
+        desktop += step;
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        let event = moved(desktop - window.min.to_vec2());
+        during += recorded(&frame(&mut dock, &mut window, vec![event]));
+    }
+    assert_ne!(window.min, FLOAT_AT.min, "the window follows the drag");
+    assert_eq!(during, 0, "no placement is recorded while the move runs");
+    let mut after = 0;
+    let let_go = release(desktop - window.min.to_vec2());
+    for events in [vec![let_go], vec![], vec![]] {
+        after += recorded(&frame(&mut dock, &mut window, events));
+    }
+    assert!(after >= 1, "the place the window was let go at is recorded once the move ends");
+    let placed = dock.workspace.layout().floating[0].native.as_ref().and_then(Placement::position);
+    assert_eq!(placed.map(Pos2::from), Some(window.min), "the workspace holds where the window was let go");
 }
 
 /// Where the OS moves windows and the app reads the system pointer and button meanwhile (macOS): the title row's press
@@ -1483,6 +1532,257 @@ fn a_file_dropped_on_a_native_float_reaches_window_files_once() {
     assert_eq!(reached(true), 0, "a file a target in the window took does not");
 }
 
+/// Palettes whose body is a text field, which takes the keys of its window while it has focus. `at` is where it showed.
+struct Fielded {
+    text: String,
+    at: Rc<Cell<Rect>>,
+}
+
+impl DockPanels<u32> for Fielded {
+    fn body(&mut self, _: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        self.at.set(TextField::new("Name", Bind::bound(&mut self.text)).show(ui).response.rect);
+    }
+}
+
+/// A key pressed in a native float's own OS window that nothing there took reaches `DockAreaOutput::forwarded_events`, with the
+/// modifiers held in that window, so an app can run its shortcuts from its main window's input while the float has the
+/// focus; the same key is the field's own while a text field in that window has focus, and is not forwarded.
+#[trial]
+fn a_key_nothing_took_in_a_native_float_is_forwarded_unless_a_field_in_it_has_focus() {
+    let windows = Windows::new();
+    windows.root_info(info(true, ROOT_AT));
+    windows.child_info(info(true, PALETTE_AT));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(None, vec![float()])));
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let mut panels = Fielded { text: String::new(), at: at.clone() };
+    let mut frame = |child: Vec<Event>| {
+        let mut forwarded = (Vec::new(), None);
+        windows.frame(vec![], child, |ui| {
+            let config = DockConfig::default().native_windows(true);
+            let shown = DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut panels, config).show(ui);
+            forwarded = (shown.forwarded_events, shown.forwarded_modifiers);
+        });
+        forwarded
+    };
+    for _ in 0..5 {
+        frame(vec![]);
+    }
+    let saved = key_press(Key::S, Modifiers::COMMAND);
+    let is_saved = |event: &Event| matches!(event, Event::Key { key: Key::S, pressed: true, .. });
+
+    // Nothing in the window has focus: the key is left to the app, with the modifiers held.
+    windows.child_modifiers(Modifiers::COMMAND);
+    let (keys, modifiers) = frame(vec![saved.clone()]);
+    windows.child_modifiers(Modifiers::NONE);
+    assert!(keys.iter().any(is_saved), "the key nothing took is forwarded: {keys:?}");
+    assert_eq!(modifiers, Some(Modifiers::COMMAND), "with the modifiers held in the window");
+    assert!(frame(vec![]).0.is_empty(), "a pass with no key forwards none");
+
+    // A click focuses the field: its keys are its own.
+    let field = at.get().center();
+    for events in [vec![moved(field)], vec![press(field)], vec![release(field)], vec![]] {
+        frame(events);
+    }
+    windows.child_modifiers(Modifiers::COMMAND);
+    let (keys, modifiers) = frame(vec![saved, Event::Text("s".to_owned())]);
+    windows.child_modifiers(Modifiers::NONE);
+    assert!(keys.is_empty(), "no key is forwarded while a field in the window has focus: {keys:?}");
+    assert_eq!(modifiers, None);
+}
+
+/// A key the app's command fired for in a native float's own OS window is the command's while it is held: neither the
+/// press nor its auto-repeats in later passes nor its release are forwarded, whether the repeats run the command again
+/// (`RootEnv::shortcuts_repeat` on) or not. A key no command is bound to is forwarded with its repeats.
+#[trial]
+fn a_held_key_a_command_fired_for_in_a_native_float_forwards_none_of_its_repeats() {
+    for repeats in [false, true] {
+        let windows = Windows::new();
+        windows.root_info(info(true, ROOT_AT));
+        windows.child_info(info(true, PALETTE_AT));
+        let mut root = RootEnv::new();
+        root.shortcuts_repeat = repeats;
+        windows.root_env(root);
+        let binding = Binding::parse("F1").expect("the trial's chord parses");
+        let help = CommandDef::new("nativeKeysTrial.help", "Help", Scope::app()).with_default(binding);
+        let catalog = AppCatalog::new(vec![help], 1).expect("the trial's catalog is valid");
+        windows.commands(CommandInput::new().catalog(catalog));
+        let mut workspace = Arc::new(Workspace::new(Layout::new(None, vec![float()])));
+        let fired = std::cell::RefCell::new(Vec::new());
+        let mut frame = |child: Vec<Event>| {
+            let mut forwarded = Vec::new();
+            windows.frame(vec![], child, |ui| {
+                let config = DockConfig::default().native_windows(true);
+                forwarded = DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut Palettes, config)
+                    .show(ui)
+                    .forwarded_events;
+            });
+            fired.borrow_mut().extend(take_output(&windows.ctx).fired.into_iter().map(|fired| fired.phase));
+            forwarded
+        };
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        fired.borrow_mut().clear();
+        let keys_of = |events: &[Event]| -> Vec<(Key, bool, bool)> {
+            events
+                .iter()
+                .filter_map(|event| if let Event::Key { key, pressed, repeat, .. } = event { Some((*key, *pressed, *repeat)) } else { None })
+                .collect()
+        };
+
+        let none: Vec<(Key, bool, bool)> = Vec::new();
+        assert_eq!(keys_of(&frame(vec![key_press(Key::F1, Modifiers::NONE)])), none, "repeats {repeats}: the press the command fired for is its own");
+        assert_eq!(keys_of(&frame(vec![key_repeat(Key::F1, Modifiers::NONE)])), none, "repeats {repeats}: so is its repeat in a later pass");
+        assert_eq!(keys_of(&frame(vec![key_repeat(Key::F1, Modifiers::NONE)])), none, "repeats {repeats}: and the next one");
+        assert_eq!(keys_of(&frame(vec![key_release(Key::F1, Modifiers::NONE)])), none, "repeats {repeats}: and its release");
+        let ran = if repeats { vec![FirePhase::Press, FirePhase::Repeat, FirePhase::Repeat] } else { vec![FirePhase::Press] };
+        assert_eq!(*fired.borrow(), ran, "repeats {repeats}: the command ran at the press, and again at each repeat only with repeats on");
+
+        assert_eq!(
+            keys_of(&frame(vec![key_press(Key::F4, Modifiers::NONE)])),
+            [(Key::F4, true, false)],
+            "repeats {repeats}: an unbound key is forwarded"
+        );
+        assert_eq!(keys_of(&frame(vec![key_repeat(Key::F4, Modifiers::NONE)])), [(Key::F4, true, true)], "repeats {repeats}: with its repeats");
+        assert_eq!(keys_of(&frame(vec![key_release(Key::F4, Modifiers::NONE)])), [(Key::F4, false, false)], "repeats {repeats}: and its release");
+    }
+}
+
+/// The hold of a key a command fired for in a native float's own OS window ends at the key's release wherever it lands:
+/// released in the main window, it leaves the float's next press and release of that key (with Shift, which no command
+/// is bound to) forwarded, as they are no command's.
+#[trial]
+fn a_key_a_command_fired_for_in_a_native_float_and_released_elsewhere_forwards_its_next_press_and_release() {
+    let windows = Windows::new();
+    windows.root_info(info(true, ROOT_AT));
+    windows.child_info(info(true, PALETTE_AT));
+    let binding = Binding::parse("F1").expect("the trial's chord parses");
+    let help = CommandDef::new("nativeKeysTrial.help", "Help", Scope::app()).with_default(binding);
+    let catalog = AppCatalog::new(vec![help], 1).expect("the trial's catalog is valid");
+    windows.commands(CommandInput::new().catalog(catalog));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(None, vec![float()])));
+    let mut frame = |root: Vec<Event>, child: Vec<Event>| {
+        let mut forwarded = Vec::new();
+        windows.frame(root, child, |ui| {
+            let config = DockConfig::default().native_windows(true);
+            forwarded = DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut Palettes, config)
+                .show(ui)
+                .forwarded_events;
+        });
+        let fired = take_output(&windows.ctx).fired.len();
+        // The key and whether it went down: egui may still count the key down in the float, and read its next press as
+        // a repeat.
+        let keys: Vec<(Key, bool)> =
+            forwarded.iter().filter_map(|event| if let Event::Key { key, pressed, .. } = event { Some((*key, *pressed)) } else { None }).collect();
+        (keys, fired)
+    };
+    for _ in 0..5 {
+        frame(vec![], vec![]);
+    }
+    take_output(&windows.ctx);
+
+    let none: Vec<(Key, bool)> = Vec::new();
+    assert_eq!(frame(vec![], vec![key_press(Key::F1, Modifiers::NONE)]), (none.clone(), 1), "the command fires, and its press is its own");
+    frame(vec![key_release(Key::F1, Modifiers::NONE)], vec![]);
+    assert_eq!(
+        frame(vec![], vec![key_press(Key::F1, Modifiers::SHIFT)]),
+        (vec![(Key::F1, true)], 0),
+        "the release in the main window ended the hold: the next press of the key is forwarded"
+    );
+    assert_eq!(frame(vec![], vec![key_release(Key::F1, Modifiers::SHIFT)]), (vec![(Key::F1, false)], 0), "and so is its release");
+}
+
+/// A clipboard chord no command takes in a native float's own OS window is forwarded as its clipboard event in its place
+/// among the window's other leftover events: a Paste and a typed text in one pass are forwarded in the order they
+/// arrived, whichever comes first.
+#[trial]
+fn a_paste_and_a_text_in_one_pass_of_a_native_float_are_forwarded_in_their_order() {
+    let windows = Windows::new();
+    windows.root_info(info(true, ROOT_AT));
+    windows.child_info(info(true, PALETTE_AT));
+    // No command takes the paste chord, so the paste is the app's to read.
+    let mut unbound = craft_keymap::Overrides::new();
+    unbound.insert(EditCommands::Paste.id(), Vec::new());
+    windows.commands(CommandInput::new().overrides(Arc::new(unbound)));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(None, vec![float()])));
+    let mut frame = |child: Vec<Event>| {
+        let mut forwarded = Vec::new();
+        windows.frame(vec![], child, |ui| {
+            let config = DockConfig::default().native_windows(true);
+            forwarded = DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut Palettes, config)
+                .show(ui)
+                .forwarded_events;
+        });
+        forwarded
+    };
+    for _ in 0..5 {
+        frame(vec![]);
+    }
+    let (paste, text) = (Event::Paste("pasted".to_owned()), Event::Text("ab".to_owned()));
+    assert_eq!(frame(vec![paste.clone(), text.clone()]), [paste.clone(), text.clone()], "the paste, then the text");
+    assert_eq!(frame(vec![text.clone(), paste.clone()]), [text, paste], "the text, then the paste");
+}
+
+/// Two native floats' own OS windows in one pass: each window's events reach `DockAreaOutput::window_events` in a batch
+/// of its own, with the modifiers held in that window, in the order the windows were drawn. A clipboard event carries
+/// no modifiers of its own, so a host that reads both floats' input in one pass cannot tell their chords apart unless
+/// each window's modifiers come with its own events.
+#[trial]
+fn two_native_floats_forward_a_batch_each_with_the_modifiers_held_in_its_window() {
+    let windows = Windows::new();
+    windows.root_info(info(true, ROOT_AT));
+    windows.child_info(info(true, FLOAT_AT));
+    // No command takes the paste chord, so each window's paste is the app's to read.
+    let mut unbound = craft_keymap::Overrides::new();
+    unbound.insert(EditCommands::Paste.id(), Vec::new());
+    windows.commands(CommandInput::new().overrides(Arc::new(unbound)));
+    let (first, second) = (1, 2);
+    // Both windows take the facts the trial gives them, so they ask for the same rect and the frame settles.
+    let at = Rect::from_min_size(Pos2::new(40.0, 40.0), FLOAT_AT.size());
+    let layout = Layout::new(None, vec![Floating::single(110, vec![first], 0, at), Floating::single(111, vec![second], 0, at)]);
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let mut frame = |child: Vec<Event>| {
+        let mut opened: Vec<(u32, ViewportId)> = Vec::new();
+        let mut batches: Vec<(u32, Modifiers, Vec<Event>)> = Vec::new();
+        windows.frame(vec![], child, |ui| {
+            let config = DockConfig::default().native_windows(true);
+            let shown = DockArea::new("Native dock", Bind::bound(&mut workspace), &Specs::with(Permissions::ALL), &mut Palettes, config).show(ui);
+            opened = shown.windows;
+            batches = shown.window_events.into_iter().map(|window| (window.panel, window.modifiers, window.events)).collect();
+        });
+        (opened, batches)
+    };
+    for _ in 0..5 {
+        frame(vec![]);
+    }
+    let (opened, batches) = frame(vec![]);
+    assert!(batches.is_empty(), "a pass with no key forwards none");
+    let viewport =
+        |panel: u32| opened.iter().find(|(named, _)| *named == panel).map(|(_, viewport)| *viewport).expect("the float has a window of its own");
+    let (upper, lower) = (viewport(first), viewport(second));
+    assert_ne!(upper, lower, "each float has a window of its own");
+
+    // Each window's passed events carry the modifiers held in it: a clipboard event has none of its own to read.
+    windows.send(upper, vec![Event::ModifiersChanged(Modifiers::SHIFT), Event::Paste("upper".to_owned())]);
+    windows.send(lower, vec![Event::ModifiersChanged(Modifiers::NONE), Event::Paste("lower".to_owned())]);
+    let (_, batches) = frame(vec![]);
+    assert_eq!(
+        batches,
+        [(first, Modifiers::SHIFT, vec![Event::Paste("upper".to_owned())]), (second, Modifiers::NONE, vec![Event::Paste("lower".to_owned())]),],
+        "each window's batch keeps the modifiers held in it, in the order the windows were drawn"
+    );
+
+    // The other way round: the last window's modifiers are not the first window's.
+    windows.send(upper, vec![Event::ModifiersChanged(Modifiers::NONE), Event::Paste("upper".to_owned())]);
+    windows.send(lower, vec![Event::ModifiersChanged(Modifiers::SHIFT), Event::Paste("lower".to_owned())]);
+    let (_, batches) = frame(vec![]);
+    assert_eq!(
+        batches,
+        [(first, Modifiers::NONE, vec![Event::Paste("upper".to_owned())]), (second, Modifiers::SHIFT, vec![Event::Paste("lower".to_owned())]),],
+        "a host reads each window's modifiers with its events, whichever window holds what"
+    );
+}
+
 /// Palettes that record where each group showed, by its panels, in the window it showed in.
 #[derive(Default)]
 struct GroupRects(Vec<(Vec<u32>, Rect)>);
@@ -1857,4 +2157,210 @@ fn a_native_palettes_title_row_menu_stays_where_it_opened() {
     let menu = open_menu(&mut dock, &mut at, ROW_AT - Vec2::new(40.0, 0.0));
     let moved = window_rect(&dock, menu);
     assert!(moved.min.x < opened.min.x - 1.0, "it hangs at the second click: {moved:?}, first {opened:?}");
+}
+
+/// Palette panels whose body holds a select over One to Four, the picked one kept between frames. The panel has a
+/// version, as an app's panels have, so its column repaints its last run while nothing reaches it.
+struct SelectPalette(u8);
+
+impl DockPanels<u32> for SelectPalette {
+    fn content(&self, _: &u32) -> Option<u64> {
+        Some(u64::from(self.0))
+    }
+
+    fn body(&mut self, _: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four")];
+        Select::new("Blend", Bind::bound(&mut self.0), &entries).show(ui);
+    }
+}
+
+/// A click on an entry of a select's list in a native palette picks it. The list shows in a popup OS window of its
+/// own, whose pass runs inside the palette's: while nothing reaches the palette's window its column, which has a
+/// version, would repaint its last run, which shows no popup window, so the window closed and the click on the entry
+/// was lost (photocraft#17190).
+#[trial]
+fn a_click_on_an_entry_of_a_selects_list_in_a_native_palette_picks_it() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let mut at = FLOAT_AT;
+    dock.windows.root_info(scaled(true, MAIN_AT, COLLAPSED_SCALE));
+    dock.windows.child_info(scaled(true, at, COLLAPSED_SCALE));
+    let mut panels = SelectPalette(1);
+    let out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    let palette = dock.palette.expect("the palette's window opened");
+    let field = node_rect(tree_of_viewport(&out, palette), "Blend", Role::COMBO_BOX).expect("the palette shows the select").center();
+    // The pointer opens the list and leaves the palette's window for it.
+    for events in [vec![moved(field)], vec![press(field)], vec![release(field)], vec![gone()]] {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], events);
+    }
+    let mut out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    for _ in 0..4 {
+        out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    let list = popups(&dock, &out)
+        .into_iter()
+        .find(|viewport| !tree_of_viewport(&out, *viewport).keys().is_empty())
+        .expect("the list shows in a popup window");
+    let tree = tree_of_viewport(&out, list);
+    let row = tree
+        .keys()
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some("Three"))
+        .and_then(|key| tree.bounds_of(key))
+        .expect("the list shows the entry Three")
+        .center();
+    assert_eq!(panels.0, 1, "opening the list picks nothing");
+    for events in [vec![moved(row)], vec![press(row)], vec![release(row)]] {
+        dock.windows.send(list, events);
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    for _ in 0..4 {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    assert_eq!(panels.0, 3, "the click picks the entry it landed on");
+}
+
+/// One frame of `dock` with `panels` and the panel menu button on every group, `child` events for the palette's
+/// window, whose OS window follows its commands at `at`: the frame's output.
+fn menu_button_frame(dock: &mut NativeDock, panels: &mut dyn DockPanels<u32>, at: &mut Rect, child: Vec<Event>) -> Out {
+    let (workspace, specs) = (&mut dock.workspace, &dock.specs);
+    let out = dock.windows.frame(vec![], child, |ui| {
+        let config = DockConfig::default().panel_menu_always(true);
+        let _ = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, config).show(ui);
+    });
+    let palette = dock.palette;
+    let commands: Vec<ViewportCommand> =
+        out.commands.iter().filter(|(viewport, _)| Some(*viewport) == palette).map(|(_, command)| command.clone()).collect();
+    *at = placed_by(&commands, *at);
+    dock.windows.child_info(scaled(true, *at, COLLAPSED_SCALE));
+    out
+}
+
+/// Palette panels with a version whose menu starts with a submenu row and a plain row under it that collapses the
+/// column to icons.
+struct SubmenuPalettes;
+
+impl DockPanels<u32> for SubmenuPalettes {
+    fn content(&self, _: &u32) -> Option<u64> {
+        Some(0)
+    }
+
+    fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_rows(&mut self, _: &u32) -> Vec<PanelRow> {
+        vec![
+            PanelRow::Submenu("Filter Options".into(), vec![PanelRow::Item(Entry::new(GroupItem::AutoCollapse, "Show Filters"))]),
+            PanelRow::Item(Entry::new(GroupItem::CollapseToIcons, "Panel Options")),
+        ]
+    }
+}
+
+/// In a native palette's group menu, the pointer that rests on a submenu row and then moves down onto the plain row
+/// under it closes the submenu and leaves the menu open, and a click on that row runs it (photocraft#17190). The
+/// submenu's window had the OS focus: when it closes, the OS takes the focus at once and hands it to the menu's window
+/// only after a frame in which no window of the app has it, which is no sign that the user left the app.
+#[trial]
+fn leaving_a_submenu_row_of_a_native_palettes_group_menu_keeps_the_menu_open() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let mut at = FLOAT_AT;
+    dock.windows.root_info(scaled(false, MAIN_AT, COLLAPSED_SCALE));
+    dock.windows.child_info(scaled(true, at, COLLAPSED_SCALE));
+    let mut panels = SubmenuPalettes;
+    let mut frame = |dock: &mut NativeDock, events: Vec<Event>| menu_button_frame(dock, &mut panels, &mut at, events);
+    let out = frame(&mut dock, vec![]);
+    let palette = dock.palette.expect("the palette's window opened");
+    let button = node_rect(tree_of_viewport(&out, palette), "Panel Menu", Role::BUTTON).expect("the palette shows its menu button").center();
+    for events in [vec![moved(button)], vec![press(button)], vec![release(button)], vec![gone()]] {
+        frame(&mut dock, events);
+    }
+    let settle = |dock: &mut NativeDock, frame: &mut dyn FnMut(&mut NativeDock, Vec<Event>) -> Out, frames: usize| {
+        let mut out = frame(dock, vec![]);
+        for _ in 1..frames {
+            out = frame(dock, vec![]);
+        }
+        out
+    };
+    let out = settle(&mut dock, &mut frame, 5);
+    let menu = popups(&dock, &out)
+        .into_iter()
+        .find(|viewport| !tree_of_viewport(&out, *viewport).with_role(Role::MENU).is_empty())
+        .expect("the menu shows in a popup window");
+    // The menu's window took the OS focus as it opened.
+    dock.windows.focus(menu);
+    let tree = tree_of_viewport(&out, menu);
+    let submenu_row = node_rect(tree, "Filter Options", Role::MENU_ITEM).expect("the menu shows its submenu row").center();
+    let plain_row = node_rect(tree, "Panel Options", Role::MENU_ITEM).expect("the menu shows the plain row").center();
+    dock.windows.send(menu, vec![moved(submenu_row)]);
+    // Long past the submenu's open delay.
+    let out = settle(&mut dock, &mut frame, 60);
+    let shown: Vec<ViewportId> =
+        popups(&dock, &out).into_iter().filter(|viewport| !tree_of_viewport(&out, *viewport).with_role(Role::MENU).is_empty()).collect();
+    assert!(shown.len() >= 2, "resting on the submenu row opens the submenu in a popup window of its own: {shown:?}");
+    let submenu = shown.into_iter().find(|viewport| *viewport != menu).expect("the submenu's window");
+    // The submenu's window took the OS focus as it opened.
+    dock.windows.focus(submenu);
+    frame(&mut dock, vec![]);
+    // Straight down onto the plain row, through the points between.
+    let steps = 6;
+    for step in 1..=steps {
+        let t = step as f32 / steps as f32;
+        dock.windows.send(menu, vec![moved(submenu_row + (plain_row - submenu_row) * t)]);
+        frame(&mut dock, vec![]);
+    }
+    // The submenu's window closes; the OS hands the focus on only after a frame with no window of the app focused.
+    let mut out = frame(&mut dock, vec![]);
+    for _ in 0..60 {
+        if !popups(&dock, &out).contains(&submenu) {
+            break;
+        }
+        out = frame(&mut dock, vec![]);
+    }
+    assert!(!popups(&dock, &out).contains(&submenu), "leaving the submenu row closes the submenu");
+    frame(&mut dock, vec![]);
+    dock.windows.focus(menu);
+    let out = settle(&mut dock, &mut frame, 60);
+    assert!(popups(&dock, &out).contains(&menu), "the menu stays open after its submenu closed");
+    assert!(dock.workspace.layout().floating.iter().all(|float| !float.column.iconic), "moving runs nothing");
+    for events in [vec![press(plain_row)], vec![release(plain_row)]] {
+        dock.windows.send(menu, events);
+        frame(&mut dock, vec![]);
+    }
+    settle(&mut dock, &mut frame, 5);
+    assert!(dock.workspace.layout().floating.iter().any(|float| float.column.iconic), "the click on the plain row runs it");
+}
+
+/// A pointer move from one row of a select's list in a native palette to the next asks for a pass of the list's popup
+/// window, where the pointer-move gate is judged on that window's layers, so the hover highlight follows the pointer;
+/// a move within one row asks for none (photocraft#17190).
+#[trial]
+fn a_move_between_rows_of_a_selects_list_in_a_native_palette_runs_a_pass() {
+    use craft_ui::runtime::pointer::move_needs_pass;
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let mut at = FLOAT_AT;
+    dock.windows.root_info(scaled(false, MAIN_AT, COLLAPSED_SCALE));
+    dock.windows.child_info(scaled(true, at, COLLAPSED_SCALE));
+    let mut panels = SelectPalette(1);
+    let out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    let palette = dock.palette.expect("the palette's window opened");
+    let field = node_rect(tree_of_viewport(&out, palette), "Blend", Role::COMBO_BOX).expect("the palette shows the select").center();
+    for events in [vec![moved(field)], vec![press(field)], vec![release(field)], vec![gone()]] {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], events);
+    }
+    let mut out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    for _ in 0..4 {
+        out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    let list = popups(&dock, &out).into_iter().find(|viewport| !tree_of_viewport(&out, *viewport).keys().is_empty()).expect("the list shows");
+    let tree = tree_of_viewport(&out, list);
+    let rect = |name: &str| {
+        tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name)).and_then(|key| tree.bounds_of(key)).expect("the list shows the entry")
+    };
+    let (three, four) = (rect("Three"), rect("Four"));
+    dock.windows.send(list, vec![moved(three.center())]);
+    for _ in 0..30 {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    let ctx = &dock.windows.ctx;
+    assert!(move_needs_pass(ctx, list, Some(three.center()), four.center()), "a move onto the next row runs a pass");
+    let within = three.center() + Vec2::new(2.0, 0.0);
+    assert!(!move_needs_pass(ctx, list, Some(three.center()), within), "a move within the row runs none");
 }

@@ -232,9 +232,21 @@ struct Scope {
     reported: Vec<(Id, f32)>,
 }
 
+/// The size the last block of a kind recorded (`note_typical`): what a pass reads, and what this pass's real runs
+/// recorded for the passes after it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Typical {
+    now: Option<Vec2>,
+    next: Option<Vec2>,
+    /// The last frame that recorded it.
+    touched: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct Entries {
     entries: IdMap<Entry>,
+    /// By kind, the size the blocks of that kind recorded last (`typical`).
+    typical: IdMap<Typical>,
     measured: IdMap<Found>,
     kept: IdMap<Kept>,
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
@@ -491,6 +503,62 @@ pub(crate) fn record(ctx: &Context, id: Id, real: Vec2) {
             entry.changed = Some(moment.frame);
         }
         entry.value = Some(Value::Size(if differs { real } else { previous.unwrap_or(real) }));
+    });
+}
+
+/// The size a block of `kind` recorded last ([`note_typical`]) before this pass. Every run of a pass reads the same
+/// value: what a real run notes in this pass serves from the next pass on.
+pub(crate) fn typical(ctx: &Context, kind: Id) -> Option<Vec2> {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| memory.typical.get(&kind).and_then(|typical| typical.now))
+}
+
+/// Notes `size` as what a block of `kind` recorded, for the passes after this one ([`typical`]). A measuring run notes
+/// nothing. A replay of the run keeps the note ([`keep`]).
+pub(crate) fn note_typical(ctx: &Context, kind: Id, size: Vec2) {
+    if !real(ctx) {
+        return;
+    }
+    crate::runtime::replay::note_layout_keep(ctx, kind);
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        let typical = memory.typical.entry(kind).or_default();
+        typical.next = Some(size);
+        typical.touched = moment.frame;
+    });
+}
+
+/// Stores `baseline`, the distance from the top of the control of the labeled row `row` to its first baseline, for the
+/// next pass's label placement. With the control's `size`, it also notes the baseline for the first appearance of
+/// later rows with a control of that size ([`control_baseline_kind`]).
+pub(crate) fn record_control_baseline(ctx: &Context, row: Id, size: Option<craft_theme::ControlSize>, baseline: f32) {
+    record(ctx, crate::runtime::memory::sub(row, "baseline"), Vec2::new(0.0, baseline));
+    if let Some(size) = size {
+        note_typical(ctx, control_baseline_kind(size), Vec2::new(0.0, baseline));
+    }
+}
+
+/// The key the baselines of the controls of `size` are noted under ([`typical`]).
+pub(crate) fn control_baseline_kind(size: craft_theme::ControlSize) -> Id {
+    crate::runtime::memory::unique(("label control baseline", size))
+}
+
+/// This pass placed the block `id` by `size`, which it took from elsewhere (a block of the same kind, [`typical`]),
+/// where the entry under `id` holds no size yet: [`record`] compares the real size with `size`, as it compares a size
+/// from the last pass, so a first appearance that measures what the placement assumed asks no discard pass. It
+/// changes nothing when the entry holds a size, when this pass did not read the entry, or in a measuring run.
+pub(crate) fn assume(ctx: &Context, id: Id, size: Vec2) {
+    if !real(ctx) {
+        return;
+    }
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        if let Some(entry) = memory.entries.get_mut(&id)
+            && entry.value.is_none()
+            && entry.used.is_some_and(|(pass, read)| pass == moment.pass && read.is_none())
+        {
+            entry.used = Some((moment.pass, Some(size)));
+        }
     });
 }
 
@@ -1013,6 +1081,28 @@ pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
 }
 
+/// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.
+pub(crate) fn run_key_matches<K: Send + Sync + 'static>(ctx: &Context, id: Id, matches: impl FnOnce(&K) -> bool) -> bool {
+    with(ctx, &Moment::of(ctx), |memory| memory.kept.get(&id).and_then(|kept| kept.transcript.key.downcast_ref::<K>()).is_some_and(matches))
+}
+
+/// The individual measurements in the body's transcript and its nested bodies, ordered by component id.
+pub(crate) fn content_measurements(ctx: &Context, body: Id) -> Vec<(Id, Vec<Vec2>)> {
+    with(ctx, &Moment::of(ctx), |memory| {
+        let mut content = Vec::new();
+        let mut pending = memory.kept.get(&body).map(|kept| kept.transcript.clone()).into_iter().collect::<Vec<_>>();
+        while let Some(transcript) = pending.pop() {
+            content.extend(transcript.leaves.iter().map(|(id, leaf)| (*id, leaf.calls.iter().map(|call| call.took).collect())));
+            pending.extend(transcript.items.iter().filter_map(|item| match item {
+                Item::Body(_, transcript) => Some(transcript.clone()),
+                _ => None,
+            }));
+        }
+        content.sort_unstable_by_key(|(id, _)| id.value());
+        content
+    })
+}
+
 /// Opens the measuring run of `body`: what it hands forward until `end_measure` becomes its transcript.
 pub(crate) fn begin_measure(ctx: &Context, body: Id) {
     let moment = Moment::of(ctx);
@@ -1248,7 +1338,7 @@ pub(crate) fn discard_pending(ctx: &Context) -> bool {
     with(ctx, &moment, |memory| memory.ask && memory.asked != Some(moment.frame)) && sizing::discardable(ctx)
 }
 
-/// Keeps the entries and kept transcripts of `ids` through this frame, for a replayed run that kept them
+/// Keeps the entries, typical sizes and kept transcripts of `ids` through this frame, for a replayed run that kept them
 /// (`replay::note_layout_keep`): the replay does not reach them, and an entry no pass touched in a frame is dropped.
 pub(crate) fn keep(ctx: &Context, ids: &[Id]) {
     if ids.is_empty() {
@@ -1259,6 +1349,9 @@ pub(crate) fn keep(ctx: &Context, ids: &[Id]) {
         for id in ids {
             if let Some(entry) = memory.entries.get_mut(id) {
                 entry.touched = moment.frame;
+            }
+            if let Some(typical) = memory.typical.get_mut(id) {
+                typical.touched = moment.frame;
             }
             if let Some(kept) = memory.kept.get_mut(id) {
                 kept.touched = moment.frame;
@@ -1278,6 +1371,12 @@ pub(crate) fn end_hook(ctx: &Context) {
             memory.asked = Some(moment.frame);
         }
         memory.entries.retain(|_, entry| entry.touched + 1 >= moment.frame);
+        memory.typical.retain(|_, typical| typical.touched + 1 >= moment.frame);
+        for typical in memory.typical.values_mut() {
+            if let Some(next) = typical.next.take() {
+                typical.now = Some(next);
+            }
+        }
         memory.kept.retain(|_, kept| kept.touched + 1 >= moment.frame);
         memory.measured.clear();
         memory.served.clear();
@@ -1339,6 +1438,7 @@ pub(crate) mod guard {
         ("runtime::env::system::Source", "OS appearance: read; written by install, the input hook and the host's reader"),
         ("runtime::frame::FrameState", "frame state: read"),
         ("runtime::frame::ViewportRecord", "viewport record: read"),
+        ("runtime::frame::Prunes", "per-viewport record prunes: cache; a record type registers the same prune whichever run first uses it"),
         ("runtime::windows::Shared", "window shells: read"),
         ("runtime::windows::Record", "window records: read"),
         ("runtime::windows::hit::Exclusive", "exclusive windows: read"),

@@ -5,7 +5,9 @@
 
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Radio, RadioGroup};
-use craft_ui::contract::{Bind, FieldLayout, Gap, LeastWidth, Pad, Props as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, WrapWidth};
+use craft_ui::contract::{
+    Bind, FieldLayout, Gap, LeastWidth, Pad, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, WrapWidth,
+};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Fixture, trial};
@@ -42,6 +44,18 @@ fn a_stacks_least_width_holds_it_wider_than_narrow_content() {
     assert!(plain != Rect::NOTHING && menu != Rect::NOTHING, "both stacks showed");
     assert!(plain.width() < button.width() + 2.0, "a plain stack is as wide as its button: {plain:?} for {button:?}");
     assert!(menu.width() > plain.width() + 60.0, "the side menu's least width holds it wider: {menu:?} against {plain:?}");
+}
+
+/// A stack given a width role is that wide with narrow content and with a paragraph that would widen it to the room: a
+/// scene browser beside a 3D view keeps its width.
+#[trial]
+fn a_stacks_width_role_holds_it_at_that_width_with_narrow_and_wide_content() {
+    let (menu, _) = shown(|| Stack::new().least_width(LeastWidth::SideMenu), false);
+    let (narrow, _) = shown(|| Stack::new().width(LeastWidth::SideMenu), false);
+    let (wide, _) = shown(|| Stack::new().width(LeastWidth::SideMenu), true);
+    assert!(menu != Rect::NOTHING && narrow != Rect::NOTHING && wide != Rect::NOTHING, "the stacks showed");
+    assert!((narrow.width() - menu.width()).abs() < 0.5, "narrow content takes the role's width: {narrow:?} against {menu:?}");
+    assert!((wide.width() - narrow.width()).abs() < 0.5, "a long paragraph does not widen the stack past the role: {wide:?} against {narrow:?}");
 }
 
 /// In a row beside a page that fills, a full-height side menu keeps its least width: the row places its children by
@@ -189,6 +203,83 @@ fn labelled_radios_in_a_wrapping_row_break_onto_a_new_line() {
     assert!(last.top() >= first.bottom(), "the row breaks onto a further line: {first:?} then {last:?}");
     let starts = KINDS.iter().filter(|kind| (rect(kind).left() - first.left()).abs() < 0.5).count();
     assert!(starts >= 2, "a radio that wraps starts its line at the row's start edge: {starts} radios do");
+}
+
+/// A wrapping `SpaceBetween` row that fills a stack its least width makes wider than its wrap width, and whose children
+/// fit one line, spreads them over the wrap width, the line length it wraps them at. Without a wrap width it spreads
+/// them over the whole stack.
+#[trial]
+fn a_spread_wrapping_row_keeps_to_the_stacks_wrap_width() {
+    use craft_ui::runtime::env::Env;
+    let shown = |wrap_width: bool| {
+        let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, 0.0)));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let (first, last, wrap) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(0.0));
+            let stack = Stack::new().least_width(LeastWidth::WideDialog);
+            let stack = if wrap_width { stack.wrap_width(WrapWidth::Dialog) } else { stack };
+            let shown = stack.show(ui, |ui, _| {
+                wrap.set(WrapWidth::Dialog.points(Env::of(ui).tokens.tokens()));
+                Row::new().wrap(true).align(RowAlign::SpaceBetween).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                    first.set(Button::new("Home").id_salt("home").show(ui).rect);
+                    last.set(Button::new("Next").id_salt("next").show(ui).rect);
+                });
+            });
+            if !ui.is_sizing_pass() {
+                out.set((shown.output.rect, first.get(), last.get(), wrap.get()));
+            }
+        });
+        fixture.room(Vec2::new(1600.0, 600.0)).settle();
+        seen.get()
+    };
+    let (stack, first, last, wrap) = shown(true);
+    let dump = format!("stack {stack:?}, first {first:?}, last {last:?}, wrap width {wrap}");
+    assert!(stack.width() > wrap + 1.0, "the least width makes the stack wider than its wrap width: {dump}");
+    assert!((first.center().y - last.center().y).abs() < 1.0, "the children share one line: {dump}");
+    assert!(last.max.x <= first.min.x + wrap + 0.5, "the last child ends within the wrap width: {dump}");
+    assert!(last.max.x > first.min.x + wrap - 0.5, "the last child ends at the wrap width's end: {dump}");
+    let (stack, first, last, _) = shown(false);
+    let dump = format!("stack {stack:?}, first {first:?}, last {last:?}");
+    assert!((first.center().y - last.center().y).abs() < 1.0, "without a wrap width the children share one line: {dump}");
+    assert!((last.max.x - stack.max.x).abs() < 0.5, "without a wrap width the last child ends at the stack's end: {dump}");
+}
+
+/// A wrapping `SpaceBetween` row whose children fit one line sets them on the line an unwrapped row sets them on, and
+/// takes that line's height: a nested row whose line is its first button's, above a column of two buttons beside it,
+/// stays inside the row and clear of the button below it.
+#[trial]
+fn a_spread_wrapping_row_keeps_a_child_whose_line_is_above_its_middle_inside_it() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (row, nested, next, below) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let _ = Stack::new().gap(Gap::None).show(ui, |ui, _| {
+            let shown = Row::new().wrap(true).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                let shown = Row::new().show(ui, |ui, _| {
+                    let _ = Button::new("Home").id_salt("home").show(ui);
+                    let _ = Stack::new().show(ui, |ui, _| {
+                        let _ = Button::new("Up").id_salt("up").show(ui);
+                        let _ = Button::new("Down").id_salt("down").show(ui);
+                    });
+                });
+                nested.set(shown.output.rect);
+                next.set(Button::new("Next").id_salt("next").show(ui).rect);
+            });
+            row.set(shown.output.rect);
+            below.set(Button::new("Below").id_salt("below").show(ui).rect);
+        });
+        if !ui.is_sizing_pass() {
+            out.set((row.get(), nested.get(), next.get(), below.get()));
+        }
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let (row, nested, next, below) = seen.get();
+    let dump = format!("row {row:?}, nested row {nested:?}, next {next:?}, below {below:?}");
+    assert!(nested.height() > next.height() * 1.5, "the nested row is two buttons tall: {dump}");
+    assert!(next.min.x > nested.max.x, "the children share one line: {dump}");
+    assert!(nested.max.y <= row.max.y + 0.5, "the nested row stays inside the row: {dump}");
+    assert!(nested.max.y <= below.min.y + 0.5, "the nested row stays clear of the button below: {dump}");
+    assert!((next.center().y - (nested.min.y + next.height() / 2.0)).abs() < 1.0, "the button sits on the nested row's line: {dump}");
 }
 
 /// A body that scrolls keeps the bar's lane clear: a child that fills the width stops where the bar starts, not under it
