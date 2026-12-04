@@ -132,9 +132,9 @@ fn text_of(core: &super::CxCore<'_>, shows_label: bool, canvas_control: bool, me
     }
 }
 
-/// A tooltip's text followed by the chord that does the same, as every tooltip shows a key: "Hide Layers (⌘,)".
+/// A tooltip's text followed by its shortcut, separated from the label so punctuation keys stand on their own.
 pub fn with_chord(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform) -> String {
-    format!("{base} ({})", chord.display(os))
+    format!("{base} — {}", chord.display(os))
 }
 
 /// The tooltip of a member of a collection's run (`Collection::MEMBERS`) the pointer rests on: shown by the
