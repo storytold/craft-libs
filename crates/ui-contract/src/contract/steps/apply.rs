@@ -1,5 +1,6 @@
 //! Steps 11 and 15, apply: the events written to the binding.
 
+use super::erased::StepsOf;
 use super::measure::{MeasureIn, measure};
 use crate::contract::cx::{CxCore, gesture_key};
 use crate::contract::props::Resolved;
@@ -29,24 +30,34 @@ pub(crate) struct ValueEdit {
 /// Steps 11 and 15, apply: the events not yet applied are checked and written to the binding. A read-only component refuses
 /// every one.
 pub(crate) fn apply_values<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) -> ValueEdit {
-    let from = cx.applied;
-    cx.applied = cx.events.len();
-    if cx.core.resolved.read_only {
+    apply_of(&mut cx.steps(comp))
+}
+
+/// [`apply_values`] for a value type.
+pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
+    let from = *s.applied;
+    *s.applied = s.vals.events.len();
+    if s.vals.core.resolved.read_only {
         // A gesture's end still reaches the app; only events that carry a value are refused.
         let mut at = 0;
-        cx.events.retain(|event| {
+        s.vals.events.retain(|event| {
             let keep = at < from || matches!(event, EditEvent::Cancel { .. });
             at += 1;
             keep
         });
-        cx.applied = cx.events.len();
+        *s.applied = s.vals.events.len();
         return ValueEdit::default();
     }
-    let shown_before = cx.shown.clone();
-    let Some(bind) = comp.bind() else { return ValueEdit::default() };
-    let state =
-        BindingState { events: &mut cx.events, applied: &mut cx.applied, shown: &mut cx.shown, mixed: &mut cx.mixed, validity: &mut cx.validity };
-    apply_binding(bind, cx.core, state, from, shown_before)
+    let shown_before = s.vals.shown.clone();
+    let Some(bind) = s.comp.bind_of() else { return ValueEdit::default() };
+    let state = BindingState {
+        events: &mut *s.vals.events,
+        applied: &mut *s.applied,
+        shown: &mut *s.vals.shown,
+        mixed: &mut *s.vals.mixed,
+        validity: &mut *s.validity,
+    };
+    apply_binding(bind, &mut *s.vals.core, state, from, shown_before)
 }
 
 /// Mutable value state for the apply step, shared by components that bind the same value type.

@@ -73,4 +73,9 @@ impl Files for BrowserFiles {
     fn browser_saves(&self) -> bool {
         self.inner.browser_saves()
     }
+
+    /// Whether a hosting page is connected and keeps the document's file.
+    fn saves_to_page(&self) -> bool {
+        crate::web::connected().is_some()
+    }
 }

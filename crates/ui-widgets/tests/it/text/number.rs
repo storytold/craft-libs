@@ -1015,6 +1015,51 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
 }
 
+/// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value
+/// it committed, under the root's `NumberEnter`; and how many times Enter in a plain text field beside it did.
+fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32) {
+    use craft_ui::text::TextField;
+    let value = std::rc::Rc::new(RefCell::new(Some(START)));
+    let defaults = std::rc::Rc::new(Cell::new(0u32));
+    let (held, seen) = (value.clone(), defaults.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let shown = *held.borrow();
+        if let Some(typed) = NumberField::new("Number", Bind::given(shown)).id_salt("number").show(ui).value().copied() {
+            *held.borrow_mut() = typed;
+        }
+        TextField::new("Name", Bind::given(String::from("a"))).id_salt("name").show(ui);
+        if craft_ui::testing::focus::take_submit(ui.ctx()) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.values.set(enter);
+    fixture.root(root).settle();
+    let number = fixture.by_label("Number").expect("the number field");
+    fixture.click(&number).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    let from_number = defaults.get();
+    let name = fixture.by_label("Name").expect("the text field");
+    fixture.click(&name).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let committed = *value.borrow();
+    (from_number, committed, defaults.get() - from_number)
+}
+
+/// board-q151: with the root's `NumberEnter::Commits` (an app whose windows never close on Enter), Enter in a focused
+/// number field commits the typed value and never reaches the scope's default action; by default it goes on to it.
+/// Enter in a plain text field reaches it either way.
+#[trial]
+fn the_roots_number_enter_decides_whether_a_number_fields_enter_reaches_the_default_action() {
+    use craft_ui::text::NumberEnter;
+    let (number, committed, text) = enter_reaches_the_default(NumberEnter::Commits);
+    assert_eq!((number, committed), (0, Some(12.0)), "Commits: Enter commits 12 and leaves the default action alone");
+    assert!(text > 0, "Commits: Enter in a plain text field still reaches the default action");
+    let (number, committed, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
+    assert!(number > 0 && committed == Some(12.0), "by default Enter commits and goes on to the default action: {number} {committed:?}");
+    assert!(text > 0, "by default Enter in a plain text field reaches the default action");
+}
+
 #[trial]
 fn changing_a_number_fields_edit_target_clears_the_old_draft_with_equal_values() {
     use craft_ui::testing::Fixture;
@@ -1200,4 +1245,210 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_composition() {
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("13").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(values[1].get(), Some(13.0), "the new target still accepts fresh input");
     }
+}
+
+/// Opt-in float channels use the ordinary number field, including focus, stepping, scrubbing and accessibility.
+type ExactNumber = (craft_ui::testing::Fixture, std::rc::Rc<RefCell<Option<f64>>>, std::rc::Rc<Cell<Option<egui::Id>>>);
+
+fn exact_number(start: f32) -> ExactNumber {
+    let value = std::rc::Rc::new(RefCell::new(Some(f64::from(start))));
+    let owner = std::rc::Rc::new(Cell::new(None));
+    let shown = std::rc::Rc::clone(&value);
+    let field_owner = std::rc::Rc::clone(&owner);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let field = NumberField::new("Exact", Bind::bound(&mut *held))
+            .round_trip_f32(true)
+            .sizing(craft_ui::contract::Sizing::Content)
+            .step(1.0)
+            .snap_typed(true)
+            .commit_decimals(0)
+            .fixed_decimals(0)
+            .id_salt("exact");
+        field_owner.set(Some(field.show(ui).response.id));
+        let mut other = Some(0.0);
+        NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+    });
+    fixture.settle();
+    (fixture, value, owner)
+}
+
+#[trial]
+fn exact_float_focus_and_typed_edits_do_not_snap_or_round_components() {
+    let tiny = 1e-8_f32;
+    let (mut fixture, value, _) = exact_number(tiny);
+    let target = fixture.by_label("Exact").expect("the exact field");
+    fixture.click(&target).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(f64::from(tiny)), "focus and blur retain every component bit");
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("-").settle();
+    assert_eq!(*value.borrow(), Some(f64::from(tiny)), "a partial draft retains the last finite component");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    for (text, expected) in [("0.1234567", 0.1234567_f32), ("2.5", 2.5), ("-0.25", -0.25)] {
+        fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), Some(f64::from(expected)), "{text}");
+    }
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text(&"9".repeat(100)).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(-0.25), "an overflowing draft never replaces a finite component");
+
+    // All digits remain in the editor and accessibility value when the number cell scrolls them.
+    for number in [f32::MIN, f32::MAX, f32::from_bits(1)] {
+        let (mut fixture, value, _) = exact_number(number);
+        let field = fixture.by_label("Exact").expect("the exact field");
+        let ordinary = fixture.by_label("Other").expect("the ordinary number cell");
+        let text = number.to_string();
+        assert!(field.rect.width() <= ordinary.rect.width(), "exact text keeps the ordinary number-cell width");
+        assert_eq!(fixture.tree().value_of(field.node), Some(text.as_str()), "accessibility retains every exact digit");
+        fixture.click(&field).key(Key::Home, Modifiers::NONE).key(Key::End, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), Some(f64::from(number)), "moving through the long text changes no bits");
+        fixture.key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+        let shortened = text[..text.len() - 1].parse::<f32>().expect("removing the last digit leaves a finite number");
+        assert_eq!(*value.borrow(), Some(f64::from(shortened)), "End reaches the last digit of the scrolling editor");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&text).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), Some(f64::from(number)), "typing the complete spelling restores every component bit");
+    }
+
+    // Picas stored and Points shown have an exact scale of 12, but shortest-f32 display text still loses a bit
+    // when parsed and divided. Neither focus/blur nor committing that unchanged text is a stored-value edit.
+    let stored = f64::from(1.5000002_f32);
+    let value = std::rc::Rc::new(RefCell::new(Some(stored)));
+    let host = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = host.borrow_mut();
+        let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Picas, UnitKind::Points, 72.0);
+        NumberField::length("Exact length", Bind::bound(&mut *held), lengths).round_trip_f32(true).show(ui);
+        let mut other = Some(0.0);
+        NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+    });
+    fixture.settle();
+    let target = fixture.by_label("Exact length").expect("the scaled exact field");
+    fixture.click(&target).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(stored), "focus and blur preserve the original stored f32 across a length scale");
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("18.000004").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(stored), "unchanged shortest shown text maps to the original stored f32");
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("21").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(1.75), "a changed shown value still edits the stored value");
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), None, "empty text still clears an optional exact length");
+}
+
+#[trial]
+fn exact_float_steps_wheel_scrub_and_accessibility_keep_the_fractional_origin() {
+    use craft_ui::testing::focus::{AccessActionKind, set_value};
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let origin = 0.1234567_f32;
+    let (mut fixture, value, owner) = exact_number(origin);
+    let target = fixture.by_label("Exact").expect("the exact field");
+    fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(f64::from((f64::from(origin) + 1.0) as f32)));
+    fixture.access(AccessActionKind::Decrement, &target).settle();
+    let back = value.borrow().expect("a number") as f32;
+    assert!((back - origin).abs() < 1e-7, "stepping back retains the fraction within f32 arithmetic");
+    fixture.frame(vec![set_value(owner.get().expect("the field owner"), f64::from(origin))]).settle();
+    fixture.frame(vec![moved(target.rect.center()), wheel_lines(1.0)]).settle();
+    assert_eq!(*value.borrow(), Some(f64::from((f64::from(origin) + 1.0) as f32)), "a wheel notch adds a step instead of snapping to a grid");
+    for invalid in [f64::NAN, f64::INFINITY, f64::MAX] {
+        let before = *value.borrow();
+        fixture.frame(vec![set_value(owner.get().expect("the field owner"), invalid)]).settle();
+        assert_eq!(*value.borrow(), before, "a non-finite float set is refused");
+    }
+    let (mut zero, zero_value, _) = exact_number(0.0);
+    let (mut fractional, fractional_value, _) = exact_number(origin);
+    let a = zero.by_label("Exact").expect("the zero field").rect.center();
+    let b = fractional.by_label("Exact").expect("the fractional field").rect.center();
+    zero.drag_at(a, Vec2::new(30.0, 0.0)).settle();
+    fractional.drag_at(b, Vec2::new(30.0, 0.0)).settle();
+    let delta = fractional_value.borrow().expect("fractional number") - zero_value.borrow().expect("zero number");
+    assert!((delta - f64::from(origin)).abs() < 2e-6, "scrubbing is relative to the unrounded component");
+    assert_ne!(*zero_value.borrow(), Some(0.0), "the drag actually scrubs");
+}
+
+#[trial]
+fn exact_float_writes_stay_inside_a_nonrepresentable_range_endpoint() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::set_value;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(Some(0.05)));
+    let held = Rc::clone(&value);
+    let owner = Rc::new(Cell::new(None));
+    let field_owner = Rc::clone(&owner);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.borrow_mut();
+        let out = NumberField::new("Bounded exact", Bind::bound(&mut *now)).range(0.0..=0.1).step(1.0).round_trip_f32(true).show(ui);
+        field_owner.set(Some(out.response.id));
+        let mut other = Some(0.0);
+        NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+    });
+    fixture.settle();
+    for action in 0..5 {
+        *value.borrow_mut() = Some(0.05);
+        fixture.settle();
+        let target = fixture.by_label("Bounded exact").expect("the bounded field");
+        match action {
+            0 => {
+                fixture.frame(vec![set_value(owner.get().unwrap(), 0.1)]).settle();
+            }
+            1 => {
+                fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+            }
+            2 => {
+                // A plain wheel belongs to the focused field; the previous Tab focused Other.
+                fixture.click(&target).frame(vec![moved(target.rect.center()), wheel_lines(1.0)]).settle();
+            }
+            3 => {
+                fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("0.1").key(Key::Tab, Modifiers::NONE).settle();
+            }
+            _ => {
+                fixture.drag_at(target.rect.center(), Vec2::new(30.0, 0.0)).settle();
+            }
+        }
+        let actual = value.borrow().expect("a finite component");
+        assert!((0.0..=0.1).contains(&actual), "input route {action} escaped the configured range: {actual}");
+        assert_eq!(actual, f64::from(actual as f32), "input route {action}: the in-range value remains exactly representable as f32");
+        assert!(actual > 0.05, "input route {action} really changed the value");
+    }
+
+    for (range, held) in [(1e39..=2e39, 1e39), (-2e39..=-1e39, -1e39)] {
+        for exact in [false, true] {
+            let value = Rc::new(RefCell::new(None::<f64>));
+            let host = Rc::clone(&value);
+            let range = range.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = host.borrow_mut();
+                NumberField::new("Outside f32", Bind::bound(&mut *now)).range(range.clone()).round_trip_f32(exact).show(ui);
+                let mut other = None::<f64>;
+                NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+            });
+            fixture.settle();
+            let field = fixture.by_label("Outside f32").expect("the field with no representable f32 in its range");
+            fixture.click(&field).type_text("1").key(Key::Tab, Modifiers::NONE).settle();
+            if exact {
+                assert_eq!(*value.borrow(), None, "typed exact input must refuse an unrepresentable interval");
+            } else {
+                assert_eq!(*value.borrow(), Some(held), "default f64 range holding remains unchanged");
+            }
+        }
+    }
+}
+
+/// A click on the text of a font size box (`PresetClick::OpensList`) opens its presets list, by pointer and by an
+/// accessibility click alike; a plain field with presets keeps the click for the caret.
+#[trial]
+fn a_click_on_the_text_opens_the_presets_list_when_the_field_asks_for_it() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PresetClick;
+    let open_after_click = |preset_click: PresetClick| {
+        let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = Some(START);
+            NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).preset_click(preset_click).show(ui);
+        });
+        fixture.in_room(craft_ui::testing::Room::Window);
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.by_label("12").is_some()
+    };
+    assert!(!open_after_click(PresetClick::Caret), "a plain field keeps a click on its text for the caret");
+    assert!(open_after_click(PresetClick::OpensList), "a font size box opens its list on a click on its text");
 }

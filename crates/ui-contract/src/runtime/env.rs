@@ -9,7 +9,7 @@ pub use label::{Label, Message, Word};
 #[doc(hidden)]
 pub use shell::ShellEntry;
 pub use shell::{BodyMode, PageBandRoom, RevealEdge, ShellCx, ShellRegions, SlotKey, WindowKey};
-pub use units::{ColumnSize, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
+pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
 
 use crate::runtime::commands::CommandChain;
 use crate::runtime::egui::memory::{self, FastMap};
@@ -17,7 +17,7 @@ use crate::runtime::egui::{pass, repaint, scale, stack, style};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
 use crate::style::{EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
-use craft_behavior::{CanvasTransform, MotionMode};
+use craft_behavior::MotionMode;
 use craft_host::target::{Os, ShellInfo};
 use craft_host::{Host, Jobs};
 pub use craft_i18n::Direction;
@@ -153,8 +153,8 @@ pub struct Scoped {
     /// The roving group of the innermost body with `ContainerProps.roving`: components shown under it put
     /// their stops in it instead of the scope's Tab order.
     pub(crate) roving: Option<Id>,
-    /// From `ContainerProps.transform`.
-    pub transform: Option<CanvasTransform>,
+    /// The product of the `ContainerProps::transform` scales around the scope, 1.0 outside them.
+    pub(crate) view_scale: f32,
     /// The `Grid` or spread `Row` body whose cursor places the children in flow.
     pub(crate) grid: Option<Id>,
     /// The `Grid` body of `grid` sets its cells at the top of their row (`CellAlign::Top`), not in its middle.
@@ -320,8 +320,8 @@ pub struct Inherited {
     pub(crate) host: Option<Arc<Host>>,
     #[doc(hidden)]
     pub values: AppValues,
-    /// The context the env was built in: the accessors of tracked inputs note their reads into its records.
-    pub(crate) ctx: Context,
+    /// The context's pass-state identity. Its parked state keeps this env, so the env must not own the context.
+    owner: crate::runtime::pass_state::ContextOwner,
 }
 
 impl Deref for Scoped {
@@ -476,7 +476,7 @@ impl Scoped {
         self.measure = None;
         self.arena = None;
         self.roving = None;
-        self.transform = None;
+        self.view_scale = 1.0;
         self.scroll_owner = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
@@ -608,18 +608,19 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel, directions), the containers around it (arena, roving group, transform, collection item and row, inside
+    /// wheel, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
     /// whether the key follows every input it holds (`MemoKey::follows`).
-    pub(crate) fn scope_key(&self) -> (u128, bool) {
+    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
         *self.scope_key.get_or_init(|| {
             use crate::contract::{MemoKey, MemoProps as _};
-            let mut key = MemoKey::of_view(&self.ctx);
+            let mut key = MemoKey::of_view(ctx);
             key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
-            self.transform.map(|transform| (transform.scale, transform.offset)).key(&mut key);
+            // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
+            key.feed_hash(&self.view_scale.to_bits());
             self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);
             self.measure.key(&mut key);
             // State a key cannot follow, rebuilt each pass: a view under it runs in every pass.
@@ -639,7 +640,7 @@ impl Scoped {
             (&self.format, &self.dates, &self.host).key(&mut key);
             let value_bytes = self.values.key(&mut key);
             #[cfg(feature = "testing")]
-            crate::runtime::measure::count_memo_key_bytes(&self.ctx, key.bytes() + value_bytes);
+            crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes() + value_bytes);
             #[cfg(not(feature = "testing"))]
             let _ = value_bytes;
             (key.finish(), key.follows())
@@ -717,6 +718,7 @@ impl Env {
     /// The scope's number format and unit words, to read and write numbers with their unit.
     pub fn units(&self) -> Units {
         Units::new(self.format.clone(), self.words::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
+            .inches(self.values.get::<InchSpelling>())
             .with_zoom_precision(self.values.get::<ZoomPrecision>())
     }
 
@@ -772,7 +774,7 @@ impl Env {
                     canvas_pattern: root.canvas_pattern,
                     host,
                     values: root.values.clone(),
-                    ctx: ctx.clone(),
+                    owner: crate::runtime::pass_state::context_owner(ctx),
                 }),
                 key,
                 scope_key: std::sync::OnceLock::new(),
@@ -789,7 +791,7 @@ impl Env {
                 ids_stable: true,
                 arena: None,
                 roving: None,
-                transform: None,
+                view_scale: 1.0,
                 grid: None,
                 grid_top: false,
                 content_column: false,
@@ -942,7 +944,7 @@ impl Env {
     }
 
     /// A child entry that changes layer-local fields only (arena, item, row, roving, grid, scroll owner,
-    /// transform, ink): the key carries over, because none of its inputs change.
+    /// view scale, ink): the key carries over, because none of its inputs change.
     pub(crate) fn derive_local(&self, f: impl FnOnce(&mut Scoped)) -> Env {
         let mut scoped = (*self.scoped).clone();
         f(&mut scoped);

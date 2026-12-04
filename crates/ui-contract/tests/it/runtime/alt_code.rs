@@ -11,7 +11,7 @@ use craft_ui::runtime::focus::{FocusTarget, KeyUse, host_canvas, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::focus::{named_id, widget};
+use craft_ui::testing::focus::{named_id, take_claimed, widget};
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
@@ -411,8 +411,9 @@ const ALT_3: craft_keymap::Chord = craft_keymap::Chord::new(craft_keymap::Mods::
 
 /// An app's Alt+digit shortcut on Windows and Linux: the app's own egui canvas (`host_canvas`) claims Alt+3. With
 /// nothing focused the canvas is the window's key target, so Alt-code entry leaves the claimed press and egui's input
-/// keeps it for the app, while an unclaimed Alt+5 still folds into a code. With the canvas focused, the claimed press
-/// still reaches egui. A focused text field types Alt codes again, with the claimed digit among them.
+/// keeps it for the app, on the keypad or the top row (egui names both digits `Num3`), while an unclaimed Alt+5 still
+/// folds into a code. With the canvas focused, the claimed press still reaches egui. A focused text field types Alt
+/// codes again, with the claimed digit among them.
 #[trial]
 fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_codes() {
     for os in [Os::Windows, Os::Linux] {
@@ -455,6 +456,8 @@ fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_cod
 
         let (keys, _) = send(&mut frames, &mut show, code("3"));
         assert!(keys.contains(&Key::Num3), "{os:?}: with nothing focused, the canvas's claimed Alt+3 reaches egui: {keys:?}");
+        let (keys, _) = send(&mut frames, &mut show, top_row_code("3"));
+        assert!(keys.contains(&Key::Num3), "{os:?}: the canvas's claimed top-row Alt+3 reaches egui too: {keys:?}");
         let (keys, _) = send(&mut frames, &mut show, code("5"));
         assert!(!keys.contains(&Key::Num5), "{os:?}: an unclaimed Alt+5 folds into an Alt code: {keys:?}");
 
@@ -541,6 +544,104 @@ fn with_keypad_alt_codes_a_top_row_alt_digit_stays_a_key_press() {
     let option = mac.send(code("0233"));
     assert!(!option.text.contains('é'), "macOS has no Alt codes: {option:?}");
     assert!(!option.lone_alt, "macOS has no lone Alt either");
+}
+
+/// Alt with the digit 2, which the focused canvas of the next trial claims, as a tool that edits text there can.
+const ALT_2: craft_keymap::Chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::Num2);
+
+/// An app that keeps Alt codes to the keypad, with a focused canvas that claims Alt+2, on Windows and Linux: the
+/// keypad 2 of a code is a digit of the code and not the claimed chord, so Alt with keypad 0 2 3 3 types é and no
+/// Alt+2 press reaches egui. A top-row Alt+2 is still the canvas's chord and reaches egui.
+#[trial]
+fn with_keypad_alt_codes_a_claimed_keypad_digit_still_types_the_code() {
+    for os in [Os::Windows, Os::Linux] {
+        let canvas = named_id("claimed keypad digit canvas");
+        let reached = Rc::new(RefCell::new(Vec::<Key>::new()));
+        let texts = Rc::new(RefCell::new(Vec::<String>::new()));
+        let mut show = {
+            let (reached, texts) = (Rc::clone(&reached), Rc::clone(&texts));
+            move |ui: &mut egui::Ui| {
+                ui.input(|input| {
+                    for event in &input.events {
+                        match event {
+                            Event::Key { key, pressed: true, modifiers, .. } if modifiers.alt => reached.borrow_mut().push(*key),
+                            Event::Text(text) => texts.borrow_mut().push(text.clone()),
+                            _ => {}
+                        }
+                    }
+                });
+                widget(ui, canvas);
+                host_canvas(ui.ctx(), canvas, KeyUse::CANVAS.with_claims(&[ALT_2]));
+            }
+        };
+        let mut frames = Frames::new();
+        craft_ui::testing::windows::set_os(&frames.ctx, os);
+        frames.root(keypad_root());
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(canvas));
+        frames.idle(1, &mut show);
+        // Plays `sequence`, then a frame with none; returns the Alt presses and the texts that reached egui.
+        let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
+            reached.borrow_mut().clear();
+            texts.borrow_mut().clear();
+            for events in sequence {
+                frames.frame(events, &mut *show);
+            }
+            frames.frame(Vec::new(), &mut *show);
+            (reached.take(), texts.take())
+        };
+
+        let (keys, texts) = send(&mut frames, &mut show, code("0233"));
+        assert_eq!(texts, ["é"], "{os:?}: the keypad code types its character, its claimed 2 included");
+        assert!(!keys.contains(&Key::Num2), "{os:?}: the keypad 2 of a code does not run the claimed chord: {keys:?}");
+        let (keys, _) = send(&mut frames, &mut show, top_row_code("2"));
+        assert!(keys.contains(&Key::Num2), "{os:?}: a top-row Alt+2 is still the canvas's chord: {keys:?}");
+    }
+}
+
+/// An app that keeps Alt codes to the keypad, with a capture of Alt+2 (as a dialog holds its Alt+digit keys whatever
+/// has focus) and a focused text field, on Windows and Linux: the keypad 2 of a code is a digit of the code and the
+/// capture does not take it, so Alt with keypad 0 2 3 3 types é in the field. A top-row Alt+2 is still the capture's.
+#[trial]
+fn with_keypad_alt_codes_a_captured_keypad_digit_still_types_the_code() {
+    for os in [Os::Windows, Os::Linux] {
+        let typed = Rc::new(RefCell::new(String::new()));
+        let taken = Rc::new(Cell::new(0_usize));
+        let mut show = {
+            let (typed, taken) = (Rc::clone(&typed), Rc::clone(&taken));
+            move |ui: &mut egui::Ui| {
+                let owner = named_id("captured keypad digit keys");
+                craft_ui::runtime::keys::capture(ui.ctx(), owner, ALT_2);
+                while take_claimed(ui.ctx(), owner, ALT_2) {
+                    taken.set(taken.get() + 1);
+                }
+                Probe::new(&typed).label("Text").id_salt("alt_code_field").show_at(ui, AT);
+            }
+        };
+        let mut frames = Frames::new();
+        craft_ui::testing::windows::set_os(&frames.ctx, os);
+        frames.root(keypad_root());
+        frames.idle(3, &mut show);
+        click(&mut frames, AT.center(), &mut show);
+        frames.idle(1, &mut show);
+        // Plays `sequence`, then a frame with none; returns how often the capture took Alt+2 and the field's text.
+        let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
+            taken.set(0);
+            typed.borrow_mut().clear();
+            for events in sequence {
+                frames.frame(events, &mut *show);
+            }
+            frames.frame(Vec::new(), &mut *show);
+            (taken.get(), typed.take())
+        };
+
+        let (count, text) = send(&mut frames, &mut show, code("0233"));
+        assert_eq!(text, "é", "{os:?}: the keypad code types its character, its captured 2 included");
+        assert_eq!(count, 0, "{os:?}: the keypad 2 of a code is not the capture's");
+        let (count, text) = send(&mut frames, &mut show, top_row_code("2"));
+        assert_eq!(count, 1, "{os:?}: a top-row Alt+2 is still the capture's");
+        assert_eq!(text, "", "{os:?}: the captured top-row press types nothing");
+    }
 }
 
 /// A host that composes keypad codes itself, from the platform's own key messages, takes their digits out of the
