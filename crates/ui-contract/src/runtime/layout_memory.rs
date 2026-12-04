@@ -59,11 +59,15 @@ pub(crate) struct Measured {
     /// The other inputs the measure read, as a fingerprint: the shared column widths its rows were given (0 for none).
     /// [`emit_record`] sets it.
     pub inputs: u64,
+    /// Whether the measure laid the body out across its room (`MeasureKey::wide`) rather than at its content. A held
+    /// container measures content-sized in its column's first sweep and across the column in the second, in rooms that
+    /// can differ by less than the tolerance: the two are different measures.
+    pub wide: bool,
 }
 
 impl Measured {
     pub(crate) fn new(room: Vec2, took: Vec2) -> Measured {
-        Measured { room, took, inputs: 0 }
+        Measured { room, took, inputs: 0, wide: false }
     }
 
     /// Whether this record serves a run offered `now` along one axis, where it was offered `was` and what it measures
@@ -528,6 +532,21 @@ pub(crate) fn note_typical(ctx: &Context, kind: Id, size: Vec2) {
     });
 }
 
+/// Stores `baseline`, the distance from the top of the control of the labeled row `row` to its first baseline, for the
+/// next pass's label placement. With the control's `size`, it also notes the baseline for the first appearance of
+/// later rows with a control of that size ([`control_baseline_kind`]).
+pub(crate) fn record_control_baseline(ctx: &Context, row: Id, size: Option<craft_theme::ControlSize>, baseline: f32) {
+    record(ctx, crate::runtime::memory::sub(row, "baseline"), Vec2::new(0.0, baseline));
+    if let Some(size) = size {
+        note_typical(ctx, control_baseline_kind(size), Vec2::new(0.0, baseline));
+    }
+}
+
+/// The key the baselines of the controls of `size` are noted under ([`typical`]).
+pub(crate) fn control_baseline_kind(size: craft_theme::ControlSize) -> Id {
+    crate::runtime::memory::unique(("label control baseline", size))
+}
+
 /// This pass placed the block `id` by `size`, which it took from elsewhere (a block of the same kind, [`typical`]),
 /// where the entry under `id` holds no size yet: [`record`] compares the real size with `size`, as it compares a size
 /// from the last pass, so a first appearance that measures what the placement assumed asks no discard pass. It
@@ -680,12 +699,13 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
     });
 }
 
-/// The body whose kept transcript gave `last` to this pass, when a run of the pass found, at the same room and inputs,
-/// something else (`now`): that transcript changed.
+/// The body whose kept transcript gave `last` to this pass, when a run of the pass found, at the same room and inputs
+/// and laid out the same way (`Measured::wide`), something else (`now`): that transcript changed.
 fn kept_differs(last: &Found, now: &Recorded, pass: u64, tolerance: f32) -> Option<Id> {
     let Found { pass: at, recorded: was, kept: Some(from) } = last else { return None };
     let measures = |was: &Measured, now: &Measured, others_differ: bool| {
         was.inputs == now.inputs
+            && was.wide == now.wide
             && (was.room - now.room).abs().max_elem() <= tolerance
             && ((was.took - now.took).abs().max_elem() > tolerance || others_differ)
     };
@@ -779,11 +799,23 @@ fn fingerprint(inputs: &Inputs) -> u64 {
 /// Makes `contribution` now. A measuring run joins it to the transcript of the innermost body whose run is open; a
 /// real run inside a body a kept transcript serves keeps it to compare with the transcript's.
 pub(crate) fn contribute(ctx: &Context, contribution: Arc<dyn Contribution>) {
+    let shared = Arc::clone(&contribution);
+    contribute_by(ctx, &*contribution, || contribution.apply(ctx), move || shared);
+}
+
+/// Makes `contribution` now, as [`contribute`] does, with `apply` making it, and returns what `apply` returns. Only a
+/// measuring run's transcript keeps the contribution: `share` builds it there, and a real run builds none.
+pub(crate) fn contribute_by<R>(
+    ctx: &Context,
+    contribution: &dyn Contribution,
+    apply: impl FnOnce() -> R,
+    share: impl FnOnce() -> Arc<dyn Contribution>,
+) -> R {
     let moment = Moment::of(ctx);
     let measuring = crate::runtime::measure::active(ctx);
     let drafting = measuring && with(ctx, &moment, |memory| !memory.drafts.is_empty());
     let undo = drafting.then(|| guard::emitting(|| contribution.undo(ctx)));
-    guard::emitting(|| contribution.apply(ctx));
+    let out = guard::emitting(apply);
     #[cfg(feature = "testing")]
     if measuring {
         crate::runtime::measure::count_contribution(ctx, 1);
@@ -793,11 +825,14 @@ pub(crate) fn contribute(ctx: &Context, contribution: Arc<dyn Contribution>) {
             if let (Some(undo), Some(draft)) = (undo, memory.drafts.last_mut()) {
                 draft.undo.push(Undo::Contribution(undo));
             }
-            memory.push(Item::Contribute(contribution));
-        } else if let (Some(scope), Some(report)) = (memory.checking(), contribution.report()) {
+            memory.push(Item::Contribute(share()));
+        } else if let Some(scope) = memory.checking()
+            && let Some(report) = contribution.report()
+        {
             scope.reported.push(report);
         }
     });
+    out
 }
 
 /// Runs the measuring run `run` as a draft: everything it hands forward (records, kept transcripts, what it adds to the
@@ -1048,6 +1083,16 @@ pub(crate) fn measured(ctx: &Context, id: Id) -> Option<Measured> {
     })
 }
 
+/// What a kept transcript gave this pass under `id`, while no run of this pass has recorded it since; `None` otherwise.
+pub(crate) fn kept_measured(ctx: &Context, id: Id) -> Option<Measured> {
+    let moment = Moment::of(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass && found.kept.is_some() && !memory.probing()) {
+        Some(Found { recorded: Recorded::Measured(measured), .. }) => Some(*measured),
+        _ => None,
+    })
+}
+
 /// What a row's shrink step of this pass gave the unit under `id` ([`emit_shrink`]): its width as a measure and
 /// whether it narrowed or dropped the unit.
 pub(crate) fn shrink(ctx: &Context, id: Id) -> Option<(Measured, ShrinkGiven)> {
@@ -1064,6 +1109,28 @@ pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     let moment = Moment::of(ctx);
     let pass = ctx.cumulative_pass_nr();
     with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
+}
+
+/// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.
+pub(crate) fn run_key_matches<K: Send + Sync + 'static>(ctx: &Context, id: Id, matches: impl FnOnce(&K) -> bool) -> bool {
+    with(ctx, &Moment::of(ctx), |memory| memory.kept.get(&id).and_then(|kept| kept.transcript.key.downcast_ref::<K>()).is_some_and(matches))
+}
+
+/// The individual measurements in the body's transcript and its nested bodies, ordered by component id.
+pub(crate) fn content_measurements(ctx: &Context, body: Id) -> Vec<(Id, Vec<Vec2>)> {
+    with(ctx, &Moment::of(ctx), |memory| {
+        let mut content = Vec::new();
+        let mut pending = memory.kept.get(&body).map(|kept| kept.transcript.clone()).into_iter().collect::<Vec<_>>();
+        while let Some(transcript) = pending.pop() {
+            content.extend(transcript.leaves.iter().map(|(id, leaf)| (*id, leaf.calls.iter().map(|call| call.took).collect())));
+            pending.extend(transcript.items.iter().filter_map(|item| match item {
+                Item::Body(_, transcript) => Some(transcript.clone()),
+                _ => None,
+            }));
+        }
+        content.sort_unstable_by_key(|(id, _)| id.value());
+        content
+    })
 }
 
 /// Opens the measuring run of `body`: what it hands forward until `end_measure` becomes its transcript.
@@ -1379,6 +1446,8 @@ pub(crate) mod guard {
         ("layout::column_group::Open", "column groups: frames the run opens and closes; reports go through contribute"),
         ("access::scope::Stack", "label and merge scopes: opened and closed by the run; control minimums go through contribute"),
         ("layout::body::FillCounts", "fill counts: opened and closed by the body's own measuring sweep"),
+        ("layout::body::ContentFills", "content fills: opened and closed by the body's own measuring sweep; the count goes through emit_record"),
+        ("layout::body::ViewContentFills", "view content fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
         ("layout::body::FirstLines", "first lines: opened and closed by the container's own measuring sweep; the line goes through emit_record"),
@@ -1401,6 +1470,7 @@ pub(crate) mod guard {
         ("runtime::env::system::Source", "OS appearance: read; written by install, the input hook and the host's reader"),
         ("runtime::frame::FrameState", "frame state: read"),
         ("runtime::frame::ViewportRecord", "viewport record: read"),
+        ("runtime::frame::Prunes", "per-viewport record prunes: cache; a record type registers the same prune whichever run first uses it"),
         ("runtime::windows::Shared", "window shells: read"),
         ("runtime::windows::Record", "window records: read"),
         ("runtime::windows::hit::Exclusive", "exclusive windows: read"),
@@ -1457,6 +1527,10 @@ pub(crate) mod guard {
         // Caches: equal inputs give equal values, whichever run fills them.
         ("primitives::text::TextMemo", "text layouts: a bounded cache keyed by the layout inputs and egui's font-cache generation"),
         ("style::cache::StyleCache", "style cache"),
+        (
+            "contract::cx::measure::KeptMeasures",
+            "kept measures: cache keyed by the component, the caller's key, the proposal, room, scope, resolved props and egui's font-cache revision",
+        ),
         ("style::replacements::Frozen", "frozen style replacements: cache"),
         ("runtime::env::tokens::RootTokenCache", "root tokens: cache"),
         ("runtime::env::host_words::HostWords", "host words: cache"),

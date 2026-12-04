@@ -140,7 +140,7 @@ An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `
 
 | When | eframe method | Call |
 | --- | --- | --- |
-| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. |
+| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. With feature `app`, `listed_monitors(cc)` supplies the optional window system passed in `InstallSpec`. |
 | Each frame | `raw_input_hook` | `embed::before_input(ctx, \|output\| { ...; input })`: the closure receives the `FrameOutput` of the frame before (fired commands, announcements, chrome toggles) and returns the `FrameInput` for this frame (`RootEnv`, command states, the `Host`). eframe runs the hook for the main window only: an app that drops the window system's input there (an agent-driven session) sets `FrameInput::window_input(WindowInput::Dropped)` too, and the runtime drops it in every other OS window it hosts, before injected input joins. macOS Control+Click is the runtime's in every window; the app does not map it. |
 | Each frame | `logic`, after the app's own logic | `embed::logic(ctx, \|\| decision)`: the root window's close path. The closure runs only when the root window was asked to close, and returns `CloseDecision::Close` or `Hold`. |
 | Each pass | `ui`, before the app's UI | `embed::before_ui(ctx, frame)`: hands the runtime the root's native window (eframe's `Frame`, or any `raw_window_handle::HasWindowHandle`) on Windows, where the runtime answers the window's hit test (resize edges, the title bar's move area, snap layouts on the maximize button), and fits the root window to its monitor once. Native only; it needs no eframe feature of the facade. |
@@ -164,7 +164,7 @@ An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `
 | Clicks | egui's click options (`InputOptions::max_click_dist`, `max_click_duration`) stay the app's, for its own widgets. A framework component clicks and drags by the framework's press lifecycle: a release within the slop (`HitSizes::slop`), whatever its duration. Read a component's click with `contract::clicked(&response)` or its output's `clicked()`; egui's `Response::clicked()` on a component's response also needs a click by egui's options. |
 | Zoom keys | egui's keyboard zoom is off and nothing takes its place: the interface scale is `RootEnv::scale`, and an app whose ⌘= and ⌘- changed it binds them itself. |
 | Quit | egui's quit shortcuts are cleared. ⌘Q (Ctrl+Q on Windows and Linux) is the default of the command `QuitCommand::Quit` (id `window.quit`), which the runtime runs from any source: it asks the root window to close through the close path below, so the app's close decision asks about unsaved work. It fires with a modal open; the close path then refuses under an app-modal layer. Its default is bound and yielded as F6 is; an app whose own shortcut table reads its quit key from egui unbinds it there. |
-| Close path | The runtime's window host owns the root window's close request. `embed::logic` asks the app through its closure, then hands the close to the platform quit where there is one (macOS). |
+| Close path | The runtime's window host owns the root window's close request (with a windowless root, the root's close from quit or from its last document window, [below](#the-root-is-a-windowless-logical-root)). `embed::logic` asks the app through its closure, then hands the close to the platform quit where there is one (macOS). |
 | Wheel | `RootEnv::wheel_speed` scales each wheel delta once; a Ctrl or Cmd wheel keeps the device's distance. The install's `WheelModifiers` set egui's zoom and sideways modifiers. On Windows and Linux, a Ctrl+wheel in fractions of a notch (a point-unit one on Linux) is a touchpad pinch and arrives as `Event::Zoom`, at egui's Ctrl-scroll zoom speed: Windows hands a precision touchpad's pinch to apps only that way. Whole notches stay wheel events, except within 0.25 s of a pinch step. An app whose Ctrl+wheel does something else, or zooms at its own rate, sets `RootEnv::ctrl_wheel_pinch(false)` and reads the wheel events itself. |
 | App modals | A modal the app draws with its own egui code blocks nothing outside egui by itself. While one shows, the app names its window each frame with `FrameInput::app_modal(Some(viewport))`: the app's other windows, panels floated into windows of their own among them, are then blocked as under a framework app-modal layer (their presses, keys, wheel and text are dropped, a press there brings the modal's window forward, they refuse to close, and the modal's window takes the keyboard if one of them has it when the modal opens). |
 | Input pacing | One press per pass: extra presses in one frame wait for the next passes. A press outside an open framework menu closes the menus that were open when it was made; a primary press goes no further, and a secondary or middle press reaches what it lands on, so a right-click opens that part's menu. After an OS resize of the window, the held pointer is released. |
@@ -172,6 +172,29 @@ An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `
 The window's keys are the ones the runtime routes to no component: an Escape or a plain Enter while nothing has the focus, neither a framework stop nor one of the app's own widgets or popups, and the arrows' nudge. The window's plain Enter also stays in egui's input. `with_window_intents` offers them to its closure while nothing has framework focus. The closure takes what it handles (`Intents::take(Intent::Cancel)`; `Intent` and the other types `Intents` reads are in `ui::runtime::keys`) and returns whether it took anything; the rest stays for later readers. A framework scope that ran earlier in the pass takes them first (an open dialog takes the Escape that closes it), so the app reads them last in its UI to see what no component took. App code that read `Key::Escape`, `Key::Tab`, F6 or F10 from egui while none of its own widgets had focus reads these intents and `FrameOutput::chrome_toggles` instead; its own focused widgets and popups keep reading Escape and the plain Enter from egui (Tab only where the widget keeps it or a popup is open), and no window intent comes of them. An Escape pressed in the OS window of a floated dock panel that nothing there takes, not even a reader of that window's intents, is the Cancel of the window the dock is in, in its next pass, so the app reads it where it reads its own; a popup or a modal open over the panel keeps it, and any other OS window (an app's own viewport, a dialog or document window) keeps its Escape to itself (`WindowSpec::hands_on_cancel`).
 
 Framework dialogs the app keeps as values run on a `DialogHost`: the app calls `run(ui)` once per pass after its own UI and reads results with `take`.
+
+#### The root is a windowless logical root
+
+A native app that has one window per document runs eframe's windowless root (`RootViewportMode::Windowless`): the root viewport (`ViewportId::ROOT`) runs the app's logic and `App::ui` but is never created as an OS window, never painted and never shown, on every platform. Every window of the app, the first document's included, is a child viewport (`DocumentWindow`, `ViewportWindow`). Closing a document window closes that window and no other, and nothing adopts another document into it: the window the user closed is the one that goes. The web has one canvas, which is the root and draws the document itself, so it is out of scope. The design is ADR 0001 of WordCraft (`docs/adr/0001-hidden-root-window.md`). It builds on the GNOME Wayland prototype of bmh129 in craft-libs#584, which showed that an app can run on a root that is never shown; storytold/egui#91 made that an opt-in mode of the egui fork.
+
+| Where | What |
+| --- | --- |
+| Opt in | `AppSpec::windowless_root()` for `app::run`; an app with its own eframe `App` sets `NativeOptions::root_viewport_mode` to `RootViewportMode::Windowless` and `InstallSpec::windowless_root()`, both, so the runtime and eframe agree. |
+| End of the app | The app ends when its last document window closes (`WindowKind::Document`; tool and dialog windows do not count) or on quit. The framework asks the root to close once no document window is left after one was shown, and `embed::logic` puts that close to the app's `close_requested` like any quit. The ask waits while an app-modal layer in another window blocks the root, and does not fire before the first document window shows. |
+| Close decision | `CloseDecision::Hold` brings the document window that has the focus forward. An app that holds a close while it asks keeps its document windows open; it ends by closing them. |
+| Root output | eframe drops a windowless root's platform output and every root viewport command but `Close` and `CancelClose`. The runtime sends them to the child that has the focus, else the one focused last, else the first document: window actions (`act` and `WindowHost::act` on `ViewportId::ROOT`, `Focus`, raise, `RequestPaste`, show or hide, paint while hidden), and a copy or open-URL asked in a root pass (held, sent in the next pass of that window). IME and cursor are not routed: they belong to the pointer and focus of one window, and the root has neither. |
+| Placement | The root has no window to place: the `main` placement entry is not written for it. The app places its first document window itself. |
+| Failed open | A window that could not be attached is not shown: the runtime uses `try_show_viewport_immediate`, skips the body, logs it and asks its container to close. `App::on_viewport_open_failed` is not forwarded yet. |
+
+What an app must not do with the root:
+
+- Draw anything in the root's `ui` that the user is to see: nobody sees it. Show a document window for it.
+- Wait for the root to have focus, a size, a monitor or a native handle (`before_ui` does nothing for a windowless root), or send it window commands other than `Close` and `CancelClose` directly with `ctx.send_viewport_cmd`: they are dropped. Use `WindowAction` (routed) or send to the document viewport.
+- Request a screenshot of `ViewportId::ROOT`: request it of a document viewport.
+- Start without opening a document window: the app is then running with nothing to close.
+- Depend on the root's `Visible` or focus facts: it reports none.
+
+A Linux session that is not Wayland (X11, XWayland), Glow on Wayland without `EGL_KHR_surfaceless_context`, Android and iOS stop the run with eframe's `UnsupportedConfiguration` error; there is no visible root to fall back to.
 
 ### 2.3 Build, test and render a component
 
@@ -426,7 +449,7 @@ A shell composes a whole window. It orders slots (title bar, top bars, rails, bo
 | --- | --- |
 | Canvas: fixed document canvas, document tabs, tool rail, panel dock. Photo, vector, design, figure, PDF and CAD apps | Built |
 | Workspace: equal panels in named workspaces. Film, effects and sound apps | Planned |
-| Office-style: ribbon in the top slot, backstage view, task panes | Planned |
+| Office-style: ribbon in the top slot, backstage view, task panes | Backstage view built in craft-menu's `ribbon`; the rest planned |
 
 Docking details are in [Appendix A](#docking-details).
 
@@ -587,7 +610,7 @@ This section points to the component index. Examples and every state of each com
 
 Fill propagates down a column whose width is given: a content-sized container (a `Stack::new()`) shown in a `Stack` given its width passes that width on, so a child that fills takes it, and the container with it. Where the width comes from content (a menu, popover or dialog body, a `Row`, a `Grid`, a fill container held in such a column) the column is a content column: it holds the children that fill, they never set its width, and they are shown across the width it settles on. A leaf declares that it fills with `fills()`; a container declares it with `Sizing`. A content-sized container may name a least width (`ContainerProps::least_width`) and a wrap width (`ContainerProps::wrap_width`) from size roles: its content is at least the one, and a wrapping text inside breaks its lines at the other where its room is wider, so a dialog opens at one width and only content that cannot wrap widens it. A host that shows arbitrary components (the gallery, a dialog body) offers them fill width with `fill_width()`, and a story that fills both axes takes its room from `testing::stage`, and a canvas story as tall as its content (a text being edited) from `testing::stage_fitting`.
 
-Along a height its parent sizes from its content, a container that fills takes its content height, at most the room it is offered. Content taller than that room takes the room, and the children that fill share it, so a list scrolls above the bar under it. Inside a scrolling body the room is unbounded; a host offers a finite one with `room_height` (a gallery card offers the view's height). A `Stack` body that scrolls along y and is given its height shares its view: the children that fill its height take what the view leaves while the content is shorter than the view, and their least where it is longer, past which the body scrolls.
+Along a height its parent sizes from its content, a container that fills takes its content height, at most the room it is offered. Content taller than that room takes the room, and the children that fill share it, so a list scrolls above the bar under it. Inside a scrolling body the room is unbounded; a host offers a finite one with `room_height` (a gallery card offers the view's height). A `Stack` body that scrolls along y and is given its height shares its view: the children that fill its height take what the view leaves while the content is shorter than the view, and their least where it is longer, past which the body scrolls. A child that fills the main axis of a `Stack` or `Row` may take `fill_weight(w)` shares of that room instead of one (two panels split 55 : 45); an unset, non-finite or non-positive weight is 1.
 
 ### 6.2 Index
 
@@ -1459,7 +1482,7 @@ Menus for macOS, Windows, Linux and the web, with shortcuts from `craft-keymap`.
 | `model` | Menu tree and flat rows | exists |
 | `palette` | Menu commands as command-palette entries | exists |
 | `recent` | Recent files, over the host's files | planned, step 3 |
-| `ribbon` | Ribbon with backstage, gallery, customize dialog and quick access toolbar | planned, step 8 |
+| `ribbon` | Ribbon with backstage, gallery, customize dialog and quick access toolbar | backstage built; the rest planned, step 8 |
 
 #### craft-pages
 

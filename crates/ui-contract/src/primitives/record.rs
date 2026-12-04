@@ -54,9 +54,9 @@ impl std::fmt::Debug for Adopted {
 pub struct FaceRecord {
     /// The part the face looks for.
     pub part: PartRef,
-    /// The text the face's `access` named it with (`Name::Text` or `Name::Joined`), else the instance's resolved
-    /// label, the full text when elided.
-    pub name: String,
+    /// The name the face's `access` declared (a `Kbd` names itself by its chord spoken), with `Name::FromLabel` and an
+    /// empty text resolved to the instance's label, the full text when elided.
+    pub name: crate::runtime::access::Name,
     /// The face's value flags.
     pub flags: crate::style::Flags,
     /// The face's role.

@@ -541,6 +541,34 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn an_empty_read_detects_destruction_by_a_poll_callback() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("empty", b"").expect("upload");
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        opened.queue.on_submitted_work_done(move || {
+            device.destroy();
+            flag.store(true, Ordering::Release);
+        });
+        assert!(!destroyed.load(Ordering::Acquire));
+        assert_eq!(opened.health.device_status(), Ok(()));
+        let next_request = ctx.next_request;
+
+        let result = ctx.request_read(handle);
+        assert!(destroyed.load(Ordering::Acquire));
+        assert!(matches!(result, Err(GpuFault::DeviceLost(_))), "{result:?}");
+        assert_eq!(ctx.next_request, next_request);
+        assert!(ctx.ready.is_empty());
+        assert!(opened.health.device_lost());
+    }
+
+    #[test]
     fn a_nonempty_read_detects_loss_before_the_callback_updates_health() {
         let opened = opened();
         let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
@@ -650,6 +678,59 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn an_upload_rechecks_out_of_memory_reported_during_the_validity_probe() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let health = opened.health.clone();
+        opened.queue.on_submitted_work_done(move || {
+            health.mark(Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
+        });
+        assert_eq!(opened.health.fault(), None);
+
+        assert_eq!(ctx.upload_buffer("during", b"abcd"), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+        assert!(opened.health.fault().is_some_and(|fault| fault.is_out_of_memory()));
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.buffers.is_empty(), "no handle is kept for the failed upload");
+    }
+
+    #[test]
+    fn polling_with_no_pending_read_detects_destruction_before_callback_delivery() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        opened.device.set_device_lost_callback(|_, _| {});
+        opened.device.destroy();
+        assert_eq!(opened.health.device_status(), Ok(()));
+
+        assert!(ctx.poll_reads().is_empty());
+        assert!(opened.health.device_lost());
+        assert!(matches!(ctx.device_status(), Err(GpuFault::DeviceLost(_))));
+    }
+
+    #[test]
+    fn a_read_preserves_out_of_memory_precedence_after_the_validity_probe() {
+        for oom_first in [true, false] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("before", b"abcd").expect("upload");
+            let health = opened.health.clone();
+            opened.queue.on_submitted_work_done(move || {
+                let faults = [Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()), Fault::Error("Validation Error".into())];
+                for index in if oom_first { [0, 1] } else { [1, 0] } {
+                    health.mark(faults[index].clone());
+                }
+            });
+            assert_eq!(opened.health.fault(), None);
+            let next_request = ctx.next_request;
+
+            assert_eq!(ctx.request_read(handle), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+            assert_eq!(ctx.next_request, next_request);
+            assert!(ctx.ready.is_empty());
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            assert!(d.pending.is_empty());
+        }
+    }
+
+    #[test]
     fn new_work_preserves_out_of_memory_precedence_over_validation_errors() {
         for oom_first in [true, false] {
             let opened = opened();
@@ -742,9 +823,7 @@ mod device_from_craft_gpu_device {
         opened.health.mark(Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
 
         assert_eq!(ctx.wait_between_reads(request), None);
-        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
-        let pending = d.pending.iter().find(|p| p.request == request).expect("pending read");
-        assert!(matches!(*pending.state.lock().expect("map state"), Some(Ok(()))), "the wait completes the map despite out of memory");
+        assert!(ctx.ready.iter().any(|outcome| outcome.request == request && outcome.result == Ok(b"abcd".to_vec())));
         assert_eq!(opened.health.device_status(), Ok(()));
         let outcomes = ctx.poll_reads();
         assert_eq!(outcomes.len(), 1);
@@ -817,6 +896,849 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn pending_reads_detect_destruction_without_map_or_loss_callbacks() {
+        for wait in [false, true] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+            let first = ctx.request_read(handle).expect("first read");
+            let second = ctx.request_read(handle).expect("second read");
+            let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+            for pending in &mut d.pending {
+                pending.state = std::sync::Arc::new(std::sync::Mutex::new(None));
+            }
+            opened.device.set_device_lost_callback(|_, _| {});
+            opened.device.destroy();
+            assert_eq!(opened.health.fault(), None);
+
+            if wait {
+                assert_eq!(ctx.wait_between_reads(first), None);
+                assert!(opened.health.device_lost());
+            }
+            let outcomes = ctx.poll_reads();
+            assert_eq!(outcomes.len(), 2);
+            assert!(outcomes.iter().any(|outcome| outcome.request == first));
+            assert!(outcomes.iter().any(|outcome| outcome.request == second));
+            for outcome in outcomes {
+                assert_eq!(outcome.handle, handle);
+                assert!(matches!(outcome.result, Err(GpuFault::DeviceLost(_))));
+            }
+            assert!(opened.health.device_lost());
+            assert!(ctx.poll_reads().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_read_completed_during_poll_survives_destruction_by_a_queue_callback() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let state = Arc::clone(&d.pending[0].state);
+        assert!(state.lock().expect("map state").is_none());
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        opened.queue.on_submitted_work_done(move || {
+            assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+            device.destroy();
+            flag.store(true, Ordering::Release);
+        });
+        assert!(!destroyed.load(Ordering::Acquire));
+
+        let outcomes = ctx.poll_reads();
+        assert!(destroyed.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+    }
+
+    #[test]
+    fn a_read_mapped_during_the_wait_validity_poll_fails_with_a_validation_fault() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for out_of_memory in [false, true] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+            let request = ctx.request_read(handle).expect("read");
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            let state = Arc::clone(&d.pending[0].state);
+            assert!(state.lock().expect("map state").is_none());
+            if out_of_memory {
+                opened.health.mark(Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
+            }
+            let recorded = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&recorded);
+            let health = opened.health.clone();
+            opened.queue.on_submitted_work_done(move || {
+                assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+                health.mark(Fault::Error("Validation Error".into()));
+                flag.store(true, Ordering::Release);
+            });
+
+            assert!(!recorded.load(Ordering::Acquire));
+            assert_eq!(ctx.wait_between_reads(request), Some(GpuFault::Operation("Validation Error".into())));
+            assert!(recorded.load(Ordering::Acquire));
+            assert!(ctx.ready.is_empty());
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            assert!(d.pending.is_empty());
+            assert!(ctx.poll_reads().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_successful_sibling_is_copied_before_a_map_error_probes_device_loss() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let failed = ctx.request_read(handle).expect("failed read");
+        let successful = ctx.request_read(handle).expect("successful read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+        let state = Arc::clone(&d.pending[1].state);
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+            queue.on_submitted_work_done(move || {
+                assert!(state.lock().expect("map state").is_none());
+                device.destroy();
+                flag.store(true, Ordering::Release);
+            });
+        });
+
+        assert!(!destroyed.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(destroyed.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 2);
+        let outcome = outcomes.iter().find(|outcome| outcome.request == failed).expect("failed outcome");
+        assert_eq!(outcome.handle, handle);
+        assert!(matches!(outcome.result, Err(GpuFault::DeviceLost(_))));
+        let outcome = outcomes.iter().find(|outcome| outcome.request == successful).expect("successful outcome");
+        assert_eq!(outcome.handle, handle);
+        assert_eq!(outcome.result, Ok(b"abcd".to_vec()));
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_sibling_completed_during_a_map_error_probe_is_copied_before_the_next_validity_poll() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let failed = ctx.request_read(handle).expect("failed read");
+        let successful = ctx.request_read(handle).expect("successful read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+        let state = Arc::clone(&d.pending[1].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        d.pending[2].state = Arc::new(std::sync::Mutex::new(None));
+        let completed = Arc::new(AtomicBool::new(false));
+        let completed_flag = Arc::clone(&completed);
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            assert!(state.lock().expect("map state").is_none());
+            let next_queue = queue.clone();
+            queue.on_submitted_work_done(move || {
+                assert!(state.lock().expect("map state").is_none());
+                *state.lock().expect("map state") = Some(Ok(()));
+                completed_flag.store(true, Ordering::Release);
+                next_queue.on_submitted_work_done(move || {
+                    health.mark(Fault::Error("Validation Error".into()));
+                    recorded_flag.store(true, Ordering::Release);
+                });
+            });
+        });
+
+        assert!(!completed.load(Ordering::Acquire));
+        assert!(!recorded.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(completed.load(Ordering::Acquire));
+        assert!(recorded.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 3);
+        let outcome = outcomes.iter().find(|outcome| outcome.request == failed).expect("failed outcome");
+        assert_eq!(outcome.handle, handle);
+        assert_eq!(outcome.result, Err(GpuFault::Operation("mapping failed".into())));
+        let outcome = outcomes.iter().find(|outcome| outcome.request == successful).expect("successful outcome");
+        assert_eq!(outcome.handle, handle);
+        assert_eq!(outcome.result, Ok(b"abcd".to_vec()));
+        let outcome = outcomes.iter().find(|outcome| outcome.request == waiting).expect("waiting outcome");
+        assert_eq!(outcome.handle, handle);
+        assert_eq!(outcome.result, Err(GpuFault::Operation("Validation Error".into())));
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_sibling_completed_between_map_error_probes_is_copied_before_device_loss() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let first_failed = ctx.request_read(handle).expect("first failed read");
+        let successful = ctx.request_read(handle).expect("successful read");
+        let second_failed = ctx.request_read(handle).expect("second failed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("first mapping failed".into()));
+        let state = Arc::clone(&d.pending[1].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        *d.pending[2].state.lock().expect("map state") = Some(Err("second mapping failed".into()));
+        d.pending[3].state = Arc::new(std::sync::Mutex::new(None));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let completed = Arc::new(AtomicBool::new(false));
+        let completed_flag = Arc::clone(&completed);
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let destroyed_flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            assert!(state.lock().expect("map state").is_none());
+            let next_queue = queue.clone();
+            queue.on_submitted_work_done(move || {
+                assert!(state.lock().expect("map state").is_none());
+                *state.lock().expect("map state") = Some(Ok(()));
+                completed_flag.store(true, Ordering::Release);
+                next_queue.on_submitted_work_done(move || {
+                    assert!(state.lock().expect("map state").is_none());
+                    device.destroy();
+                    destroyed_flag.store(true, Ordering::Release);
+                });
+            });
+        });
+
+        assert!(!completed.load(Ordering::Acquire));
+        assert!(!destroyed.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(completed.load(Ordering::Acquire));
+        assert!(destroyed.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 4);
+        for request in [first_failed, successful, second_failed, waiting] {
+            assert_eq!(outcomes.iter().filter(|outcome| outcome.request == request).count(), 1);
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            if request == first_failed {
+                assert_eq!(outcome.result, Err(GpuFault::Operation("first mapping failed".into())));
+            } else if request == successful {
+                assert_eq!(outcome.result, Ok(b"abcd".to_vec()));
+            } else {
+                assert!(matches!(outcome.result, Err(GpuFault::DeviceLost(_))));
+            }
+        }
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_sibling_completed_during_a_map_error_probe_reports_its_validation_fault() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let failed = ctx.request_read(handle).expect("failed read");
+        let completed = ctx.request_read(handle).expect("completed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+        let state = Arc::clone(&d.pending[1].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        d.pending[2].state = Arc::new(std::sync::Mutex::new(None));
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        let completed_state = Arc::clone(&state);
+        opened.queue.on_submitted_work_done(move || {
+            assert!(completed_state.lock().expect("map state").is_none());
+            queue.on_submitted_work_done(move || {
+                assert!(completed_state.lock().expect("map state").is_none());
+                *completed_state.lock().expect("map state") = Some(Ok(()));
+                health.mark(Fault::Error("Validation Error".into()));
+                recorded_flag.store(true, Ordering::Release);
+            });
+        });
+
+        assert!(!recorded.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(recorded.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 3);
+        for request in [failed, completed, waiting] {
+            assert_eq!(outcomes.iter().filter(|outcome| outcome.request == request).count(), 1);
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            let message = if request == failed { "mapping failed" } else { "Validation Error" };
+            assert_eq!(outcome.result, Err(GpuFault::Operation(message.into())));
+        }
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        assert!(!opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_sibling_disqualified_by_validation_is_not_copied_after_a_later_map_error_reports_loss() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let first_failed = ctx.request_read(handle).expect("first failed read");
+        let completed = ctx.request_read(handle).expect("completed read");
+        let second_failed = ctx.request_read(handle).expect("second failed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("first mapping failed".into()));
+        let state = Arc::clone(&d.pending[1].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        *d.pending[2].state.lock().expect("map state") = Some(Err("second mapping failed".into()));
+        d.pending[3].state = Arc::new(std::sync::Mutex::new(None));
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let lost = Arc::new(AtomicBool::new(false));
+        let lost_flag = Arc::clone(&lost);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        let completed_state = Arc::clone(&state);
+        opened.queue.on_submitted_work_done(move || {
+            assert!(completed_state.lock().expect("map state").is_none());
+            let next_queue = queue.clone();
+            queue.on_submitted_work_done(move || {
+                assert!(completed_state.lock().expect("map state").is_none());
+                *completed_state.lock().expect("map state") = Some(Ok(()));
+                health.mark(Fault::Error("Validation Error".into()));
+                recorded_flag.store(true, Ordering::Release);
+                next_queue.on_submitted_work_done(move || {
+                    assert!(matches!(*completed_state.lock().expect("map state"), Some(Ok(()))));
+                    health.mark(Fault::Lost("device lost after validation".into()));
+                    lost_flag.store(true, Ordering::Release);
+                });
+            });
+        });
+
+        assert!(!recorded.load(Ordering::Acquire));
+        assert!(!lost.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(recorded.load(Ordering::Acquire));
+        assert!(lost.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 4);
+        for request in [first_failed, completed, second_failed, waiting] {
+            assert_eq!(outcomes.iter().filter(|outcome| outcome.request == request).count(), 1);
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            if request == first_failed {
+                assert_eq!(outcome.result, Err(GpuFault::Operation("first mapping failed".into())));
+            } else {
+                assert_eq!(outcome.result, Err(GpuFault::DeviceLost("device lost after validation".into())));
+            }
+        }
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_sibling_completed_during_a_map_error_probe_with_validation_and_loss_is_not_copied() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let failed = ctx.request_read(handle).expect("failed read");
+        let completed = ctx.request_read(handle).expect("completed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+        let state = Arc::clone(&d.pending[1].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        d.pending[2].state = Arc::new(std::sync::Mutex::new(None));
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        let completed_state = Arc::clone(&state);
+        opened.queue.on_submitted_work_done(move || {
+            assert!(completed_state.lock().expect("map state").is_none());
+            queue.on_submitted_work_done(move || {
+                assert!(completed_state.lock().expect("map state").is_none());
+                *completed_state.lock().expect("map state") = Some(Ok(()));
+                health.mark(Fault::Error("Validation Error".into()));
+                health.mark(Fault::Lost("device lost with validation".into()));
+                recorded_flag.store(true, Ordering::Release);
+            });
+        });
+
+        assert!(!recorded.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(recorded.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 3);
+        for request in [failed, completed, waiting] {
+            assert_eq!(outcomes.iter().filter(|outcome| outcome.request == request).count(), 1);
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            assert_eq!(outcome.result, Err(GpuFault::DeviceLost("device lost with validation".into())));
+        }
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_validation_error_recorded_by_a_second_pass_map_error_probe_fails_the_waiting_reads() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let failed = ctx.request_read(handle).expect("failed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        d.pending[0].state = Arc::new(std::sync::Mutex::new(None));
+        d.pending[1].state = Arc::new(std::sync::Mutex::new(None));
+        let failed_state = Arc::clone(&d.pending[0].state);
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            let queue_next = queue.clone();
+            queue.on_submitted_work_done(move || {
+                *failed_state.lock().expect("map state") = Some(Err("mapping failed".into()));
+                queue_next.on_submitted_work_done(move || {
+                    health.mark(Fault::Error("Validation Error".into()));
+                    recorded_flag.store(true, Ordering::Release);
+                });
+            });
+        });
+
+        let outcomes = ctx.poll_reads();
+        assert!(recorded.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 2);
+        for request in [failed, waiting] {
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            assert!(outcome.result.is_err());
+        }
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+    }
+
+    #[test]
+    fn a_read_completed_during_a_blocking_poll_with_validation_and_loss_is_not_copied() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the map");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let state = Arc::clone(&d.pending[0].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        let completed_state = Arc::clone(&state);
+        opened.queue.on_submitted_work_done(move || {
+            assert!(completed_state.lock().expect("map state").is_none());
+            queue.on_submitted_work_done(move || {
+                assert!(completed_state.lock().expect("map state").is_none());
+                *completed_state.lock().expect("map state") = Some(Ok(()));
+                health.mark(Fault::Error("Validation Error".into()));
+                health.mark(Fault::Lost("device lost with validation".into()));
+                recorded_flag.store(true, Ordering::Release);
+            });
+        });
+
+        assert!(!recorded.load(Ordering::Acquire));
+        assert_eq!(ctx.wait_between_reads(request), None);
+        assert!(recorded.load(Ordering::Acquire));
+        assert!(ctx.ready.is_empty());
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Err(GpuFault::DeviceLost("device lost with validation".into())));
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn map_error_probes_stop_after_device_loss_and_collect_a_mapped_sibling_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let first_failed = ctx.request_read(handle).expect("first failed read");
+        let completed = ctx.request_read(handle).expect("completed read");
+        let second_failed = ctx.request_read(handle).expect("second failed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        *d.pending[0].state.lock().expect("map state") = Some(Err("first mapping failed".into()));
+        let state = Arc::clone(&d.pending[1].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        *d.pending[2].state.lock().expect("map state") = Some(Err("second mapping failed".into()));
+        d.pending[3].state = Arc::new(std::sync::Mutex::new(None));
+        let lost = Arc::new(AtomicBool::new(false));
+        let lost_flag = Arc::clone(&lost);
+        let probed_after_loss = Arc::new(AtomicBool::new(false));
+        let probed_flag = Arc::clone(&probed_after_loss);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        let completed_state = Arc::clone(&state);
+        opened.queue.on_submitted_work_done(move || {
+            assert!(completed_state.lock().expect("map state").is_none());
+            let next_queue = queue.clone();
+            queue.on_submitted_work_done(move || {
+                assert!(completed_state.lock().expect("map state").is_none());
+                *completed_state.lock().expect("map state") = Some(Ok(()));
+                health.mark(Fault::Lost("device lost during map error probe".into()));
+                lost_flag.store(true, Ordering::Release);
+                next_queue.on_submitted_work_done(move || {
+                    probed_flag.store(true, Ordering::Release);
+                });
+            });
+        });
+
+        assert!(!lost.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(lost.load(Ordering::Acquire));
+        assert!(!probed_after_loss.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 4);
+        for request in [first_failed, completed, second_failed, waiting] {
+            assert_eq!(outcomes.iter().filter(|outcome| outcome.request == request).count(), 1);
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            if request == completed {
+                assert_eq!(outcome.result, Ok(b"abcd".to_vec()));
+            } else {
+                assert_eq!(outcome.result, Err(GpuFault::DeviceLost("device lost during map error probe".into())));
+            }
+        }
+        assert!(state.lock().expect("map state").is_none());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        opened.device.poll(wgpu::PollType::Poll).expect("run the remaining queue callback");
+        assert!(probed_after_loss.load(Ordering::Acquire));
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_read_completed_during_the_blocking_poll_survives_destruction_by_a_queue_callback() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the map");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let pending = &d.pending[0];
+        let staging = pending.staging.clone();
+        staging.unmap();
+        let state = Arc::clone(&pending.state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let queued = Arc::new(AtomicBool::new(false));
+        let queued_flag = Arc::clone(&queued);
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            assert!(state.lock().expect("map state").is_none());
+            let mapped = Arc::clone(&state);
+            staging.map_async(wgpu::MapMode::Read, 0..4, move |result| {
+                *mapped.lock().expect("map state") = Some(result.map_err(|error| error.to_string()));
+            });
+            assert!(state.lock().expect("map state").is_none());
+            queue.on_submitted_work_done(move || {
+                assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+                device.destroy();
+                flag.store(true, Ordering::Release);
+            });
+            queued_flag.store(true, Ordering::Release);
+        });
+
+        assert!(!destroyed.load(Ordering::Acquire));
+        assert_eq!(ctx.wait_between_reads(request), None);
+        assert!(queued.load(Ordering::Acquire));
+        assert!(destroyed.load(Ordering::Acquire));
+        assert!(ctx.ready.iter().any(|outcome| outcome.request == request && outcome.result == Ok(b"abcd".to_vec())));
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_read_completed_during_the_second_poll_survives_destruction_by_a_queue_callback() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the map");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let pending = &d.pending[0];
+        let staging = pending.staging.clone();
+        staging.unmap();
+        let state = Arc::clone(&pending.state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            assert!(state.lock().expect("map state").is_none());
+            let mapped = Arc::clone(&state);
+            staging.map_async(wgpu::MapMode::Read, 0..4, move |result| {
+                *mapped.lock().expect("map state") = Some(result.map_err(|error| error.to_string()));
+            });
+            assert!(state.lock().expect("map state").is_none());
+            queue.on_submitted_work_done(move || {
+                assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+                device.destroy();
+                flag.store(true, Ordering::Release);
+            });
+        });
+        assert!(!destroyed.load(Ordering::Acquire));
+
+        let outcomes = ctx.poll_reads();
+        assert!(destroyed.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_read_completed_during_the_wait_validity_check_survives_destruction_by_a_queue_callback() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let state = Arc::clone(&d.pending[0].state);
+        assert!(state.lock().expect("map state").is_none());
+        opened.device.set_device_lost_callback(|_, _| {});
+        let queued = Arc::new(AtomicBool::new(false));
+        let queued_flag = Arc::clone(&queued);
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+            queue.on_submitted_work_done(move || {
+                device.destroy();
+                flag.store(true, Ordering::Release);
+            });
+            queued_flag.store(true, Ordering::Release);
+        });
+
+        assert_eq!(ctx.wait_between_reads(request), None);
+        assert!(queued.load(Ordering::Acquire));
+        assert!(!destroyed.load(Ordering::Acquire));
+        let outcomes = ctx.poll_reads();
+        assert!(destroyed.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_read_completed_during_the_wait_validity_check_survives_loss_detected_in_that_check() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let state = Arc::clone(&d.pending[0].state);
+        assert!(state.lock().expect("map state").is_none());
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        let completed_state = Arc::clone(&state);
+        opened.queue.on_submitted_work_done(move || {
+            assert!(matches!(*completed_state.lock().expect("map state"), Some(Ok(()))));
+            device.destroy();
+            flag.store(true, Ordering::Release);
+        });
+
+        assert!(!destroyed.load(Ordering::Acquire));
+        assert_eq!(ctx.wait_between_reads(request), None);
+        assert!(destroyed.load(Ordering::Acquire));
+        assert!(opened.health.device_lost());
+        assert!(ctx.ready.iter().any(|outcome| outcome.request == request && outcome.result == Ok(b"abcd".to_vec())));
+        assert!(state.lock().expect("map state").is_none());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_read_completed_during_the_wait_validity_check_with_validation_and_loss_is_not_copied() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the map");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let state = Arc::clone(&d.pending[0].state);
+        assert!(matches!(state.lock().expect("map state").take(), Some(Ok(()))));
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let health = opened.health.clone();
+        let completed_state = Arc::clone(&state);
+        opened.queue.on_submitted_work_done(move || {
+            assert!(completed_state.lock().expect("map state").is_none());
+            *completed_state.lock().expect("map state") = Some(Ok(()));
+            health.mark(Fault::Error("Validation Error".into()));
+            health.mark(Fault::Lost("device lost with validation".into()));
+            recorded_flag.store(true, Ordering::Release);
+        });
+
+        assert!(!recorded.load(Ordering::Acquire));
+        assert_eq!(ctx.wait_between_reads(request), None);
+        assert!(recorded.load(Ordering::Acquire));
+        assert!(ctx.ready.is_empty());
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Err(GpuFault::DeviceLost("device lost with validation".into())));
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_completed_read_survives_destruction_by_a_queue_callback_while_another_read_waits() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let completed = ctx.request_read(handle).expect("completed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        d.pending[0].state = Arc::new(std::sync::Mutex::new(Some(Ok(()))));
+        d.pending[1].state = Arc::new(std::sync::Mutex::new(None));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        opened.queue.on_submitted_work_done(move || {
+            device.destroy();
+            flag.store(true, Ordering::Release);
+        });
+        assert!(!destroyed.load(Ordering::Acquire));
+
+        let outcomes = ctx.poll_reads();
+        assert!(destroyed.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 2);
+        let outcome = outcomes.iter().find(|outcome| outcome.request == completed).expect("completed outcome");
+        assert_eq!(outcome.handle, handle);
+        assert_eq!(outcome.result, Ok(b"abcd".to_vec()));
+        let outcome = outcomes.iter().find(|outcome| outcome.request == waiting).expect("waiting outcome");
+        assert_eq!(outcome.handle, handle);
+        assert!(matches!(outcome.result, Err(GpuFault::DeviceLost(_))));
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
     fn polling_pending_reads_prefers_loss_before_callback_delivery() {
         let opened = opened();
         let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
@@ -885,11 +1807,11 @@ mod device_from_craft_gpu_device {
         let first = ctx.request_read(handle).expect("first read");
         let second = ctx.request_read(handle).expect("second read");
         let third = ctx.request_read(handle).expect("third read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
         let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
-        for pending in &mut d.pending {
-            pending.state = std::sync::Arc::new(std::sync::Mutex::new(None));
+        for (pending, state) in d.pending.iter_mut().zip([None, Some(Err("mapping failed".into())), Some(Ok(()))]) {
+            pending.state = std::sync::Arc::new(std::sync::Mutex::new(state));
         }
-        *d.pending[1].state.lock().expect("map state") = Some(Err("mapping failed".into()));
         opened.device.set_device_lost_callback(|_, _| {});
         opened.device.destroy();
         assert_eq!(opened.health.device_status(), Ok(()));
@@ -899,6 +1821,7 @@ mod device_from_craft_gpu_device {
         let loss = opened.health.device_status().expect_err("device loss");
         assert!(matches!(loss, GpuFault::DeviceLost(_)));
         for request in [first, second, third] {
+            assert_eq!(outcomes.iter().filter(|outcome| outcome.request == request).count(), 1);
             let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
             assert_eq!(outcome.handle, handle);
             assert_eq!(outcome.result, Err(loss.clone()));
@@ -935,5 +1858,140 @@ mod device_from_craft_gpu_device {
         assert!(outcomes.iter().all(|outcome| outcome.request == request && outcome.result.is_ok()));
         let Backing::Device(backing) = &ctx.backing else { panic!("device backing") };
         assert_eq!(outcomes.len() + backing.pending.len(), 1, "out of memory does not discard or fail the read");
+    }
+
+    #[test]
+    fn an_upload_preserves_out_of_memory_precedence_after_the_validity_probe() {
+        for oom_first in [true, false] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let health = opened.health.clone();
+            opened.queue.on_submitted_work_done(move || {
+                let faults = [Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()), Fault::Error("Validation Error".into())];
+                for index in if oom_first { [0, 1] } else { [1, 0] } {
+                    health.mark(faults[index].clone());
+                }
+            });
+            assert_eq!(opened.health.fault(), None);
+
+            assert_eq!(ctx.upload_buffer("during", b"abcd"), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            assert!(d.buffers.is_empty(), "no handle is kept for the failed upload");
+        }
+    }
+
+    #[test]
+    fn a_read_copy_preserves_out_of_memory_precedence_after_its_validity_probe() {
+        for oom_first in [true, false] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("before", b"abcd").expect("upload");
+            let health = opened.health.clone();
+            let queue = opened.queue.clone();
+            opened.queue.on_submitted_work_done(move || {
+                queue.on_submitted_work_done(move || {
+                    let faults = [Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()), Fault::Error("Validation Error".into())];
+                    for index in if oom_first { [0, 1] } else { [1, 0] } {
+                        health.mark(faults[index].clone());
+                    }
+                });
+            });
+            assert_eq!(opened.health.fault(), None);
+            let next_request = ctx.next_request;
+
+            assert_eq!(ctx.request_read(handle), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+            assert_eq!(ctx.next_request, next_request);
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            assert!(d.pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_read_copy_rejects_out_of_memory_recorded_by_its_validity_probe() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("before", b"abcd").expect("upload");
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            queue.on_submitted_work_done(move || {
+                health.mark(Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
+            });
+        });
+        assert_eq!(opened.health.fault(), None);
+        let next_request = ctx.next_request;
+
+        assert_eq!(ctx.request_read(handle), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+        assert_eq!(ctx.next_request, next_request);
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+    }
+
+    #[test]
+    fn a_read_mapped_before_the_wait_validity_check_survives_loss_detected_in_that_check() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the map");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let state = Arc::clone(&d.pending[0].state);
+        assert!(matches!(*state.lock().expect("map state"), Some(Ok(()))));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        opened.queue.on_submitted_work_done(move || {
+            device.destroy();
+            flag.store(true, Ordering::Release);
+        });
+
+        assert!(!destroyed.load(Ordering::Acquire));
+        assert_eq!(ctx.wait_between_reads(request), None);
+        assert!(destroyed.load(Ordering::Acquire));
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].handle, handle);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn a_mapped_read_survives_loss_recorded_by_the_first_poll() {
+        use std::sync::Arc;
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let completed = ctx.request_read(handle).expect("completed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        assert!(matches!(*d.pending[0].state.lock().expect("map state"), Some(Ok(()))));
+        d.pending[1].state = Arc::new(std::sync::Mutex::new(None));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let health = opened.health.clone();
+        let device = opened.device.clone();
+        opened.queue.on_submitted_work_done(move || {
+            device.destroy();
+            health.confirm_device_lost("device destroyed".into());
+        });
+        assert_eq!(opened.health.device_status(), Ok(()));
+
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 2);
+        let outcome = outcomes.iter().find(|outcome| outcome.request == completed).expect("completed outcome");
+        assert_eq!(outcome.handle, handle);
+        assert_eq!(outcome.result, Ok(b"abcd".to_vec()));
+        let outcome = outcomes.iter().find(|outcome| outcome.request == waiting).expect("waiting outcome");
+        assert_eq!(outcome.result, Err(GpuFault::DeviceLost("device destroyed".into())));
+        assert!(ctx.poll_reads().is_empty());
     }
 }

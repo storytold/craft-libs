@@ -104,6 +104,7 @@ pub struct Slider<'a> {
     /// The shape of the thumb.
     #[prop]
     thumb: SliderThumb,
+    hide_empty_thumb: bool,
     marks: Marks,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
@@ -184,6 +185,7 @@ impl<'a> Slider<'a> {
             scale: SliderScale::Linear,
             fill: true,
             thumb: SliderThumb::Round,
+            hide_empty_thumb: false,
             marks: Marks::default(),
             wheel_step: None,
             track_press: TrackPress::OnRelease,
@@ -202,6 +204,12 @@ impl<'a> Slider<'a> {
     pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
         self.key_policy = Some(policy);
         self.scalar_delegate = true;
+        self
+    }
+
+    /// Keep the track when a disabled composite supplies no display value.
+    pub(crate) fn hide_empty_thumb(mut self) -> Self {
+        self.hide_empty_thumb = true;
         self
     }
 
@@ -287,6 +295,12 @@ impl Component for Slider<'_> {
     fn style(cx: &StyleCx<'_>, key: SliderStyleKey) -> SliderStyle {
         let control = cx.control();
         let length = if key.short { cx.tokens.size.length.short } else { cx.tokens.size.length.track };
+        // Over a picture the thumb is a small dot in the scrim's ink, so the picture reads round it.
+        let (knob, thumb) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+            (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md))
+        } else {
+            (track::knob(cx), track::knob_size(cx))
+        };
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new().min_size(Vec2::new(length, control.height)).least_width(control.height),
@@ -294,9 +308,9 @@ impl Component for Slider<'_> {
             mark_text: track::mark_text(cx),
             track: cx.track(),
             space: MarkSpace::new(cx),
-            knob: track::knob(cx),
+            knob,
             ring: ThumbRing::new(cx),
-            thumb: track::knob_size(cx),
+            thumb,
             band: cx.tokens.size.ramp.bar,
             length,
             trim: cx.color(cx.tokens.color.status.warn.fg),
@@ -404,8 +418,12 @@ impl Component for Slider<'_> {
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
                     let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, start.origin.x) };
-                    *cx.memory::<Held>() = held;
+                    *cx.memory::<Held>() = held.clone();
                     cx.begin();
+                    // The move that crossed the slop is the drag's first move: it lands in this pass.
+                    if let Some(next) = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true)) {
+                        cx.propose(at(next));
+                    }
                 }
                 PressPhase::Drag { .. } => {
                     let held = cx.memory::<Held>().clone();
@@ -575,6 +593,9 @@ impl Component for Slider<'_> {
         track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
         if let Some(span) = self.trim {
             track::paint_trim(&draw, span, &scale, along, style.thumb.y, style.trim);
+        }
+        if self.hide_empty_thumb && value.is_none() {
+            return;
         }
         // A press anywhere on the slider moves the thumb, so hovering anywhere on it lights the thumb.
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().press);

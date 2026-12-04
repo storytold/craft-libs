@@ -1024,7 +1024,12 @@ fn negative_shadow_diffusion_is_rejected() {
     try_shadow_maps(&mut s, false, &Limits::default()).unwrap();
     assert!(try_render(&s, &Limits::default()).is_ok());
     let e = EnvInfo { sun: [0.0, -1.0, 0.0], ..s.env.unwrap() };
-    assert_eq!(try_env_shadow_map(e, [0.0; 3], 100.0, 512).map(|m| m.radius), Ok(8.0));
+    let base = try_env_shadow_map(e, [0.0; 3], 100.0, 512).map(|m| m.radius);
+    assert_eq!(base, Ok(8.0));
+    // A positive diffusion widens the penumbra past that minimum.
+    let wide = EnvInfo { shadow_diffusion: 4.0, ..e };
+    let widened = try_env_shadow_map(wide, [0.0; 3], 100.0, 512).map(|m| m.radius);
+    assert!(widened.as_ref().is_ok_and(|&r| r > 8.0), "{widened:?}");
 }
 
 #[test]
@@ -1141,7 +1146,7 @@ fn overflowing_coverage_work_in_the_fallback_is_refused() {
         let setup = 4 * (4 * u64::from(height) + 1);
         assert_eq!(try_render(&s, &limits(|l| l.max_work = u64::MAX)).unwrap().color[0], WHITE);
         assert!(
-            matches!(try_render(&s, &limits(|l| l.max_work = setup)), Err(RenderError::TooMuchWork { limit, needed }) if limit == setup && needed > setup)
+            matches!(try_render(&s, &limits(|l| l.max_work = setup)), Err(RenderError::TooMuchWork { limit, needed }) if limit == setup && needed == setup + 1)
         );
         s.materials[1].base[3] = 1.0;
         assert!(try_render(&s, &limits(|l| l.max_work = setup)).is_ok());
@@ -1388,6 +1393,32 @@ fn a_point_light_whose_squared_distance_overflows_f32_still_lights() {
     let px = 4 * 8 + 4;
     assert!(near.data[px][0] > 0.1, "{:?}", near.data[px]);
     assert!((far.data[px][0] - near.data[px][0]).abs() < 1e-3 * near.data[px][0], "{:?} {:?}", far.data[px], near.data[px]);
+}
+
+#[test]
+fn inverse_square_falloff_with_a_radius_below_one_never_brightens_the_light() {
+    // A clamped inverse-square point light 0.75 units from the pixel center (4.5, 4.5) of a quad.
+    // With a radius of 0.5 it lights the pixel as fully as a radius of 1 does, and past 1 unit
+    // both fall off the same.
+    let mut s = quad_scene(8, 8, &[([0.0, 0.0, 8.0, 8.0], 500.0, WHITE)]);
+    s.materials[0].unlit = false;
+    let mut point = spot([4.5, 4.5, 499.25], [0.0, 0.0, 1.0], 1.0, 1.0);
+    (point.kind, point.falloff, point.shadow) = (2, 2, -1);
+    s.lights = vec![point];
+    let px = 4 * 8 + 4;
+    let mut lit = Vec::new();
+    for z in [499.25, 497.0] {
+        s.lights[0].pos[2] = z;
+        s.lights[0].radius = 1.0;
+        let (one, _) = try_render_cpu(&s, &Limits::default()).unwrap();
+        s.lights[0].radius = 0.5;
+        let (half, _) = try_render_cpu(&s, &Limits::default()).unwrap();
+        assert!(one.data[px][0] > 0.01, "{z}: {:?}", one.data[px]);
+        assert_eq!(bits4(&half.data), bits4(&one.data), "{z}");
+        lit.push(one.data[px][0]);
+    }
+    // 3 units away the light falls off to (1 / 3)² of its full intensity.
+    assert!((lit[1] * 9.0 - lit[0]).abs() < 1e-3 * lit[0], "{lit:?}");
 }
 
 #[test]

@@ -292,7 +292,7 @@ impl<'a> PropertiesDialog<'a> {
     pub fn into_param_dialog(self) -> ParamDialog<'a> {
         let PropertiesDialog { key, title, tabs, values, read_only, open, tab, extra_buttons, shared, shared_rows, .. } = self;
         let tabs: Vec<ParamTab> = tabs.iter().enumerate().map(|(at, tab)| tab.param_tab(at)).collect();
-        let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other))).collect();
+        let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other).stays_open(true))).collect();
         let mut dialog = ParamDialog::new(key, title, params(&shared, "properties.shared"))
             .tabs(tabs)
             .shared_rows(shared_rows)

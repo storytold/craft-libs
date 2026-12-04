@@ -146,6 +146,7 @@ space.inset.screen = 20
 space.inset.page_side = 70
 space.inset.page_margin = 28
 space.inset.page_gap = 14
+space.inset.fit = 20
 size.control.sm = 24
 size.control.md = 28
 size.button = 28

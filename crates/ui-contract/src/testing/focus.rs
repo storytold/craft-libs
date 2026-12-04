@@ -158,7 +158,7 @@ pub fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
 
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
 pub fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool) {
-    keys::register_node(ctx, node, owner, part, focusable);
+    keys::register_node(ctx, node, owner, part, focusable, false);
 }
 
 /// The rect `id`'s context request of this pass opens at, when it made one.

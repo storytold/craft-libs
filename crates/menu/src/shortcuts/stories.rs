@@ -80,7 +80,7 @@ fn scene(ui: &mut Ui, options: &Options, setup: Setup, prepare: impl FnOnce(&mut
     let say = Say::of(ui);
     {
         let sets = setup.sets.then(|| (&mut profiles, &builtins[..]));
-        let mut env = Env { keymap: &mut keymap, sets, options, tabs: None, text: &say, holds: holds.as_mut() };
+        let mut env = Env { keymap: &mut keymap, sets, options, tabs: None, text: &say, holds: holds.as_mut(), under_sets: None };
         state.begin(&mut env);
         prepare(&mut env, &mut state);
     }

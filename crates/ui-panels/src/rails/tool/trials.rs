@@ -404,6 +404,7 @@ struct Seen {
     footer_runs: usize,
     selected: Vec<u8>,
     edit_toolbar: Option<Rect>,
+    edit_clicks: usize,
 }
 
 /// A rail with the Edit Toolbar button, a footer and a tool held in `Seen::current`.
@@ -420,10 +421,19 @@ fn memo_rail() -> (Fixture, Rc<RefCell<Seen>>) {
         });
         let mut seen = shared.borrow_mut();
         seen.selected.extend(out.select);
+        seen.edit_clicks += usize::from(out.edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
         seen.edit_toolbar = out.edit_toolbar.map(|response| response.rect);
     });
     fixture.room(Vec2::new(200.0, 600.0)).settle();
     (fixture, seen)
+}
+
+#[trial]
+fn the_rail_reports_an_edit_button_activation_once() {
+    let (mut fixture, seen) = memo_rail();
+    let button = fixture.by_label("Edit Toolbar").expect("the edit button is present");
+    fixture.access(crate::testing::focus::AccessActionKind::Click, &button).settle();
+    assert_eq!(seen.borrow().edit_clicks, 1);
 }
 
 /// How the slot grid took part in the last frame: (ran, replayed).

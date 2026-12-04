@@ -176,6 +176,16 @@ impl<'a> Popover<'a> {
         })
     }
 
+    /// Keeps the popover open under a modal layer opened above it ([`Dismiss::modal`] off): a range alert its field
+    /// raised shows over it, and the popover is still open after OK.
+    #[must_use]
+    pub fn stays_under_modal(self) -> Self {
+        self.overlay(|mut overlay| {
+            overlay.dismiss = overlay.dismiss.modal(false);
+            overlay
+        })
+    }
+
     /// Whether Enter, pressed with the focus inside and left untaken by the focused part, closes the popover with
     /// `CloseReason::Enter`: pickers that commit by closing.
     #[must_use]

@@ -9,6 +9,7 @@ use craft_behavior::EditCommand;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 mod claims;
 mod input;
@@ -28,8 +29,10 @@ pub use claims::claim;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
+pub use claims::take_first_claimed;
+#[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
-pub(crate) use claims::{fire_claimed, hold_escape, take_first_claimed};
+pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 pub use input::held;
@@ -64,6 +67,37 @@ pub enum MenuKey {
     Focus,
     /// Alt and a letter: open the menu with that mnemonic.
     Letter(char),
+}
+
+/// The item keys a collection also takes while the pointer is over it, whatever has the keyboard focus, as long as no
+/// text editor or modal owns the keys. Delete and Backspace (on a `deletable` collection) act on the picked rows, or on
+/// the current row when none are picked, falling back to the collection lead; the rename key (on a `rename` collection) and Enter
+/// act on the collection lead, as they do while the collection has focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HoverKeys {
+    /// Delete and Backspace.
+    pub delete: bool,
+    /// The platform's rename key (F2).
+    pub rename: bool,
+    /// Enter, which activates the collection lead.
+    pub activate: bool,
+}
+
+crate::stays!(HoverKeys);
+
+impl HoverKeys {
+    /// Only while the collection has keyboard focus.
+    pub const NONE: HoverKeys = HoverKeys { delete: false, rename: false, activate: false };
+    /// Delete and Backspace under the pointer (a tile grid's).
+    pub const DELETE: HoverKeys = HoverKeys { delete: true, rename: false, activate: false };
+    /// Delete, the rename key and Enter under the pointer (a project tree's).
+    pub const ALL: HoverKeys = HoverKeys { delete: true, rename: true, activate: true };
+
+    /// Whether any key is taken under the pointer.
+    pub const fn any(self) -> bool {
+        self.delete || self.rename || self.activate
+    }
 }
 
 /// Tab and F6 moves the input hook stripped: `true` is forward.
@@ -179,6 +213,8 @@ struct Batch {
     app_paste: Option<ClipContent>,
     /// Every text event of the pass, in order.
     texts: Vec<Typed>,
+    /// Each release of a key that was down, in order, for the focused component's `Intent::Release`.
+    releases: Vec<Released>,
     /// How many text events the strip left in egui's input.
     egui_texts: usize,
     /// Each clipboard command of the pass, with its place among the frame's events.
@@ -193,7 +229,8 @@ struct Batch {
     /// may have taken some of them since. Each event egui still holds takes its own entry, counted from the end, so equal
     /// events keep their places apart.
     passed: Vec<Event>,
-    access: Vec<Action>,
+    /// Each AccessKit request, with its place among the frame's events ([`Batch::place`]).
+    access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
     claimed: Vec<Chord>,
     nav: NavKeys,
@@ -231,6 +268,15 @@ struct Typed {
     place: usize,
 }
 
+/// The release of a key that was down.
+struct Released {
+    key: Key,
+    /// The pointer's last position before the release, `None` when the window has not seen it.
+    pointer: Option<egui::Pos2>,
+    /// The release's place among the frame's events ([`Batch::place`]).
+    place: usize,
+}
+
 /// A key press a following text event may belong to.
 struct LastPress {
     input: KeyInput,
@@ -245,6 +291,8 @@ struct EscapePress {
     mods: Mods,
     /// An auto-repeat of a key that is still held.
     repeat: bool,
+    /// The press's place among the frame's events ([`Batch::place`]).
+    place: usize,
 }
 
 /// A bare Tab or Shift+Tab press.
@@ -264,6 +312,7 @@ struct Item {
     horizontal: bool,
     /// The press or text it came from; `None` for an intent of no one event.
     source: Option<Source>,
+    reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 /// The press or text an intent came from.
@@ -278,12 +327,15 @@ struct Source {
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
+    numeric_parts: Vec<PartRef>,
     /// Scalar-row moves selected by the canonical router, distinct from ordinary focused navigation.
     scalar_moves: Vec<(NavMove, MoveMods)>,
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
+    /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
+    access_click: Option<Option<PartRef>>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.
     whole_reset: bool,
 }
@@ -293,6 +345,7 @@ struct Node {
     owner: Id,
     part: Option<PartRef>,
     focusable: bool,
+    numeric: bool,
     /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
     enabled: bool,
     /// The node's expanded state this pass, `None` when it has none.
@@ -322,8 +375,8 @@ pub(crate) struct Stage {
     alt_claims: Vec<Id>,
     /// The claimer of the lone Alt tap that ended in this pass.
     alt_tapped: Option<Id>,
-    /// Collections that accept Delete under the pointer in the next pass.
-    hover_deletes: Vec<Id>,
+    /// Collections that take item keys under the pointer in the next pass, with the keys they take.
+    hover_keys: Vec<(Id, HoverKeys)>,
     /// The state-dependent claims the running pass holds: those registered in the pass before.
     last_claims: Vec<(Id, Chord)>,
     /// The claimed chords fired commands stand for (`fire_claimed`), for their owners in the next pass.
@@ -341,6 +394,11 @@ pub(crate) struct Stage {
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press.
     down: Vec<Key>,
+    /// The keys down now whose first press, not a repeat, the input hook read, each as its physical key (or typed key
+    /// without one) and its typed key: only their releases are routed.
+    pressed: Vec<(Key, Option<Key>)>,
+    /// Where the pointer last was among the input hook's events, kept after it leaves the window: a release reads it.
+    pointer: Option<egui::Pos2>,
     /// The input hook read a key press, typed text or a clipboard event in this pass, withheld ones included.
     keyed: bool,
     /// A key went down or up (no repeat) in this pass, withheld ones included: the pointer's stir.
@@ -413,11 +471,11 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
 }
 
-pub(crate) fn register_hover_delete(ctx: &Context, id: Id) {
-    crate::runtime::replay::journal(ctx, || id, |ctx, &id| register_hover_delete(ctx, id));
+pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
+    crate::runtime::replay::journal(ctx, || (id, keys), |ctx, &(id, keys)| register_hover_keys(ctx, id, keys));
     current(ctx, |stage| {
-        if !stage.hover_deletes.contains(&id) {
-            stage.hover_deletes.push(id);
+        if !stage.hover_keys.iter().any(|(held, _)| *held == id) {
+            stage.hover_keys.push((id, keys));
         }
     });
 }

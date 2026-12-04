@@ -48,6 +48,7 @@ fn feature_config_default_build_formats_all_symmetric() {
     let expected = [
         Format::Png,
         Format::Jpeg,
+        #[cfg(feature = "tiff")]
         Format::Tiff,
         #[cfg(feature = "webp")]
         Format::WebP,

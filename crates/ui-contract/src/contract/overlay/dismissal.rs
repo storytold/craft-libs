@@ -31,12 +31,17 @@ pub(super) fn dismissal(
     if let Some(reason) = escape(ctx, layer, scope, inside) {
         return Some(reason);
     }
-    if dismiss.anchor_gone && layer.overlay.opener.as_ref().is_some_and(|first| !first.active(ctx, None).0.enabled) {
+    // A layer that stays open under a modal (an alert its own field raised) leaves the modal's presses and focus to it,
+    // and its opener, blocked by the modal, is still there.
+    let under_modal = !dismiss.modal && overlay::modal_above(ctx, layer.id);
+    if dismiss.anchor_gone && !under_modal && layer.overlay.opener.as_ref().is_some_and(|first| !first.active(ctx, None).0.enabled) {
         return Some(CloseReason::AnchorGone);
     }
     // The input hook recorded the press (and removed a primary one) as the lone point it landed on; the record stands
     // for the layers the pass already had, and presses inside the family and its anchors never get here.
-    if dismiss.outside == Outside::Absorb {
+    if under_modal {
+        // The modal's press, not one beside this layer.
+    } else if dismiss.outside == Outside::Absorb {
         // A layer that appears in this pass opened after the press was made, so the press is not outside it: `opening`
         // is what tells it from the layers the record stands for.
         if overlay::absorbed_press(ctx).is_some() && !overlay::opening(ctx, layer.id) {
@@ -57,6 +62,7 @@ pub(super) fn dismissal(
         return Some(CloseReason::Enter);
     }
     if dismiss.focus_left
+        && !under_modal
         && let Some(policy) = scope
         && policy.kind != craft_behavior::ScopeKind::Group
         && was_inside
