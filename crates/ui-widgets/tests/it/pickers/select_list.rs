@@ -482,3 +482,36 @@ fn a_separator_in_the_list_draws_a_rule_and_the_keys_pass_over_it() {
     fixture.settle();
     assert_eq!(value(&mut fixture), 3, "Down from Two lands on Three");
 }
+
+/// Thirteen rates, as FilmCraft's export Frame Rate list holds.
+const RATES: [&str; 13] = ["10", "12", "12.5", "15", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120"];
+
+/// A select over the rates, listing every option while the story's `every` is set.
+fn rates(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let every = *data.value("every", false);
+    let entries: Vec<Entry<u8>> = RATES.iter().enumerate().map(|(at, rate)| Entry::new(at as u8, *rate)).collect();
+    let select = Select::new("Frame rate", data.bind("rate", 0u8), &entries);
+    let select = if every { select.lists_every_option() } else { select };
+    select.show(ui).into()
+}
+
+/// How many options of the open list of thirteen show whole in the list, with `every` set or not.
+fn shown_options(every: bool) -> usize {
+    let mut fixture = Fixture::story(&Story::new("select_rates", rates));
+    *fixture.data().value("every", false) = every;
+    fixture.room(Vec2::new(480.0, 600.0)).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().copied().expect("the open list").rect;
+    fixture.by_role(Role::LIST_BOX_OPTION).iter().filter(|option| list.contains_rect(option.rect)).count()
+}
+
+/// A select that lists every option opens past the dropdown's share of the window: all thirteen rates show in a window
+/// whose standard dropdown stops short of them.
+#[trial]
+fn a_select_that_lists_every_option_shows_more_than_the_standard_list() {
+    let capped = shown_options(false);
+    let every = shown_options(true);
+    assert!(capped < RATES.len(), "the standard list stops at its share of the window: {capped} shown");
+    assert_eq!(every, RATES.len(), "every option shows: {every} of {}", RATES.len());
+}
