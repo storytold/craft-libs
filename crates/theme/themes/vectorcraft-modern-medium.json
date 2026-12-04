@@ -80,5 +80,29 @@
     "text.faint": "#b1b7c0",
     "text.muted": "#c7ccd4",
     "text.normal": "#e4e9f1"
+  },
+  "apps": {
+    "materialcraft": {
+      "light": {
+        "accent.soft": "#e8eff3",
+        "accent.solid": "#0e7489",
+        "accent.hover": "#0c6878",
+        "accent.pressed": "#0a5b69",
+        "accent.text": "#0b6273",
+        "state.pressed": "#a4c0cb",
+        "state.selected": "#acc4cf",
+        "state.text_selection": "#0e74898c"
+      },
+      "dark": {
+        "accent.soft": "#24444f",
+        "accent.solid": "#4cc6de",
+        "accent.hover": "#6dd2e6",
+        "accent.pressed": "#3cb4cb",
+        "accent.text": "#4cc6de",
+        "state.pressed": "#284c59",
+        "state.selected": "#30515e",
+        "state.text_selection": "#4cc6de8c"
+      }
+    }
   }
 }

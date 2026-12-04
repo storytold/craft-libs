@@ -9,6 +9,8 @@ use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Vec2};
 use std::sync::Arc;
 
+type PlacedAccess = (AccessRequest, Option<usize>, Option<Arc<crate::runtime::access::text::Report>>);
+
 /// An owned copy of the intents routed to one id this pass; read through `cx.intents()`.
 #[derive(Clone, Debug, Default)]
 pub struct Intents {
@@ -16,6 +18,7 @@ pub struct Intents {
     /// The press or text each of `items` came from (`keys::Item::source`); read by index, so an item pushed without
     /// one has none.
     sources: Vec<Option<Source>>,
+    reported: Vec<Option<Arc<crate::runtime::access::text::Report>>>,
     /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
     numeric_parts: Vec<PartRef>,
     took_arrows: Vec<NavMove>,
@@ -272,10 +275,17 @@ impl Intents {
     /// Takes the next `Intent::Access` request that `wanted` accepts.
     #[doc(hidden)]
     pub fn take_access_where(&mut self, wanted: impl Fn(&AccessRequest) -> bool) -> Option<AccessRequest> {
+        self.take_access_placed_where(wanted).map(|(request, _, _)| request)
+    }
+
+    /// Takes the next matching AccessKit request with its place among the frame's events, if it has one.
+    pub(crate) fn take_access_placed_where(&mut self, wanted: impl Fn(&AccessRequest) -> bool) -> Option<PlacedAccess> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Access(request) if wanted(request)))?;
         self.items[at].1 = true;
         match &self.items[at].0 {
-            Intent::Access(request) => Some(request.clone()),
+            Intent::Access(request) => {
+                Some((request.clone(), self.sources.get(at).copied().flatten().map(|source| source.place), self.reported.get(at).cloned().flatten()))
+            }
             _ => None,
         }
     }
@@ -331,6 +341,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         (_, mv) => mv,
     };
     let sources = routed.items.iter().map(|item| item.source).collect();
+    let reported = routed.items.iter().map(|item| item.reported.clone()).collect();
     let items = routed
         .items
         .into_iter()
@@ -342,6 +353,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
     Intents {
         items,
         sources,
+        reported,
         numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
         scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),

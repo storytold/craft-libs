@@ -359,7 +359,7 @@ impl<P: Clone + Send + Sync + 'static> Component for DropAction<P> {
         self.over = live && cx.dragging::<P>().is_some_and(|(payload, at)| cx.rect.contains(at) && (self.accepts)(&payload));
         let target = OnSlot { rect: cx.rect, live, accepts: &*self.accepts };
         self.dropped = cx.drop_target(&target);
-        self.mods = if self.dropped.is_some() { crate::runtime::pointer::frame(&cx.ctx).pick_mods } else { craft_keymap::Mods::NONE };
+        self.mods = if self.dropped.is_some() { crate::runtime::drag::drop_modifiers(&cx.ctx) } else { craft_keymap::Mods::NONE };
     }
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
@@ -913,7 +913,9 @@ impl FooterBar {
         }
         let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { wraps: placement.wraps }));
         let inner = shown.inner.unwrap_or_default();
-        let mods = if inner.picked.is_some() || inner.dropped.is_some() {
+        let mods = if inner.dropped.is_some() {
+            crate::runtime::drag::drop_modifiers(ui.ctx())
+        } else if inner.picked.is_some() {
             crate::runtime::pointer::frame(ui.ctx()).pick_mods
         } else {
             craft_keymap::Mods::NONE

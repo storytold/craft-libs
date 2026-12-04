@@ -2,8 +2,8 @@
 
 use super::divider::{self, Divider, Drag};
 use super::dock_column::{
-    BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, card_rect, card_style, column_grip, describe_chevron, paint_card, paint_chevron,
-    register_edges, show_bar,
+    BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip, describe_chevron,
+    paint_card, paint_chevron, register_edges, show_bar,
 };
 use super::group::GripMarks;
 use super::{
@@ -198,6 +198,8 @@ pub struct IconicColumnStyle {
     rule_inset: f32,
     /// The card of a column shown as one ([`card`](IconicColumn::card)).
     card: SurfaceStyle,
+    /// The bar across a card's top beside block tabs.
+    card_bar: SurfaceStyle,
 }
 
 /// A column collapsed to icons: the column bar over icon groups, one cell per panel. A panel without an icon shows the
@@ -570,6 +572,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             separator: cx.env::<IconGroupSeparator>(),
             rule_inset: cx.tokens.space.gap.inline,
             card: card_style(cx),
+            card_bar: card_bar_style(cx),
         }
     }
 
@@ -726,7 +729,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         // Painted here, not as the container's surface, which lies over what `paint` draws.
         let card = card_rect(cx.rect, self.card, &cx.style.sizes.column, self.edge, cx.flow.is_rtl());
         let bar = (self.bar == ColumnBar::Own).then_some(self.bar_rect);
-        paint_card(ui, cx.rect, card, &cx.style.card, bar, self.tab_look);
+        paint_card(ui, cx.rect, card, &cx.style.card, &cx.style.card_bar, bar, self.tab_look);
         if self.bar == ColumnBar::Own {
             paint_chevron(ui, self.edge, ColumnArrow::Collapse, self.expanded(), cx.flow.is_rtl(), &cx.words::<DockWords>());
         }
