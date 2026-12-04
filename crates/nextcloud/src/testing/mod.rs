@@ -23,6 +23,16 @@ use crate::path::encode_segment;
 use crate::{Account, Fingerprint};
 
 /// Self-signed P-256 certificate for `127.0.0.1` and `localhost`, `CA:TRUE` like many self-made server certificates.
+///
+/// Our own work: a throwaway test key pair made for this crate on 2026-10-12 with OpenSSL 3.5.8, valid for 36,500 days
+/// (until 2126), by
+///
+/// ```text
+/// openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 36500 -subj /CN=localhost \
+///   -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" -addext "basicConstraints=critical,CA:TRUE" \
+///   -outform DER -keyout key.pem -out cert.der
+/// openssl pkcs8 -topk8 -nocrypt -in key.pem -outform DER -out key.der
+/// ```
 const CERT: &[u8] = include_bytes!("cert.der");
 /// Its PKCS#8 private key.
 const KEY: &[u8] = include_bytes!("key.der");
