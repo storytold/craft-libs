@@ -364,9 +364,19 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     for (id, chart) in charts.iter().enumerate() {
         by_material.entry(chart.material).or_default().push(id);
     }
+    // A chart requires UV area when it contains a noncollinear face.
+    let mut chart_area = vec![false; charts.len()];
+    for (t, &c) in chart_of.iter().enumerate() {
+        if face_has_area(mesh.tri(t).unwrap_or([0; 3]).map(pos))
+            && let Some(a) = chart_area.get_mut(c as usize)
+        {
+            *a = true;
+        }
+    }
     for (m, ids) in by_material {
         let sizes: Vec<DVec2> = ids.iter().map(|i| charts[*i].size()).collect();
-        let (s, res, offsets) = pack(&sizes, pack_res as f32, pad)?;
+        let area: Vec<bool> = ids.iter().map(|i| chart_area.get(*i).copied().unwrap_or(false)).collect();
+        let (s, res, offsets) = pack(&sizes, &area, pack_res as f32, pad)?;
         for (i, o) in ids.iter().zip(offsets) {
             charts[*i].offset = o;
         }
@@ -399,6 +409,11 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             return Err(GeomError::Invalid(format!("unwrapping would produce more than {MAX_UNWRAP_VERTICES} vertices")));
         }
     }
+    if let Some(c) = collapsed_chart(&indices, &chart_of, &uvs, &chart_area) {
+        return Err(GeomError::Invalid(format!(
+            "UV chart {c} is too small next to the others to keep its area in the stored UVs at this resolution"
+        )));
+    }
     let charts = charts.len();
     // The new arrays replace the mesh's only once the tangents and the final check have passed.
     let old = (
@@ -415,6 +430,21 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
         return Err(e);
     }
     Ok(charts)
+}
+
+/// Returns the first chart whose `area` entry is true and whose stored UVs all fall on one point.
+/// `pack` keeps such a chart larger than its padding in `f64` texels, but after division by the
+/// resolution its UVs can still lie within one `f32` step of each other.
+fn collapsed_chart(indices: &[u32], chart_of: &[u32], uvs: &[Vec2], area: &[bool]) -> Option<usize> {
+    let mut extent = vec![(Vec2::MAX, Vec2::MIN); area.len()];
+    for (face, &c) in indices.as_chunks::<3>().0.iter().zip(chart_of) {
+        if let Some((lo, hi)) = extent.get_mut(c as usize) {
+            for uv in face.iter().filter_map(|v| uvs.get(*v as usize)) {
+                (*lo, *hi) = (lo.min(*uv), hi.max(*uv));
+            }
+        }
+    }
+    extent.iter().zip(area).position(|((lo, hi), area)| *area && hi.x <= lo.x && hi.y <= lo.y)
 }
 
 /// Moves faces that overlap others of their chart in its projection to new charts, and returns
@@ -567,9 +597,10 @@ fn halves(mut group: Vec<usize>) -> Vec<Vec<usize>> {
 /// Shelf-pack rectangles of world `sizes` (each grown by `pad` texels per side) into a square of
 /// `res` texels with the largest uniform scale that fits. Returns (texels per world unit,
 /// resolution used, texel offset per rectangle). A layout without room for a positive scale
-/// returns an error. The sizes and the scale are in
+/// returns an error, and so does a scale at which a rectangle whose `area` entry is true adds
+/// nothing to its padding. The sizes and the scale are in
 /// `f64`, where the scale of any chart of finite `f32` positions is finite and above zero.
-fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
+fn pack(sizes: &[DVec2], area: &[bool], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
     let mut order: Vec<usize> = (0..sizes.len()).collect();
     order.sort_by(|a, b| sizes[*b].y.total_cmp(&sizes[*a].y));
     let mut out = vec![DVec2::ZERO; sizes.len()];
@@ -621,6 +652,19 @@ fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
             }
             let mid = 0.5 * (lo + hi);
             if place(mid, res, &mut out) { lo = mid } else { hi = mid }
+        }
+        // Every rectangle whose `area` entry is true must still add to its padding at the
+        // scale found: below that, its size rounds away next to the padding and its faces
+        // collapse to a point. Fitting falls with the scale, so `lo` is the largest scale tried.
+        // A group without such a rectangle needs no check.
+        let smallest = sizes.iter().zip(area).filter(|(s, a)| **a && s.max_element() > 0.0).map(|(s, _)| s.max_element()).reduce(f64::min);
+        if let Some(smallest) = smallest
+            && lo > 0.0
+            && 2.0 * pad + smallest * lo <= 2.0 * pad
+        {
+            return Err(GeomError::Invalid(format!(
+                "a UV chart {smallest:e} units across is too small next to one {largest:e} units across to keep its area at this resolution"
+            )));
         }
         if lo > 0.0 && place(lo, res, &mut out) {
             return Ok((lo, res, out));
@@ -719,9 +763,9 @@ mod tests {
 
     #[test]
     fn packing_preserves_the_requested_resolution_and_border() {
-        assert!(pack(&[DVec2::ONE; 2000], 128.0, 4.0).is_err());
-        assert!(pack(&[DVec2::ONE], 16.0, 8.0).is_err());
-        let (_, resolution, offsets) = pack(&[DVec2::ONE; 2], 128.0, 4.0).unwrap();
+        assert!(pack(&[DVec2::ONE; 2000], &[true; 2000], 128.0, 4.0).is_err());
+        assert!(pack(&[DVec2::ONE], &[true], 16.0, 8.0).is_err());
+        let (_, resolution, offsets) = pack(&[DVec2::ONE; 2], &[true; 2], 128.0, 4.0).unwrap();
         assert_eq!(resolution, 128.0);
         assert_eq!((offsets[0].x + 4.0) / f64::from(resolution) * 128.0, 4.0);
     }
@@ -729,9 +773,68 @@ mod tests {
     #[test]
     fn packing_finds_a_small_scale_far_below_the_first_guess() {
         let pad = 1.0 + 262_657.0 / 8_388_608.0;
-        let (scale, _, _) = pack(&vec![DVec2::ONE; 511 * 511], 1054.0, pad as f32).unwrap();
+        let (scale, _, _) = pack(&vec![DVec2::ONE; 511 * 511], &vec![true; 511 * 511], 1054.0, pad as f32).unwrap();
         assert!(scale > 0.0);
-        assert!(pack(&vec![DVec2::ONE; 600 * 600], 1054.0, pad as f32).is_err());
+        assert!(pack(&vec![DVec2::ONE; 600 * 600], &vec![true; 600 * 600], 1054.0, pad as f32).is_err());
+    }
+
+    #[test]
+    fn a_small_chart_that_rounds_away_next_to_its_padding_is_refused() {
+        // The unit chart sets a scale near 250 texels per unit, where 1e-18 units add nothing
+        // to 8 texels of padding.
+        let sizes = [DVec2::ONE, DVec2::splat(1e-18)];
+        let err = pack(&sizes, &[true, true], 256.0, 4.0).unwrap_err();
+        assert!(err.to_string().contains("too small"), "{err}");
+        // The padding alone fills this square: the charts fit only where they round away.
+        assert!(pack(&vec![DVec2::ONE; 1024 * 1024], &vec![true; 1024 * 1024], 2048.0, 1.0).is_err());
+        // The same box from a chart whose faces have no area needs no room.
+        assert!(pack(&sizes, &[true, false], 256.0, 4.0).is_ok());
+        // 5e-18 units at this scale add one step to the padding, so the chart packs.
+        assert!(pack(&[DVec2::ONE, DVec2::splat(5e-18)], &[true, true], 256.0, 4.0).is_ok());
+        assert!(pack(&[DVec2::ONE, DVec2::splat(1e-3)], &[true, true], 256.0, 4.0).is_ok());
+        // A group whose charts all lack area is packed as before.
+        assert!(pack(&[DVec2::new(1.0, 0.0); 4], &[false; 4], 16.0, 4.0).is_ok());
+    }
+
+    #[test]
+    fn a_small_chart_whose_stored_uvs_round_away_is_refused() {
+        // At this scale a 1e-10-unit chart still adds to its padding in f64 texels, but its
+        // UVs differ by less than one f32 step and its face would collapse to a point.
+        let mut positions = quad().positions;
+        positions.extend([Vec3::ZERO, Vec3::X * 1e-10, Vec3::Y * 1e-10].map(|p| p + Vec3::Z * 5.0));
+        let mut mesh = Mesh::from_parts(positions, Some(vec![Vec3::Z; 7]), Vec::new(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6], "m").unwrap();
+        let before = mesh.clone();
+        match auto_unwrap(&mut mesh, 4.0, 256) {
+            Err(err) => {
+                assert!(err.to_string().contains("too small"), "{err}");
+                assert_eq!(mesh, before);
+            }
+            Ok(_) => {
+                for t in 0..3 {
+                    let tri = mesh.tri(t).unwrap();
+                    if face_has_area(tri.map(|v| mesh.positions[v])) {
+                        assert!(face_has_area(tri.map(|v| mesh.uvs[v].extend(0.0))), "face {t} has no UV area");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_collinear_chart_with_a_rounded_normal_does_not_require_uv_area() {
+        let d = Vec3::new(1.0, 3.0, 0.0) * 2.0_f32.powi(-67);
+        let corners = [d, Vec3::ZERO, d * (3.0 * 2.0_f32.powi(-54))];
+        assert!(!face_has_area(corners));
+        let [a, b, c] = corners.map(|p| p.as_dvec3());
+        assert_ne!((b - a).cross(c - a), DVec3::ZERO);
+        let mut positions = quad().positions;
+        positions.extend(corners);
+        let mut mesh = Mesh::from_parts(positions, Some(vec![Vec3::Z; 7]), Vec::new(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6], "m").unwrap();
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2);
+        mesh.validate().unwrap();
+        for t in 0..2 {
+            assert!(face_has_area(mesh.tri(t).unwrap().map(|v| mesh.uvs[v].extend(0.0))));
+        }
     }
 
     #[test]
