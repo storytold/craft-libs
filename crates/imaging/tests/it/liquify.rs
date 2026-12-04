@@ -100,8 +100,12 @@ fn source() -> Arc<dyn LiquifySource> {
 
 /// `workspace` over a solid picture, settled.
 fn open_workspace(workspace: LiquifyWorkspace) -> (Fixture, Rc<RefCell<App>>) {
+    open_workspace_with_source(workspace, source())
+}
+
+fn open_workspace_with_source(workspace: LiquifyWorkspace, source: Arc<dyn LiquifySource>) -> (Fixture, Rc<RefCell<App>>) {
     let mut host = DialogHost::new();
-    host.open(HostedWorkspace::new(workspace, source()));
+    host.open(HostedWorkspace::new(workspace, source));
     let app = Rc::new(RefCell::new(App { host, events: Vec::new() }));
     let shown = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
@@ -331,4 +335,204 @@ fn liquify_backdrop_at_full_opacity_draws_the_layer_as_it_is() {
     // And with no backdrop shown the picture is untouched.
     let out = layering_read(picture, black, BackdropLayering::of(false, BackdropMode::InFront, 50.0));
     assert_eq!((out.r(), out.g(), out.b()), (picture.r(), picture.g(), picture.b()), "not shown");
+}
+
+/// A raster that records the regions the workspace actually reads.
+struct DamageRaster {
+    revision: std::sync::atomic::AtomicU64,
+    reads: std::sync::Mutex<Vec<PixelRect>>,
+}
+
+impl DamageRaster {
+    fn new() -> Self {
+        Self { revision: std::sync::atomic::AtomicU64::new(1), reads: std::sync::Mutex::new(Vec::new()) }
+    }
+
+    fn advance(&self, revision: u64) {
+        self.revision.store(revision, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take_reads(&self) -> Vec<PixelRect> {
+        std::mem::take(&mut *self.reads.lock().unwrap())
+    }
+}
+
+fn first_dab() -> PixelRect {
+    PixelRect::new(300, 240, 320, 260)
+}
+
+fn second_dab() -> PixelRect {
+    PixelRect::new(320, 250, 340, 270)
+}
+
+impl RasterSource for DamageRaster {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(DOCUMENT[0], DOCUMENT[1])
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(self.revision.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        match (since.get(), self.revision().get()) {
+            (1, 2) => Some(first_dab()),
+            (2, 3) => Some(second_dab()),
+            (1, 3) => Some(first_dab().union(&second_dab())),
+            (before, now) if before == now => Some(PixelRect::default()),
+            _ => None,
+        }
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        self.reads.lock().unwrap().push(region);
+
+        let revision = self.revision().get();
+        let factor = factor as i32;
+        let width = out.size[0];
+
+        for (index, pixel) in out.pixels.iter_mut().enumerate() {
+            let x = region.x0 + (index % width) as i32 * factor;
+            let y = region.y0 + (index / width) as i32 * factor;
+            let inside = |r: PixelRect| (r.x0..r.x1).contains(&x) && (r.y0..r.y1).contains(&y);
+            let changed = (revision >= 2 && inside(first_dab())) || (revision >= 3 && inside(second_dab()));
+
+            *pixel = if changed { Color32::WHITE } else { Color32::from_rgb(40, 120, 200) };
+        }
+    }
+}
+
+struct DamageSource {
+    picture: DamageRaster,
+    backdrop: DamageRaster,
+}
+
+impl LiquifySource for DamageSource {
+    fn picture(&self) -> &dyn RasterSource {
+        &self.picture
+    }
+
+    fn freeze_mask(&self) -> Option<(&dyn RasterSource, u32)> {
+        None
+    }
+
+    fn mesh(&self, _: MeshSize) -> Option<LiquifyMesh> {
+        None
+    }
+
+    fn backdrop(&self) -> Option<&dyn RasterSource> {
+        Some(&self.backdrop)
+    }
+
+    fn layers(&self) -> Vec<(u64, String)> {
+        vec![(7, "Sky".to_owned())]
+    }
+}
+
+fn damage_workspace() -> (Fixture, Rc<RefCell<App>>, Arc<DamageSource>) {
+    let source = Arc::new(DamageSource { picture: DamageRaster::new(), backdrop: DamageRaster::new() });
+
+    let settings =
+        LiquifySettings { show_backdrop: true, backdrop_mode: BackdropMode::InFront, backdrop_opacity: 50.0, ..LiquifySettings::default() };
+
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo").settings(settings));
+
+    let (fixture, app) = open_workspace_with_source(workspace, source.clone());
+
+    assert!(!source.picture.take_reads().is_empty(), "initial picture is read");
+    assert!(!source.backdrop.take_reads().is_empty(), "initial backdrop is read");
+
+    (fixture, app, source)
+}
+
+fn assert_dab_reads(source: &DamageSource, dirty: PixelRect) {
+    for reads in [source.picture.take_reads(), source.backdrop.take_reads()] {
+        assert!(!reads.is_empty(), "the changed region must be read");
+        assert!(reads.iter().all(|region| region.width() <= 64 && region.height() <= 64), "only the damaged region should be read: {reads:?}");
+        let covered = reads.iter().fold(PixelRect::default(), |area, region| area.union(region));
+        assert_eq!(covered.intersect(&dirty), dirty, "all damage must be covered");
+    }
+}
+
+#[trial]
+fn liquify_backdrop_damage_reads_only_the_dab() {
+    let (mut fixture, _, source) = damage_workspace();
+
+    source.picture.advance(2);
+    fixture.frame(Vec::new());
+    fixture.settle();
+
+    assert_dab_reads(&source, first_dab());
+}
+
+#[trial]
+fn liquify_backdrop_damage_covers_skipped_revisions() {
+    let (mut fixture, _, source) = damage_workspace();
+
+    source.picture.advance(2);
+    source.picture.advance(3);
+    fixture.frame(Vec::new());
+    fixture.settle();
+
+    assert_dab_reads(&source, first_dab().union(&second_dab()));
+}
+
+#[trial]
+fn liquify_backdrop_damage_falls_back_when_compositing_changes() {
+    let (mut fixture, app, source) = damage_workspace();
+
+    source.picture.advance(2);
+    source.backdrop.advance(2);
+    fixture.frame(Vec::new());
+    fixture.settle();
+
+    assert!(source.picture.take_reads().iter().any(|r| r.width() > 64), "a changed backdrop requires a full refresh");
+    source.backdrop.take_reads();
+
+    {
+        let mut app = app.borrow_mut();
+        let hosted = app.host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().unwrap();
+        hosted.workspace_mut().settings_mut().backdrop_opacity = 25.0;
+    }
+
+    source.picture.advance(3);
+    fixture.frame(Vec::new());
+    fixture.settle();
+
+    assert!(source.picture.take_reads().iter().any(|r| r.width() > 64), "changed opacity requires a full refresh");
+}
+
+#[trial]
+fn liquify_backdrop_damage_falls_back_when_source_history_is_missing() {
+    let (mut fixture, _, source) = damage_workspace();
+
+    source.picture.advance(100);
+    fixture.frame(Vec::new());
+    fixture.settle();
+
+    assert!(source.picture.take_reads().iter().any(|r| r.width() > 64), "unknown damage requires a full refresh");
+}
+
+#[trial]
+fn liquify_backdrop_damage_refreshes_after_selection_changes() {
+    let (mut fixture, app, source) = damage_workspace();
+
+    {
+        let mut app = app.borrow_mut();
+        let hosted = app.host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().unwrap();
+        hosted.workspace_mut().settings_mut().backdrop = craft_imaging::ui::liquify::BackdropUse::Layer(7);
+    }
+
+    fixture.frame(Vec::new());
+    fixture.settle();
+
+    assert!(source.picture.take_reads().iter().any(|r| r.width() > 64), "a new backdrop selection must refresh the composite");
+
+    assert!(source.backdrop.take_reads().iter().any(|r| r.width() > 64), "the selected backdrop must be read");
+
+    source.picture.advance(2);
+    fixture.frame(Vec::new());
+    fixture.settle();
+
+    assert_dab_reads(&source, first_dab());
 }
