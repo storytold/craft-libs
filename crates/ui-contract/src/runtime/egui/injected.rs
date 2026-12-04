@@ -289,6 +289,9 @@ struct Flight {
     /// The one-press rule (H0) or the key stage held every event of the step back for the next frame: the pass it
     /// entered ran only the user's input, and the step's pass is the one that gets it.
     held_back: bool,
+    /// The one-press rule or the key stage held some of the step's events for the next frame: the frame that gets them
+    /// carries the step on. A step none of whose events wait has run, and a user's equal event does not resume it.
+    waits: bool,
 }
 
 #[derive(Default)]
@@ -407,6 +410,7 @@ pub(crate) fn note_held_back(ctx: &Context, viewport: ViewportId, waiting: &[Eve
     Service::<Injected>::run(ctx, |injected| {
         if let Some(flight) = injected.lanes.get_mut(&viewport).and_then(|lane| lane.flight.as_mut()).filter(|flight| flight.pass == pass_nr) {
             flight.held_back = contains_run(waiting, &flight.step.events);
+            flight.waits = flight.step.events.iter().any(|event| waiting.iter().any(|held| same_input(held, event)));
         }
     });
 }
@@ -419,10 +423,11 @@ fn contains_run(events: &[Event], run: &[Event]) -> bool {
 }
 
 /// Whether `waiting`, an event as the input hook's raw-input step left it, is the injected `event`: that step may map a
-/// primary press to a secondary one (macOS Control-click) and scale a wheel turn, so a button and a wheel delta may
-/// differ.
+/// primary press to a secondary one (macOS Control-click), scale a wheel turn, and fold a Ctrl+wheel turn into a pinch
+/// step (`fold_legacy_pinch`, off macOS), so a button, a wheel delta and a Ctrl+wheel's variant may differ.
 fn same_input(waiting: &Event, event: &Event) -> bool {
     match (waiting, event) {
+        (Event::Zoom(_), Event::MouseWheel { modifiers: m, .. }) => m.ctrl && !m.alt && !m.shift,
         (Event::PointerButton { pos: a, pressed: p, modifiers: m, .. }, Event::PointerButton { pos: b, pressed: q, modifiers: n, .. }) => {
             a == b && p == q && m == n
         }
@@ -485,9 +490,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
                 // Events of the step that the frame it entered held back (behind a real press there, H0) arrive in this
                 // pass: the step's pass is this one too, so it acts for the client, and the next step waits for it. A
                 // step that rests rests from here on, and asks for the pass that ends its rest.
-                if flight.step.events.iter().any(|event| held.iter().any(|delivered| same_input(delivered, event))) {
+                if flight.waits && flight.step.events.iter().any(|event| held.iter().any(|delivered| same_input(delivered, event))) {
                     flight.pass = pass_nr;
                     flight.held_back = false;
+                    flight.waits = false;
+                    // The step is this frame's: a rerun of the frame takes no next step.
+                    lane.entered = Some(frame);
                     if flight.until.is_some()
                         && let Some(now) = input.time
                     {
@@ -527,7 +535,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             let before = held.clone();
             held.apply(&step);
             lane.running = Some(step.request);
-            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, until, before, held_back: false });
+            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, until, before, held_back: false, waits: false });
             lane.entered = Some(frame);
             return !lane.queue.is_empty();
         }
