@@ -185,6 +185,23 @@ fn icon_button_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// A menu button that is on beside the same button off, as a view's channel menu shows a channel other than its
+/// default: the on one takes a toggle's on look.
+#[story(Button<'static>, covers = [], drive = Drive::Never, group = "Variants", title = "Menu button on")]
+fn a_menu_button_that_is_on(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for on in [true, false] {
+            Button::new("Red")
+                .trailing_icon(crate::controls::disclosure::DisclosureGlyph::menu_button())
+                .popup(PopupKind::Menu)
+                .selected(on)
+                .id_salt(if on { "on" } else { "off" })
+                .show(ui);
+        }
+    });
+    shown.into()
+}
+
 /// Icon buttons with a colour badge on their icon, enabled and then disabled: a disabled button dims each badge and
 /// keeps its hue.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Badge")]

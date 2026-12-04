@@ -168,7 +168,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
-                    scoped.start_view_room(id, flow);
+                    scoped.start_view_room(id, flow, crate::layout::view_fill_axis(&ctx, &env));
                     scoped.view_version = follows.then_some(key);
                 }),
             );
@@ -204,7 +204,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         key.write(&(show as usize).to_le_bytes());
         // A run inside an inspected region records the steps that a replay adds to the region.
         key.write(&[u8::from(crate::runtime::inspect::recording(ctx))]);
-        let (scope, scope_follows) = env.scope_key();
+        let (scope, scope_follows) = env.scope_key(ctx);
         key.write(&scope.to_le_bytes());
         props.key(&mut key);
         #[cfg(feature = "testing")]

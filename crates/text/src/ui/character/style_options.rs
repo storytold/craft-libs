@@ -260,7 +260,7 @@ impl<'a> TextStyleOptions<'a> {
         let cw = env.words::<CharacterWords>();
         let pw = env.words::<ParagraphWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit };
+        let lengths = Lengths { units: &units, unit, target: None };
 
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&cw, values.character.leading, &size_presets);
