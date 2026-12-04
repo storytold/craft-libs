@@ -138,6 +138,22 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
             fixture.frame(vec![pointer::moved(before_pan.rect.center()), wheel(Modifiers::NONE)]).idle(3);
             let panned = view.get();
             assert_ne!(panned.center, before_pan.center, "the ordinary wheel can leave the corner jump");
+            if !overscroll {
+                if zoom < 1.0 {
+                    assert_eq!(panned.center, Point::new(1500.0, 1000.0), "ordinary panning restores a fitting image's normal centred bounds");
+                } else {
+                    let start = panned.to_screen(Point::ORIGIN);
+                    let end = panned.to_screen(Point::new(DOCUMENT.width, DOCUMENT.height));
+                    assert!(
+                        start.x <= panned.rect.left() + 0.01 && start.y <= panned.rect.top() + 0.01,
+                        "ordinary panning clamps the image's start edges"
+                    );
+                    assert!(
+                        end.x >= panned.rect.right() - 0.01 && end.y >= panned.rect.bottom() - 0.01,
+                        "ordinary panning clamps the image's end edges"
+                    );
+                }
+            }
             fixture.idle(3);
             assert_eq!(view.get(), panned, "the pan stays settled after leaving the corner jump");
 

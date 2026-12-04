@@ -433,6 +433,17 @@ fn an_indic_face_passes_its_own_scripts_filter() {
     assert!(with(FontScript::Gujarati).is_empty(), "nothing covers Gujarati: {:?}", with(FontScript::Gujarati));
 }
 
+/// A served family has no local face, so its scripts are unknown: a script filter keeps it listed.
+#[trial]
+fn a_script_filter_keeps_a_served_family() {
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Thai);
+    let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec!["Gotham".to_owned()], FontPickerSettings::default(), Some(filters));
+    open(&mut fx);
+    assert!(present(&fx, "Gotham"), "the served family lists");
+    assert!(!present(&fx, "Inter"), "a local family without Thai is filtered out");
+}
+
 #[trial]
 fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order() {
     let catalog = three_faces();
