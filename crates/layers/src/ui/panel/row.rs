@@ -257,8 +257,8 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         LayerView::Template => "layer_template",
     };
     let face = ToggleFace::icons(IconId::new(on), IconId::new("eye_off"));
-    // A hidden layer's eye box stays empty, also under the pointer (the reference application, photocraft#16321).
-    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).empty_off();
+    // A hidden layer's visibility cell shows an outline in place of the eye (photocraft#20350).
+    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).outlined_off();
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
