@@ -801,9 +801,10 @@ fn picture_scales_above_1000_percent_are_kept() -> Result<(), String> {
     let (w1500, h1500) = size(1500)?;
     assert!(w1000 < w1333 && w1333 < w1500 && h1000 < h1333 && h1333 < h1500, "{w1000} {w1333} {w1500}");
     assert!((w1333 - 120.0).abs() < 0.1 && (h1333 - 60.0).abs() < 0.1, "{w1333} x {h1333}");
-    // Hostile: the largest scale still gives a finite picture inside the usual limits.
+    // Hostile: the largest scale still gives a finite picture, no smaller than at 1500% and in
+    // the picture's own 2:1 proportions, so the size limits shrank it rather than cut one side.
     let (w, h) = size(i64::from(i32::MAX))?;
-    assert!(w.is_finite() && h.is_finite() && w <= 1584.0 && h <= 1584.0, "{w} x {h}");
+    assert!(w.is_finite() && h.is_finite() && w >= w1500 && (w / h - 2.0).abs() < 0.01, "{w} x {h}");
     Ok(())
 }
 
