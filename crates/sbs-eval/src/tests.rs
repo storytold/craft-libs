@@ -250,3 +250,80 @@ fn more_parameters_than_are_read_are_refused_not_cut_short() {
     let err = evaluate(&one(&over), &none(), &Limits::default()).unwrap_err();
     assert!(matches!(&err, Error::BadNode { why, .. } if why.contains("parameters")), "{err}");
 }
+
+#[test]
+fn over_cap_connections_and_outputs_are_refused_not_cut_short() {
+    let links: Vec<(String, &str)> = (0..=MAX_PER_NODE).map(|i| (format!("input{i}"), "10")).collect();
+    let links: Vec<(&str, &str)> = links.iter().map(|(s, f)| (s.as_str(), *f)).collect();
+    let doc =
+        package(2, &[("90", "baseColor")], &[filter("10", "uniform", &[], &[]), filter("20", "levels", &[], &links), output("30", "20", "90")], "");
+    let err = evaluate(&doc, &none(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::BadNode { why, .. } if why.contains("connections")), "{err}");
+    let uids: Vec<String> = (0..=MAX_PER_NODE).map(|i| format!("{}", 1000 + i)).collect();
+    let outputs: Vec<(&str, &str)> = uids.iter().map(|u| (u.as_str(), "baseColor")).collect();
+    let doc = package(2, &outputs, &[filter("10", "uniform", &[], &[]), output("11", "10", "1000")], "");
+    let err = evaluate(&doc, &none(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::BadNode { why, .. } if why.contains("outputs")), "{err}");
+}
+
+#[test]
+fn a_parameter_that_cannot_be_read_is_refused_not_defaulted() {
+    let one = |p: &str| package(2, &[("90", "baseColor")], &[filter("10", "uniform", &[p.to_string()], &[]), output("11", "10", "90")], "");
+    // A value type no constant reader knows, no value, no name.
+    let odd = r#"<parameter><name v="outputcolor"/><paramValue><constantValueMystery v="1"/></paramValue></parameter>"#;
+    assert!(matches!(evaluate(&one(odd), &none(), &Limits::default()), Err(Error::Unsupported { .. })));
+    let empty = r#"<parameter><name v="outputcolor"/></parameter>"#;
+    assert!(matches!(evaluate(&one(empty), &none(), &Limits::default()), Err(Error::BadNode { .. })));
+    let nameless = r#"<parameter><paramValue><constantValueFloat4 v="1 1 1 1"/></paramValue></parameter>"#;
+    assert!(matches!(evaluate(&one(nameless), &none(), &Limits::default()), Err(Error::BadNode { .. })));
+}
+
+#[test]
+fn the_working_set_brings_the_size_down_or_refuses_the_graph() {
+    // 3 nodes (+2) at 8 × 8 is 320 pixels: within 320 the size stays, under it the size halves.
+    let doc = package(
+        3,
+        &[("90", "baseColor")],
+        &[filter("10", "uniform", &[], &[]), filter("20", "levels", &[], &[("input1", "10")]), output("30", "20", "90")],
+        "",
+    );
+    let at = |budget: u64| evaluate(&doc, &none(), &Limits { max_working_pixels: budget, ..Limits::default() });
+    assert_eq!(at(320).unwrap()[&Usage::BaseColor].width, 8);
+    assert_eq!(at(319).unwrap()[&Usage::BaseColor].width, 4);
+    assert!(matches!(at(4), Err(Error::WorkingSetTooLarge(4))), "1 pixel a side is 5 pixels");
+    // A bitmap's own size cannot be brought down: a graph holding too much of it is refused.
+    let png = craft_material_graph::png::encode(4, 4, &[[0.5; 4]; 16], 8);
+    let res = BTreeMap::from([("resources/a.png".to_string(), png)]);
+    let bitmap = package(
+        0,
+        &[("90", "baseColor")],
+        &[filter("10", "bitmap", &[param("bitmapresourcepath", "String", "pkg:///Resources/asset_1")], &[]), output("11", "10", "90")],
+        &resource_group("asset_1", "resources/a.png"),
+    );
+    // 2 nodes (+2) × 16 pixels + 16 decoded.
+    assert!(evaluate(&bitmap, &res, &Limits { max_working_pixels: 80, ..Limits::default() }).is_ok());
+    assert!(matches!(evaluate(&bitmap, &res, &Limits { max_working_pixels: 79, ..Limits::default() }), Err(Error::WorkingSetTooLarge(79))));
+}
+
+#[test]
+fn every_bitmap_node_counts_its_decode_and_resources_are_found_by_identifier() {
+    let png = craft_material_graph::png::encode(2, 2, &[[0.5; 4]; 4], 8);
+    let res = BTreeMap::from([("resources/a.png".to_string(), png)]);
+    let bitmap = |uid: &str| filter(uid, "bitmap", &[param("bitmapresourcepath", "String", "pkg:///Resources/asset_1")], &[]);
+    let doc = package(
+        1,
+        &[("90", "baseColor")],
+        &[
+            bitmap("10"),
+            bitmap("11"),
+            filter("12", "blend", &[param("blendingmode", "Int1", "0")], &[("source", "10"), ("destination", "11")]),
+            output("13", "12", "90"),
+        ],
+        &resource_group("asset_1", "resources/a.png"),
+    );
+    // Two nodes decode the same 4-pixel picture: 8 pixels, though the picture is copied once.
+    assert!(evaluate(&doc, &res, &Limits { max_bitmap_pixels: 8, ..Limits::default() }).is_ok());
+    assert!(matches!(evaluate(&doc, &res, &Limits { max_bitmap_pixels: 7, ..Limits::default() }), Err(Error::BitmapsTooLarge(7))));
+    let graph = build(&doc, &res, &Limits::default()).unwrap();
+    assert_eq!(graph.resources.len(), 1);
+}

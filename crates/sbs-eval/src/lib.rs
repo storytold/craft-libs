@@ -44,8 +44,14 @@ pub struct Limits {
     /// Most bytes of all the resources the graph's bitmaps use, together.
     pub max_resource_bytes: u64,
     /// Most pixels of all the graph's bitmaps once decoded, together, as their PNG headers state
-    /// them (each decoded pixel takes 16 bytes). A small PNG can decode to a very large picture.
+    /// them (each decoded pixel takes 16 bytes). A small PNG can decode to a very large picture,
+    /// and each bitmap node decodes its picture again, so every node counts.
     pub max_bitmap_pixels: u64,
+    /// Most pixels the evaluation may hold at once, estimated before it starts: every node may
+    /// keep one map until its last reader is done, each as large as the graph's size or the
+    /// largest bitmap, plus the decoded bitmaps. Over it, the graph's size is halved until the
+    /// estimate fits; a graph that still does not fit is refused.
+    pub max_working_pixels: u64,
 }
 
 impl Default for Limits {
@@ -57,6 +63,7 @@ impl Default for Limits {
             max_xml_nodes: 2_000_000,
             max_resource_bytes: 512 << 20,
             max_bitmap_pixels: 16 << 20,
+            max_working_pixels: 128 << 20,
         }
     }
 }
@@ -83,6 +90,8 @@ pub enum Error {
     ResourcesTooLarge(u64),
     #[error("the graph's bitmaps have more than the {0} pixels read")]
     BitmapsTooLarge(u64),
+    #[error("evaluating the graph would hold more than the {0} pixels allowed at once")]
+    WorkingSetTooLarge(u64),
     #[error("evaluating the graph: {0}")]
     Evaluation(String),
 }
@@ -176,18 +185,38 @@ pub fn build(source: &[u8], resources: &BTreeMap<String, Vec<u8>>, limits: &Limi
     let content = doc.content().ok_or(Error::NoGraph)?;
     // The entry graph is the one at the root of the package; library graphs live in groups.
     let entry = children_named(content, "graph").next().ok_or(Error::NoGraph)?;
-    Builder { content, resources, limits, graph: Graph::default(), ids: HashMap::new(), resource_bytes: 0, bitmap_pixels: 0 }.graph(entry)
+    // Every resource by identifier, found in one pass (the first of a repeated identifier wins).
+    let mut resource_index = HashMap::new();
+    for r in content.descendants().take(limits.max_xml_nodes as usize).filter(|n| n.has_tag_name("resource")) {
+        if let Some(ident) = value(r, "identifier") {
+            resource_index.entry(ident).or_insert(r);
+        }
+    }
+    Builder {
+        resources,
+        resource_index,
+        limits,
+        graph: Graph::default(),
+        ids: HashMap::new(),
+        resource_bytes: 0,
+        bitmap_pixels: 0,
+        largest_bitmap: 0,
+    }
+    .graph(entry)
 }
 
 struct Builder<'a, 'd, 'i> {
-    content: XmlNode<'d, 'i>,
+    /// The document's `resource` elements by identifier.
+    resource_index: HashMap<&'d str, XmlNode<'d, 'i>>,
     resources: &'a BTreeMap<String, Vec<u8>>,
     limits: &'a Limits,
     graph: Graph,
     /// SBS node uid → evaluator node id.
     ids: HashMap<String, u32>,
     resource_bytes: u64,
+    /// Decoded pixels of every bitmap node, and of the largest one.
     bitmap_pixels: u64,
+    largest_bitmap: u64,
 }
 
 fn value<'a>(node: XmlNode<'a, '_>, tag: &str) -> Option<&'a str> {
@@ -210,14 +239,35 @@ impl Builder<'_, '_, '_> {
                 return Err(bad(uid, "two nodes share this uid"));
             }
         }
-        let usages = output_usages(entry);
+        let usages = output_usages(entry)?;
         for node in nodes {
             self.node(node, &usages)?;
         }
         if self.graph.nodes.values().all(|n| n.kind != "output") {
             return Err(Error::Unsupported { what: "a graph without outputs".into() });
         }
+        self.fit_working_set()?;
         Ok(self.graph)
+    }
+
+    /// Bring the graph's size down until the estimated working set fits
+    /// [`Limits::max_working_pixels`], or refuse the graph. Two maps beyond the node count stand
+    /// for the one being made and a node's scratch copy.
+    fn fit_working_set(&mut self) -> Result<(), Error> {
+        let maps = self.graph.nodes.len() as u64 + 2;
+        let estimate = |side: usize| {
+            let map = (side as u64 * side as u64).max(self.largest_bitmap);
+            maps.saturating_mul(map).saturating_add(self.bitmap_pixels)
+        };
+        let mut side = self.graph.size;
+        while estimate(side) > self.limits.max_working_pixels && side > 1 && (side as u64 * side as u64) > self.largest_bitmap {
+            side /= 2;
+        }
+        if estimate(side) > self.limits.max_working_pixels {
+            return Err(Error::WorkingSetTooLarge(self.limits.max_working_pixels));
+        }
+        self.graph.size = side;
+        Ok(())
     }
 
     fn node(&mut self, node: XmlNode, usages: &HashMap<String, Usage>) -> Result<(), Error> {
@@ -253,7 +303,7 @@ impl Builder<'_, '_, '_> {
     fn links(&self, node: XmlNode, uid: &str) -> Result<HashMap<String, u32>, Error> {
         let mut links = HashMap::new();
         let Some(conns) = child_element(node, "connections") else { return Ok(links) };
-        for c in children_named(conns, "connection").take(MAX_PER_NODE) {
+        for c in at_most(children_named(conns, "connection"), MAX_PER_NODE, uid, "connections")? {
             let slot = value(c, "identifier").ok_or_else(|| bad(uid, "a connection has no slot"))?;
             let from = value(c, "connRef").ok_or_else(|| bad(uid, "a connection has no source"))?;
             let src = self.ids.get(from).copied().ok_or_else(|| bad(uid, &format!("a connection comes from the unknown node {from}")))?;
@@ -440,42 +490,37 @@ impl Builder<'_, '_, '_> {
     }
 
     /// The archive key of the picture a bitmap names (`pkg:///Resources/asset_N?dependency=…`),
-    /// copied into the graph's resources once.
+    /// copied into the graph's resources once; every bitmap node counts its decoded pixels.
     fn resource(&mut self, uid: &str, path: &str) -> Result<String, Error> {
         let path = path.strip_prefix("pkg:///").unwrap_or(path);
         let path = path.split('?').next().unwrap_or_default();
         let ident = path.rsplit('/').next().unwrap_or_default();
-        let found = self
-            .content
-            .descendants()
-            .take(self.limits.max_xml_nodes as usize)
-            .filter(|n| n.has_tag_name("resource"))
-            .find(|r| value(*r, "identifier") == Some(ident))
-            .ok_or_else(|| bad(uid, &format!("no resource `{ident}`")))?;
+        let found = *self.resource_index.get(ident).ok_or_else(|| bad(uid, &format!("no resource `{ident}`")))?;
         let file = child_element(found, "source")
             .and_then(|s| child_element(s, "externalcopy"))
             .and_then(|e| value(e, "filename"))
             .or_else(|| value(found, "filepath"))
             .filter(|f| !f.is_empty())
             .ok_or_else(|| bad(uid, &format!("resource `{ident}` names no file")))?;
-        if self.graph.resources.contains_key(file) {
-            return Ok(file.to_string());
-        }
         let bytes = self.resources.get(file).ok_or_else(|| bad(uid, &format!("the archive has no `{file}`")))?;
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(Error::Unsupported { what: format!("node {uid}: the picture `{file}`, which is not a PNG") });
-        }
-        self.resource_bytes = self.resource_bytes.saturating_add(bytes.len() as u64);
-        if self.resource_bytes > self.limits.max_resource_bytes {
-            return Err(Error::ResourcesTooLarge(self.limits.max_resource_bytes));
+        if !self.graph.resources.contains_key(file) {
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(Error::Unsupported { what: format!("node {uid}: the picture `{file}`, which is not a PNG") });
+            }
+            self.resource_bytes = self.resource_bytes.saturating_add(bytes.len() as u64);
+            if self.resource_bytes > self.limits.max_resource_bytes {
+                return Err(Error::ResourcesTooLarge(self.limits.max_resource_bytes));
+            }
         }
         // The decoder allocates the whole picture: bound it by the size the header states first.
         let (width, height) = png_size(bytes).ok_or_else(|| bad(uid, &format!("the picture `{file}` has no PNG header")))?;
-        self.bitmap_pixels = self.bitmap_pixels.saturating_add(u64::from(width) * u64::from(height));
+        let pixels = u64::from(width) * u64::from(height);
+        self.largest_bitmap = self.largest_bitmap.max(pixels);
+        self.bitmap_pixels = self.bitmap_pixels.saturating_add(pixels);
         if self.bitmap_pixels > self.limits.max_bitmap_pixels {
             return Err(Error::BitmapsTooLarge(self.limits.max_bitmap_pixels));
         }
-        self.graph.resources.insert(file.to_string(), bytes.clone());
+        self.graph.resources.entry(file.to_string()).or_insert_with(|| bytes.clone());
         Ok(file.to_string())
     }
 }
@@ -521,10 +566,10 @@ fn graph_size(graph: XmlNode, max_side: u32) -> usize {
 }
 
 /// The graph's outputs: uid → usage (outputs whose usage has no name here are left out).
-fn output_usages(graph: XmlNode) -> HashMap<String, Usage> {
+fn output_usages(graph: XmlNode) -> Result<HashMap<String, Usage>, Error> {
     let mut out = HashMap::new();
-    let Some(outputs) = child_element(graph, "graphOutputs") else { return out };
-    for o in children_named(outputs, "graphoutput").take(MAX_PER_NODE) {
+    let Some(outputs) = child_element(graph, "graphOutputs") else { return Ok(out) };
+    for o in at_most(children_named(outputs, "graphoutput"), MAX_PER_NODE, "the graph", "outputs")? {
         let Some(uid) = value(o, "uid") else { continue };
         let usage = child_element(o, "usages")
             .into_iter()
@@ -535,20 +580,20 @@ fn output_usages(graph: XmlNode) -> HashMap<String, Usage> {
             out.insert(uid.to_string(), usage);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Read one `parameters` element into `out`, each name prefixed by `prefix`.
 fn read_parameters(list: XmlNode, prefix: &str, uid: &str, out: &mut HashMap<String, SbsValue>) -> Result<(), Error> {
     for p in at_most(children_named(list, "parameter"), MAX_PER_NODE, uid, "parameters")? {
-        let Some(name) = value(p, "name") else { continue };
-        let Some(holder) = child_element(p, "paramValue") else { continue };
+        // A parameter is read or refused, never left to the filter's default.
+        let name = value(p, "name").ok_or_else(|| bad(uid, "a parameter has no name"))?;
+        let holder = child_element(p, "paramValue").ok_or_else(|| bad(uid, &format!("the parameter `{name}` has no value")))?;
         if child_element(holder, "dynamicValue").is_some() {
             return Err(Error::Unsupported { what: format!("node {uid}: the parameter `{name}` set by a function") });
         }
-        if let Some(v) = sbs_constant(holder) {
-            out.insert(format!("{prefix}{name}"), v);
-        }
+        let v = sbs_constant(holder).ok_or_else(|| Error::Unsupported { what: format!("node {uid}: the value of the parameter `{name}`") })?;
+        out.insert(format!("{prefix}{name}"), v);
     }
     Ok(())
 }
