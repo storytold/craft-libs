@@ -16,7 +16,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use super::clips::{LineOwner, context_menu};
 use super::keyframes::{KeyframeInterpolation, keyframe_icon};
 use super::view::TimeAxis;
-use crate::model::{ValueKey, ValueLineInfo};
+use crate::model::{ClipId, TrackId, ValueKey, ValueLineInfo};
 use crate::time::Tick;
 use crate::timecode::format_time;
 
@@ -182,6 +182,19 @@ fn owner_index(owner: LineOwner) -> u64 {
         LineOwner::Clip(clip) => clip.0.wrapping_mul(2),
         LineOwner::Track(track) => track.0.wrapping_mul(2).wrapping_add(1),
     }
+}
+
+/// The owner of the value line that the part `key` at `index` belongs to, the line itself or one of its keys; `None` for
+/// a part of no value line. A host's probe names with it what a press there edits.
+pub fn line_part_owner(key: PartKey, index: u64) -> Option<LineOwner> {
+    let line = if key == LINE {
+        index
+    } else if key == KEY {
+        index / KEYS_PER_LINE
+    } else {
+        return None;
+    };
+    Some(if line % 2 == 0 { LineOwner::Clip(ClipId(line / 2)) } else { LineOwner::Track(TrackId(line / 2)) })
 }
 
 /// The index of key `n` (time order) of `owner`'s line: the owner's index times [`KEYS_PER_LINE`] plus `n`. Clip 7's

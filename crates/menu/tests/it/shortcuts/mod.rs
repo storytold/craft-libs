@@ -253,6 +253,31 @@ fn automation_does_not_replace_a_binding_while_the_recorder_owns_it() {
     assert!(!rig.shared.borrow().state.is_recording());
 }
 
+/// The app's rule after an edit of one command (`Options::after_edit`) runs with the command the user edited, and its
+/// change is part of that edit: one Undo takes both back.
+#[trial]
+fn the_apps_after_edit_rule_joins_the_edit_of_its_command() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        // Save As follows Save: a key Save loses goes from Save As too.
+        options.after_edit = Some(Box::new(|km: &mut Keymap, command: &CommandRef, _: &Keymap| {
+            if command.id == "file.save" {
+                let _ = km.clear(&CommandRef::new("file.saveAs"));
+            }
+        }));
+    });
+    rig.set_json_field("command", json!("file.export")).unwrap();
+    rig.set_json_field("remove", json!("Cmd+E")).unwrap();
+    assert_eq!(rig.bindings("file.saveAs"), ["Cmd+Shift+S"], "an edit of another command leaves Save As");
+
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("remove", json!("Cmd+S")).unwrap();
+    assert!(rig.bindings("file.save").is_empty(), "the edit itself");
+    assert!(rig.bindings("file.saveAs").is_empty(), "the rule after it, for the command edited");
+    rig.click("Undo");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "one Undo gives the edit back");
+    assert_eq!(rig.bindings("file.saveAs"), ["Cmd+Shift+S"], "and the rule's change with it");
+}
+
 #[trial]
 fn automation_cannot_edit_shortcuts_in_a_read_only_dialog() {
     let mut rig = Rig::mac();

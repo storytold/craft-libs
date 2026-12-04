@@ -213,6 +213,12 @@ name = "razor"
 directional = false
 phosphor = "razor"
 
+# A selection tool's solid arrow; `mouse_pointer_2` is the outlined pointer.
+[[icon]]
+name = "selection_arrow"
+directional = false
+phosphor = "selection-arrow"
+
 [[icon]]
 name = "marker"
 directional = false

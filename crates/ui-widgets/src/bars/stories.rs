@@ -289,6 +289,18 @@ fn status_message_link(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     status_bar(ui, data, message, STATUS_WIDTH)
 }
 
+/// FilmCraft's message (`StatusMessageLook::Caption`, set at the app's root): the caption type in the muted ink.
+#[story(StatusMessage, covers = [], drive = Drive::Never, title = "Caption")]
+fn status_message_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::bars::StatusMessageLook::Caption);
+        },
+        |ui| status_bar(ui, data, StatusMessage::new("Click to select, or drag to marquee select"), STATUS_WIDTH),
+    )
+}
+
 /// The message gives way in a narrow bar; the trailing group keeps its width.
 #[story(StatusMessage, covers = [], drive = Drive::Never)]
 fn status_message_narrow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

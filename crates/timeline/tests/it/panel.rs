@@ -579,6 +579,30 @@ impl Panel {
     }
 }
 
+/// Every edit of a row's resize carries the height the row had before the drag, which a cancelled drag goes back to,
+/// while the height it proposes moves away from it.
+#[trial]
+fn a_resize_reports_the_height_it_started_from() {
+    let mut panel = panel();
+    let a1 = panel.row("A1");
+    let edge = panel.in_row("Drag to change the height of A1", a1);
+    panel.fixture.drag(&edge, Vec2::new(0.0, RESIZE_TRAVEL));
+    let resizes: Vec<(f32, Option<f32>)> = panel
+        .edits()
+        .into_iter()
+        .filter_map(|edit| match edit {
+            TimelineEdit::TrackHeight { track, height, from, .. } if track == A1 => Some((from, height.value().copied())),
+            _ => None,
+        })
+        .collect();
+    assert!(!resizes.is_empty(), "the drag resized A1");
+    for (from, _) in &resizes {
+        assert!((from - a1.height()).abs() < SLACK, "each edit starts from the row's height {}: {resizes:?}", a1.height());
+    }
+    let last = resizes.last().and_then(|(_, height)| *height).unwrap_or(0.0);
+    assert!(last > a1.height() + SLACK, "the proposed height moved away from where it started: {resizes:?}");
+}
+
 /// A row resizes from its own height: video rows grow upward, so an edge dragged up adds height, and the top video row
 /// has a top edge.
 #[trial]
@@ -1009,6 +1033,28 @@ fn a_slip_far_past_the_media_stops_at_its_ends() {
     panel.clear();
     panel.fixture.drag_at(body, -far);
     assert_eq!(panel.committed_slip(), Some(media.end() - clip.end()), "a slip to the left stops with the Out at the media's end");
+}
+
+/// A clip dragged with the command key held drops as an insert; without it, as an overwrite.
+#[trial]
+fn a_move_with_the_command_key_inserts() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0))]);
+    let inserts = |panel: &Panel| {
+        panel.clip_events().into_iter().rev().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Move { insert, .. }, .. } => Some(insert),
+            _ => None,
+        })
+    };
+    let on_clip = panel.at(V1, 4.0);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    panel.fixture.drag_at(on_clip, by);
+    assert_eq!(inserts(&panel), Some(false), "a plain drag overwrites");
+    panel.clear();
+    panel.fixture.hold(Modifiers::COMMAND);
+    panel.fixture.drag_at(on_clip, by);
+    panel.fixture.hold(Modifiers::NONE);
+    assert_eq!(inserts(&panel), Some(true), "a drag with the command key inserts");
 }
 
 /// Track Select Forward picks, at the press, the clips from the press on across the tracks, skipping locked tracks,
@@ -1700,6 +1746,35 @@ fn a_compact_clip_face_gives_the_picture_the_whole_body_and_a_tall_one_the_part_
     assert!(face.picture.top() >= face.name_band.bottom() - SLACK, "a tall picture lies below the name band: {face:?}");
     assert!(row.expand(SLACK).contains_rect(face.picture), "a tall picture lies inside the body: {row:?}, {face:?}");
     assert!(face.picture.height() > 0.0, "a tall picture has room: {face:?}");
+}
+
+/// While a zoom eases, a clip's face reports the picture's width at the zoom the view settled at before the ease, so
+/// thumbnails laid out there stretch with the clip; once the zoom settles it is the picture's own width again.
+#[trial]
+fn a_clip_face_keeps_the_settled_zooms_width_while_a_zoom_eases() {
+    let faces: Faces = Rc::default();
+    let mut panel = panel();
+    panel.set(|sequence| sequence.faces = Some(faces.clone()));
+    let latest = |faces: &Faces| faces.borrow().iter().rev().find(|(clip, _)| *clip == ClipId(1)).map(|(_, face)| face.clone()).expect("clip 1");
+    let rest = latest(&faces);
+    assert_eq!(rest.settled_width, rest.picture.width(), "at rest the settled width is the picture's");
+
+    // The ease starts in the frame that sees the new zoom and moves in the frames after it.
+    panel.sequence.borrow_mut().view.points_per_second *= 2.0;
+    panel.fixture.frame(Vec::new());
+    panel.fixture.advance(0.05).frame(Vec::new());
+    let easing = latest(&faces);
+    assert!(easing.picture.width() > rest.picture.width(), "premise: the zoom in has begun: {rest:?}, {easing:?}");
+    assert!(
+        (easing.settled_width - rest.picture.width()).abs() < SLACK,
+        "the face keeps the width the picture had at the settled zoom: {rest:?}, {easing:?}"
+    );
+
+    // Past the ease's end.
+    panel.fixture.advance(2.0).settle();
+    let settled = latest(&faces);
+    assert!(settled.picture.width() > easing.picture.width(), "premise: the zoom went on: {easing:?}, {settled:?}");
+    assert_eq!(settled.settled_width, settled.picture.width(), "once the zoom settles the width is the picture's again: {settled:?}");
 }
 
 /// An access Click on the Mix row's level opens it with the whole value selected, as a click on any inline number

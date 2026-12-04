@@ -114,6 +114,8 @@ pub enum TimelineEdit {
         track: TrackId,
         /// The new height, in points.
         height: DragEvent<f32>,
+        /// The track's height before the gesture began, which a cancelled drag goes back to.
+        from: f32,
     },
     /// The name column dragged: the headers' new width in all, the strip, the switches and the actions included. A
     /// view setting the app keeps beside the `TimeView`, never in undo.
@@ -905,7 +907,7 @@ impl Mapping<'_> {
                         edits.push(TimelineEdit::Line { owner, edit });
                     }
                     reports.refused |= row.refused;
-                    edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height }));
+                    edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height, from: row.height_from }));
                     if row.label_menu {
                         memory.label_menu = Some(*track);
                         memory.label_open = true;

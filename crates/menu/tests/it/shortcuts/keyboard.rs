@@ -81,6 +81,33 @@ fn keys_and_the_legend_are_filled() {
     assert!(fills.iter().any(|(rect, _)| rect.contains_rect(legend)), "the legend word stands on a fill: {legend:?}");
 }
 
+/// A key's command name too long for one line of its cap wraps onto the lines above the key's letter instead of being
+/// cut to its first letters, and stays inside the cap.
+#[trial]
+fn a_long_command_name_wraps_inside_its_key() {
+    let rig = Rig::tuned(Platform::Windows, pane_like_an_app);
+    // A bound key is named by its letter and its commands.
+    let m = rig
+        .fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|node| rig.fixture.tree().name_of(node.node).is_some_and(|name| name.starts_with("M:")))
+        .expect("the M key, bound to the marquee tools")
+        .rect;
+    let texts = rig.fixture.texts();
+    let inside: Vec<_> = texts.iter().filter(|text| m.contains(text.rect.center())).collect();
+    let legend = inside.iter().find(|text| text.text == "M").expect("the key's letter").rect;
+    let name = inside.iter().find(|text| text.text != "M").expect("the command's name on the key");
+    assert!(m.expand(0.5).contains_rect(name.rect), "the name stays inside its key {m:?}: {:?}", name.rect);
+    assert!(!name.rect.intersects(legend), "the name stands above the letter: {:?} and {legend:?}", name.rect);
+    assert!(
+        !name.text.contains('\u{2026}') || name.rect.height() > 1.5 * legend.height(),
+        "a name cut short has used more than one line first: {:?} in {:?}",
+        name.text,
+        name.rect
+    );
+}
+
 /// The set row's actions are framed buttons.
 #[trial]
 fn the_set_row_buttons_are_framed() {

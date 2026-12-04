@@ -167,12 +167,14 @@ pub struct ListManagerAction {
     /// Closes the dialog with the answer (Run, Edit, Create); otherwise the dialog stays open and the answer comes
     /// back for the pass of the press (Delete asks first; Options… opens a child dialog).
     pub closes: bool,
+    /// The action the same button runs on an entry this one does not take and it does ([`ListManagerAction::or`]).
+    pub otherwise: Option<Box<ListManagerAction>>,
 }
 
 impl ListManagerAction {
     /// An action with the app's `id`, a `label` and its enabled rule; it closes the dialog.
     pub fn new(id: impl Into<String>, label: impl Into<Label>, enabled: ActionEnabled) -> Self {
-        ListManagerAction { id: id.into(), label: label.into(), reason: None, tooltip: None, enabled, closes: true }
+        ListManagerAction { id: id.into(), label: label.into(), reason: None, tooltip: None, enabled, closes: true, otherwise: None }
     }
 
     /// Run, enabled on an entry, closing; the default action (Enter, double click).
@@ -230,6 +232,24 @@ impl ListManagerAction {
     pub fn keeps_open(mut self) -> Self {
         self.closes = false;
         self
+    }
+
+    /// One button for two actions on the picked entry: on an entry this action does not take and `other` does, the
+    /// button shows `other`'s label and state and runs `other` (Delete, or Restore Original on a changed built-in
+    /// workspace). The button keeps this action's key; the choice names the action that ran.
+    #[must_use]
+    pub fn or(mut self, other: ListManagerAction) -> Self {
+        self.otherwise = Some(Box::new(other));
+        self
+    }
+
+    /// The action this action's button runs on `target` for the name `name`: this one, or the one
+    /// [`or`](ListManagerAction::or) names when only that one takes the entry.
+    fn running(&self, entries: &[ListManagerEntry], folder: &Folder, name: &str, target: Target) -> &ListManagerAction {
+        match &self.otherwise {
+            Some(other) if target.row(entries, folder, name, self).is_none() && target.row(entries, folder, name, other).is_some() => other,
+            _ => self,
+        }
     }
 }
 
@@ -354,6 +374,11 @@ impl HostedListManager {
     pub fn layout(mut self, layout: ListManagerLayout) -> Self {
         self.layout = layout;
         self
+    }
+
+    /// Replaces the buttons with `actions`.
+    pub(crate) fn set_actions(&mut self, actions: Vec<ListManagerAction>) {
+        self.actions = actions;
     }
 
     /// The list's selection is its own, as [`ListManager`]'s `independent_selection`: a click or the arrow keys set
@@ -840,7 +865,11 @@ impl<'a> ListManager<'a> {
                 let selected = if independent_selection { selected_of(&mut settled_selection.borrow_mut(), cx) } else { None };
                 let target = Target::of(independent_selection, entries, selected.as_deref());
                 for (button, &at) in buttons.iter_mut().zip(&settled_actions) {
-                    button.set_enabled(is_enabled(&actions[at], entries, &folder, &typed, name_check, target));
+                    let action = actions[at].running(entries, &folder, &typed, target);
+                    if actions[at].otherwise.is_some() {
+                        button.set_label(action.label.clone());
+                    }
+                    button.set_enabled(is_enabled(action, entries, &folder, &typed, name_check, target));
                 }
             },
         );
@@ -1065,7 +1094,8 @@ impl<'a> ListManager<'a> {
         let at = picked.and_then(|at| footer_actions.get(at).copied()).or(activated.get());
         let typed = typed.take();
         let chosen = Target::of(independent_selection, entries, chosen.borrow().as_deref());
-        let target = |at: usize| chosen.row(entries, &folder, &typed, &actions[at]);
+        let running = |at: usize| actions[at].running(entries, &folder, &typed, chosen);
+        let target = |at: usize| chosen.row(entries, &folder, &typed, running(at));
         let choice = match at {
             // The press only opens the row's rename field (at the list's next pass); its commit is the choice.
             Some(at) if actions[at].id == ListManagerChoice::RENAME => {
@@ -1076,7 +1106,7 @@ impl<'a> ListManager<'a> {
             }
             Some(at) => Some(ListManagerChoice {
                 field: field_text.borrow().clone(),
-                action: actions[at].id.clone(),
+                action: running(at).id.clone(),
                 entry: target(at).map(|row| entries[row].id.clone()),
                 name: typed.trim().to_owned(),
             }),

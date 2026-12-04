@@ -24,6 +24,37 @@ craft_ui::words! {
 /// The longest time left whose clock the time-left text reserves room for, in seconds: `99:59:59`.
 const LONGEST_LEFT: u64 = 100 * 3600 - 1;
 
+/// How a status bar's message reads app-wide. An app sets it once at its root (`RootEnv::values`); the message reads
+/// it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum StatusMessageLook {
+    /// In the body type, in the text colour.
+    #[default]
+    Body,
+    /// FilmCraft's: in the caption type, a neutral message in the muted ink, quieter than the panels over the bar.
+    Caption,
+}
+
+impl StatusMessageLook {
+    /// The type the message reads in.
+    fn role(self) -> TypeRole {
+        match self {
+            Self::Body => TypeRole::Body,
+            Self::Caption => TypeRole::Caption,
+        }
+    }
+
+    /// The shade a neutral message reads in.
+    fn shade(self) -> Shade {
+        match self {
+            Self::Body => Shade::Normal,
+            Self::Caption => Shade::Muted,
+        }
+    }
+}
+
 /// A message for the status bar and its tone. A component with something to say in the status bar reports this in
 /// its output; the host keeps the newest one and shows it as the last member of its status bar's body.
 #[derive(Clone, Debug, PartialEq, crate::contract::Pattern, crate::contract::MemoProps)]
@@ -37,12 +68,21 @@ pub struct StatusMessage {
     pub command: Option<CommandRef>,
     /// The tooltip the message shows.
     pub tooltip: Option<Label>,
+    /// The automation key of the message's text or link.
+    pub automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl StatusMessage {
     /// A neutral message of `text`.
     pub fn new(text: impl Into<Label>) -> Self {
-        StatusMessage { text: text.into(), tone: Tone::Neutral, command: None, tooltip: None }
+        StatusMessage { text: text.into(), tone: Tone::Neutral, command: None, tooltip: None, automation_key: None }
+    }
+
+    /// Keys the message's text, or its link, under `key`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Sets the tone the message reads in.
@@ -66,32 +106,41 @@ impl StatusMessage {
         self
     }
 
-    /// Shows the message after a rule (none when it starts the bar): in the text colour, or in the colour of its tone, on one line that ends in an ellipsis when
-    /// it does not fit and then shows whole in a tooltip. A message that is no link can be selected and copied whole,
-    /// so a path or an error reaches another app. The status bar's live region announces it. An empty message shows
-    /// nothing, its rule included.
+    /// Shows the message after a rule (none when it starts the bar): in the type and ink of the app's
+    /// [`StatusMessageLook`], or in the colour of its tone, on one line that ends in an ellipsis when it does not fit and
+    /// then shows whole in a tooltip. A message that is no link can be selected and copied whole, so a path or an error
+    /// reaches another app. The status bar's live region announces it. An empty message shows nothing, its rule
+    /// included.
     pub fn show(&self, ui: &mut Ui) -> Option<Response> {
         if self.text.as_str().is_empty() {
             return None;
         }
         Divider::vertical().show(ui);
+        let look = Env::of(ui).get::<StatusMessageLook>();
         if let Some(command) = &self.command {
             // The underline keeps colour from being the only cue that the message is a link.
-            let mut link = Link::new(self.text.clone()).wrap(Wrap::Elide).command(command.clone());
+            let mut link = Link::new(self.text.clone()).role(look.role()).wrap(Wrap::Elide).command(command.clone());
             if self.tone != Tone::Neutral {
                 link = link.tone(self.tone);
             }
             if let Some(tooltip) = &self.tooltip {
                 link = link.tooltip(TooltipSpec::new(tooltip.clone()));
             }
+            if let Some(key) = &self.automation_key {
+                link = link.automation_key(key.to_string());
+            }
             return Some(link.show(ui).response().clone());
         }
         let shown = Env::of(ui).view().resolve(&self.text);
         // The message names its node: it is the only label the text has.
-        let text = SelectableText::new(self.text.clone(), shown.as_str()).elide(Elide::End);
-        let text = if self.tone == Tone::Neutral { text } else { text.tone(self.tone) };
+        let text = SelectableText::new(self.text.clone(), shown.as_str()).role(look.role()).elide(Elide::End);
+        let text = if self.tone == Tone::Neutral { text.shade(look.shade()) } else { text.tone(self.tone) };
         let text = match &self.tooltip {
             Some(tooltip) => text.tooltip(TooltipSpec::new(tooltip.clone())),
+            None => text,
+        };
+        let text = match &self.automation_key {
+            Some(key) => text.automation_key(key.to_string()),
             None => text,
         };
         Some(text.show(ui))

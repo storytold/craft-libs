@@ -136,7 +136,8 @@ pub fn selection_trim(command: bool, shift: bool, no_modifier: bool, distance: f
 pub enum ClipEdit {
     /// Clips moved by `delta` and `track_delta` tracks. `new_track`: dropped in the empty space
     /// past the last track of their kind (FilmCraft #1104), the app adds a track there. `copy`:
-    /// Alt was held on the last drag frame, the drop copies. A `ClipLane`
+    /// Alt was held on the last drag frame, the drop copies; `insert`: the command key was, the drop
+    /// inserts. A `ClipLane`
     /// knows only its own row, so it reports `track_delta: 0` and `new_track: false`; the panel
     /// that holds the rows works both out from the pointer and sets them before the edit reaches
     /// the app.
@@ -152,6 +153,9 @@ pub enum ClipEdit {
         new_track: bool,
         /// The drop copies the clips instead of moving them.
         copy: bool,
+        /// The command key was held on the last drag frame: the drop inserts the clips, pushing what follows later,
+        /// instead of overwriting what lies under them.
+        insert: bool,
     },
     /// An edge moved by `delta` with `kind` ([`TrimKind::Trim`], `Ripple`, `Stretch` or `Remix`).
     /// `linked`: linked partners trim along (false when Alt was held as the drag started).
