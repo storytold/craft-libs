@@ -346,16 +346,29 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Drops<'_, P> {
         let shell = cx.env.get::<ShellEntry>().0;
         let bounds = inset_top(shell.as_ref().map_or(cx.rect, ShellCx::float_bounds), self.top_inset);
         let space = float_space(&ctx, bounds, &sizes, self.config, self.specs);
+        self.with_target(&ctx, sizes, shell.as_ref(), &space, |target| {
+            cx.drop_target::<GroupDrag<P>, _>(target).or_else(|| cx.drop_target::<PanelDrag, _>(target))
+        })
+    }
+
+    fn with_target<R>(
+        &self,
+        ctx: &Context,
+        sizes: DockSizes,
+        shell: Option<&ShellCx>,
+        space: &FloatSpace<P>,
+        take: impl FnOnce(&DockDropTarget<'_, P>) -> R,
+    ) -> R {
         let spec = |panel: &P| spec_in(self.specs, self.unnamed, panel).clone();
         let protected = |panel: &P| (self.permissions)(panel).is_protected();
-        let prune = hide::Prune::new(self.layout, self.hide, shell.as_ref(), self.config.overlay_edge_reveals);
-        let mut target = DockDropTarget::new(&ctx, self.dock, self.layout, self.permissions);
+        let prune = hide::Prune::new(self.layout, self.hide, shell, self.config.overlay_edge_reveals);
+        let mut target = DockDropTarget::new(ctx, self.dock, self.layout, self.permissions);
         target.rtl = self.rtl;
-        target.space = Some(&space);
+        target.space = Some(space);
         target.float_on_empty = self.config.float_on_empty_drop;
         target.title_bar_docks = self.config.title_bar_docks;
         target.placing = Some(Placing::new(sizes, &spec, &protected).shown(prune.hide(), self.maximized));
-        cx.drop_target::<GroupDrag<P>, _>(&target).or_else(|| cx.drop_target::<PanelDrag, _>(&target))
+        take(&target)
     }
 }
 
@@ -891,6 +904,7 @@ struct ColumnWork<P> {
 /// The parts of one pass with the host's panels and what they reported.
 struct Pass<'s, P> {
     scene: &'s Scene<'s, P>,
+    drops: &'s Drops<'s, P>,
     panels: &'s mut dyn DockPanels<P>,
     report: Report<P>,
     /// The dock whose registry the groups shown now register their drop spots in: the area's, or a floating window's
@@ -992,7 +1006,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 top_inset,
                 host_style: &host_style,
             };
-            let mut result = show_area(ui, body, &input, rights, &mut *panels, flyout.as_mut());
+            let mut result = show_area(ui, body, &input, &drops, rights, &mut *panels, flyout.as_mut());
             for edit in &result.edit {
                 workspace.reborrow().write(body, edit);
             }
@@ -1137,6 +1151,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     ui: &mut Ui,
     body: &mut BodyCx<'_>,
     input: &Input<'_, P>,
+    drops: &Drops<'_, P>,
     rights: &HashMap<P, Permissions>,
     panels: &mut dyn DockPanels<P>,
     mut flyout: Option<&mut Bind<'_, Option<P>>>,
@@ -1196,6 +1211,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let open = open_of(&mut flyout, body, &memory);
     let mut pass = Pass {
         scene: &scene,
+        drops,
         panels,
         report: Report {
             actions: Vec::new(),
@@ -1936,6 +1952,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// a version, else run in this pass. The host views shown apart from the tree (`DockPanels::group_view_apart`) are
     /// reported, by the run or its replay, and shown after it (`show_area`).
     fn tree(&mut self, ui: &mut Ui, at: TreeAt<P>) {
+        // The live revealed layer must take a delivered drop in its own pass, even if the tree could replay.
+        let ctx = ui.ctx();
+        if at.claim.iter().any(Option::is_some) && (drag::active::<PanelDrag>(ctx).is_some() || drag::active::<GroupDrag<P>>(ctx).is_some()) {
+            self.show_tree(ui, &at);
+            return;
+        }
         let Some(key) = self.tree_key(&at) else {
             self.show_tree(ui, &at);
             return;
@@ -1995,7 +2017,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let plan = DockPlan { edge, columns, rect, within, flow, open: at.open.clone(), natural, cards };
                 if revealing && rect.is_positive() {
                     self.revealing_dock = true;
-                    RevealedDock::new(rect).id_salt(("edge dock", scene.dock, edge)).show(ui, |ui, body| self.dock(ui, body, &plan));
+                    RevealedDock::new(rect).id_salt(("edge dock", scene.dock, edge)).show(ui, |ui, body| {
+                        self.take_revealed_drop(ui, edge, rect, at.shell.as_ref());
+                        self.dock(ui, body, &plan);
+                    });
                     self.revealing_dock = false;
                 } else {
                     self.dock(ui, split, &plan);
@@ -2010,6 +2035,23 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             .map(|(path, rect, node)| DockSource::new(SourceKind::Divider(DividerKind::Split(path.clone())), *rect, *node));
         self.report.sources.extend(splits);
         self.report.split = area.output.edit.events;
+    }
+
+    /// The root's target cannot see through the revealed layer, so take its spots on that layer.
+    fn take_revealed_drop(&mut self, ui: &Ui, edge: DockEdge, rect: Rect, shell: Option<&ShellCx>) {
+        if crate::runtime::measure::active(ui.ctx()) {
+            return;
+        }
+        let scene = self.scene;
+        let owner = scene.dock.with(("edge dock drop", edge));
+        let zone = drag::DropZone::new(ui.layer_id(), rect);
+        let dropped = self.drops.with_target(ui.ctx(), scene.sizes, shell, scene.space, |target| {
+            drag::zone_target::<GroupDrag<P>, _>(ui, owner, zone, target).or_else(|| drag::zone_target::<PanelDrag, _>(ui, owner, zone, target))
+        });
+        if let Some(dropped) = dropped {
+            self.report.actions.push(dropped.action);
+            cross_window::accept_cross_window(ui.ctx());
+        }
     }
 
     /// A key fed with what every column and the docked tree read of the area: the pruned layout, the dock their spots

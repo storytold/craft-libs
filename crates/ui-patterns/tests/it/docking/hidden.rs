@@ -5,8 +5,9 @@ use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Perm
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{OpenFilter, any_open};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs};
+use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelDrag, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::drag;
 use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
@@ -215,4 +216,35 @@ fn a_revealed_dock_receives_pointer_input_in_front_of_the_canvas() {
     assert!(fixture.by_label("Revealed action").is_none(), "leaving the edge removes its controls");
     fixture.click_at(at).settle();
     assert_eq!(clicks.borrow().as_slice(), &[LAYERS, CANVAS], "the same point reaches the canvas after the reveal ends");
+}
+
+#[trial]
+fn a_tab_drag_into_a_revealed_dock_joins_that_dock() {
+    let size = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room).with_panels_hidden(true).with_edge_reveal(RevealEdge::End, true);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout()))));
+    let shown = Rc::clone(&workspace);
+    let specs = Tracked::new(Specs);
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&TOOLBAR)]));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = shown.borrow_mut();
+        let mut panels = ClickPanels(Rc::clone(&clicks));
+        let config = DockConfig::default().overlay_edge_reveals(true);
+        DockArea::new("Reveal drop", Bind::bound(&mut *workspace), &specs, &mut panels, config).hide(HidePanels::Except(&keep)).show(ui);
+    });
+    fixture.room(size).root_value(ShellEntry(Some(shell))).settle();
+    let from = fixture.by_label("Panel 2").expect("the toolbar tab stayed open").center();
+    let to = fixture.by_label("Panel 3").expect("the Layers tab is revealed").center();
+
+    fixture.drag_hold_at(from, to - from);
+    assert!(drag::active::<PanelDrag>(fixture.ctx()).is_some(), "the real tab drag started");
+    assert!(drag::mark(fixture.ctx()).is_some(), "the revealed layer takes the dock's drop");
+    fixture.release_at(to).settle();
+
+    let workspace = workspace.borrow();
+    let layout = workspace.layout();
+    let target = layout.place(&LAYERS).and_then(|place| layout.group(&place)).expect("Layers is still in a dock group");
+    assert!(target.panels.contains(&TOOLBAR), "the dragged tab joined Layers: {target:?}");
 }
