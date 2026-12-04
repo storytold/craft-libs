@@ -3555,6 +3555,7 @@ name = "craft-nextcloud"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "craft-atomic",
  "craft-dav",
  "craft-nextcloud",

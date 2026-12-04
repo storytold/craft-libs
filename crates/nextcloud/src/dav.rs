@@ -1,5 +1,6 @@
 //! WebDAV pieces: the PROPFIND request body, its multistatus answer read through `craft-dav`, and HTTP dates.
 
+use chrono::{NaiveDate, NaiveTime};
 use craft_xml::El;
 use percent_encoding::percent_decode_str;
 
@@ -117,28 +118,23 @@ fn entry(response: &El, base: &str) -> Option<(String, Entry)> {
     Some((path.to_string(), entry))
 }
 
-/// RFC 1123 (`Sun, 06 Nov 1994 08:49:37 GMT`) to Unix seconds; anything else is `None`.
+/// RFC 1123 (`Sun, 06 Nov 1994 08:49:37 GMT`) to Unix seconds; anything else, or a day its month doesn't have, is
+/// `None`. The weekday isn't checked.
 pub(crate) fn http_date(s: &str) -> Option<i64> {
     let mut parts = s.split_whitespace();
     let (day, d, mon, y, time, zone) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     if !day.ends_with(',') || zone != "GMT" || parts.next().is_some() {
         return None;
     }
-    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|m| *m == mon)? as i64 + 1;
-    let (d, y) = (d.parse::<i64>().ok().filter(|d| (1..=31).contains(d))?, y.parse::<i64>().ok().filter(|y| (1..=9999).contains(y))?);
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|m| *m == mon)? as u32 + 1;
+    let (d, y) = (d.parse::<u32>().ok()?, y.parse::<i32>().ok().filter(|y| (1..=9999).contains(y))?);
     let mut hms = time.split(':').map(|p| p.parse::<i64>().ok().filter(|v| (0..=60).contains(v)));
     let (h, m, sec) = (hms.next()??, hms.next()??, hms.next()??);
     if hms.next().is_some() || h > 23 {
         return None;
     }
-    // Days from civil (Howard Hinnant).
-    let y = if month <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + h * 3600 + m * 60 + sec)
+    let midnight = NaiveDate::from_ymd_opt(y, month, d)?.and_time(NaiveTime::MIN).and_utc().timestamp();
+    Some(midnight + h * 3600 + m * 60 + sec)
 }
 
 #[cfg(test)]
@@ -157,6 +153,27 @@ mod tests {
         assert_eq!(http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
         assert_eq!(http_date("Sunday, 06-Nov-94 08:49:37 GMT"), None);
         assert_eq!(http_date("garbage"), None);
+    }
+
+    #[test]
+    fn http_date_follows_the_calendar() {
+        let day = |date: &str| http_date(&format!("Mon, {date} 00:00:00 GMT"));
+        assert_eq!(day("01 Jan 1970"), Some(0));
+        // Consecutive days are one day apart across month ends, leap days and a year end.
+        for (a, b) in [
+            ("28 Feb 2024", "29 Feb 2024"),
+            ("29 Feb 2024", "01 Mar 2024"),
+            ("28 Feb 2023", "01 Mar 2023"),
+            ("28 Feb 2100", "01 Mar 2100"),
+            ("29 Feb 2000", "01 Mar 2000"),
+            ("30 Apr 2026", "01 May 2026"),
+            ("31 Dec 1999", "01 Jan 2000"),
+        ] {
+            assert_eq!(day(b).unwrap() - day(a).unwrap(), 86_400, "{a} to {b}");
+        }
+        for date in ["29 Feb 2023", "29 Feb 2100", "30 Feb 2024", "31 Apr 2026", "00 Jan 2026", "32 Jan 2026"] {
+            assert_eq!(day(date), None, "{date}");
+        }
     }
 
     #[test]

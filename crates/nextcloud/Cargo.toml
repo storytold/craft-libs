@@ -18,6 +18,7 @@ keyring = ["dep:keyring"]
 
 [dependencies]
 base64 = "0.23"
+chrono = { workspace = true }
 craft-atomic = { workspace = true }
 craft-dav = { workspace = true }
 craft-xml = { workspace = true }
