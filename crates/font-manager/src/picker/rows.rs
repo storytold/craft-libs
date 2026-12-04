@@ -590,6 +590,37 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
     }
 }
 
+/// Saves the settings changed by the popup's stars and preview controls.
+fn write_popup_settings<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    settings: Option<&FontPickerSettings>,
+    stars: &[(String, bool)],
+    preview_size: Option<FontPreviewSize>,
+    sample_key: Option<String>,
+) {
+    if let Some(mut changed) = settings.cloned() {
+        for (family, on) in stars {
+            changed.set_favorite(family, *on);
+        }
+        if let Some(size) = preview_size {
+            changed.preview = size;
+        }
+        let sample_changed = sample_key != changed.sample_text;
+        changed.sample_text = sample_key;
+        if Some(&changed) != settings {
+            let label = if !stars.is_empty() {
+                "Favorite font"
+            } else if sample_changed {
+                "Font sample text"
+            } else {
+                "Font preview size"
+            };
+            write(&mut picker.settings, cx, changed, label);
+        }
+    }
+}
+
 /// The list popup: the host rows above, one option row per family, the current row selected, and the styles of the
 /// open families under their rows. A pick comes back as `Activate` (Enter, Tab or a click), a family row the lead
 /// moves to is reported as the preview (the field's value and text stay), and a star flips a favourite. A host face
@@ -842,26 +873,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     {
         show_preview(picker, cx, family, true);
     }
-    if let Some(mut changed) = settings.clone() {
-        for (family, on) in &stars {
-            changed.set_favorite(family, *on);
-        }
-        if let Some(size) = preview_size {
-            changed.preview = size;
-        }
-        let sample_changed = sample_key != changed.sample_text;
-        changed.sample_text = sample_key;
-        if Some(&changed) != settings.as_ref() {
-            let label = if !stars.is_empty() {
-                "Favorite font"
-            } else if sample_changed {
-                "Font sample text"
-            } else {
-                "Font preview size"
-            };
-            write(&mut picker.settings, cx, changed, label);
-        }
-    }
+    write_popup_settings(picker, cx, settings.as_ref(), &stars, preview_size, sample_key);
     if has_filters
         && filters != Some(narrowing)
         && let Some(filters) = filters
