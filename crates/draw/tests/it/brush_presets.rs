@@ -264,8 +264,12 @@ fn enter_commits_and_closes_both_picker_forms_at_either_anchor() {
                 fixture.settle();
             }
             type_into(&mut fixture, "Size", "9999");
-            assert_eq!(host.borrow().alerts.len(), 1, "the invalid size reports a range alert");
-            assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the field keeps Enter for the range alert");
+            {
+                let host = host.borrow();
+                let [alert] = host.alerts.as_slice() else { panic!("the invalid size reports one range alert: {:?}", host.alerts) };
+                assert_eq!((alert.typed, alert.kept, host.values.diameter), (9999.0, 5000.0, 5000.0));
+            }
+            assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the field keeps Enter for the range alert: at_point={at_point}, compact={compact}");
 
             type_into(&mut fixture, "Size", "40");
             assert_eq!(host.borrow().values.diameter, 40.0, "the valid size lands before the picker closes");

@@ -20,6 +20,7 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::{FacePaint, IconSpec};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::runtime::keys;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::text::RangeAlert;
 use egui::{Pos2, Response, Ui};
@@ -479,6 +480,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 let _ = MemoView::new("head", props, head_view).show(ui);
                 for edits in sent {
                     (diameter, hardness, tip, out_of_range) = (edits.diameter, edits.hardness, edits.tip, edits.out_of_range);
+                }
+                if close_on_enter && out_of_range.is_some() {
+                    // The host opens the alert after this show. Keep its Submit from closing the picker first.
+                    let _ = keys::take_submit(ui.ctx());
                 }
                 if let Some(rows) = app_rows.as_mut() {
                     rows(ui);
