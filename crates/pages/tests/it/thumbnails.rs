@@ -533,10 +533,10 @@ fn frame_of_second_page(
 ) -> (egui::epaint::RectShape, egui::epaint::RectShape, egui::Color32) {
     let (rects, panel) = rects_of_second_page(pages, arrangement);
     // The picture is the biggest painted fill in the tile; the frame is a visible line stroked round it (not a
-    // check box's edge or the selection border, which is clear at rest). A sliver's picture is snapped to whole
-    // pixels, so its frame may be a fraction of a pixel inside it; every other page's frame contains it.
+    // check box's edge or the selection border, which is clear at rest). A picture is snapped to whole pixels, so its
+    // frame may be a fraction of a pixel inside it: the frame contains the picture to within half a pixel.
     let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned().expect("the picture");
-    let slack = if paper.rect.size().min_elem() < 4.0 { 1.0 } else { 0.0 };
+    let slack = 0.5;
     let frame = rects
         .iter()
         .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.expand(slack).contains_rect(paper.rect))
@@ -605,7 +605,10 @@ fn the_strip_placeholder_fills_the_cell_frame() {
 fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
     let (wide, high) = (f64::from(frame.width()), f64::from(frame.height()));
     let (long, short) = (wide.max(high), wide.min(high));
-    assert!((wide > high) == (ratio > 1.0), "{label}: the frame {frame:?} leans the way the page's ratio {ratio} does");
+    // A nearly square page may lean either way once its frame is snapped to pixels.
+    if (ratio - 1.0).abs() > 0.01 {
+        assert!((wide > high) == (ratio > 1.0), "{label}: the frame {frame:?} leans the way the page's ratio {ratio} does");
+    }
     if ratio.max(1.0 / ratio) * 8.0 > long {
         assert!(short < 4.0 && long > 40.0, "{label}: the frame {frame:?} is a thin sliver for the page's ratio {ratio}");
     } else {
@@ -633,6 +636,9 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
         (200_000.0, 100_000.0, 2.0),
         (3e-3, 1e-3, 3.0),
         (612.0, 60000.0, 612.0 / 60000.0),
+        // Past the tile's own ratio limit: the tile is still built and framed, thin and leaning the page's way.
+        (1.0, 1000.0, 1e-3),
+        (14400.0, 3.0, 4800.0),
     ];
     for (width, height, ratio) in cases {
         let label = format!("{width} x {height}");
