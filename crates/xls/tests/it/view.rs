@@ -50,3 +50,9 @@ fn zoom_is_scls_ratio_in_percent_and_only_when_it_is_not_100() {
     assert!(low.is_some_and(|z| z >= 10) && high.is_some_and(|z| z <= 400), "kept inside Excel's 10 to 400 percent: {low:?} {high:?}");
     assert_eq!(view_of(&[window2(0), scl(1, 0)]).unwrap().zoom, None, "a zero denominator says nothing");
 }
+
+#[test]
+fn a_second_window_does_not_inherit_the_first_ones_zoom_or_split() {
+    let v = view_of(&[window2(0), scl(3, 2), pane(2, 3), window2(FROZEN)]).unwrap();
+    assert_eq!((v.zoom, v.freeze), (None, None));
+}

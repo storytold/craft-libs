@@ -904,6 +904,8 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 freeze: None,
             });
             st.win_frozen = on(0x0008);
+            // Scl and Pane follow their own Window2: a later window does not inherit them.
+            (st.scl, st.pane) = (None, None);
         }
         // Scl: the zoom as a numerator and a denominator.
         0x00A0 if c.remaining() >= 4 => st.scl = Some((c.u16()?, c.u16()?)),
