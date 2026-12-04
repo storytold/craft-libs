@@ -3,12 +3,10 @@
 
 use crate::codec::NotAValue;
 
-/// First code point of each supported digit block; each block has ten consecutive digits.
-const DIGIT_BLOCKS: [u32; 5] = [0x30, 0x660, 0x6F0, 0x966, 0xFF10];
-
-/// The value of a decimal digit of any supported script.
+/// The value of a decimal digit of any script ([`craft_i18n::decimal_digit`]: ASCII, Arabic-Indic, Persian,
+/// Devanagari, Bengali, Gujarati, Tamil, Thai, full-width and the rest).
 pub(crate) fn digit(c: char) -> Option<u32> {
-    DIGIT_BLOCKS.iter().find_map(|&zero| (zero..zero + 10).contains(&(c as u32)).then(|| c as u32 - zero))
+    craft_i18n::decimal_digit(c).map(|d| u32::from(d.value))
 }
 
 /// Whether `c` can be part of a unit spelling: a letter or a symbol that stands for a unit (`%`, `°`). `×` is the
@@ -252,9 +250,14 @@ impl Parse<'_> {
     fn number(&mut self) -> Result<f64, NotAValue> {
         let mut text = String::new();
         let mut seen_decimal = false;
+        // One number's digits come from one set: `1٢` is refused, as craft-i18n's `parse_number` refuses it.
+        let mut set = None;
         while let Some(c) = self.peek() {
-            if let Some(d) = digit(c) {
-                text.push(char::from_digit(d, 10).ok_or(NotAValue)?);
+            if let Some(d) = craft_i18n::decimal_digit(c) {
+                if *set.get_or_insert(d.set) != d.set {
+                    return Err(NotAValue);
+                }
+                text.push(d.ascii());
             } else if c == self.reader.decimal && !seen_decimal {
                 seen_decimal = true;
                 text.push('.');
@@ -378,5 +381,21 @@ mod tests {
         for bad in ["1.2", "1.2345", "×3", "x3"] {
             assert_eq!(german.read(bad, None), Err(NotAValue), "{bad:?} is not a value");
         }
+    }
+
+    /// Gujarati, Bengali, Tamil and Thai digits read as ASCII digits do, in numbers, units and expressions; one number
+    /// mixing two digit sets is refused, while each number of an expression may use its own.
+    #[test]
+    fn every_scripts_digits_read_and_one_number_keeps_to_one_set() {
+        let reader = Reader::new().unit("mm", 2.0).split_unit("p", 12.0, 1.0, 0);
+        for (ascii, native) in [("12.5 mm", "૧૨.૫ mm"), ("12.5 mm", "১২.৫ mm"), ("45*2", "௪௫*௨"), ("(1+2)*3", "(๑+๒)*๓"), ("2p6", "૨p૬")]
+        {
+            assert!(reader.read(ascii, None).is_ok(), "{ascii:?}");
+            assert_eq!(reader.read(native, None), reader.read(ascii, None), "{native:?} vs {ascii:?}");
+        }
+        for mixed in ["1૨", "૧२", "१.5", "૧૨.५ mm", "٣4"] {
+            assert_eq!(reader.read(mixed, None), Err(NotAValue), "{mixed:?}");
+        }
+        assert_eq!(reader.read("૧૨+3", None), reader.read("12+3", None));
     }
 }

@@ -26,6 +26,148 @@ fn drop_blank_text_preserves_spaces_beside_meaningful_cdata() {
     }
 }
 
+// Synthetic XML below exercises the shared reader, without external fixtures.
+#[test]
+fn strict_dangling_ampersands_are_syntax_errors() {
+    for value in ["&", "A & B", "x &y", "&amp", "&&amp;", "&#65", "&#x41"] {
+        for document in [format!("<a>{value}</a>"), format!("<a v='{value}'/>"), format!("<a xmlns:p='{value}'/>")] {
+            for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+                let options = Options { unknown_entity, ..Options::default().strict() };
+                assert!(matches!(options.parse(document.as_bytes()), Err(Error::Syntax { .. })), "{document}");
+                assert!(
+                    matches!(options.parse_streaming(document.as_bytes(), &["a"], |_| Ok::<(), Error>(())), Err(Error::Syntax { .. })),
+                    "{document}"
+                );
+                let mut events = options.events(document.as_bytes());
+                let error = loop {
+                    match events.next() {
+                        Ok(Some(_)) => {}
+                        result => break result,
+                    }
+                };
+                assert!(matches!(error, Err(Error::Syntax { .. })), "{document}");
+            }
+        }
+    }
+}
+
+#[test]
+fn strict_ampersands_need_a_reference_token_before_the_semicolon() {
+    for value in ["A & B;", "&name extra;", "&name!;", "&;", "&#;", "&#x;", "&#6 5;"] {
+        for document in [format!("<a>{value}</a>"), format!("<a v='{value}'/>"), format!("<a xmlns:p='{value}'/>")] {
+            for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+                let options = Options { unknown_entity, ..Options::default().strict() };
+                assert!(matches!(options.parse(document.as_bytes()), Err(Error::Syntax { .. })), "{document}");
+            }
+        }
+        let options = Options { unknown_entity: UnknownEntity::Literal, ..Options::default() };
+        let document = format!("<a v='{value}'>{value}</a>");
+        let root = options.parse(document.as_bytes()).unwrap();
+        assert_eq!(root.attr("v"), Some(value));
+        assert_eq!(root.text(), value);
+    }
+}
+
+#[test]
+fn strict_uppercase_hex_references_in_text_are_syntax_errors() {
+    for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+        let options = Options { unknown_entity, ..Options::default().strict() };
+        assert!(matches!(options.parse(b"<a>&#X41;</a>"), Err(Error::Syntax { .. })));
+    }
+}
+
+#[test]
+fn strict_uppercase_hex_references_in_attributes_are_syntax_errors() {
+    for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+        let options = Options { unknown_entity, ..Options::default().strict() };
+        for document in [b"<a v='&#X41;'/>".as_slice(), b"<a xmlns:p='&#X41;'/>".as_slice()] {
+            assert!(matches!(options.parse(document), Err(Error::Syntax { .. })));
+        }
+    }
+}
+
+#[test]
+fn numeric_reference_prefixes_preserve_lenient_decoding() {
+    for strict in [false, true] {
+        for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+            let options = Options { strict, unknown_entity, ..Options::default() };
+            for reference in ["&#x41;", "&#65;"] {
+                let document = format!("<a v='{reference}'>{reference}</a>");
+                let root = options.parse(document.as_bytes()).unwrap();
+                assert_eq!(root.attr("v"), Some("A"));
+                assert_eq!(root.text(), "A");
+            }
+            if !strict {
+                let root = options.parse(b"<a v='&#X41;'>&#X41;</a>").unwrap();
+                assert_eq!(root.attr("v"), Some("A"));
+                assert_eq!(root.text(), "A");
+            }
+        }
+    }
+}
+
+#[test]
+fn lenient_dangling_ampersands_keep_their_literal_text() {
+    for value in ["&", "A & B", "x &y", "&amp", "&#65", "&#x41"] {
+        for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+            for strict_end_tags in [false, true] {
+                let options = Options { unknown_entity, strict_end_tags, ..Options::default() };
+                let document = format!("<a v='{value}'>{value}</a>");
+                let root = options.parse(document.as_bytes()).unwrap();
+                assert_eq!(root.attr("v"), Some(value));
+                assert_eq!(root.text(), value);
+            }
+        }
+    }
+}
+
+#[test]
+fn strict_references_preserve_entity_policy_overrides() {
+    let escaped = "&amp;&lt;&gt;&quot;&apos;&#65;&#x41;";
+    let document = format!("<a v='{escaped}'>{escaped}</a>");
+    for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+        let options = Options { unknown_entity, ..Options::default().strict() };
+        let root = options.parse(document.as_bytes()).unwrap();
+        assert_eq!(root.attr("v"), Some("&<>\"'AA"));
+        assert_eq!(root.text(), "&<>\"'AA");
+        for document in ["<a>&bogus;</a>", "<a v='&bogus;'/>"] {
+            match unknown_entity {
+                UnknownEntity::Error => assert!(matches!(options.parse(document.as_bytes()), Err(Error::UnknownEntity { .. }))),
+                _ => {
+                    let root = options.parse(document.as_bytes()).unwrap();
+                    let expected = if unknown_entity == UnknownEntity::Drop { "" } else { "&bogus;" };
+                    assert_eq!(root.attr("v").map(str::to_string).unwrap_or_else(|| root.text().into_owned()), expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn complete_unicode_references_keep_existing_policy_behavior() {
+    for strict in [false, true] {
+        for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+            let options = Options { strict, unknown_entity, ..Options::default() };
+            // The attribute decoder historically retains non-ASCII references literally.
+            assert_eq!(options.parse("<a v='&名;'/>".as_bytes()).unwrap().attr("v"), Some("&名;"));
+            let text = options.parse("<a>&名;</a>".as_bytes());
+            match unknown_entity {
+                UnknownEntity::Error => assert!(matches!(text, Err(Error::UnknownEntity { .. }))),
+                UnknownEntity::Drop => assert_eq!(text.unwrap().text(), ""),
+                UnknownEntity::Literal => assert_eq!(text.unwrap().text(), "&名;"),
+            }
+        }
+    }
+}
+
+#[test]
+fn strict_dangling_ampersands_are_literal_in_cdata_and_comments() {
+    let options = Options { cdata: true, comments: true, ..Options::default().strict() };
+    let root = options.parse(b"<a><![CDATA[A & B &y]]><!-- A & B &y --></a>").unwrap();
+    assert_eq!(root.text(), "A & B &y");
+    assert!(matches!(root.children.as_slice(), [craft_xml::Node::CData(_), craft_xml::Node::Comment(comment)] if comment == " A & B &y "));
+}
+
 /// Every way of reading, lenient and strict.
 fn all_options() -> Vec<Options<'static>> {
     let full =

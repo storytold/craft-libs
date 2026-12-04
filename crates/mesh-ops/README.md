@@ -8,6 +8,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   and polygon-diagonal flags, with `validate`, `append`, `subdivided`, `normalize_to`, wireframe
   and UV-seam edges, and UV-tile helpers. `normalize_to` centers and scales in `f64` before storing
   the resulting positions.
+  Subdivision preserves equal subnormal position, UV, and color components at edge midpoints.
+  Midpoint normals and tangent directions are normalized before conversion to `f32`.
 - **Normals and tangents.** Smooth normals are area weighted. Tangents come from MikkTSpace, which
   glTF 2.0 recommends for meshes without tangents
   (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>): `w` holds the bitangent sign.
@@ -63,8 +65,10 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   an error when the aspect or framed view is invalid; call it with aspect `1.0` to detect the
   failures that `frame` ignores.
 
-`GeomError::Invalid` is the one error type. `rayon` parallelizes the UV G-buffer, and `serde`
-serializes `OrbitCamera`; both are always on.
+`GeomError` is the error type: `OutOfMemory` for a failed reservation in an operation
+whose docs name it, and `Invalid` for every other failure. It is `#[non_exhaustive]`, so a
+`match` on it needs a `_` arm. `rayon` parallelizes the UV G-buffer, and `serde` serializes
+`OrbitCamera`; both are always on.
 
 ## Origin
 
