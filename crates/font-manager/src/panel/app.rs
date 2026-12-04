@@ -257,7 +257,7 @@ pub(crate) struct Catalogue {
 pub struct FontsPanel {
     pub(crate) settings: FontsPanelSettings,
     /// What the Host's section last held, so a change is written once.
-    saved: FontsPanelSettings,
+    saved: Option<FontsPanelSettings>,
     /// The settings were read from the Host, on the first frame.
     settings_loaded: bool,
     pub(crate) tab: Tab,
@@ -377,7 +377,7 @@ impl FontsPanel {
         let subsets = Subsets::new(Arc::clone(&options.installer));
         FontsPanel {
             settings: FontsPanelSettings::default(),
-            saved: FontsPanelSettings::default(),
+            saved: None,
             settings_loaded: false,
             tab: Tab::Catalogue,
             downloads_switch: true,
@@ -530,6 +530,14 @@ impl FontsPanel {
         &self.settings
     }
 
+    /// Applies settings changed by the host outside this panel, without replacing its search, filters,
+    /// selected family or pending jobs. The supplied settings take precedence over the initial Host read
+    /// and are saved to the Host's section on the next view pass.
+    pub fn set_settings(&mut self, settings: FontsPanelSettings) {
+        self.settings = settings;
+        self.settings_loaded = true;
+    }
+
     /// The current tab.
     pub fn tab(&self) -> Tab {
         self.tab
@@ -606,17 +614,17 @@ impl FontsPanel {
         }
         if let Some(host) = host {
             self.settings = host.setting();
-            self.saved = self.settings.clone();
+            self.saved = Some(self.settings.clone());
         }
     }
 
     /// Writes the settings to the Host's section when the pass changed them.
     fn save_settings(&mut self, host: Option<&Arc<Host>>) {
         if let Some(host) = host
-            && self.settings != self.saved
+            && self.saved.as_ref() != Some(&self.settings)
         {
             host.set_setting(&self.settings);
-            self.saved = self.settings.clone();
+            self.saved = Some(self.settings.clone());
         }
     }
 

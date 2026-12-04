@@ -11,7 +11,7 @@ use std::time::Duration;
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::Index;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _};
-use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelView, Options};
+use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelSettings, FontsPanelView, Options};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
@@ -264,6 +264,25 @@ fn nothing_downloads_without_consent() {
 }
 
 #[trial]
+fn host_settings_update_preserves_panel_state_and_persists() {
+    let sections = Arc::new(MemorySections::default());
+    let host = host_with(sections.clone(), Arc::new(InlineJobs));
+    let mut rig = setup_with("host-settings-update", sections);
+    rig.type_into("Search", "Hack");
+    rig.open("Hack");
+    let results = rig.panel.borrow().results();
+    let mut settings = rig.panel.borrow().settings().clone();
+    settings.size = 72.0;
+    rig.panel.borrow_mut().set_settings(settings.clone());
+    rig.fx.settle();
+    let panel = rig.panel.borrow();
+    assert_eq!(panel.settings(), &settings);
+    assert_eq!(panel.details_family().as_deref(), Some("Hack"));
+    assert_eq!(panel.results(), results);
+    assert_eq!(host.setting::<FontsPanelSettings>(), settings);
+}
+
+#[trial]
 fn queued_installs_run_one_runner_in_request_order() {
     let deferred = Arc::new(Deferred::default());
     let mut rig = setup_jobs("queue", Arc::new(MemorySections::default()), deferred.clone());
@@ -272,6 +291,12 @@ fn queued_installs_run_one_runner_in_request_order() {
     // the next family.
     rig.click("Install");
     rig.click("Install");
+
+    // A host-side settings update must preserve queued installs.
+    let mut settings = rig.panel.borrow().settings().clone();
+    settings.size = 48.0;
+    rig.panel.borrow_mut().set_settings(settings);
+    rig.fx.settle();
 
     // The cards' specimens load their faces through the same jobs; only the install runners count here.
     let mut spawned: Vec<Task> = std::mem::take(&mut *deferred.0.lock().unwrap_or_else(PoisonError::into_inner))
