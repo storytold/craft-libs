@@ -26,6 +26,7 @@ fn settings() -> OperationSettings {
         tip: Some(Tip::Wide),
         deboss: true,
         punch_diameter_mm: Some(4.0),
+        ..OperationSettings::default()
     }
 }
 
