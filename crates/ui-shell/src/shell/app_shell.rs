@@ -615,6 +615,10 @@ pub struct AppShell<'a, S> {
     /// call the bar is the top slot, as [`options_bar`](Self::options_bar) shows it.
     #[prop(name = "options_place")]
     place: Bind<'a, OptionsBarPlace>,
+    /// Whether a drop of the options bar in the bottom band docks it at the bottom. Off, only the top band docks it and a
+    /// drop anywhere else floats it.
+    #[prop(name = "options_bottom_dock")]
+    bottom_dock: bool,
     /// The body, shown in what the slots leave.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>, &mut S)")]
     body: Option<SlotBody<'a, S>>,
@@ -646,6 +650,7 @@ impl<'a, S> AppShell<'a, S> {
             title: None,
             slots: Vec::new(),
             place: Bind::kept(),
+            bottom_dock: true,
             body: None,
             page: None,
             page_kind: PageKind::default(),
@@ -804,6 +809,7 @@ impl<'a, S> AppShell<'a, S> {
             content_room,
             mut screen_mode,
             mut place,
+            bottom_dock,
             mode_set,
             mut dropped,
             toast_alignment,
@@ -1097,7 +1103,7 @@ impl<'a, S> AppShell<'a, S> {
                     crate::runtime::egui::alloc::reach_down_to(ui, shown.output.response.rect.max.y + bottom);
                 }
                 if let Some(bar) = bar_extent.filter(|_| !bare) {
-                    let target = PlaceTarget { body: regions.body, bar, held };
+                    let target = PlaceTarget { body: regions.body, bar, held, bottom_dock };
                     let zone = DropZone::new(ui.layer_id(), regions.body);
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }

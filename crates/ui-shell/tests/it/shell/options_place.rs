@@ -20,20 +20,24 @@ struct Seen {
 struct Window {
     frames: Frames,
     place: OptionsBarPlace,
+    /// Whether the bottom band docks the bar.
+    bottom_dock: bool,
 }
 
 impl Window {
     fn new() -> Self {
-        Window { frames: Frames::new(), place: OptionsBarPlace::default() }
+        Window { frames: Frames::new(), place: OptionsBarPlace::default(), bottom_dock: true }
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place } = self;
+        let Window { frames, place, bottom_dock } = self;
+        let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, body: Rect::NOTHING, options: None };
         frames.frame(events, |ui| {
             let mut grip = Rect::NOTHING;
             let out = AppShell::new(WindowKey::main())
                 .options_place(Bind::bound(&mut *place))
+                .options_bottom_dock(bottom_dock)
                 .options_bar(
                     true,
                     |_| None,
@@ -132,4 +136,21 @@ fn dragging_the_bar_grip_docks_or_floats_the_options_bar_and_escape_leaves_it() 
     window.pass(vec![Event::WindowFocused(false)]);
     window.drop_at(middle);
     assert_eq!(window.place, rest, "losing the window's focus leaves the drag");
+}
+
+#[trial]
+fn without_the_bottom_dock_only_the_top_band_docks_the_options_bar() {
+    let mut window = Window { bottom_dock: false, ..Window::new() };
+    let docked = window.settle();
+    let to_bottom = pos2(docked.body.center().x, docked.body.bottom() - 2.0);
+    window.hold(to_bottom);
+    let floating = window.drop_at(to_bottom);
+    assert!(window.place.floating && !window.place.bottom, "a release in the bottom band floats the bar");
+    assert!(floating.options.is_none(), "the floating bar claims no slot");
+
+    let to_top = pos2(floating.body.center().x, floating.body.top() + 2.0);
+    window.hold(to_top);
+    let top = window.drop_at(to_top);
+    assert!(!window.place.floating && !window.place.bottom, "the top band still docks the bar");
+    assert!(top.options.expect("the bar shows in the top slot").bottom() <= top.body.top() + 0.5, "docked at the top, the bar is above the body");
 }
