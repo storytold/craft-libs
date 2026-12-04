@@ -1481,17 +1481,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
-    fn end(&mut self, pointer: ToolPointer) {
+    fn end(&mut self, pointer: ToolPointer, event_drag: bool) {
         if let Some(active) = self.state.gesture.take() {
             self.ending = Some(active.id);
             self.ended_session = active.started;
             // A release keeps the semantic origin of its press, even after the app restores its selection.
             let temporary = self.temporary_tool;
             self.temporary_tool = active.temporary_tool;
-            if active.dragged
-                && let Some(area) = self.pointer_autoscroll_area(active.stand_in)
-                && self.scroll_at_pointer(area, pointer.pos)
-            {
+            let scrolled = (active.dragged || event_drag)
+                && self.pointer_autoscroll_area(active.stand_in).is_some_and(|area| self.scroll_at_pointer(area, pointer.pos));
+            if scrolled || event_drag {
                 self.call_as(active.stand_in, Some(pointer), |tool, cx| tool.drag(&pointer, cx));
             }
             self.call_as(active.stand_in, Some(pointer), |tool, cx| tool.release(&pointer, cx));
@@ -1583,10 +1582,12 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 self.every_move(start, press);
                 let pointer = press_pointer(start, pos, self.time, press, self.kind);
                 // A press that moved past slop and came up within one pass is still a drag.
-                if !click && self.state.gesture.is_some_and(|active| !active.dragged) {
+                let final_drag = !click && self.state.gesture.is_some_and(|active| !active.dragged);
+                let event_drag = final_drag && self.state.gesture.is_some_and(|active| self.pointer_autoscroll_area(active.stand_in).is_some());
+                if final_drag && !event_drag {
                     self.drag(pointer, false);
                 }
-                self.end(pointer);
+                self.end(pointer, event_drag);
                 self.state.spent = false;
                 // A secondary press the tool refused asks for the menu when its button comes up; one the momentary
                 // Hand took asks only as a click, so its drag pans.

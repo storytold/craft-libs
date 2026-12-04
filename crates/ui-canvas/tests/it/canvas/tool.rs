@@ -376,6 +376,7 @@ impl CanvasTool for PointerScroller {
 fn pointer_autoscroll_samples_the_moved_view_and_steps_only_for_pointer_events() {
     let tool = Rc::new(RefCell::new(PointerScroller::default()));
     let (mut fixture, view) = scroll_canvas(Rc::clone(&tool), 0.0);
+    fixture.pixels_per_point(1.0).settle();
     let initial = view.get().expect("the canvas ran");
     let inside = Pos2::new(initial.rect.right() - 1.0, initial.rect.center().y);
     let outside = Pos2::new(initial.rect.right() + 24.0, initial.rect.top() - 16.0);
@@ -387,6 +388,8 @@ fn pointer_autoscroll_samples_the_moved_view_and_steps_only_for_pointer_events()
     fixture.frame(vec![pointer::moved(outside), pointer::moved(outside + Vec2::X)]);
     let moved = view.get().unwrap();
     assert!(moved.center.x > initial.center.x && moved.center.y < initial.center.y, "both axes step at the corner");
+    let move_step = initial.unmap_vec(Vec2::new(24.5, -16.0));
+    assert!((moved.center - initial.center - move_step).hypot() < 0.01, "both half-distance steps add in screen space");
     assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "both moves reached the tool");
     let sample = *tool.borrow().sampled.last().unwrap();
     let expected = moved.to_doc(outside + Vec2::X);
@@ -399,6 +402,8 @@ fn pointer_autoscroll_samples_the_moved_view_and_steps_only_for_pointer_events()
     fixture.frame(vec![pointer::release(outside + Vec2::X)]);
     let released = view.get().unwrap();
     assert!(released.center.x > moved.center.x && released.center.y < moved.center.y, "release takes one final step");
+    let release_step = moved.unmap_vec(Vec2::new(12.5, -8.0));
+    assert!((released.center - moved.center - release_step).hypot() < 0.01, "release adds only one half-distance step");
     assert_eq!(tool.borrow().sampled.len(), sampled_before + 3, "the scrolled release samples once");
 }
 
