@@ -152,7 +152,7 @@ impl<'a> TypeBar<'a> {
         let paragraph_words = env.words::<ParagraphWords>();
         let option_words = env.words::<TypeOptionWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit };
+        let lengths = Lengths { units: &units, unit, target: None };
         let vertical = orientation == Some(TextOrientation::Vertical);
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
