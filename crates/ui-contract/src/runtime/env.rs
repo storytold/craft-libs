@@ -218,6 +218,8 @@ pub struct Scoped {
     /// shares (its `fill_body`'s): a child given that axis to fill tells the view (`layout::fill_size`), which then is
     /// a child that fills that body (`contract::lazy`).
     pub(crate) fill_view: Option<(Id, craft_behavior::Axis)>,
+    /// The memoized view and measuring axis its direct content reports filling, independently of shared layout.
+    pub(crate) content_fill_view: Option<(Id, craft_behavior::Axis)>,
     /// The shrink step of the unwrapped `Row` or `Stack` body that encloses the scope, as its direct children in flow
     /// take part in it.
     pub(crate) shrink: Option<Shrink>,
@@ -540,6 +542,7 @@ impl Scoped {
         self.fill_body = None;
         self.fill_share = None;
         self.fill_view = None;
+        self.content_fill_view = None;
         self.shrink = None;
         self.column = None;
         self.offered = None;
@@ -561,6 +564,7 @@ impl Scoped {
             || self.fill_body.is_some()
             || self.fill_share.is_some()
             || self.fill_view.is_some()
+            || self.content_fill_view.is_some()
             || self.shrink.is_some()
             || self.column.is_some()
             || self.offered.is_some()
@@ -579,9 +583,10 @@ impl Scoped {
     /// shrinking `Row` that does not share its width sizes from its content along x, as the row counted it: a child
     /// that fills there takes its measured width, not the row's flow region a view the row does not narrow is shown in.
     ///
+    /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
     /// keep the gap a `Stack` body around the view leaves before it.
-    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>) {
+    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>, fills: Option<craft_behavior::Axis>) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
@@ -597,6 +602,7 @@ impl Scoped {
         self.view_flow = flow;
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
+        self.content_fill_view = fills.map(|axis| (view, axis));
         if fits {
             self.shrink = Some(Shrink::Fit);
         }
@@ -856,6 +862,7 @@ impl Env {
                 fill_body: None,
                 fill_share: None,
                 fill_view: None,
+                content_fill_view: None,
                 shrink: None,
                 column: None,
                 least: false,

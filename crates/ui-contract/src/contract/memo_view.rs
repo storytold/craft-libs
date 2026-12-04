@@ -168,7 +168,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
-                    scoped.start_view_room(id, flow);
+                    scoped.start_view_room(id, flow, crate::layout::view_fill_axis(&ctx, &env));
                     scoped.view_version = follows.then_some(key);
                 }),
             );
