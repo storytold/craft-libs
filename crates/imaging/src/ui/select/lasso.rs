@@ -304,19 +304,13 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
         // A Mixed outline open with the button up is in straight segments: releasing Alt or the button closes it otherwise.
         let straight = tool.draft.takes_retract() && !cx.precise();
         let (icon, operation) = if straight {
-            let badged = if tool.operation == SelectionOperation::New && self.probe.has_selection() { SelectionOperation::Intersect } else { tool.operation };
+            let badged =
+                if tool.operation == SelectionOperation::New && self.probe.has_selection() { SelectionOperation::Intersect } else { tool.operation };
             (ToolIcon::PolygonalLasso, badged)
         } else {
             (ToolIcon::Lasso, tool.operation)
         };
-        let shown = LassoCursor {
-            icon,
-            draft: &tool.draft,
-            operation,
-            bar: tool.bar,
-            inside: tool.inside.as_ref(),
-            rule: PressRule::Drags,
-        };
+        let shown = LassoCursor { icon, draft: &tool.draft, operation, bar: tool.bar, inside: tool.inside.as_ref(), rule: PressRule::Drags };
         cursor(&shown, self.probe, cx)
     }
 
