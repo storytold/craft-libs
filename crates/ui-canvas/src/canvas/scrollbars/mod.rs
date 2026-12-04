@@ -4,8 +4,8 @@
 //! thumbs, step buttons and a corner.
 //! The thumb is the visible fraction of
 //! the scrollable extent (the document, plus wherever the view has been scrolled past it); drag it to scroll, or press
-//! the track to page by one screenful. With overscroll on, the extent also takes in the pasteboard around the document,
-//! as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
+//! the track to page by one view minus 16 screen points. With overscroll on, the extent also takes in the pasteboard
+//! around the document, as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
 //! the opposite edge, whether the document is larger or smaller than the window. With overscroll off the app clamps the
 //! view before it draws ([`CanvasScrollbars::clamp`]).
 //!
@@ -692,7 +692,17 @@ impl Component for CanvasScrollbars<'_> {
                 }
                 _ => {
                     let Some(range) = cx.scroll_moved(key) else { continue };
-                    range
+                    if range.start == bar.span.visible.start {
+                        range
+                    } else {
+                        // Keep a strip of the old view when paging, including a track's accessible click. The
+                        // generic scrollbar pages a full span. Thumb drags above keep their original mapping.
+                        let scale = if axis == Axis::X { aspect(&view) } else { 1.0 };
+                        let overlap = 16.0 / (view.zoom * scale);
+                        let page = (bar.span.visible.end - bar.span.visible.start - overlap).max(0.0);
+                        let direction = (range.start - bar.span.visible.start).signum();
+                        craft_behavior::scroll::shifted(&bar.span, direction * page)
+                    }
                 }
             };
             let next = moved(&view, self.document, axis, &range);

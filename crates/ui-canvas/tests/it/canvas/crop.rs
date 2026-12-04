@@ -17,6 +17,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub(crate) mod crop_grid_cell;
+pub(crate) mod crop_overlay_line_look;
+
 // Real input through the canvas: a frame per event batch, the view and the shown options held by the rig.
 
 /// The room the rig shows the canvas in.
@@ -48,6 +51,12 @@ struct Setup {
     view: CanvasView,
     /// The overlay crops one placed picture with this source.
     object: Option<Rect>,
+    /// The tool's icon on the cursor where a press draws a frame.
+    draw_icon: Option<craft_behavior::IconId>,
+    /// The canvas shows its precise cursors (Caps Lock).
+    precise: bool,
+    /// The frame cannot be turned.
+    upright: bool,
 }
 
 impl Setup {
@@ -70,6 +79,9 @@ impl Setup {
             min_side: None,
             view: CanvasView::new(egui::Rect::ZERO, Point::new(200.0, 150.0), 1.0),
             object: None,
+            draw_icon: None,
+            precise: false,
+            upright: false,
         }
     }
 
@@ -133,6 +145,55 @@ fn crop_body_shows_grab_and_grabbing_during_move() {
     rig.release(at + Vec2::new(30.0, 0.0));
 }
 
+/// Where a press draws a frame (the untouched default frame, a dismissed frame's canvas, the outside with
+/// `CropOutside::NewFrame`), the cursor is the crosshair with the tool's icon when the host names one; the precise
+/// cursors give the plain crosshair, and without an icon the system crosshair stays. The resize and grab cursors
+/// keep theirs (photocraft#16823).
+/// A change to a test setup.
+type Tweak = fn(&mut Setup);
+
+#[trial]
+fn where_a_press_draws_a_frame_the_cursor_carries_the_tools_icon() {
+    use craft_behavior::{Cursor, CursorIcon, IconId, PaintedCursor, PointerGlyph};
+    let icon = IconId::new("crop");
+    let with_icon = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Crosshair, icon.clone())));
+    let cursor_at = |setup: Setup, crop: CropBox, x: f64, y: f64| {
+        let mut rig = Rig::new(crop, setup);
+        let at = rig.at(x, y);
+        rig.move_to(at);
+        craft_ui::runtime::cursor::current(&rig.frames.ctx)
+    };
+    let setups = |f: Tweak| {
+        let mut plain = Setup::new();
+        f(&mut plain);
+        let mut iconic = plain.clone();
+        iconic.draw_icon = Some(icon.clone());
+        let mut precise = iconic.clone();
+        precise.precise = true;
+        [plain, iconic, precise]
+    };
+    let cases: [(Tweak, f64, f64); 3] =
+        [(|s| s.default_frame = true, 200.0, 150.0), (|s| s.hidden = true, 200.0, 150.0), (|s| s.outside = CropOutside::NewFrame, 20.0, 20.0)];
+    for (i, (case, x, y)) in cases.into_iter().enumerate() {
+        let [plain, iconic, precise] = setups(case);
+        assert_eq!(
+            cursor_at(plain, CropBox::upright(RECT), x, y),
+            Some(Cursor::System(CursorIcon::Crosshair)),
+            "case {i}: no icon, the system crosshair"
+        );
+        assert_eq!(cursor_at(iconic, CropBox::upright(RECT), x, y), with_icon, "case {i}: the crosshair with the icon");
+        assert_eq!(
+            cursor_at(precise, CropBox::upright(RECT), x, y),
+            Some(Cursor::Painted(PaintedCursor::Crosshair)),
+            "case {i}: precise, the crosshair"
+        );
+    }
+    // A drawn frame's body keeps the grab hand with an icon named.
+    let mut iconic = Setup::new();
+    iconic.draw_icon = Some(icon);
+    assert_eq!(cursor_at(iconic, CropBox::upright(RECT), 200.0, 150.0), Some(Cursor::System(CursorIcon::Grab)), "a drawn frame's body");
+}
+
 impl Rig {
     fn new(crop: CropBox, setup: Setup) -> Self {
         let (crop, setup, seen) = (Rc::new(RefCell::new(crop)), Rc::new(RefCell::new(setup)), Rc::new(RefCell::new(Seen::default())));
@@ -150,7 +211,7 @@ impl Rig {
                 targets.add(SnapTarget::new(Axis::X, y, SnapKind::Guide));
             }
             let snap = Snap::new(Arc::new(targets), SnapOptions::default());
-            let _ = Canvas::new("Document").view(s.view).snap(snap).show(ui, |ui, body| {
+            let _ = Canvas::new("Document").view(s.view).snap(snap).precise_cursors(s.precise).show(ui, |ui, body| {
                 let mut value = c.borrow_mut();
                 let mut overlay = CropOverlay::new("Crop", Bind::bound(&mut *value)).guide_show(s.guide_show).outside(s.outside);
                 if let Some(area) = s.area {
@@ -188,6 +249,12 @@ impl Rig {
                 }
                 if let Some(source) = s.object {
                     overlay = overlay.scope(CropScope::object(source));
+                }
+                if let Some(icon) = s.draw_icon.clone() {
+                    overlay = overlay.draw_icon(icon);
+                }
+                if s.upright {
+                    overlay = overlay.upright();
                 }
                 let out = overlay.show_at(ui, body.rect);
                 // A measuring run of the canvas body (a sizing ui) senses nothing: only the real run of a pass reports.
@@ -1062,5 +1129,40 @@ fn the_shield_is_one_unfeathered_mesh_with_no_seam_between_its_pieces() {
         assert_eq!(meshes.len(), 1, "{what}: the shield is one mesh: {} meshes", meshes.len());
         let alpha = meshes[0].vertices[0].color.a();
         assert!(meshes[0].vertices.iter().all(|v| v.color.a() == alpha), "{what}: no vertex of the shield fades out (a feathered edge)");
+    }
+}
+
+/// photocraft#17678: an upright frame (a Bitmap document) never turns. A drag outside it moves it as a drag inside does
+/// (in image mode the image moves under the frame), and an armed Straighten draws no line.
+#[trial]
+fn an_upright_frame_moves_on_a_drag_outside_and_never_turns() {
+    for image in [false, true] {
+        let setup = |upright: bool| {
+            let mut s = if image { Setup::image(0.0, false) } else { Setup::new() };
+            s.upright = upright;
+            s
+        };
+        // What a drag inside does, the reference for the drag outside.
+        let mut rig = Rig::new(CropBox::upright(RECT), setup(true));
+        rig.drag(rig.at(200.0, 150.0), rig.at(220.0, 200.0), Modifiers::NONE);
+        let inside = rig.crop();
+        assert!(!near(&inside, &CropBox::upright(RECT)), "image {image}: a drag inside moves the frame: {inside:?}");
+        let mut rig = Rig::new(CropBox::upright(RECT), setup(true));
+        rig.drag(rig.at(40.0, 150.0), rig.at(60.0, 200.0), Modifiers::NONE);
+        let outside = rig.crop();
+        assert!(near(&outside, &inside), "image {image}: a drag outside moves as one inside: {outside:?} vs {inside:?}");
+        assert_eq!(outside.angle, 0.0, "image {image}: and does not turn it");
+        assert_eq!(rig.seen.borrow().turning, None, "image {image}: no turn runs");
+        // Without the flag the same drag turns the frame.
+        let mut rig = Rig::new(CropBox::upright(RECT), setup(false));
+        rig.drag(rig.at(40.0, 150.0), rig.at(60.0, 200.0), Modifiers::NONE);
+        assert!(rig.crop().angle != 0.0, "image {image}: a turnable frame turns on the same drag");
+        // An armed Straighten draws no line: the drag inside moves the frame and nothing is straightened.
+        let mut s = setup(true);
+        s.straighten = true;
+        let mut rig = Rig::new(CropBox::upright(RECT), s);
+        rig.drag(rig.at(200.0, 150.0), rig.at(220.0, 200.0), Modifiers::NONE);
+        assert_eq!(rig.seen.borrow().straightened, None, "image {image}: no Straighten angle");
+        assert_eq!(rig.crop().angle, 0.0, "image {image}: the frame stays upright");
     }
 }
