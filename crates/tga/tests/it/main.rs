@@ -1,0 +1,289 @@
+use craft_tga::{Layout, Limits, decode};
+
+// Truevision TGA 2.0 specification:
+// Extension Area, field 24, byte offset 494.
+// Type 3 = ordinary alpha; type 4 = premultiplied alpha.
+//
+// All sample values are synthetic. Alpha values 85 and 170
+// represent exactly 1/3 and 2/3 opacity.
+
+fn fixture(rle: bool, attribute_type: Option<u8>, pixels: &[[u8; 4]]) -> Vec<u8> {
+    let mut file = vec![0u8; 18];
+
+    file[2] = if rle { 10 } else { 2 };
+
+    file[12..14].copy_from_slice(&(pixels.len() as u16).to_le_bytes());
+
+    file[14..16].copy_from_slice(&1u16.to_le_bytes());
+
+    file[16] = 32;
+    file[17] = 0x28;
+
+    if rle {
+        // One valid raw packet, within a single scan line.
+        file.push((pixels.len() - 1) as u8);
+    }
+
+    for &[r, g, b, a] in pixels {
+        file.extend_from_slice(&[b, g, r, a]);
+    }
+
+    if let Some(attribute_type) = attribute_type {
+        let offset = file.len() as u32;
+
+        let mut extension = [0u8; 495];
+
+        extension[..2].copy_from_slice(&495u16.to_le_bytes());
+
+        extension[494] = attribute_type;
+
+        file.extend_from_slice(&extension);
+        file.extend_from_slice(&offset.to_le_bytes());
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(b"TRUEVISION-XFILE.\0");
+    }
+
+    file
+}
+
+const STORED: [[u8; 4]; 4] = [[85, 30, 10, 85], [170, 60, 20, 170], [17, 91, 233, 255], [0, 0, 0, 0]];
+
+const STRAIGHT: [[u8; 4]; 4] = [[255, 90, 30, 85], [255, 90, 30, 170], [17, 91, 233, 255], [0, 0, 0, 0]];
+
+fn assert_picture(file: &[u8], expected: &[[u8; 4]]) {
+    let picture = decode(file, &Limits::default()).unwrap();
+
+    assert_eq!(picture.width, expected.len() as u32);
+    assert_eq!(picture.height, 1);
+    assert_eq!(picture.layout, Layout::Rgba);
+    assert!(picture.has_alpha);
+
+    assert_eq!(picture.rgba, expected.concat(), "decoded pixels do not match straight-alpha RGBA");
+}
+
+#[test]
+fn ordinary_alpha_extension_preserves_stored_colours() {
+    for rle in [false, true] {
+        assert_picture(&fixture(rle, Some(3), &STORED), &STORED);
+    }
+}
+
+#[test]
+fn footerless_alpha_preserves_stored_colours() {
+    for rle in [false, true] {
+        assert_picture(&fixture(rle, None, &STORED), &STORED);
+    }
+}
+
+#[test]
+fn uncompressed_premultiplied_alpha_decodes_to_straight_rgba() {
+    assert_picture(&fixture(false, Some(4), &STORED), &STRAIGHT);
+}
+
+#[test]
+fn rle_premultiplied_alpha_decodes_to_straight_rgba() {
+    assert_picture(&fixture(true, Some(4), &STORED), &STRAIGHT);
+}
+
+#[test]
+fn premultiplied_channels_round_and_clamp() {
+    let stored = [[1, 2, 127, 128], [200, 0, 1, 100], [4, 5, 6, 0], [12, 34, 56, 255]];
+    let expected = [[2, 4, 253, 128], [255, 0, 3, 100], [0, 0, 0, 0], [12, 34, 56, 255]];
+
+    assert_picture(&fixture(false, Some(4), &stored), &expected);
+}
+
+#[test]
+fn explicit_premultiplied_alpha_keeps_transparent_pixels() {
+    let stored = [[0, 0, 0, 0]; 2];
+    let mut file = fixture(false, Some(4), &stored);
+
+    file[17] = 0x20;
+
+    assert_picture(&file, &stored);
+}
+
+#[test]
+fn other_attribute_types_preserve_existing_colours() {
+    for attribute in [0, 1, 2, 3, 5, 255] {
+        assert_picture(&fixture(false, Some(attribute), &STORED), &STORED);
+    }
+}
+
+fn append_type4_extension(file: &mut Vec<u8>) {
+    let offset = file.len() as u32;
+    let mut extension = [0u8; 495];
+
+    extension[..2].copy_from_slice(&495u16.to_le_bytes());
+    extension[494] = 4;
+
+    file.extend_from_slice(&extension);
+    file.extend_from_slice(&offset.to_le_bytes());
+    file.extend_from_slice(&0u32.to_le_bytes());
+    file.extend_from_slice(b"TRUEVISION-XFILE.\0");
+}
+
+#[test]
+fn grayscale_alpha_decodes_to_straight_rgba() {
+    for rle in [false, true] {
+        let mut file = vec![0u8; 18];
+
+        file[2] = if rle { 11 } else { 3 };
+        file[12] = 2;
+        file[14] = 1;
+        file[16] = 16;
+        file[17] = 0x28;
+
+        if rle {
+            file.push(1);
+        }
+
+        file.extend_from_slice(&[30, 85, 60, 170]);
+        append_type4_extension(&mut file);
+
+        let picture = decode(&file, &Limits::default()).unwrap();
+
+        assert_eq!(picture.layout, Layout::GrayAlpha);
+        assert!(picture.has_alpha);
+        assert_eq!(picture.rgba, [90, 90, 90, 85, 90, 90, 90, 170]);
+    }
+}
+
+#[test]
+fn colour_mapped_alpha_decodes_to_straight_rgba() {
+    for rle in [false, true] {
+        let mut file = vec![0u8; 18];
+
+        file[1] = 1;
+        file[2] = if rle { 9 } else { 1 };
+        file[5] = 2;
+        file[7] = 32;
+        file[12] = 2;
+        file[14] = 1;
+        file[16] = 8;
+        file[17] = 0x20;
+
+        file.extend_from_slice(&[10, 30, 85, 85, 20, 60, 170, 170]);
+
+        if rle {
+            file.push(1);
+        }
+
+        file.extend_from_slice(&[0, 1]);
+        append_type4_extension(&mut file);
+
+        assert_picture(&file, &STRAIGHT[..2]);
+    }
+}
+
+#[test]
+fn incomplete_extension_does_not_enable_conversion() {
+    let extension = 18 + STORED.len() * 4;
+
+    let mut short = fixture(false, Some(4), &STORED);
+
+    short[extension..extension + 2].copy_from_slice(&494u16.to_le_bytes());
+
+    assert_picture(&short, &STORED);
+
+    let mut truncated = fixture(false, Some(4), &STORED);
+    truncated.remove(extension + 494);
+
+    assert_picture(&truncated, &STORED);
+}
+
+#[test]
+fn developer_directory_is_not_an_extension_attribute() {
+    let extension = 18 + STORED.len() * 4;
+    let mut file = fixture(false, Some(4), &STORED);
+
+    file.truncate(extension + 494);
+
+    let directory = file.len() as u32;
+
+    file.extend_from_slice(&4u16.to_le_bytes());
+    file.extend_from_slice(&[0; 40]);
+
+    file.extend_from_slice(&(extension as u32).to_le_bytes());
+    file.extend_from_slice(&directory.to_le_bytes());
+    file.extend_from_slice(b"TRUEVISION-XFILE.\0");
+
+    assert_picture(&file, &STORED);
+}
+
+#[test]
+fn developer_payload_is_not_an_extension_attribute() {
+    let extension = 18 + STORED.len() * 4;
+    let mut file = fixture(false, Some(4), &STORED);
+
+    file.truncate(extension + 494);
+
+    let payload = file.len() as u32;
+    file.push(4);
+
+    let directory = file.len() as u32;
+
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&payload.to_le_bytes());
+    file.extend_from_slice(&1u32.to_le_bytes());
+
+    file.extend_from_slice(&(extension as u32).to_le_bytes());
+    file.extend_from_slice(&directory.to_le_bytes());
+    file.extend_from_slice(b"TRUEVISION-XFILE.\0");
+
+    assert_picture(&file, &STORED);
+}
+
+#[test]
+fn overlapping_table_is_not_an_extension_attribute() {
+    let extension = 18 + STORED.len() * 4;
+    let mut file = fixture(false, Some(4), &STORED);
+
+    let table = (extension + 494) as u32;
+
+    file[extension + 486..extension + 490].copy_from_slice(&table.to_le_bytes());
+
+    assert_picture(&file, &STORED);
+}
+
+#[test]
+fn shared_developer_payload_is_not_an_extension_attribute() {
+    let extension = 18 + STORED.len() * 4;
+    let mut file = fixture(false, Some(4), &STORED);
+
+    file.truncate(file.len() - 26);
+
+    let directory = file.len() as u32;
+
+    // The developer entry and extension reference the same bytes.
+    // Optional ambiguous metadata must not change valid pixels.
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&(extension as u32).to_le_bytes());
+    file.extend_from_slice(&495u32.to_le_bytes());
+
+    file.extend_from_slice(&(extension as u32).to_le_bytes());
+    file.extend_from_slice(&directory.to_le_bytes());
+    file.extend_from_slice(b"TRUEVISION-XFILE.\0");
+
+    assert_picture(&file, &STORED);
+}
+
+#[test]
+fn repeated_premultiplied_pixels_decode_to_straight_rgba() {
+    let stored = [STORED[0]; 2];
+
+    let mut file = fixture(true, Some(4), &stored);
+
+    // Replace the two-pixel raw packet with a repeat packet.
+    file.splice(18..27, [0x81, 10, 30, 85, 85]);
+
+    // The shorter packet moves the extension four bytes earlier.
+    let extension = 23u32;
+    let footer = file.len() - 26;
+
+    file[footer..footer + 4].copy_from_slice(&extension.to_le_bytes());
+
+    assert_picture(&file, &[STRAIGHT[0]; 2]);
+}
