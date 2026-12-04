@@ -40,6 +40,7 @@ struct Setup {
     fills_uncovered: bool,
     hidden: bool,
     bounds: Option<Rect>,
+    snap: Option<Snap>,
     snap_x: Option<f64>,
     snap_y: Option<f64>,
     straighten: bool,
@@ -69,6 +70,7 @@ impl Setup {
             fills_uncovered: false,
             hidden: false,
             bounds: None,
+            snap: None,
             snap_x: None,
             snap_y: None,
             straighten: false,
@@ -152,6 +154,9 @@ fn crop_body_shows_grab_and_grabbing_during_move() {
 /// A change to a test setup.
 type Tweak = fn(&mut Setup);
 
+#[path = "../../../src/canvas/crop/draw_start_snap_tests.rs"]
+pub(crate) mod draw_start_snap_tests;
+
 #[trial]
 fn where_a_press_draws_a_frame_the_cursor_carries_the_tools_icon() {
     use craft_behavior::{Cursor, CursorIcon, IconId, PaintedCursor, PointerGlyph};
@@ -210,7 +215,7 @@ impl Rig {
             if let Some(y) = s.snap_y {
                 targets.add(SnapTarget::new(Axis::X, y, SnapKind::Guide));
             }
-            let snap = Snap::new(Arc::new(targets), SnapOptions::default());
+            let snap = s.snap.unwrap_or_else(|| Snap::new(Arc::new(targets), SnapOptions::default()));
             let _ = Canvas::new("Document").view(s.view).snap(snap).precise_cursors(s.precise).show(ui, |ui, body| {
                 let mut value = c.borrow_mut();
                 let mut overlay = CropOverlay::new("Crop", Bind::bound(&mut *value)).guide_show(s.guide_show).outside(s.outside);
