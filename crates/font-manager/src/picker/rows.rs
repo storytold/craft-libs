@@ -695,13 +695,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     }
                     if slots.is_empty() {
                         let message = if narrowing.favorites && favorites_empty {
-                            &words.no_favorites
+                            Text::new(words.no_favorites.clone())
                         } else if narrowing.any() {
-                            &words.no_match_filters
+                            Text::new(words.no_match_filters.clone()).italic()
                         } else {
-                            &words.no_match
+                            Text::new(words.no_match.clone()).italic()
                         };
-                        Text::new(message.clone()).show(ui);
+                        message.show(ui);
                         return;
                     }
                     let source = Slots { slots: &slots, row: sample_size.row };

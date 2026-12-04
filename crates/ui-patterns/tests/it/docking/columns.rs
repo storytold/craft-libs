@@ -487,7 +487,7 @@ fn an_icon_dragged_out_of_a_collapsed_column_floats_expanded_unless_it_is_the_wh
             fixture.frame(vec![pointer::moved(alpha.center() + (outside - alpha.center()) * (step as f32 / 4.0))]);
         }
         fixture.hold(Modifiers::COMMAND);
-        fixture.frame(vec![pointer::moved(outside)]).frame(vec![pointer::release(outside)]);
+        fixture.frame(vec![pointer::moved(outside)]).frame_held(vec![pointer::release(outside)]);
         fixture.hold(Modifiers::NONE);
         fixture.settle();
         let layout = workspace.borrow().layout().clone();
