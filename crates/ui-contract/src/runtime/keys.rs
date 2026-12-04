@@ -28,9 +28,9 @@ pub use claims::capture;
 pub use claims::claim;
 #[doc(hidden)]
 pub use claims::take_claimed;
-pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
 pub use claims::take_first_claimed;
+pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};

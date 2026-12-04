@@ -1111,6 +1111,13 @@ fn nudge_of(press: &Press) -> Option<Nudge> {
     Some(Nudge { direction, mods: press.mods, held: press.held.clone() })
 }
 
+/// Whether `node` is a component's own focusable sub-node with no focus stop of its own (a radial menu item): a Focus
+/// or Click request on it reaches its owner as `Intent::Access` naming the part. A collection item's node is not one:
+/// the focus request makes its row the current item, and a Click activates the collection as before.
+fn stopless_part(ctx: &Context, node: &Node) -> bool {
+    node.part.is_some_and(|part| part.key != crate::contract::items::ITEM_NODE) && focus::stop_rec(ctx, (node.owner, node.part)).is_none()
+}
+
 /// Routes an AccessKit action request to the owner of its target node, whatever the focus (9.2 rule 2). A request
 /// that acts on a disabled node is dropped before it moves focus.
 fn route_access(
@@ -1167,7 +1174,7 @@ fn route_access(
         // In any component, a focusable sub-node with no focus stop of its own (a pointer-only part, such as a radial
         // menu item) reaches its owner as `Intent::Access(Focus)` naming the part: the component decides what focusing
         // it means. A sub-node with a stop, and the component's own node, take the focus above and send no intent.
-        ActionKind::Focus if node.focusable && (node.part.is_none() || focus::stop_rec(ctx, (node.owner, node.part)).is_some()) => {}
+        ActionKind::Focus if node.focusable && !stopless_part(ctx, &node) => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
                 // A sub-node with no stop of its own (a chevron) names its part: the component decides what it opens.
@@ -1186,7 +1193,7 @@ fn route_access(
                 }
             }
         }
-        ActionKind::Click if node.part.is_some() && (!node.focusable || focus::stop_rec(ctx, (node.owner, node.part)).is_none()) => {
+        ActionKind::Click if node.part.is_some() && (!node.focusable || stopless_part(ctx, &node)) => {
             push(routed, owner, Intent::Access(request.request(node.part)), false);
         }
         ActionKind::Click => match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {

@@ -113,7 +113,7 @@ const TOGGLE_CELL: craft_behavior::PartKey = craft_behavior::PartKey::new("toggl
 const ROW: craft_behavior::PartKey = craft_behavior::PartKey::new("items_row");
 /// The part an item row's own access node stands for in the collection: AccessKit requests on the row's node reach
 /// the collection under this part, the index being the hash of the row's key.
-const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
 
 /// The part of a collection that stands for the section row `key` (`ItemSource::section_stop`): the item step builds
 /// no row for it, so the access node that AccessKit focus goes to while the section holds the lead, and the pointer
