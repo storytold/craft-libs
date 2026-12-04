@@ -21,5 +21,5 @@ name = "pointer-art-monochrome-ink"
 kind = "marker"
 rule = "raw-colour/const"
 path = "crates/ui-contract/src/primitives/pointer_art.rs"
-reason = "The monochrome drawing cursor uses fixed black and white to contrast with arbitrary artwork."
-count = 1
+reason = "The monochrome drawing cursor and a brush ring toned by its backdrop use fixed black and white to contrast with arbitrary artwork."
+count = 3

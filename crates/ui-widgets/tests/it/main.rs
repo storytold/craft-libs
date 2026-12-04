@@ -38,6 +38,7 @@ pub(crate) mod shrinking_tab_look;
 pub(crate) mod suite_rtl;
 pub(crate) mod suite_rules;
 pub(crate) mod suite_title;
+pub(crate) mod tab_content_entry;
 pub(crate) mod tab_underline;
 pub(crate) mod table;
 pub(crate) mod tabs;
