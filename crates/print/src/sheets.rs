@@ -10,6 +10,10 @@
 //! streams, FlateDecode with PNG predictors), the page tree and each page's boxes and rotation.
 //! Every length, count and depth is bounded, and anything unreadable is an [`Error`], never a
 //! panic: the caller's PDF is input like any other.
+//!
+//! CUPS reads the sheets too, to tell Apple's filter which way they run
+//! (`crate::turns_landscape`); the plan and the update that rewrites them are Windows' alone, so
+//! they are built only there (and for tests).
 
 use crate::Error;
 
@@ -28,6 +32,7 @@ const MAX_OBJECT_NODES: usize = 32_000;
 const MAX_OBJECT_TOKENS: usize = 1 << 20;
 const MAX_SECTIONS: usize = 256;
 /// The most the page objects of repeated copies ([`Repeat`]) may take, in bytes.
+#[cfg(any(test, windows))]
 const MAX_REPEATED: usize = 64 << 20;
 /// A page without a MediaBox (invalid, but readers accept it) is US Letter.
 const DEFAULT_MEDIA: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
@@ -39,13 +44,18 @@ fn unreadable(detail: &str) -> Error {
 }
 
 mod object;
+#[cfg(any(test, windows))]
 mod plan;
 mod read;
+#[cfg(any(test, windows))]
 mod update;
 mod xref;
 
+#[cfg(any(test, windows))]
 pub(crate) use plan::{Edit, Fit, plan};
-pub(crate) use read::{Sheet, Sheets, read};
+pub(crate) use read::read;
+#[cfg(any(test, windows))]
+pub(crate) use read::{Sheet, Sheets};
 #[cfg(windows)]
 pub(crate) use update::Repeat;
 
