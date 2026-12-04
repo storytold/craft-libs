@@ -169,9 +169,32 @@ pub(crate) struct RowGroups {
     ids: Vec<Id>,
 }
 
+/// A place in the running pass's stops that a run reserved for stops a later run of the pass registers
+/// ([`reserve_slot`], [`fill_slot`]): where the stops stand, where the scopes stand, and the scope open there. A dock
+/// reserves one where a host view it shows apart from its docked tree would have run (`DockPanels::group_view_apart`),
+/// so the view's stops keep their place in Tab and F6 order. A slot nothing fills leaves no trace: it is no stop, no
+/// reader of the stops sees it, and the next pass starts with none (`State::rotate`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlotRec {
+    id: Id,
+    /// The index in `State::stops` the filling run's stops go in at.
+    at: usize,
+    /// The index in `State::scope_order` the filling run's scopes go in at.
+    scopes: usize,
+    /// The innermost scope open at the reservation: the filling run's stops and outermost scopes go under it.
+    scope: Option<Id>,
+    /// The reservation's place in the order of the pass's reservations (`State::reserved`), so a run's transcript takes
+    /// only the slots reserved in the run, not one reserved before it at the place the run starts. 0 in a transcript.
+    serial: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) stops: Vec<StopRec>,
+    /// The places reserved in `stops` and `scope_order` for runs later in the pass (`reserve_slot`), until filled.
+    pub(super) slots: Vec<SlotRec>,
+    /// How many reservations were made so far (`reserve_slot`, and each slot a replay reserves again).
+    reserved: u64,
     /// The Tab settings of this pass (`BeginIn::tab_all_controls`, `BeginIn::dialog_tab`), kept for the moves the end
     /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
     pub(crate) tab_all_controls: bool,
@@ -327,6 +350,100 @@ impl State {
     }
 }
 
+/// Reserves the place `id` among the running pass's stops, where they stand now, in the innermost open scope, for the
+/// stops a later run of the pass registers inside [`fill_slot`] with the same id. A run around the reservation that is
+/// replayed later reserves it again, where its stops are ([`Transcript`]). A second reservation of `id` in a pass
+/// replaces the first; a slot nothing fills is dropped with the pass.
+#[doc(hidden)]
+pub fn reserve_slot(ctx: &Context, id: Id) {
+    take_app_widgets(ctx, None);
+    with(ctx, |state| {
+        state.slots.retain(|slot| slot.id != id);
+        let (at, scopes) = (state.stops.len(), state.scope_order.len());
+        let scope = state.open.last().map(|(id, _)| *id);
+        let serial = state.reserve();
+        state.slots.push(SlotRec { id, at, scopes, scope, serial });
+    });
+}
+
+/// Runs `run` and moves the stops and scopes it registered into the place reserved as `id` ([`reserve_slot`]), as if
+/// the run had happened there: its stops and outermost scopes go under the scope that was open at the reservation (as a
+/// replay puts a transcript's under the scope open around it), nested scopes keep their parents, roving groups and row
+/// groups hold no place. Without a reservation of `id` in this pass the registrations stay where they were made. The
+/// app's own widgets `run` drew count as its stops too.
+#[doc(hidden)]
+pub fn fill_slot<R>(ctx: &Context, id: Id, run: impl FnOnce() -> R) -> R {
+    take_app_widgets(ctx, None);
+    let from = with(ctx, |state| (state.stops.len(), state.scope_order.len()));
+    let out = run();
+    take_app_widgets(ctx, None);
+    with(ctx, |state| state.fill_slot(id, from));
+    out
+}
+
+impl State {
+    /// The serial of a new reservation.
+    fn reserve(&mut self) -> u64 {
+        self.reserved += 1;
+        self.reserved
+    }
+
+    /// Moves the stops registered since `from.0` and the scopes since `from.1` into the slot `id`, and takes the slot.
+    /// Every other slot past the place moves along, and so does one reserved later at the same place: two slots
+    /// reserved one after the other with nothing between them are filled in the order they were reserved.
+    fn fill_slot(&mut self, id: Id, from: (usize, usize)) {
+        let Some(found) = self.slots.iter().position(|slot| slot.id == id) else { return };
+        let slot = self.slots.remove(found);
+        let outer = self.open.last().map(|(id, _)| *id);
+        let under = |scope: Option<Id>| if scope == outer { slot.scope } else { scope };
+        let (from_stops, from_scopes) = (from.0.min(self.stops.len()), from.1.min(self.scope_order.len()));
+        let (at, at_scopes) = (slot.at.min(from_stops), slot.scopes.min(from_scopes));
+        let (count, scope_count) = (self.stops.len() - from_stops, self.scope_order.len() - from_scopes);
+        // The other slots behind the filled one move along: those past its place, and those reserved after it at its
+        // place (`found` is the filled slot's index in reservation order), which come after it in Tab and F6 order.
+        for (index, other) in self.slots.iter_mut().enumerate() {
+            let later = index >= found;
+            if other.at > at || (later && other.at == at) {
+                other.at += count;
+            }
+            if other.scopes > at_scopes || (later && other.scopes == at_scopes) {
+                other.scopes += scope_count;
+            }
+        }
+        if at < from_stops {
+            let moved: Vec<StopRec> = self.stops.drain(from_stops..).map(|rec| StopRec { scope: under(rec.scope), ..rec }).collect();
+            // Every index into the stops past the slot moves with them: the start of an open scope and its body marks.
+            for (_, first) in &mut self.open {
+                if *first > at {
+                    *first += count;
+                }
+            }
+            for (first, _) in self.body_from.values_mut() {
+                if *first > at {
+                    *first += count;
+                }
+            }
+            for end in self.body_end.values_mut() {
+                if *end > at {
+                    *end += count;
+                }
+            }
+            self.stops.splice(at..at, moved);
+        } else {
+            for rec in &mut self.stops[from_stops..] {
+                rec.scope = under(rec.scope);
+            }
+        }
+        let moved: Vec<Id> = self.scope_order.drain(from_scopes..).collect();
+        for id in &moved {
+            if let Some(scope) = self.scopes.get_mut(id) {
+                scope.parent = under(scope.parent);
+            }
+        }
+        self.scope_order.splice(at_scopes..at_scopes, moved);
+    }
+}
+
 /// Registers the app's own egui widgets that egui listed as focus candidates since the last take of the running pass
 /// (`Memory::focus_candidates`, in the order they registered with egui), each as a stop of the app's own
 /// (`Stop::host`) with the keys of a pointer control, a text stop for a text edit: every focusable egui widget the app
@@ -439,6 +556,8 @@ pub(crate) struct Mark {
     stops: usize,
     scopes: usize,
     row_sets: usize,
+    /// The serial of the last reservation before the run: the run's reservations come after it.
+    reserved: u64,
     /// The innermost open scope.
     outer: Option<Id>,
 }
@@ -453,6 +572,9 @@ pub(crate) struct Transcript {
     scopes: Vec<(Id, ScopeRec)>,
     groups: Vec<Group>,
     row_sets: Vec<RowGroups>,
+    /// The places the run reserved and nothing in it filled (`reserve_slot`), each with `at` and `scopes` counted from
+    /// the run's first stop and scope: a replay reserves them again, where its stops and scopes are.
+    slots: Vec<SlotRec>,
     /// The scope that was open around the run: a record under it goes under the scope open around the replay.
     outer: Option<Id>,
 }
@@ -483,6 +605,7 @@ impl Transcript {
                 .collect(),
             groups: self.groups.clone(),
             row_sets: self.row_sets.clone(),
+            slots: self.slots.iter().map(|slot| SlotRec { scope: place(slot.scope), ..slot.clone() }).collect(),
             outer,
         }
     }
@@ -502,6 +625,7 @@ impl Transcript {
             .or_else(|| first("scope", &a.scopes, &b.scopes))
             .or_else(|| first("roving group", &a.groups, &b.groups))
             .or_else(|| first("row groups", &a.row_sets, &b.row_sets))
+            .or_else(|| first("slot", &a.slots, &b.slots))
     }
 }
 
@@ -520,6 +644,7 @@ pub(crate) fn mark(ctx: &Context) -> Mark {
         stops: state.stops.len(),
         scopes: state.scope_order.len(),
         row_sets: state.row_sets.len(),
+        reserved: state.reserved,
         outer: state.open.last().map(|(id, _)| *id),
     })
 }
@@ -538,7 +663,13 @@ pub(crate) fn transcript(ctx: &Context, mark: Mark) -> Transcript {
             }
         }
         let row_sets = state.row_sets.get(mark.row_sets..).unwrap_or_default().to_vec();
-        Transcript { stops, scopes, groups, row_sets, outer: mark.outer }
+        let slots = state
+            .slots
+            .iter()
+            .filter(|slot| slot.serial > mark.reserved && slot.at >= mark.stops && slot.scopes >= mark.scopes)
+            .map(|slot| SlotRec { at: slot.at - mark.stops, scopes: slot.scopes - mark.scopes, serial: 0, ..slot.clone() })
+            .collect();
+        Transcript { stops, scopes, groups, row_sets, slots, outer: mark.outer }
     })
 }
 
@@ -550,6 +681,12 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let placed = transcript.placed(state.open.last().map(|(id, _)| *id));
+        let (stops, scopes) = (state.stops.len(), state.scope_order.len());
+        for slot in placed.slots {
+            state.slots.retain(|known| known.id != slot.id);
+            let serial = state.reserve();
+            state.slots.push(SlotRec { at: stops + slot.at, scopes: scopes + slot.scopes, serial, ..slot });
+        }
         for (id, mut scope) in placed.scopes {
             // A replayed scope keeps the opener the last pass held: an overlay's scope, the one kind that notes an opener,
             // took it in the pass that first showed the layer, which ran.

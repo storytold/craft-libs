@@ -320,8 +320,8 @@ pub struct Inherited {
     pub(crate) host: Option<Arc<Host>>,
     #[doc(hidden)]
     pub values: AppValues,
-    /// The context the env was built in: the accessors of tracked inputs note their reads into its records.
-    pub(crate) ctx: Context,
+    /// The context's pass-state identity. Its parked state keeps this env, so the env must not own the context.
+    owner: crate::runtime::pass_state::ContextOwner,
 }
 
 impl Deref for Scoped {
@@ -612,10 +612,10 @@ impl Scoped {
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
     /// whether the key follows every input it holds (`MemoKey::follows`).
-    pub(crate) fn scope_key(&self) -> (u128, bool) {
+    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
         *self.scope_key.get_or_init(|| {
             use crate::contract::{MemoKey, MemoProps as _};
-            let mut key = MemoKey::of_view(&self.ctx);
+            let mut key = MemoKey::of_view(ctx);
             key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
@@ -640,7 +640,7 @@ impl Scoped {
             (&self.format, &self.dates, &self.host).key(&mut key);
             let value_bytes = self.values.key(&mut key);
             #[cfg(feature = "testing")]
-            crate::runtime::measure::count_memo_key_bytes(&self.ctx, key.bytes() + value_bytes);
+            crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes() + value_bytes);
             #[cfg(not(feature = "testing"))]
             let _ = value_bytes;
             (key.finish(), key.follows())
@@ -774,7 +774,7 @@ impl Env {
                     canvas_pattern: root.canvas_pattern,
                     host,
                     values: root.values.clone(),
-                    ctx: ctx.clone(),
+                    owner: crate::runtime::pass_state::context_owner(ctx),
                 }),
                 key,
                 scope_key: std::sync::OnceLock::new(),
