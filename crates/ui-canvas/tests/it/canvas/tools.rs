@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[path = "zoom_min_toggle_tests.rs"]
-mod zoom_min_toggle_tests;
+pub(crate) mod zoom_min_toggle_tests;
 
 /// The document the rigs show.
 const DOCUMENT: Size = Size::new(1200.0, 900.0);
