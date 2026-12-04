@@ -82,6 +82,12 @@ fn generator_from(name: &str, id: &str, opts: &ImportOptions, report: &mut Repor
         "slug" | "black video" => Generator::BlackVideo,
         "color" | "color matte" | "colour matte" => Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] },
         "transparent video" => Generator::TransparentVideo,
+        // A title sits above the picture: as Black Video it would hide every track below it for its
+        // whole length, so it comes in transparent and the report says the text was not kept.
+        "text" => {
+            report.warn_limited(limit, format!("generator \"{name}\": the text is not imported; imported as Transparent Video"));
+            Generator::TransparentVideo
+        }
         "counting leader" | "universal counting leader" => Generator::CountingLeader,
         n if n.starts_with("bars and tone") => Generator::BarsAndTone,
         n => {
