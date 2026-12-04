@@ -22,6 +22,8 @@ mod grayscale;
 mod image_tiles;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
+/// The paper sizes the apps' print dialogs offer, and the CUPS media names they map to.
+pub mod papers;
 pub mod spool;
 pub mod submission;
 
@@ -1131,7 +1133,9 @@ pub fn submit_to_windows_form_cancellable(
     cancel: &Cancel,
 ) -> Result<String, Error> {
     #[cfg(windows)]
-    return windows::submit_with_progress(pdf, job, Some(form), progress, cancel).map(|receipt| receipt.message).map_err(|error| Error::Spool(error.to_string()));
+    return windows::submit_with_progress(pdf, job, Some(form), progress, cancel)
+        .map(|receipt| receipt.message)
+        .map_err(|error| Error::Spool(error.to_string()));
     #[cfg(not(windows))]
     {
         let _ = (pdf, job, form, progress, cancel);
