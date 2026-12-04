@@ -270,6 +270,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// lies on the surface the groups' tab strips do.
     #[prop]
     tab_look: PanelTabLook,
+    /// How the open panel's icon shows ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)); `None`
+    /// keeps the look the tab look gives it.
+    #[prop(into)]
+    active_look: Option<ActiveLook>,
     /// The docked column shows the `line.border` frame an expanded docked column shows, and its flyouts stand as docked
     /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
     #[prop]
@@ -337,6 +341,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             within: Rect::NOTHING,
             card: None,
             tab_look: PanelTabLook::Plain,
+            active_look: None,
             framed: false,
             open,
             view: None,
@@ -375,19 +380,21 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         self.in_look(ui, view, |column, ui| column.show_at(ui, rect, |_, _| ()).output)
     }
 
-    /// Shows the column through `show` with its flyouts' `view`. Beside [`PanelTabLook::Block`] tabs the open panel's
-    /// icon shows on `surface.control`, as the shown tab does ([`ActiveLook::Control`]); the flyouts' groups keep the
-    /// active look around the column.
+    /// Shows the column through `show` with its flyouts' `view`. The open panel's icon shows in the column's own active
+    /// look where one is set ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)), else beside
+    /// [`PanelTabLook::Block`] tabs on `surface.control`, as the shown tab does ([`ActiveLook::Control`]); the flyouts'
+    /// groups keep the active look around the column.
     fn in_look(
         mut self,
         ui: &mut Ui,
         mut view: impl FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<'_>) -> Option<f32> + 'a,
         show: impl FnOnce(Self, &mut Ui) -> IconicColumnOutput<P>,
     ) -> IconicColumnOutput<P> {
-        if self.tab_look != PanelTabLook::Block {
+        let column_look = self.active_look.or((self.tab_look == PanelTabLook::Block).then_some(ActiveLook::Control));
+        let Some(column_look) = column_look else {
             self.view = Some(Box::new(view));
             return show(self, ui);
-        }
+        };
         let outer = Env::of(ui).get::<ActiveLook>();
         self.view = Some(Box::new(move |group, at, ui, body| {
             with_env(
@@ -401,7 +408,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         with_env(
             ui,
             |overrides| {
-                overrides.values.set(ActiveLook::Control);
+                overrides.values.set(column_look);
             },
             |ui| show(self, ui),
         )
