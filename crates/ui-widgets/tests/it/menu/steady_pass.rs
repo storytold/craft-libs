@@ -1,6 +1,7 @@
 //! An open menu in a pass with no measuring run, where each row registers with its level as the row runs: the letter
 //! each row announces, and how often a row's shortcut is measured.
 
+use craft_host::target::Os;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::{Fixture, last_pass_measure_asks, last_pass_measuring_runs, trial};
@@ -16,7 +17,8 @@ fn a_row_announces_the_letter_it_has_among_all_its_siblings() {
             MenuItem::new("&Select All").show(ui);
         });
     });
-    fixture.settle();
+    // A Mac menu has no access letters.
+    fixture.os(Os::Linux).settle();
     for frame in 0..3 {
         let key = |fixture: &Fixture, label: &str| {
             let row = fixture.by_label(label).expect("the menu shows the row");

@@ -2,10 +2,11 @@
 
 use super::BodyHooks;
 use super::reorder::REORDER_SCOPE;
-use crate::contract::{Container, ContainerProps, Cx, DragBand, Mount, QuietHeader, Scroll};
+use super::view::ContainerPass;
+use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::env::{AppValues, ArenaId, Scoped, ScrollOwner};
-use crate::style::{ComponentStyle as _, SurfaceKind};
+use crate::style::SurfaceKind;
 use craft_i18n::Direction;
 use egui::{Context, Id, Vec2};
 
@@ -24,8 +25,8 @@ pub(super) struct BodyScope {
 }
 
 /// The surface a container paints under its regions: its props' surface, else its style's in its current state.
-pub(super) fn own_surface<C: Container>(props: &ContainerProps, cx: &Cx<'_, C>) -> Option<SurfaceKind> {
-    props.surface.or_else(|| cx.style.surface().and_then(|look| look.kind_in(&cx.core.state)))
+pub(super) fn own_surface(props: &ContainerProps, pass: &dyn ContainerPass<'_>) -> Option<SurfaceKind> {
+    props.surface.or_else(|| pass.style_surface())
 }
 
 /// Registers the container as an instance of its command scope and of the window scope of its window.
@@ -137,7 +138,8 @@ impl BodyHooks<'_> {
         } else if props.label.is_some() {
             scoped.bracket = None;
         }
-        scoped.transform = props.transform;
+        // `scoped` starts as the enclosing scope's: nested zooms multiply.
+        scoped.view_scale *= props.transform.map_or(1.0, |transform| transform.scale);
         scoped.content_column = content_column;
         scoped.given_column = !content_column && matches!(props.layout, crate::layout::BodyLayout::Stack);
         scoped.row_room = None;

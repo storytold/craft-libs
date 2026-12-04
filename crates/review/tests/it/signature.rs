@@ -207,10 +207,10 @@ fn a_file_dropped_on_the_pad_is_imported_and_the_window_gets_none() {
     assert_paper_gone(image.rgba());
 }
 
-/// A drop reaches a veil's body in the pass that receives it and in no other: the frame's second pass has no input of
-/// its own, and later frames have no drop.
+/// A drop reaches a veil's body exactly once, after the arrival frame resolves the current targets and layers.
+/// Neither the arrival frame's rerun nor any subsequent rerun repeats it.
 #[trial]
-fn a_drop_reaches_the_veils_body_in_the_pass_that_receives_it() {
+fn a_drop_reaches_the_veils_body_once_after_resolution() {
     let seen = Rc::new(RefCell::new(Vec::<usize>::new()));
     let log = Rc::clone(&seen);
     let mut frame = move |ui: &mut Ui| {
@@ -236,11 +236,11 @@ fn a_drop_reaches_the_veils_body_in_the_pass_that_receives_it() {
     assert!(seen.borrow().is_empty(), "hovering files are not a drop");
     frames.drop_files(&["photo.png"]);
     frames.frame(vec![moved(over)], &mut frame);
-    let at_drop = seen.borrow().clone();
-    assert!(!at_drop.is_empty(), "the body sees the drop in the pass that receives it");
-    assert!(at_drop.iter().all(|&pass| pass == 0), "the rerun pass sees no drop: {at_drop:?}");
+    assert!(seen.borrow().is_empty(), "the arrival frame resolves targets; neither pass delivers yet");
+    frames.idle(1, &mut frame);
+    assert_eq!(*seen.borrow(), [0], "the next frame's first pass delivers once, not its rerun");
     frames.idle(3, &mut frame);
-    assert_eq!(*seen.borrow(), at_drop, "later frames see no drop");
+    assert_eq!(*seen.borrow(), [0], "later frames see no drop");
 }
 
 /// What a settings file can hold under the signatures key: the form [`SignatureSettings`] writes, with any text in it.
