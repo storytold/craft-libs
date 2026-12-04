@@ -1092,6 +1092,16 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
     export_as(doc, TEMPLATE_MIME)
 }
 
+/// Adds to `w` the pictures and objects written for the headers and footers of `hw`. Not when the
+/// file's own master pages stand in for them (`kept_pages`): the copies would be named by nothing.
+fn add_header_files(w: &mut Writer, hw: &mut Writer) {
+    if !w.kept_pages {
+        w.pictures.append(&mut hw.pictures);
+        w.objects.append(&mut hw.objects);
+        w.object_dirs.append(&mut hw.object_dirs);
+    }
+}
+
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
@@ -1268,9 +1278,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         &format!("{draw_xml}{named_text_xml}<style:style style:name=\"Frame\" style:family=\"graphic\"/><style:style style:name=\"Graphics\" style:family=\"graphic\"/></office:styles>"),
         1,
     );
-    w.pictures.append(&mut hw.pictures);
-    w.objects.append(&mut hw.objects);
-    w.object_dirs.append(&mut hw.object_dirs);
+    add_header_files(&mut w, &mut hw);
     let meta = meta_xml(&flow.meta, &doc.core, &doc.custom_props);
     // With the file's properties WordCraft doesn't model.
     let meta = match kept {
