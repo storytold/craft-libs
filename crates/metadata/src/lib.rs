@@ -35,6 +35,7 @@ mod iptc;
 pub mod jxl;
 pub mod mpf;
 pub mod sequence;
+pub mod shutter;
 pub mod tags;
 mod xmp;
 mod xmp_merge;
@@ -48,6 +49,7 @@ pub use geom::{Orientation, Point, Rect};
 pub use gpx::{GpxError, Match, TrackPoint, Tracklog, parse_gpx};
 pub use iptc::parse_iptc;
 pub use sequence::{CaptureSequence, Drive};
+pub use shutter::{Shutter, ShutterKind};
 pub use tags::{TagRow, file_tag_rows, tag_rows};
 pub use xmp::{
     CRS_NS, XmpData, XmpError, XmpNamespace, XmpValue, XmpWrite, parse_gps_position, parse_xmp, parse_xmp_with, write_xmp, write_xmp_with,
@@ -171,6 +173,10 @@ pub struct Metadata {
     /// ([`sequence`]; Sony only for now). Read-only camera data: not written back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_sequence: Option<CaptureSequence>,
+    /// The shutter the photo was taken with and the camera's count of mechanical releases, from its maker notes
+    /// ([`shutter`]; the Sony a7 V only for now). Read-only camera data: not written back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<Shutter>,
     /// Fujifilm in-camera film recipe from the MakerNote. Not written back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuji_recipe: Option<FujiRecipe>,
@@ -274,6 +280,9 @@ impl Metadata {
         }
         if self.capture_sequence.is_none() {
             self.capture_sequence = other.capture_sequence;
+        }
+        if self.shutter.is_none() {
+            self.shutter = other.shutter;
         }
         if self.fuji_recipe.is_none() {
             self.fuji_recipe.clone_from(&other.fuji_recipe);

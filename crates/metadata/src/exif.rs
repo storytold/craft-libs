@@ -35,6 +35,7 @@ pub fn try_read_exif_with(bytes: &[u8], opts: &ParseOptions) -> Result<Metadata,
     // the maker note's values are offsets into the stream, which `from_tiff` doesn't have
     m.focus = crate::focus::read(data, &tiff, m.make.as_deref(), m.model.as_deref(), m.orientation);
     m.capture_sequence = crate::sequence::read(data, &tiff, m.make.as_deref(), m.model.as_deref());
+    m.shutter = crate::shutter::read(data, &tiff, m.make.as_deref(), m.model.as_deref());
     Ok(m)
 }
 

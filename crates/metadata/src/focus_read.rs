@@ -38,8 +38,20 @@ const MAX_SEGMENTS: usize = 1024;
 /// Entries read from one IFD (the TIFF reader's limit).
 const MAX_ENTRIES: u64 = 8192;
 
-/// The tags whose values [`crate::focus`] and [`crate::sequence`] read from a Sony maker note.
-const NOTE_TAGS: [u16; 9] = [0x201b, 0x201c, 0x2021, 0x2027, 0x2037, 0x9402, sequence::RELEASE_MODE, sequence::SEQUENCE_NUMBER, sequence::TAG_9400];
+/// The tags whose values [`crate::focus`], [`crate::sequence`] and [`crate::shutter`] read from a Sony maker note.
+const NOTE_TAGS: [u16; 11] = [
+    0x201b,
+    0x201c,
+    0x2021,
+    0x2027,
+    0x2037,
+    0x9402,
+    sequence::RELEASE_MODE,
+    sequence::SEQUENCE_NUMBER,
+    sequence::TAG_9400,
+    crate::shutter::FRONT_CURTAIN,
+    crate::shutter::TAG_9050,
+];
 
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +60,8 @@ pub struct HeaderRead {
     pub focus: Option<FocusPoint>,
     /// The drive mode and frame number a whole-file read gives ([`crate::extract`]`(file).capture_sequence`).
     pub sequence: Option<CaptureSequence>,
+    /// The shutter a whole-file read gives ([`crate::extract`]`(file).shutter`).
+    pub shutter: Option<crate::Shutter>,
     /// Bytes read from the file.
     pub bytes_read: u64,
 }
@@ -67,8 +81,8 @@ pub fn read_header(len: u64, read_at: &mut dyn FnMut(u64, &mut [u8]) -> io::Resu
     } else {
         None
     };
-    let (focus, sequence) = found.map(|m| (m.focus, m.capture_sequence)).unwrap_or_default();
-    Ok(HeaderRead { focus, sequence, bytes_read: reader.bytes })
+    let (focus, sequence, shutter) = found.map(|m| (m.focus, m.capture_sequence, m.shutter)).unwrap_or_default();
+    Ok(HeaderRead { focus, sequence, shutter, bytes_read: reader.bytes })
 }
 
 struct Reader<'a> {
