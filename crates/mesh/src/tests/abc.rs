@@ -505,3 +505,83 @@ fn written_uv_values_carry_their_scope() {
     let carried = header_names(&bytes, ".vals").into_iter().any(|at| bytes[at + 4 + ".vals".len()..].starts_with(&tail));
     assert!(carried, "the indexed uv .vals has no geoScope");
 }
+
+#[test]
+fn single_samples_are_marked_constant_and_keep_their_time_sampling() {
+    let limits = Limits::default();
+    let scene = written_scene();
+    let still = write(&scene, &limits).unwrap();
+    // A still property: info, then one sample (no time sampling).
+    let at = header_names(&still, ".faceIndices")[0];
+    assert_ne!(u32_at(&still, at - 8) & 0x800, 0);
+    assert_eq!(u32_at(&still, at - 4), 1);
+    let frames = |n: usize| vec![scene.meshes[0].positions.clone(); n];
+    // Three samples of `P` are not constant; one animated sample is, on time sampling 1.
+    for (n, constant) in [(3usize, false), (1, true)] {
+        let times = (0..n).map(|t| t as f64).collect();
+        let bytes = write_animated(&scene, &Animated { times, positions: vec![(0, frames(n))], ..Animated::default() }, &limits).unwrap();
+        let at = header_names(&bytes, ".selfBnds")[0];
+        let info = u32_at(&bytes, at - 12);
+        assert_eq!((info & 0x800 != 0, info & 0x100 != 0), (constant, true), "{n} samples");
+        assert_eq!([u32_at(&bytes, at - 8), u32_at(&bytes, at - 4)], [n as u32, 1]);
+    }
+}
+
+fn u64_at(bytes: &[u8], at: u64) -> u64 {
+    let at = at as usize;
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+fn group_children(bytes: &[u8], group: u64) -> Vec<u64> {
+    (0..u64_at(bytes, group)).map(|i| u64_at(bytes, group + 8 + 8 * i)).collect()
+}
+
+/// The archive's top object.
+fn top_object(bytes: &[u8]) -> u64 {
+    group_children(bytes, u64_at(bytes, 8))[2]
+}
+
+/// The last 32 bytes of an object's header: the digests of its properties and its children.
+fn object_digests(bytes: &[u8], object: u64) -> Vec<u8> {
+    let header = *group_children(bytes, object).last().unwrap() & !DATA_BIT;
+    let len = u64_at(bytes, header) as usize;
+    let end = header as usize + 8 + len;
+    bytes[end - OBJECT_HASH_BYTES..end].to_vec()
+}
+
+#[test]
+fn object_digests_follow_their_content() {
+    let limits = Limits::default();
+    let mut scene = Scene::from_meshes(vec![tri_mesh(), tri_mesh()], Vec::new());
+    let same = write(&scene, &limits).unwrap();
+    // The top object holds its properties, the two nodes, then its header.
+    let kids = group_children(&same, top_object(&same));
+    let first = object_digests(&same, kids[1]);
+    assert_ne!(first, vec![0u8; OBJECT_HASH_BYTES]);
+    assert_eq!(object_digests(&same, kids[2]), first, "equal content, equal digests");
+
+    scene.meshes[1].positions[0][0] = 0.5;
+    let moved = write(&scene, &limits).unwrap();
+    let kids = group_children(&moved, top_object(&moved));
+    assert_eq!(object_digests(&moved, kids[1]), first);
+    assert_ne!(object_digests(&moved, kids[2]), first, "a moved point changes its node's digest");
+    assert_ne!(object_digests(&moved, top_object(&moved)), object_digests(&same, top_object(&same)));
+}
+
+#[test]
+fn bounds_hold_the_points_as_stored() {
+    // 16777217 is not a 32-bit float: the point is stored as 16777216, and so is its bound.
+    let mut mesh = tri_mesh();
+    mesh.positions[1][0] = 16_777_217.0;
+    let bytes = write(&Scene::from_meshes(vec![mesh], Vec::new()), &Limits::default()).unwrap();
+    let has = |v: f64| bytes.windows(8).any(|w| w == v.to_le_bytes());
+    assert!(has(16_777_216.0));
+    assert!(!has(16_777_217.0));
+}
+
+#[test]
+fn the_writer_refuses_normals_too_large_for_32_bit_floats() {
+    let mut scene = written_scene();
+    scene.meshes[0].normals[0] = [1e39, 0.0, 0.0];
+    assert!(matches!(write(&scene, &Limits::default()), Err(Error::Malformed(_))));
+}

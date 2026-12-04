@@ -94,7 +94,7 @@ pub fn write_animated(scene: &Scene, animated: &Animated, limits: &Limits) -> Re
         let group = w.node(&ctx, r, 0)?;
         top.push((names.unique(&node_name(scene, r)), XFORM, group));
     }
-    let top = w.object(Vec::new(), &top)?;
+    let top = w.object(Vec::new(), &top)?.group;
 
     let mut samplings = Vec::new();
     push_sampling(&mut samplings, 1, 1.0, &[0.0]);
@@ -168,6 +168,15 @@ struct P {
     /// Its time sampling: 0, the default, or 1, the sample times of [`Animated`].
     sampling: u32,
     group: u64,
+    /// A digest of its content: its samples, or its header and the digests of its properties.
+    hash: [u8; KEY_BYTES],
+}
+
+/// A written object: its group and a digest of its properties and children.
+#[derive(Clone, Copy)]
+struct Obj {
+    group: u64,
+    hash: [u8; KEY_BYTES],
 }
 
 /// The time sampling of a property: [`ANIMATED`] for one that changes at [`Animated::times`]
@@ -206,17 +215,23 @@ fn f32s(v: impl IntoIterator<Item = f64>) -> Vec<u8> {
     v.into_iter().flat_map(|x| (x as f32).to_le_bytes()).collect()
 }
 
-/// Points as 32-bit floats; a value too large for one (which would become infinite) is an error.
-fn points_f32(points: &[[f64; 3]]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(points.len() * 12);
-    for x in points.iter().flatten() {
+/// Vectors (positions or normals, named by `what`) as 32-bit floats; a value too large for one
+/// (which would become infinite) is an error.
+fn checked_f32s(vectors: &[[f64; 3]], what: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(vectors.len() * 12);
+    for x in vectors.iter().flatten() {
         let v = *x as f32;
         if !v.is_finite() {
-            return Err(Error::Malformed(format!("{KIND}: position {x} is too large for a 32-bit float")));
+            return Err(Error::Malformed(format!("{KIND}: {what} value {x} is too large for a 32-bit float")));
         }
         out.extend_from_slice(&v.to_le_bytes());
     }
     Ok(out)
+}
+
+/// Points as the 32-bit floats they are stored as.
+fn as_stored(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    points.iter().map(|p| p.map(|v| f64::from(v as f32))).collect()
 }
 
 fn f64s(v: impl IntoIterator<Item = f64>) -> Vec<u8> {
@@ -289,8 +304,13 @@ impl Writer {
         }
         let group = self.group(&kids)?;
         let kind: u32 = if array { 2 } else { 1 };
-        let info = kind | (2 << 2) | (pod << 4) | (extent << 12);
-        Ok(P { name: name.into(), meta: meta.into(), info, samples: samples.len(), sampling: STILL, group })
+        let mut info = kind | (2 << 2) | (pod << 4) | (extent << 12);
+        if samples.len() == 1 {
+            // A single sample is constant: the same value at every time.
+            info |= 0x800;
+        }
+        let keys: Vec<u8> = samples.iter().map(Vec::as_slice).flat_map(key).collect();
+        Ok(P { name: name.into(), meta: meta.into(), info, samples: samples.len(), sampling: STILL, group, hash: key(&keys) })
     }
 
     fn compound(&mut self, name: &str, meta: &str, props: Vec<P>) -> Result<P> {
@@ -313,29 +333,38 @@ impl Writer {
         let mut children: Vec<u64> = props.iter().map(|p| p.group).collect();
         children.push(self.data(&header)?);
         let group = self.group(&children)?;
-        Ok(P { name: name.into(), meta: meta.into(), info: 2 << 2, samples: 0, sampling: STILL, group })
+        let mut digest = header;
+        digest.extend(props.iter().flat_map(|p| p.hash));
+        Ok(P { name: name.into(), meta: meta.into(), info: 2 << 2, samples: 0, sampling: STILL, group, hash: key(&digest) })
     }
 
-    /// An object: its properties, then its children (name, metadata, group).
-    fn object(&mut self, props: Vec<P>, children: &[(String, &str, u64)]) -> Result<u64> {
-        let props = self.compound("", "", props)?.group;
+    /// An object: its properties, then its children (name, metadata, object). Its header ends
+    /// with a digest of its properties and one of its children (names, metadata and digests).
+    fn object(&mut self, props: Vec<P>, children: &[(String, &str, Obj)]) -> Result<Obj> {
+        let props = self.compound("", "", props)?;
         let mut header = Vec::new();
-        for (name, meta, _) in children {
+        let mut of_children = Vec::new();
+        for (name, meta, child) in children {
             let name_len = u32::try_from(name.len()).map_err(|_| too_large(KIND, "an object name is too long"))?;
+            let start = header.len();
             header.extend_from_slice(&name_len.to_le_bytes());
             header.extend_from_slice(name.as_bytes());
             header.push(0xff);
             header.extend_from_slice(&(meta.len() as u32).to_le_bytes());
             header.extend_from_slice(meta.as_bytes());
+            of_children.extend_from_slice(&header[start..]);
+            of_children.extend_from_slice(&child.hash);
         }
-        header.extend_from_slice(&[0; OBJECT_HASH_BYTES]);
-        let mut kids = vec![props];
-        kids.extend(children.iter().map(|c| c.2));
+        let hashes = [props.hash, key(&of_children)].concat();
+        debug_assert_eq!(hashes.len(), OBJECT_HASH_BYTES);
+        header.extend_from_slice(&hashes);
+        let mut kids = vec![props.group];
+        kids.extend(children.iter().map(|c| c.2.group));
         kids.push(self.data(&header)?);
-        self.group(&kids)
+        Ok(Obj { group: self.group(&kids)?, hash: key(&hashes) })
     }
 
-    fn node(&mut self, ctx: &Ctx, index: usize, depth: usize) -> Result<u64> {
+    fn node(&mut self, ctx: &Ctx, index: usize, depth: usize) -> Result<Obj> {
         self.visits += 1;
         if self.visits > ctx.limits.max_nodes || depth > ctx.limits.max_depth {
             return Err(too_large(
@@ -377,7 +406,7 @@ impl Writer {
         self.object(vec![xform], &children)
     }
 
-    fn mesh(&mut self, ctx: &Ctx, index: usize) -> Result<u64> {
+    fn mesh(&mut self, ctx: &Ctx, index: usize) -> Result<Obj> {
         let scene = ctx.scene;
         let mesh = scene.meshes.get(index).ok_or_else(|| Error::Malformed(format!("{KIND}: mesh {index} does not exist")))?;
         if i32::try_from(mesh.positions.len()).is_err() {
@@ -398,7 +427,7 @@ impl Writer {
                 for c in f.iter().rev() {
                     indices.push(c.position as i32);
                     if has_normals {
-                        normals.extend(mesh.normals.get(c.normal as usize).copied().unwrap_or_default());
+                        normals.push(mesh.normals.get(c.normal as usize).copied().unwrap_or_default());
                     }
                     if has_uvs {
                         uv_indices.push(c.uv);
@@ -418,8 +447,9 @@ impl Writer {
             Some(f) => (f.iter().map(Vec::as_slice).collect(), ANIMATED),
             None => (vec![mesh.positions.as_slice()], STILL),
         };
-        let points: Vec<Vec<u8>> = frames.iter().copied().map(points_f32).collect::<Result<_>>()?;
-        let boxes: Vec<Vec<u8>> = frames.iter().map(|f| f64s(bounds(f))).collect();
+        let points: Vec<Vec<u8>> = frames.iter().map(|f| checked_f32s(f, "position")).collect::<Result<_>>()?;
+        // The bounds of the points as stored, rounded to 32-bit floats.
+        let boxes: Vec<Vec<u8>> = frames.iter().map(|f| f64s(bounds(&as_stored(f)))).collect();
         let mut props = vec![
             self.property("P", "interpretation=point", true, F32, 3, &points)?.on(sampling),
             self.property(".faceIndices", "", true, I32, 1, &[i32s(&indices)])?,
@@ -427,7 +457,7 @@ impl Writer {
             self.property(".selfBnds", "interpretation=box", false, F64, 6, &boxes)?.on(sampling),
         ];
         if has_normals {
-            props.push(self.property("N", "geoScope=fvr;interpretation=normal", true, F32, 3, &[f32s(normals)])?);
+            props.push(self.property("N", "geoScope=fvr;interpretation=normal", true, F32, 3, &[checked_f32s(&normals, "normal")?])?);
         }
         if let Some(set) = uv_set.filter(|_| has_uvs) {
             // Readers take the scope from the values, so they carry it as well as the compound.

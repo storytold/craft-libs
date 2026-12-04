@@ -17,8 +17,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   identity), and a `PolyMesh` per mesh with `P`, face indices and counts,
   `.selfBnds`, per-corner `N` and indexed `uv`, plus a `FaceSet` per material. `abc::write_animated`
   also writes node transforms and mesh positions at a list of times on an acyclic time sampling.
-  Input is checked (finite, increasing times, one value per sample, positions that fit a 32-bit float) and the output is bounded by
-  `Limits`.
+  Input is checked (finite, increasing times, one value per sample, positions and normals that
+  fit a 32-bit float). The output may be at most `Limits::max_data_bytes`, and the hierarchy at
+  most `max_depth` deep with at most `max_nodes` nodes. Single-sample properties are marked
+  constant, and each object carries digests of its properties and children.
 
 ### craft-dwg
 
