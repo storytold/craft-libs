@@ -16,5 +16,6 @@ configured worker, conversions are refused rather than run in the current proces
 produced itself). Conversions, once a worker is configured but cannot start, also fail closed.
 
 The bridge is not built for `wasm32` or FreeBSD/aarch64. Those targets retain the public API and
-return a clear unsupported-build error. The `acadrust` 0.6.6 dependency is used unmodified under
-MPL-2.0; its license and third-party notices are in `licenses/dwg/` at the workspace root.
+return a clear unsupported-build error. The `acadrust` 0.6.6 dependency comes from the
+[storytold/acadrust](https://github.com/storytold/acadrust) fork at tag `storytold/v0.6.6`, otherwise
+unmodified, under MPL-2.0; its license and third-party notices are in `licenses/dwg/` at the workspace root.
