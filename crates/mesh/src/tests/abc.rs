@@ -1,5 +1,6 @@
 use super::*;
 use crate::abc::{Animated, Timeline, read, read_at, timeline, write, write_animated};
+use std::collections::HashSet;
 
 const DATA_BIT: u64 = 1 << 63;
 const OGAWA_MAGIC: &[u8] = b"Ogawa";
@@ -584,4 +585,63 @@ fn the_writer_refuses_normals_too_large_for_32_bit_floats() {
     let mut scene = written_scene();
     scene.meshes[0].normals[0] = [1e39, 0.0, 0.0];
     assert!(matches!(write(&scene, &Limits::default()), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn many_siblings_with_one_name_each_get_their_own() {
+    let mut scene = Scene::default();
+    for _ in 0..10_000 {
+        scene.roots.push(scene.nodes.len());
+        scene.nodes.push(Node { name: "part".into(), ..Node::default() });
+    }
+    // A sibling already named like a suffix the others would take.
+    scene.nodes[1].name = "part_3".into();
+    let limits = Limits::default();
+    let back = read(&write(&scene, &limits).unwrap(), &limits).unwrap();
+    let names: HashSet<String> = back.roots.iter().map(|r| back.nodes[*r].name.clone()).collect();
+    assert_eq!(names.len(), 10_000);
+    for name in ["part", "part_2", "part_3", "part_4", "part_10000"] {
+        assert!(names.contains(name), "{name}");
+    }
+}
+
+#[test]
+fn the_writer_refuses_still_transforms_that_are_not_finite() {
+    let mut scene = written_scene();
+    scene.nodes[1].transform[12] = f64::NAN;
+    assert!(matches!(write(&scene, &Limits::default()), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn parts_of_one_material_share_a_face_set() {
+    // Red, blue, then red again: two face sets, red first.
+    let mut scene = written_scene();
+    let mut again = scene.meshes[0].parts[0].clone();
+    again.corners.reverse();
+    scene.meshes[0].parts.push(again);
+    let bytes = write(&scene, &Limits::default()).unwrap();
+    assert_eq!(header_names(&bytes, ".faces").len(), 2);
+    let back = read(&bytes, &Limits::default()).unwrap();
+    let (mut want, got) = (faces(&scene), faces(&back));
+    assert_eq!(want.len(), got.len());
+    for g in &got {
+        let at = want.iter().position(|w| close(std::slice::from_ref(w), std::slice::from_ref(g)));
+        want.remove(at.unwrap_or_else(|| panic!("{g:?} was not written")));
+    }
+}
+
+#[test]
+fn face_sets_carry_bounds_at_every_sample() {
+    let scene = written_scene();
+    let limits = Limits::default();
+    // The mesh and its two face sets.
+    assert_eq!(header_names(&write(&scene, &limits).unwrap(), ".selfBnds").len(), 3);
+    let frames = vec![scene.meshes[0].positions.clone(); 2];
+    let animated = Animated { times: vec![0.0, 1.0], positions: vec![(0, frames)], ..Animated::default() };
+    let bytes = write_animated(&scene, &animated, &limits).unwrap();
+    let bounds = header_names(&bytes, ".selfBnds");
+    assert_eq!(bounds.len(), 3);
+    for at in bounds {
+        assert_eq!([u32_at(&bytes, at - 8), u32_at(&bytes, at - 4)], [2, 1]);
+    }
 }

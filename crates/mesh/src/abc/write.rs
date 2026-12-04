@@ -138,20 +138,28 @@ struct Ctx<'a> {
 
 /// Object names, unique among their siblings and without the path separator.
 #[derive(Default)]
-struct Names(HashSet<String>);
+struct Names {
+    /// The names taken so far.
+    used: HashSet<String>,
+    /// Per base name, the suffix to try next, so repeated names do not search from the start.
+    next: HashMap<String, usize>,
+}
 
 impl Names {
     fn unique(&mut self, name: &str) -> String {
         let base: String = name.chars().map(|c| if c == '/' || c.is_control() { '_' } else { c }).collect();
         let base = if base.is_empty() { "object".to_string() } else { base };
-        let mut name = base.clone();
-        // Each sibling takes one name, so this ends within as many tries as there are siblings.
-        let mut n = 1usize;
-        while !self.0.insert(name.clone()) {
+        // A suffix is skipped only when another sibling took that exact name, so this ends
+        // within as many tries as there are siblings.
+        let mut n = self.next.get(&base).copied().unwrap_or(1);
+        loop {
+            let name = if n == 1 { base.clone() } else { format!("{base}_{n}") };
             n += 1;
-            name = format!("{base}_{n}");
+            if self.used.insert(name.clone()) {
+                self.next.insert(base, n);
+                return name;
+            }
         }
-        name
     }
 }
 
@@ -378,6 +386,9 @@ impl Writer {
             Some(frames) => (*frames, ANIMATED),
             None => (std::slice::from_ref(&node.transform), STILL),
         };
+        if frames.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Malformed(format!("{KIND}: the transform of node {index} has a value that is not finite")));
+        }
         let mats: Vec<Vec<u8>> = frames.iter().map(|m| f64s(m.iter().copied())).collect();
         // Every sample inherits its parent's transform.
         let inherits = vec![vec![1u8]; mats.len()];
@@ -417,10 +428,18 @@ impl Writer {
         let has_normals = !mesh.normals.is_empty() && corners().all(|c| c.normal != NONE);
         let has_uvs = uv_set.is_some_and(|s| !s.is_empty()) && corners().all(|c| c.uv != NONE);
         let (mut indices, mut counts, mut normals, mut uv_indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        // Faces of each material, in the order the materials first appear.
+        // Faces of each material, in the order the materials first appear, and where each
+        // material is in that list.
         let mut sets: Vec<(usize, Vec<i32>)> = Vec::new();
+        let mut slot_of: HashMap<usize, usize> = HashMap::new();
         let mut face = 0i32;
         for part in &mesh.parts {
+            let slot = part.material.map(|m| {
+                *slot_of.entry(m).or_insert_with(|| {
+                    sets.push((m, Vec::new()));
+                    sets.len() - 1
+                })
+            });
             for f in part.faces() {
                 counts.push(i32::try_from(f.len()).map_err(|_| too_large(KIND, "a face has too many corners"))?);
                 // Alembic winds faces clockwise.
@@ -433,11 +452,8 @@ impl Writer {
                         uv_indices.push(c.uv);
                     }
                 }
-                if let Some(m) = part.material {
-                    match sets.iter_mut().find(|(k, _)| *k == m) {
-                        Some((_, faces)) => faces.push(face),
-                        None => sets.push((m, vec![face])),
-                    }
+                if let Some((_, faces)) = slot.and_then(|s| sets.get_mut(s)) {
+                    faces.push(face);
                 }
                 face = face.checked_add(1).ok_or_else(|| too_large(KIND, "more faces than a 32-bit index reaches"))?;
             }
@@ -470,10 +486,13 @@ impl Writer {
 
         let mut names = Names::default();
         let mut children = Vec::new();
-        for (m, faces) in &sets {
+        // A material whose part has no faces has no face set.
+        for (m, faces) in sets.iter().filter(|(_, faces)| !faces.is_empty()) {
             let name = scene.materials.get(*m).map(|mat| mat.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("material{m}"));
             let faces = self.property(".faces", "", true, I32, 1, &[i32s(faces)])?;
-            let set = self.compound(".faceset", "schema=AbcGeom_FaceSet_v1", vec![faces])?;
+            // The mesh's bounds at every sample: they hold every face of the set.
+            let bounds = self.property(".selfBnds", "interpretation=box", false, F64, 6, &boxes)?.on(sampling);
+            let set = self.compound(".faceset", "schema=AbcGeom_FaceSet_v1", vec![faces, bounds])?;
             let group = self.object(vec![set], &[])?;
             children.push((names.unique(&name), FACESET, group));
         }
