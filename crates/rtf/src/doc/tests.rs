@@ -2030,7 +2030,7 @@ fn backslashes_in_a_link_round_trip() {
 #[test]
 fn a_link_to_a_bookmark_is_written_as_a_local_link() {
     let link = |d: &Document| d.body.iter().find_map(|b| b.as_para()?.runs.iter().find_map(|r| r.props.link.clone()));
-    for target in ["#Cafe", "#Caf\u{e9}", "#\u{65e5}\u{672c}"] {
+    for target in ["#Cafe", "#Caf\u{e9}", "#\u{65e5}\u{672c}", "#My Mark"] {
         let mut d = import(br#"{\rtf1\ansi{\field{\*\fldinst{HYPERLINK "x"}}{\fldrslt{link}}}\par}"#).unwrap();
         for b in d.body.iter_mut() {
             if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
@@ -2041,6 +2041,29 @@ fn a_link_to_a_bookmark_is_written_as_a_local_link() {
         assert!(exported.contains(r#"HYPERLINK \\l ""#), "{exported}");
         assert!(!exported.contains(r##"HYPERLINK "#"##), "{exported}");
         assert_eq!(link(&import(exported.as_bytes()).unwrap()).as_deref(), Some(target), "{exported}");
+    }
+}
+
+/// A `#` link whose name starts with a space or a second `#` keeps the plain `HYPERLINK "#…"`
+/// form: the `\l` switch's value is trimmed and loses leading `#`s on import, so it would come
+/// back changed, or as no link at all.
+#[test]
+fn a_link_that_cannot_name_a_bookmark_keeps_its_plain_form() {
+    let link = |d: &Document| d.body.iter().find_map(|b| b.as_para()?.runs.iter().find_map(|r| r.props.link.clone()));
+    for target in ["##x", "# x", "# "] {
+        let mut d = import(br#"{\rtf1\ansi{\field{\*\fldinst{HYPERLINK "x"}}{\fldrslt{link}}}\par}"#).unwrap();
+        for b in d.body.iter_mut() {
+            if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+                p.runs.iter_mut().filter(|r| r.props.link.is_some()).for_each(|r| r.props.link = Some(target.into()));
+            }
+        }
+        let exported = export(&d);
+        assert!(!exported.contains(r#"HYPERLINK \\l"#), "{target:?}: {exported}");
+        let back = link(&import(exported.as_bytes()).unwrap());
+        assert!(back.is_some(), "{target:?} is still a link: {exported}");
+        if target.trim() == target {
+            assert_eq!(back.as_deref(), Some(target), "{exported}");
+        }
     }
 }
 

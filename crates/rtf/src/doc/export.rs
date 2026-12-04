@@ -421,7 +421,10 @@ impl Writer {
                 let quoted = |s: &str| s.replace('\\', "\\\\").replace('"', "%22");
                 // A link to a bookmark in this document (`#name`) takes the `\l` switch, as Word
                 // writes it: Word reads a bare `"#name"` as an outside address, not the bookmark.
-                let instr = match l.strip_prefix('#').filter(|a| !a.is_empty()) {
+                // Only a name the switch carries back unchanged takes it: on import its value is
+                // trimmed and loses leading `#`s, so a name with space at either end or a `#` first
+                // keeps the plain form.
+                let instr = match l.strip_prefix('#').filter(|a| !a.is_empty() && a.trim() == *a && !a.starts_with('#')) {
                     Some(a) => format!("HYPERLINK \\l \"{}\"", quoted(a)),
                     None => format!("HYPERLINK \"{}\"", quoted(l)),
                 };
