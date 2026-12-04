@@ -90,6 +90,13 @@ pub(crate) struct TextState {
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
     pub focused: bool,
+    /// The component's value when the part took the focus (a `K::Value`), kept while it has the focus for
+    /// `TextOptions::restore_on_escape`: `None` until it is recorded, `Some(None)` when the part took the focus while
+    /// mixed (a value typed since is not one to put back).
+    pub at_focus: Option<Option<Arc<dyn Any + Send + Sync>>>,
+    /// Whether an Escape the adapter ended the edit with this pass puts back `at_focus`: off in a dialog that Escape
+    /// closes, on a disabled or read-only part, and with `clear_on_escape` or `keep_on_escape`.
+    pub escape_restores: bool,
     pub completions: completion::Completions,
     /// The draft change `Cx::set_draft` asked for, applied at the start of the next pass.
     pub change: Option<DraftChange>,
@@ -648,6 +655,15 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // in a dialog that Escape closes, modal or modeless, the Escape stays the dialog's and the field keeps the focus.
     let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
     let leaves = !input.options.clear_on_escape && !in_closing_dialog && crate::runtime::env::Env::of(input.ui).escape_leaves_fields;
+    // A part that restores its value on Escape takes Escape with nothing typed too (after steps), and leaves.
+    let restores = input.options.restore_on_escape
+        && !input.options.clear_on_escape
+        && !keep_on_escape
+        && !in_closing_dialog
+        && input.enabled
+        && !input.read_only;
+    state.escape_restores = restores;
+    let leaves = leaves || restores;
     let takes_escape = keep_on_escape
         || if input.options.clear_on_escape { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !input.options.clear_on_escape;

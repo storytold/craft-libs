@@ -1483,6 +1483,34 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
     );
 }
 
+/// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes: the Escape is the dialog's,
+/// and the field's typing ends as a plain field's does (back to the value from before the typing), not with the value
+/// the field took the focus with; the dialog's Cancel discards the rest.
+#[trial]
+fn escape_in_a_closing_dialog_ends_a_bar_fields_typing_as_a_plain_fields() {
+    use craft_ui::text::{NumberField, NumberKeys};
+    let radius = Rc::new(Cell::new(Some(1.0)));
+    let held = Rc::clone(&radius);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        Dialog::new("Blur")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let mut value = held.get();
+                NumberField::new("Radius", Bind::bound(&mut value)).keys(NumberKeys::Bar).show(ui);
+                held.set(value);
+            });
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_some(), "the field has the focus");
+    fixture.key(egui::Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(radius.get(), Some(2.0), "a step applies at once");
+    fixture.key(egui::Key::A, Modifiers::COMMAND).type_text("7").settle();
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(radius.get(), Some(2.0), "Escape drops the typing back to the value before it");
+}
+
 /// A dialog dragged by its title stays where it was dropped when it closes and opens again and when the window
 /// shrinks: it does not snap back to the middle of the window.
 #[trial]
