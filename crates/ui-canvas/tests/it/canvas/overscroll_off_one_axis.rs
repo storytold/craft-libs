@@ -13,6 +13,28 @@ use std::rc::Rc;
 const ORIENTATIONS: [(Size, Vec2, Axis); 2] =
     [(Size::new(800.0, 600.0), Vec2::new(1475.0, 923.0), Axis::Y), (Size::new(600.0, 800.0), Vec2::new(923.0, 1475.0), Axis::X)];
 
+#[trial]
+fn near_fit_image_bounds_center_an_empty_interval_on_either_axis() {
+    let cases = [(60.0, 44.8_f32, f64::from(44.8_f32) / 60.0), (62.49999999999999, 100.0, 1.6_f64)];
+    for (fitting_len, fitting_size, fit) in cases {
+        for transpose in [false, true] {
+            let (document, room) = if transpose {
+                (Size::new(1000.0, fitting_len), vec2(100.0, fitting_size))
+            } else {
+                (Size::new(fitting_len, 1000.0), vec2(fitting_size, 100.0))
+            };
+            let image = DocRect::from_origin_size(Point::ZERO, document);
+            for zoom in [fit.next_down(), fit, fit.next_up()] {
+                let mut view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), image.center(), zoom);
+                CanvasScrollbars::clamp_image(&mut view, image);
+                assert!(view.center.x.is_finite() && view.center.y.is_finite());
+                let fitting_center = if transpose { view.center.y } else { view.center.x };
+                assert!((fitting_center - fitting_len * 0.5).abs() < 1e-12, "the fit-boundary axis remains centered: {view:?}");
+            }
+        }
+    }
+}
+
 fn canvas(document: Size, room: Vec2, zoom: f64, overscroll: bool, bars: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
     let start = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(document.width / 2.0, document.height / 2.0), zoom);
     let view = Rc::new(Cell::new(start));

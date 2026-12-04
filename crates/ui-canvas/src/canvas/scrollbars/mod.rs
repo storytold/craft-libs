@@ -381,7 +381,9 @@ fn clamp_axis(center: f64, len: f64, size: f64, zoom: f64, margin: f64, allow_fi
         return len / 2.0;
     }
     let reach = margin / zoom;
-    center.clamp(half - reach, len - half + reach)
+    let (low, high) = (half - reach, len - half + reach);
+    // Near fit, rounded projection can invert the interval even for valid input. With no pan room, center the axis.
+    if low <= high { center.clamp(low, high) } else { len / 2.0 }
 }
 
 /// Whether `host`, a view the app wrote back while a drag proposed `proposed`, is that proposal as the canvas settled
