@@ -227,6 +227,9 @@ pub struct TimelineViewStyle {
     /// A hovering drop's bands and labels.
     drop_fill: StyleColor,
     drop_edge: StyleColor,
+    /// The room a fitted strip ([`fit_origin`](TimelineView::fit_origin)) leaves before its origin and past its end:
+    /// half the ruler's playhead head, so a head or a marker flag at either end shows whole.
+    end_room: f32,
 }
 
 /// One shape of a hovering drop's preview the view draws over the panes (`drops::register` works them out): a band
@@ -523,14 +526,32 @@ impl<'a> TimelineView<'a> {
     }
 
     /// `next` fitted to the whole sequence, with the room the fit leaves past its end: the one fit of
-    /// [`TimeCommand::Fit`] and of a [`fitted`](Self::fitted) view.
-    fn fit_all(&mut self, next: &mut TimeView, width: f32) {
+    /// [`TimeCommand::Fit`] and of a [`fitted`](Self::fitted) view. A fitted strip leaves `room` points before its
+    /// origin and past its end.
+    fn fit_all(&mut self, next: &mut TimeView, width: f32, room: f32) {
         *next = match self.fit_origin {
-            // A monitor's strip shows exactly its span, from its origin to its end.
-            Some(origin) => TimeView::fit(TimeRange::from_bounds(origin, self.end.max(origin)), width, 0.0),
+            // A monitor's strip shows its span, from its origin to its end, with room for a head or a flag at either
+            // end to show whole.
+            Some(origin) => {
+                let mut fit = TimeView::fit(TimeRange::from_bounds(origin, self.end.max(origin)), width, 2.0 * room);
+                fit.start = origin - Self::room_ticks(room, &fit);
+                fit
+            }
             None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * FIT_MARGIN_SHARE),
         };
         self.anim.anchor = None;
+    }
+
+    /// `room` points as time under `view`'s zoom.
+    fn room_ticks(room: f32, view: &TimeView) -> Tick {
+        let pps = view.points_per_second;
+        if pps > 0.0 && pps.is_finite() { Tick::from_seconds_f64(f64::from(room.max(0.0)) / pps) } else { Tick::ZERO }
+    }
+
+    /// The earliest start `view` may have: zero, or for a strip fitted from an origin near zero the room before the
+    /// origin, which may run before zero.
+    fn earliest_start(&self, view: &TimeView, room: f32) -> Tick {
+        self.fit_origin.map_or(Tick::ZERO, |origin| (origin - Self::room_ticks(room, view)).min(Tick::ZERO))
     }
 
     /// The time area while a gesture a descendant holds (a lane drag, a marquee, a ruler scrub) runs near one of its
@@ -703,7 +724,7 @@ impl<'a> TimelineView<'a> {
                 TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, self.playhead, width),
                 TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, self.playhead, width),
                 TimeCommand::Fit => {
-                    self.fit_all(next, width);
+                    self.fit_all(next, width, cx.style.end_room);
                     self.fit_asked = true;
                 }
             }
@@ -734,6 +755,8 @@ impl Component for TimelineView<'_> {
             well: cx.color(cx.tokens.color.surface.lane),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.solid),
+            // half the ruler's playhead head (`head_width`), which is wider than a marker's flag
+            end_room: cx.tokens.size.icon.glyph_sm / 2.0,
         }
     }
 
@@ -792,7 +815,7 @@ impl Component for TimelineView<'_> {
         let mut next = target;
         let fitted = self.is_fitted(cx);
         if fitted {
-            self.fit_all(&mut next, width);
+            self.fit_all(&mut next, width, cx.style.end_room);
         }
         // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
         // one of them changes it.
@@ -843,7 +866,8 @@ impl Component for TimelineView<'_> {
             self.anim.anchor = None;
         }
         self.anim.seen = Some((self.playhead_scope, self.playhead));
-        next.start = next.start.clamp(Tick::ZERO, next.max_start(self.end, width));
+        // The earliest start is never after zero and the latest never before it, so the bounds stay in order.
+        next.start = next.start.clamp(self.earliest_start(&next, cx.style.end_room), next.max_start(self.end, width));
         if next != target {
             cx.set(next);
         }

@@ -106,6 +106,43 @@ fn nothing_rises_above_a_monitor_rulers_playhead_head() {
     assert!(rising.is_empty(), "a line rises above the playhead's head at {head:?}: {rising:?}");
 }
 
+/// A strip fitted from frame 0 leaves room before it: the playhead's head and a marker's flag at frame 0 are drawn
+/// whole, inside the clip of the strip they stand in, not cut in half at its start edge.
+#[trial]
+fn a_fitted_strips_frame_zero_head_and_flag_are_drawn_whole() {
+    let markers = vec![Marker { id: MarkerId(1), start: Tick::ZERO, name: "Start".into(), ..Marker::default() }];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let (mut playhead, mut fitted) = (Tick::ZERO, true);
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(20.0))
+            .strip()
+            .fitted(Bind::bound(&mut fitted))
+            .fit_origin(Tick::ZERO)
+            .show(ui, |ui, _| {
+                MarkerStrip::new("Markers", &markers).show(ui);
+                TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).show(ui);
+            });
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    // The head and the flag: filled marks wider than a line and narrower than a quarter of the strip, at its start.
+    let marks: Vec<(Rect, Rect)> = fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| (clip, shape.visual_bounding_rect()))
+        .filter(|(_, bounds)| bounds.width() > 4.0 && bounds.width() < ruler.width() / 4.0 && bounds.min.x < ruler.left() + 16.0)
+        .collect();
+    assert!(marks.len() >= 2, "the head and the flag stand at the strip's start: {marks:?}");
+    for (clip, bounds) in marks {
+        assert!(
+            bounds.min.x >= clip.min.x - 0.5 && bounds.max.x <= clip.max.x + 0.5,
+            "a mark at frame 0 {bounds:?} runs past its clip {clip:?}"
+        );
+    }
+}
+
 #[trial]
 fn split_edit_marks_sit_under_the_tick_labels_video_above_audio() {
     let mut fixture = Fixture::new(|ui| {
