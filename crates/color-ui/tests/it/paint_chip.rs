@@ -1,5 +1,6 @@
 //! `PaintChip`'s menu mark, the arrow after the well that is part of the chip, its swatch size and its ring.
 
+use craft_behavior::EditEvent;
 use craft_color_ui::ui::{GradientPreview, Paint, PaintChip, PaintChipSize};
 use craft_theme::Srgba;
 use craft_ui::buttons::PopupMark;
@@ -56,6 +57,36 @@ fn a_click_on_the_menu_mark_opens_the_popover() {
     // The mark's room is at the chip's end edge, past the well.
     fixture.click_at(egui::pos2(chip.rect.right() - 2.0, chip.rect.center().y)).idle(4);
     assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover's kind switch shows");
+}
+
+/// A host that stores only the chip's sRGB paint can echo each preview without interrupting the drag.
+#[trial]
+fn a_solid_paint_drag_survives_srgb_host_echoes() {
+    let color = Rc::new(Cell::new(Srgba::BLACK));
+    let updates = Rc::new(Cell::new(0));
+    let (host, seen) = (Rc::clone(&color), Rc::clone(&updates));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PaintChip::new("Fill", Bind::given(Paint::Solid(host.get())), Srgba::BLACK).show(ui);
+        for event in &out.edit.events {
+            if let Some(Paint::Solid(next)) = event.landed()
+                && *next != host.get()
+            {
+                host.set(*next);
+                if matches!(event, EditEvent::Update { .. }) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+        }
+    });
+    fixture.room(egui::vec2(600.0, 700.0));
+    fixture.settle();
+    let chip = fixture.by_label("Fill").expect("the paint chip");
+    fixture.click(&chip).idle(4);
+    let area = fixture.by_label("Saturation and brightness").expect("the colour field").rect;
+    let start = area.min + area.size() * 0.2;
+    fixture.drag_at_pausing(start, area.size() * 0.6, |_| {
+        assert!(updates.get() > 1, "the host received multiple colour changes before release");
+    });
 }
 
 /// Three swatch chips a tight gap apart fit across a one-column tool rail's cell, `size.rail.button` less a tight gap.

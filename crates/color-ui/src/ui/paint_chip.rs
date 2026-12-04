@@ -269,6 +269,7 @@ impl PaintChipStyle {
 #[derive(Clone, Copy, Default)]
 struct LastSolid(Option<Srgba>);
 
+/// The open picker's last value, including its model coordinates, while the host echoes the same sRGB colour.
 #[derive(Clone, Default)]
 struct LastPickerColor(Option<PickedColor>);
 
@@ -668,6 +669,9 @@ impl Component for PaintChip<'_> {
         }
         let popup = cx.popup("picker");
         let open = popup.is_open(cx);
+        if !open || activation.is_some() {
+            cx.memory::<LastPickerColor>().0 = None;
+        }
         if activation.is_some() {
             if open {
                 popup.close(cx);
