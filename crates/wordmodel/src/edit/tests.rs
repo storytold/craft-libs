@@ -1113,3 +1113,16 @@ fn a_covered_cell_nested_in_a_continuation_cell_with_no_cell_above_is_still_cove
     assert_eq!(d.para(StoryRef::Body, &covered.path).map(|p| p.text.clone()).unwrap_or_default(), "", "the covered cell holds nothing");
     assert!(d.split_paragraph(&covered).is_err());
 }
+
+#[test]
+fn each_of_two_continuation_cells_with_no_merged_cell_above_takes_its_own_text() {
+    let mut d = merged_column();
+    let mut t = Table::new(2, 1, 100.0);
+    for row in &mut t.rows {
+        row.cells[0].props.vmerge = crate::props::VMerge::Continue;
+    }
+    d.insert_block(StoryRef::Body, &Path::top(2), Block::Table(t)).unwrap();
+    let pos = Pos { story: StoryRef::Body, path: Path(vec![2, 1, 0, 0]), off: 0 };
+    let at = d.insert_text(&pos, "typed", &Default::default()).unwrap();
+    assert_eq!(at.path, pos.path, "the text stays in the cell it was typed in");
+}

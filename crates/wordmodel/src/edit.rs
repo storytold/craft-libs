@@ -648,11 +648,12 @@ impl Document {
             let here = t.rows.get(row)?.cells.get(cell)?;
             if here.props.vmerge == VMerge::Continue {
                 let (top, _) = t.vertical_extent(row, cell)?;
-                // A continuation with no cell above it is not covered: its own blocks stay editable, and
-                // a covered cell nested in them still counts.
-                if top != row {
-                    let merged = t.cell_at_grid(top, t.grid_col(row, cell))?;
-                    let first = t.rows.get(top)?.cells.get(merged)?.blocks.first();
+                // A continuation with no merged cell above it is not covered: its own blocks stay editable,
+                // and a covered cell nested in them still counts.
+                let merged = t.cell_at_grid(top, t.grid_col(row, cell))?;
+                let head = t.rows.get(top)?.cells.get(merged)?;
+                if head.props.vmerge == VMerge::Restart {
+                    let first = head.blocks.first();
                     return Some(first.filter(|b| matches!(***b, Block::Para(_))).map(|_| {
                         let mut target: Vec<u32> = path[..depth * 3].to_vec();
                         target.extend([*block, top as u32, merged as u32, 0]);
