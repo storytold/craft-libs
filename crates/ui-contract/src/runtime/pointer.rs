@@ -5,6 +5,7 @@
 
 use crate::runtime::drag;
 use crate::runtime::egui::areas::{self, Layer};
+use crate::runtime::egui::memory::FastMap;
 use crate::runtime::egui::{input, pass};
 use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::inputs::{self, Input};
@@ -18,7 +19,6 @@ use craft_keymap::Mods;
 use craft_theme::HitSizes;
 use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, TouchId, TouchPhase, Vec2, ViewportId};
 use smallvec::SmallVec;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The key of a container's move band, the part a press-drag moves its layer or window by (the body step declares
@@ -227,10 +227,10 @@ struct Placed {
     clip: Rect,
 }
 
-type LayerRecord = HashMap<Layer, IdMap<RootRecord>>;
+type LayerRecord = FastMap<Layer, IdMap<RootRecord>>;
 
 /// The transformed body layers of a pass: each layer's root and the layer the root itself is shown on.
-type BodyRecord = HashMap<Layer, (Id, Layer)>;
+type BodyRecord = FastMap<Layer, (Id, Layer)>;
 
 #[derive(Default)]
 pub(crate) struct Shapes {
