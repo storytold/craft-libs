@@ -533,3 +533,16 @@ fn photoshop_s_shape_snap_leaves_out_other_layers_edges_and_centres() {
     shapes.drag(Point::new(104.0, 100.0), Point::new(298.0, 187.0), Modifiers::NONE);
     assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 300.0, 190.0)), "every kind pulls the corners onto the edges");
 }
+
+// A thin star's points turn back nearly on themselves: the outline drawn during the drag stays near the star instead
+// of running miter spikes off its points.
+#[trial]
+fn the_preview_of_a_thin_star_stays_near_the_star() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).sides(5).star_ratio(0.02));
+    shapes.press(Point::new(100.0, 100.0), Modifiers::NONE);
+    shapes.move_to(Point::new(160.0, 150.0), Modifiers::NONE);
+    shapes.move_to(Point::new(260.0, 250.0), Modifiers::NONE);
+    let (lines, farthest) = super::bezier::line_reach(shapes.fixture.fixture().frame_shapes(), |_| true);
+    assert!(lines > 0, "the preview strokes the star");
+    assert!(farthest <= 2.0 + 1e-3, "the preview reaches {farthest} line widths past the star");
+}

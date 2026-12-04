@@ -110,6 +110,8 @@ struct Setup {
     bounds: NodeTextBounds,
     /// A wire pulled in a pass inserts this node at the pull and selects it, in that pass.
     on_pull: Option<Kind>,
+    /// The graph keeps its wire selection in its own memory (`Bind::kept`) instead of the rig's.
+    kept_wires: bool,
 }
 
 impl Setup {
@@ -125,6 +127,7 @@ impl Setup {
             labels: PortLabels::Hidden,
             bounds: NodeTextBounds::default(),
             on_pull: None,
+            kept_wires: false,
         }
     }
 }
@@ -135,7 +138,7 @@ fn rig(setup: Setup) -> Rig {
     let nodes = Rc::new(RefCell::new(Selection::default()));
     let wired = Rc::new(RefCell::new(Selection::default()));
     let (events_in, wires_in, nodes_in, wired_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull } = setup;
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires } = setup;
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
         let pulled = {
@@ -146,7 +149,7 @@ fn rig(setup: Setup) -> Rig {
             let graph = NodeGraph::new(&rects, &shown, &wires)
                 .label("Graph")
                 .selection(Bind::bound(&mut *nodes))
-                .wire_selection(Bind::bound(&mut *wired))
+                .wire_selection(if kept_wires { Bind::kept() } else { Bind::bound(&mut *wired) })
                 .port_labels(labels)
                 .text_bounds(bounds)
                 .zoom(CanvasTransform::new(zoom, pan));
@@ -546,6 +549,28 @@ fn wire_clicks_select_wires_beside_the_node_selection() {
     let empty = rig.fixture.by_label("Graph").expect("the graph shows").rect.left_bottom() + Vec2::new(20.0, -20.0);
     rig.click(empty, Modifiers::NONE);
     assert!(rig.wires_selected().is_empty(), "a plain press on empty space clears the wires");
+}
+
+/// A graph that keeps its wire selection itself reads it back: a secondary click on a wire it holds keeps that
+/// selection, so the nodes stay picked, while a secondary click on a wire it does not hold clears them.
+#[trial]
+fn a_kept_wire_selection_reads_back_the_wires_it_holds() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)];
+    let wires = vec![Wire::new(1, port(0, 1), port(1, 0))];
+    let mut rig = rig(Setup { wires, kept_wires: true, ..Setup::cards(kinds, places) });
+    let middle = rig.at("A out").lerp(rig.at("B in"), 0.5);
+    let nodes = |rig: &Rig| rig.nodes.borrow().items.clone();
+
+    rig.click(middle, Modifiers::NONE);
+    rig.click(rig.at("A"), Modifiers::SHIFT);
+    assert_eq!(nodes(&rig), [NodeId::new(0)], "Shift picks the node beside the wire");
+    rig.secondary_click(middle);
+    assert_eq!(nodes(&rig), [NodeId::new(0)], "a secondary click on the held wire keeps the selection");
+
+    rig.click(rig.at("B"), Modifiers::NONE);
+    rig.secondary_click(middle);
+    assert!(nodes(&rig).is_empty(), "a secondary click on a wire the graph does not hold selects it alone");
 }
 
 /// A press on a wire that moves past the slop reports `Pulled` once; a node the app inserts and selects in that pass

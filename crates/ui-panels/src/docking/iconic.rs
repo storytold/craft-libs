@@ -220,7 +220,7 @@ pub struct IconicColumnStyle {
 /// flyout's top is level with its group's icons, shifted by the group's `flyout_offset`, inside `within`; a flyout
 /// taller than the room below that top moves up by what it overflows and no further.
 /// The user resizes it by its top and bottom edges and the edge away from the column; each step comes back in
-/// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `height`, `flyout_offset`).
+/// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `flyout_height`, `flyout_offset`).
 ///
 /// In a floating window ([`ColumnBar::Window`]) the window's title row is the column's bar and the window's sides set
 /// its width: the column shows its icons under it, with no divider on its inner edge, and registers no edge bands.
@@ -270,6 +270,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// lies on the surface the groups' tab strips do.
     #[prop]
     tab_look: PanelTabLook,
+    /// How the open panel's icon shows ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)); `None`
+    /// keeps the look the tab look gives it.
+    #[prop(into)]
+    active_look: Option<ActiveLook>,
     /// The docked column shows the `line.border` frame an expanded docked column shows, and its flyouts stand as docked
     /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
     #[prop]
@@ -337,6 +341,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             within: Rect::NOTHING,
             card: None,
             tab_look: PanelTabLook::Plain,
+            active_look: None,
             framed: false,
             open,
             view: None,
@@ -375,19 +380,21 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         self.in_look(ui, view, |column, ui| column.show_at(ui, rect, |_, _| ()).output)
     }
 
-    /// Shows the column through `show` with its flyouts' `view`. Beside [`PanelTabLook::Block`] tabs the open panel's
-    /// icon shows on `surface.control`, as the shown tab does ([`ActiveLook::Control`]); the flyouts' groups keep the
-    /// active look around the column.
+    /// Shows the column through `show` with its flyouts' `view`. The open panel's icon shows in the column's own active
+    /// look where one is set ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)), else beside
+    /// [`PanelTabLook::Block`] tabs on `surface.control`, as the shown tab does ([`ActiveLook::Control`]); the flyouts'
+    /// groups keep the active look around the column.
     fn in_look(
         mut self,
         ui: &mut Ui,
         mut view: impl FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<'_>) -> Option<f32> + 'a,
         show: impl FnOnce(Self, &mut Ui) -> IconicColumnOutput<P>,
     ) -> IconicColumnOutput<P> {
-        if self.tab_look != PanelTabLook::Block {
+        let column_look = self.active_look.or((self.tab_look == PanelTabLook::Block).then_some(ActiveLook::Control));
+        let Some(column_look) = column_look else {
             self.view = Some(Box::new(view));
             return show(self, ui);
-        }
+        };
         let outer = Env::of(ui).get::<ActiveLook>();
         self.view = Some(Box::new(move |group, at, ui, body| {
             with_env(
@@ -401,7 +408,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         with_env(
             ui,
             |overrides| {
-                overrides.values.set(ActiveLook::Control);
+                overrides.values.set(column_look);
             },
             |ui| show(self, ui),
         )
@@ -507,7 +514,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
             .map(|heights| heights.default + sizes.strip)
             .fold(sizes.strip + sizes.least, f32::max);
-        group.height.filter(|height| height.is_finite() && *height > 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -535,7 +542,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
         let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(expanded).max(least.x).min(bounds.width());
-        let fixed = group.height.is_some_and(|height| height.is_finite() && height > 0.0);
+        let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
         let top = (icons + offset).min(bounds.bottom() - height).max(bounds.top());

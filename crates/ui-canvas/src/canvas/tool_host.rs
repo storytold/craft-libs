@@ -93,13 +93,13 @@ use super::navigate::Autoscroll;
 use super::readout::shown as readouts_shown;
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
-use super::{CanvasSpace, Snap, ToolPass, context_click};
+use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::paint_lines;
 use crate::canvas_controls::{SmartGuides, SmartLine};
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
-use crate::runtime::commands;
+use crate::runtime::commands::{self, FirePhase, FireSource};
 use crate::runtime::edit::next_gesture_id;
 use crate::runtime::env::{AppValues, Env, EnvValue, EnvView, Label};
 use crate::runtime::memory::{global, with_session};
@@ -479,6 +479,26 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     })
 }
 
+/// Ends a key's held command once neither the board nor the key that started it holds it down. While the board holds
+/// it, notes the board's key as that key, so a keymap change during the hold does not end it. A hold the board never
+/// named falls back to the command's bound keys.
+fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down: &[Key], momentary: &mut Momentary) {
+    let Some(held) = momentary.key_held() else {
+        return;
+    };
+    if let Some(key) = commands::held_down(ctx, at, around, &held) {
+        momentary.note_key(key);
+        return;
+    }
+    let up = match momentary.held_key() {
+        Some(key) => !down.contains(&key),
+        None => !commands::bindings(ctx, &commands::CommandRef::from(held)).iter().any(|binding| down.contains(&binding.trigger.chord.key)),
+    };
+    if up {
+        momentary.fired(held, FirePhase::Release);
+    }
+}
+
 /// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
 pub(super) fn space_held(ctx: &Context) -> bool {
     keys::held(ctx).contains(&Key::Space)
@@ -608,8 +628,9 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 for (command, event) in fired {
-                    momentary.fired(command, event.phase);
+                    momentary.fired_by(command, event.phase, event.source == FireSource::Key);
                 }
+                release_when_up(&ctx, pass.id, env.view().command_chain(), &down, momentary);
                 let injected = held_momentary(&ctx, pass.id, env.view().command_chain(), &holds, input.mods);
                 momentary.tool_holding(injected, navigates, input.mods, state.gesture.is_some())
             }
@@ -650,6 +671,7 @@ impl<'m> ToolHost<'m> {
             stand_ins: momentary_tool.is_none(),
             momentary: momentary_tool,
             space,
+            view_target: pass.scroll_bounds,
             canvas: pass.id,
             kind: input.kind,
             slop: input.slop,
@@ -891,6 +913,11 @@ impl<'m> ToolHost<'m> {
         with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some())
     }
 
+    /// Whether the active tool gesture owns the view's wheel navigation.
+    pub(crate) fn freezes_wheel(ctx: &Context, canvas: Id) -> bool {
+        with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some() && state.claims.freeze_wheel)
+    }
+
     /// Whether a control the body of the canvas `canvas` shows (a canvas control, a box, a handle set) has a gesture
     /// in progress: a drag of one of them, not the tool's (that is [`in_gesture`](Self::in_gesture)). It reads the
     /// controls' own gesture records in the viewport the canvas last ran in; false before the canvas's first pass.
@@ -1071,6 +1098,7 @@ struct Run<'a, 't> {
     /// The momentary set: its tool in `momentary` runs in place of the selected one.
     set: Option<&'a mut Momentary>,
     space: Option<CanvasSpace>,
+    view_target: Option<ViewTarget>,
     /// The canvas's id: the source of the drag sessions its tool starts.
     canvas: Id,
     /// The device kind of the pass's pointer.
@@ -1119,6 +1147,7 @@ struct Run<'a, 't> {
 impl<'a, 't: 'a> Run<'a, 't> {
     fn context(&self, pointer: Option<ToolPointer>) -> ToolContext<'a> {
         let cx = ToolContext::new(self.rect, self.space)
+            .view_target(self.view_target)
             .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
             .mods(self.mods)
