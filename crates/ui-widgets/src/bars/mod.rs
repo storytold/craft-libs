@@ -13,7 +13,7 @@ pub(crate) mod stories;
 mod words;
 
 pub use align::{AlignAction, AlignBar, AlignBarOutput};
-pub use bar::{Bar, BarBackgroundPress, BarCommands, BarGroup, BarKind, BarLook, BarOutput, BarStyle};
+pub use bar::{Bar, BarBackgroundPress, BarCommands, BarEdge, BarGroup, BarKind, BarLook, BarOutput, BarStyle};
 pub use breadcrumb::{BreadcrumbBar, BreadcrumbBarStyle, BreadcrumbLook, BreadcrumbOutput, path_crumbs};
 pub use constraint_fields::{ConstraintFields, ConstraintFieldsOutput};
 pub use craft_behavior::fit::FitKeep;

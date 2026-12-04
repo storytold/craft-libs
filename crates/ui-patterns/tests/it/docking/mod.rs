@@ -8,6 +8,7 @@ pub(crate) mod render;
 
 pub(crate) mod body_drag;
 pub(crate) mod current_outline;
+pub(crate) mod flyout_passes;
 pub(crate) mod focus;
 pub(crate) mod menu_requests;
 pub(crate) mod panel_menu;
@@ -24,6 +25,7 @@ pub(crate) mod floating;
 pub(crate) mod floating_area;
 pub(crate) mod floating_rail;
 pub(crate) mod hidden;
+pub(crate) mod rail_look;
 pub(crate) mod source_keys;
 pub(crate) mod sources;
 

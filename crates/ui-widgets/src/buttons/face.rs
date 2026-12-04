@@ -436,8 +436,9 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
 pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
     match look {
         ActiveLook::Accent => on_parts(cx),
-        ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed),
-        ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control),
+        ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),
+        ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control, cx.tokens.color.text.normal),
+        ActiveLook::Inverted => filled_parts(cx, cx.tokens.color.surface.inverse, cx.tokens.color.text.on_inverse),
         ActiveLook::Solid => solid_parts(cx),
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
         ActiveLook::Bare => glyph_parts(cx, None),
@@ -534,10 +535,11 @@ pub(crate) fn tone_icon_face(cx: &StyleCx<'_>, tone: Tone) -> IconFace {
     face
 }
 
-/// The on look under `ActiveLook::Pressed` and `ActiveLook::Control`: `fill` with no edge, the normal text colour.
-fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> VariantParts {
+/// The on look under `ActiveLook::Pressed`, `ActiveLook::Control` and `ActiveLook::Inverted`: `fill` with no edge, the
+/// glyph in `ink`.
+fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba, ink: craft_theme::Rgba) -> VariantParts {
     let soft = on_parts(cx);
-    let (fill, ink) = (cx.color(fill), cx.color(cx.tokens.color.text.normal));
+    let (fill, ink) = (cx.color(fill), cx.color(ink));
     VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
 }
 

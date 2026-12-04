@@ -11,7 +11,7 @@ use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, SurfaceLook};
+use crate::style::{ComponentStyle, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{IconId, Metrics, NavShape, Roving, Sense};
 use craft_theme::ControlSize;
 use egui::{Response, Ui};
@@ -38,6 +38,18 @@ pub enum BarGroup {
     Middle,
     /// The group at the end edge, on the first line.
     End,
+}
+
+/// The edge around a bar's chrome surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BarEdge {
+    /// The surface's own edge: none on the chrome, the line border on a floating or popup surface.
+    #[default]
+    Surface,
+    /// An outline in `accent.border` in place of the surface's own edge, with the surface's corners: a floating bar
+    /// that acts on the selection, as a canvas's task bar.
+    Accent,
 }
 
 /// Ownership of a press on empty bar space, below member interactions.
@@ -143,7 +155,12 @@ pub struct Bar<'a> {
     /// The surface and member placement of the bar.
     #[style_key]
     look: BarLook,
+    /// The surface the chrome look paints.
+    #[style_key]
     chrome_surface: SurfaceKind,
+    /// The edge around the chrome look's surface.
+    #[style_key]
+    edge: BarEdge,
     /// Whether empty bar space owns background presses through drag and release.
     #[prop]
     background_press: BarBackgroundPress,
@@ -168,8 +185,8 @@ impl<'a> Bar<'a> {
     }
 
     fn apply_surface(&mut self) {
-        // The styled scrim supplies its own ink and corners; a props surface would paint over those corners.
-        self.props.surface = (self.look == BarLook::Chrome).then_some(self.chrome_surface);
+        // The styled scrim and the accent edge supply their own look; a props surface would paint over them.
+        self.props.surface = (self.look == BarLook::Chrome && self.edge == BarEdge::Surface).then_some(self.chrome_surface);
     }
 
     /// A bar named `label` of `kind`.
@@ -202,6 +219,7 @@ impl<'a> Bar<'a> {
             kind,
             look: BarLook::Chrome,
             chrome_surface: SurfaceKind::Chrome,
+            edge: BarEdge::Surface,
             background_press: BarBackgroundPress::PassThrough,
             commit_cancel: None,
             committed: false,
@@ -328,6 +346,15 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Draws `edge` around the chrome look's surface in place of the surface's own edge: `BarEdge::Accent` outlines a
+    /// floating task bar in the accent. The over-picture look keeps its scrim.
+    #[must_use]
+    pub fn edge(mut self, edge: BarEdge) -> Self {
+        self.edge = edge;
+        self.apply_surface();
+        self
+    }
+
     /// Ends the bar with a cancel and a commit button named `cancel` and `commit`. They run `BarCommands::Cancel`
     /// and `BarCommands::Commit`, so their tooltips carry the chords the registry binds.
     #[must_use]
@@ -371,7 +398,22 @@ impl Component for Bar<'_> {
     type Output = BarOutput;
 
     fn style(cx: &StyleCx<'_>, key: BarStyleKey) -> BarStyle {
-        let surface = (key.look == BarLook::OverPicture).then(|| cx.over_picture_surface());
+        let surface = match (key.look, key.edge) {
+            (BarLook::OverPicture, _) => Some(cx.over_picture_surface()),
+            (BarLook::Chrome, BarEdge::Accent) => {
+                // The chrome surface's fill, corners and shadow, with the accent outline on the same corners.
+                let own = cx.surface(key.chrome_surface);
+                let edge = Stateful::new(cx.color(cx.tokens.color.accent.border));
+                Some(
+                    SurfaceLook::new(Stateful::new(StyleColor(own.fill)))
+                        .kind(key.chrome_surface)
+                        .radius(own.radius)
+                        .border(edge, cx.tokens.stroke.thin)
+                        .border_replaces_edge(),
+                )
+            }
+            (BarLook::Chrome, _) => None,
+        };
         BarStyle { metrics: Metrics::new(), surface }
     }
 

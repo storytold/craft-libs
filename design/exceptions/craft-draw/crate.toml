@@ -9,17 +9,17 @@ reason = "The artboard background is document data in a story, not a UI colour."
 count = 2
 
 [[exception]]
-name = "transform-box-measured-bands"
+name = "transform-box-measured-control-bands"
 kind = "marker"
 rule = "props/point-size"
 path = "crates/draw/src/ui/transform/transform_box.rs"
-reason = "Upstream's control_bands takes the host's measured screen-point reach of the box's controls; no token step names it."
+reason = "The selection control bands are screen distances the host measured and supplies, not a size the transform box chooses."
 count = 1
 
 [[exception]]
-name = "transform-box-band-hit-points"
+name = "transform-box-hit-probe-points"
 kind = "marker"
 rule = "test/literal-size"
 path = "crates/draw/src/ui/transform/transform_box.rs"
-reason = "Upstream's measured-band trials hit-test points at set distances from the bands they chose; the numbers are positions, not sizes."
+reason = "The hit trials probe screen-space points around the box, some as screen-space offsets from a corner; the numbers are positions and offsets, not sizes."
 count = 4

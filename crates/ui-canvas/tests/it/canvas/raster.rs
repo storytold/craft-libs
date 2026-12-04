@@ -239,11 +239,141 @@ fn coarse_wrapped_detail_repeats_across_the_whole_far_zoom_view() {
     fixture.settle();
     let shapes = fixture.frame_shapes();
     let meshes = textured(&shapes);
-    assert_eq!(meshes.len(), 2, "one repeating base and one repeating detail, not thousands of copies");
-    let (base, detail) = (meshes[0], meshes[1]);
-    assert!(near(base.calc_bounds(), detail.calc_bounds()), "the detail covers the same whole view as the base");
+    // The detail covers the whole view, so no part of the base shows under it.
+    assert_eq!(meshes.len(), 1, "one repeating detail and no base under it, not thousands of copies: {meshes:?}");
+    let detail = meshes[0];
+    assert_eq!(detail.vertices.len(), 4, "the detail is one repeating quad");
+    assert!(detail.calc_bounds().expand(0.01).contains_rect(Rect::from_min_size(Pos2::ZERO, CANVAS)), "the detail covers the whole view");
     assert!(detail.vertices.iter().map(|vertex| vertex.uv.x).fold(0.0f32, f32::max) > 31.0);
     assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+}
+
+/// The alpha `shapes` leave at `at`, a point on no triangle's edge, when every texel of every textured mesh has
+/// `alpha`: each triangle that holds the point blends over what is under it once, however the triangles are grouped
+/// into meshes.
+fn picture_alpha_at(shapes: &[Shape], at: Pos2, alpha: f32) -> f32 {
+    let triangles = textured(shapes)
+        .into_iter()
+        .flat_map(|mesh| mesh.indices.as_chunks::<3>().0.iter().map(move |triangle| triangle.map(|index| mesh.vertices[index as usize].pos)));
+    triangles.filter(|corners| encloses(corners, at)).fold(0.0, |under, _| alpha + under * (1.0 - alpha))
+}
+
+/// A corner of one textured quad in `shapes` that lies inside the side of another, away from that side's ends: there
+/// the two quads' edges are rounded apart on screen, and a sliver between them is drawn twice or not at all.
+fn split_side(shapes: &[Shape]) -> Option<(Pos2, [Pos2; 2])> {
+    let quads: Vec<[Pos2; 4]> =
+        textured(shapes).into_iter().flat_map(|mesh| mesh.vertices.as_chunks::<4>().0.iter().map(|quad| quad.map(|vertex| vertex.pos))).collect();
+    let sides: Vec<[Pos2; 2]> = quads.iter().flat_map(|quad| [0, 1, 2, 3].map(|at| [quad[at], quad[(at + 1) % 4]])).collect();
+    let inside = |point: Pos2, [a, b]: [Pos2; 2]| {
+        let along = b - a;
+        let t = (point - a).dot(along) / along.length_sq();
+        let off = (point - (a + along * t)).length();
+        off < 0.05 && (point - a).length() > 0.05 && (point - b).length() > 0.05 && (0.0..=1.0).contains(&t)
+    };
+    quads.iter().flatten().find_map(|&corner| sides.iter().find(|&&side| inside(corner, side)).map(|&side| (corner, side)))
+}
+
+/// Whether one of `mesh`'s triangles holds `at`.
+fn covers(mesh: &Mesh, at: Pos2) -> bool {
+    mesh.indices.as_chunks::<3>().0.iter().any(|triangle| encloses(&triangle.map(|index| mesh.vertices[index as usize].pos), at))
+}
+
+/// A large document's base sits under its detail texture. A translucent pixel the detail shows is blended once, not
+/// once through the detail and once more through the base under it (half opacity showed as three quarters), and the
+/// base around the detail keeps its texture coordinates: each texel stays at its own document pixel.
+#[trial]
+fn a_detail_texture_hides_the_base_under_it() {
+    let document = Document::new(MAX_TEXTURE * 3, 300);
+    let view = view_at(&document, 1.0, 1.0);
+    let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), 1.0);
+    let shapes = fixture.frame_shapes();
+    let meshes = textured(&shapes);
+    assert_eq!(meshes.len(), 2, "the base and one detail: {meshes:?}");
+    // Off the centre, where the detail quad's diagonal runs.
+    let centre = view.rect.center() + Vec2::new(13.3, 7.1);
+    let alpha = picture_alpha_at(&shapes, centre, 0.5);
+    assert!((alpha - 0.5).abs() < 1e-6, "a half-transparent pixel shows at half opacity, not {alpha}");
+    let base = meshes[0];
+    assert!(!covers(base, centre), "the base is not drawn under the detail");
+    // The base still covers the document left and right of the detail, read from its own place in the texture.
+    let width = f64::from(document.size.width);
+    for x in [1.0, width - 1.0] {
+        let at = view.to_screen(Point::new(x, 150.0));
+        assert!(covers(base, at), "the base covers document x {x}");
+    }
+    let (u_max, x_max) = base
+        .vertices
+        .iter()
+        .map(|vertex| (f64::from(vertex.uv.x), view.to_doc(vertex.pos).x))
+        .fold((0.0, 0.0), |most, (u, x)| if x > most.1 { (u, x) } else { most });
+    assert!((x_max - width).abs() < 0.5, "the base reaches the document's right edge, at {x_max}");
+    for vertex in &base.vertices {
+        let x = view.to_doc(vertex.pos).x;
+        let expected = u_max * x / x_max;
+        assert!((f64::from(vertex.uv.x) - expected).abs() < 1e-4, "document x {x} reads texture u {expected}, not {}", vertex.uv.x);
+    }
+    assert_eq!(split_side(&shapes), None, "the base and the detail share their corners");
+}
+
+/// The same holds for a wrapping display's copies, in a turned view too: at a seam where four copies of the detail
+/// meet, each point shows one picture, blended once, and the pictures share their corners.
+#[trial]
+fn a_wrapped_detail_hides_the_base_under_it() {
+    const SIDE: u32 = 8191;
+    for rotation in [0.0, 30.0] {
+        let document = Document::new(SIDE, SIDE);
+        let center = Point::new(f64::from(SIDE), -f64::from(SIDE));
+        let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), center, 1.0).rotation(rotation);
+        let shown = Rc::clone(&document);
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS);
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        assert!(textured(&shapes).len() > 2, "at {rotation} degrees the seam shows several details: {}", textured(&shapes).len());
+        for (dx, dy) in [(-100.3, -99.1), (100.3, -99.1), (-100.3, 99.1), (100.3, 99.1), (-390.3, 290.1)] {
+            let at = view.rect.center() + Vec2::new(dx, dy);
+            let alpha = picture_alpha_at(&shapes, at, 0.5);
+            assert!((alpha - 0.5).abs() < 1e-6, "a half-transparent pixel at {at:?}, {rotation} degrees, shows at half opacity, not {alpha}");
+        }
+        assert_eq!(split_side(&shapes), None, "at {rotation} degrees the pictures share their corners");
+    }
+}
+
+/// Zoomed out to a tenth, a wrapping display's details are snapped outward to whole texels until two of them overlap.
+/// Where they do, the later, finer one shows alone, and a translucent pixel is blended once.
+#[trial]
+fn overlapping_wrapped_details_blend_once() {
+    const SIDE: u32 = 8191;
+    let document = Document::new(SIDE, SIDE);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(500.0, 4095.5), 0.1);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let reads = document.reads.borrow();
+    let details: Vec<PixelRect> = reads.iter().filter(|(_, factor)| *factor < SIDE).map(|(region, _)| *region).collect();
+    for point in [Point::new(4201.0, 4003.0), Point::new(4307.0, 4311.0)] {
+        let contains = |region: PixelRect| {
+            f64::from(region.x0) < point.x && point.x < f64::from(region.x1) && f64::from(region.y0) < point.y && point.y < f64::from(region.y1)
+        };
+        assert!(
+            details.iter().enumerate().any(|(at, &a)| contains(a) && details[at + 1..].iter().any(|&b| a != b && contains(b))),
+            "distinct detail reads overlap at {point:?}: {reads:?}"
+        );
+        let at = view.to_screen(point);
+        assert!(view.rect.contains(at), "the overlapping details are visible at {at:?}");
+        let alpha = picture_alpha_at(&shapes, at, 0.5);
+        assert!((alpha - 0.5).abs() < 1e-6, "overlapping details at {point:?} blend once, not to {alpha}");
+    }
 }
 
 /// Moving across the copy-count threshold keeps a full-period detail texture in the same

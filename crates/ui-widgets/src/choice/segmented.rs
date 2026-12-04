@@ -356,6 +356,7 @@ impl Component for Segment {
             ActiveLook::Pressed | ActiveLook::Ink | ActiveLook::Bare => (c(colors.state.pressed), c(colors.state.pressed), c(colors.text.normal)),
             ActiveLook::Control => (c(colors.surface.control), c(colors.surface.control), c(colors.text.normal)),
             ActiveLook::Solid => (c(colors.accent.strong), c(colors.accent.strong_hover), c(colors.text.on_strong)),
+            ActiveLook::Inverted => (c(colors.surface.inverse), c(colors.surface.inverse), c(colors.text.on_inverse)),
         };
         let (clear, disabled) = (c(Rgba::TRANSPARENT), c(colors.state.disabled_fill));
         let fill = cx.state_layer().on(States::new(selected, selected_hover, selected_hover, disabled));

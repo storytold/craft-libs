@@ -113,6 +113,7 @@ pub struct Slider<'a> {
     #[style_key]
     #[prop]
     thumb: SliderThumb,
+    hide_empty_thumb: bool,
     marks: Marks,
     fallback_marks: Option<Marks>,
     /// The marks shown when the full set's labels overlap: the last `parts`' thinning.
@@ -203,6 +204,7 @@ impl<'a> Slider<'a> {
             axis: craft_behavior::flow::Axis::X,
             fill: true,
             thumb: SliderThumb::Round,
+            hide_empty_thumb: false,
             marks: Marks::default(),
             fallback_marks: None,
             thinned: None,
@@ -224,6 +226,12 @@ impl<'a> Slider<'a> {
     pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
         self.key_policy = Some(policy);
         self.scalar_delegate = true;
+        self
+    }
+
+    /// Keep the track when a disabled composite supplies no display value.
+    pub(crate) fn hide_empty_thumb(mut self) -> Self {
+        self.hide_empty_thumb = true;
         self
     }
 
@@ -670,6 +678,9 @@ impl Component for Slider<'_> {
         track::paint_marks(&draw, &style.track, self.active_marks(), &scale, along, cx.rect, &ink);
         if let Some(span) = self.trim {
             track::paint_trim(&draw, span, &scale, along, style.thumb.y, style.trim);
+        }
+        if self.hide_empty_thumb && value.is_none() {
+            return;
         }
         // A press anywhere on the slider moves the thumb, so hovering anywhere on it lights the thumb.
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().press);

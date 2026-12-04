@@ -38,13 +38,16 @@ pub enum TextInk {
     Muted,
     /// `text.faint`: a hidden item.
     Dimmed,
+    /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
+    /// such as a start page's recent file. Elsewhere it reads as `Normal`.
+    Accent,
 }
 
 impl TextInk {
     /// The colour of this ink among the theme's `text` colours.
     pub fn color(self, text: &craft_theme::TextColors) -> craft_theme::Rgba {
         match self {
-            TextInk::Normal => text.normal,
+            TextInk::Normal | TextInk::Accent => text.normal,
             TextInk::Muted => text.muted,
             TextInk::Dimmed => text.faint,
         }

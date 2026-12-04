@@ -297,6 +297,14 @@ pub enum Action<P> {
         /// Preferred height in points; `None` shares the free height.
         height: Option<f32>,
     },
+    /// Preferred height of the group's flyout, separate from its docked height.
+    #[non_exhaustive]
+    ResizeFlyoutHeight {
+        /// The panel the action applies to.
+        panel: P,
+        /// Preferred flyout height in points; `None` fits its content.
+        height: Option<f32>,
+    },
     /// Set the width in points of the flyout of the group holding the panel; `None` takes the column's width.
     #[non_exhaustive]
     ResizeFlyoutWidth {
@@ -473,6 +481,11 @@ impl<P> Action<P> {
     /// Builds [`Action::ResizeGroup`].
     pub fn resize_group(panel: P, height: Option<f32>) -> Self {
         Self::ResizeGroup { panel, height }
+    }
+
+    /// Builds [`Action::ResizeFlyoutHeight`].
+    pub fn resize_flyout_height(panel: P, height: Option<f32>) -> Self {
+        Self::ResizeFlyoutHeight { panel, height }
     }
 
     /// Builds [`Action::ResizeFlyoutWidth`].

@@ -3,6 +3,7 @@
 
 use super::targets::ZoneRule;
 use super::{ColumnCards, IconicMode};
+use crate::buttons::ActiveLook;
 use crate::tabs::PanelTabLook;
 use craft_behavior::{DockSide, IconId};
 
@@ -132,6 +133,11 @@ pub struct DockConfig {
     /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
     /// them, closing first ([`DockMenuOrder::DockFirst`]).
     pub menu_order: DockMenuOrder,
+    /// How a docked column's icon shows that its panel is open, when it is not the active look around the dock:
+    /// [`ActiveLook::Inverted`] marks it by lightness rather than by a tint. `None` keeps the dock's own look (the
+    /// active look around it, or [`ActiveLook::Control`] beside [`PanelTabLook::Block`] tabs). The panels' own
+    /// controls keep the look around the dock.
+    pub rail_active_look: Option<ActiveLook>,
 }
 
 /// Where a group's panel menu lists the dock's rows (Close, Float, Move, Maximize) against the host's own rows.
@@ -174,6 +180,7 @@ impl Default for DockConfig {
             iconic_mode: IconicMode::Flyouts,
             current_outline: false,
             menu_order: DockMenuOrder::HostFirst,
+            rail_active_look: None,
         }
     }
 }
@@ -302,6 +309,13 @@ impl DockConfig {
     #[must_use]
     pub fn column_cards(mut self, cards: ColumnCards) -> Self {
         self.column_cards = cards;
+        self
+    }
+
+    /// How a docked column's icon shows its open panel ([`rail_active_look`](Self::rail_active_look)).
+    #[must_use]
+    pub fn rail_active_look(mut self, look: ActiveLook) -> Self {
+        self.rail_active_look = Some(look);
         self
     }
 

@@ -63,10 +63,15 @@ pub enum PresetTiles {
 /// How the list view shows its rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
-pub enum PresetListLook {
-    /// Each preset beside its thumbnail at the browser's zoom, under folder rows that open and close: a library panel.
+pub enum PresetListStyle {
+    /// Size list thumbnails from the browser zoom, under folder rows that open and close: a library panel.
     #[default]
-    Thumbnails,
+    Zoom,
+    /// Show names without thumbnail slots.
+    TextOnly,
+    /// Keep thumbnails and set the list row height in whole points.
+    /// The existing thumbnail size limits clamp the height.
+    ThumbnailRows(u16),
     /// The presets' names alone, with no room for a thumbnail, each group always open under its title in the caption
     /// role and the muted ink, which takes no focus: a list of settings presets with no pictures (an export preset
     /// menu).

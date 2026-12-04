@@ -2,15 +2,19 @@
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
 use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
+use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{
-    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListLook, PresetRow, PresetSource, PresetState, PresetView,
+    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
 };
+use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::drag;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, UiBuilder, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const GROUP: u32 = 100;
 const ALPHA: u32 = 1;
@@ -66,6 +70,46 @@ fn a_preset_released_over_the_zone_reports_drop_at_and_nothing_else_does() {
         assert_eq!(drops, expected.into_iter().collect::<Vec<_>>(), "{row} released at {at:?}");
         assert_eq!(marked, expected.is_some(), "{row} over {at:?} shows the zone's mark only where it drops");
     }
+}
+
+#[trial]
+fn list_style_changes_row_size_and_text_only_does_not_paint_thumbnails() {
+    let style = Rc::new(Cell::new(PresetListStyle::Zoom));
+    let style_in_view = Rc::clone(&style);
+    let paints = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&paints);
+    let thumbnail = FacePaint::new(17, move |_, _| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let rows = PresetSource::new(
+        thumbnail,
+        PresetFns::new(|thumbnail, _| {
+            vec![PresetRow::item(ALPHA, "Alpha", 0).preview_face(ThumbAspect::SQUARE, thumbnail.clone()), PresetRow::item(2, "Beta", 0)]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(style_in_view.get()).show(ui);
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let step = |fixture: &Fixture| {
+        let from = fixture.by_label("Alpha").expect("Alpha row").center();
+        let to = fixture.by_label("Beta").expect("Beta row").center();
+        to.y - from.y
+    };
+    let original = step(&fixture);
+    assert!(paints.swap(0, Ordering::Relaxed) > 0, "the default list paints the preview");
+    let mut resize = |choice| {
+        style.set(choice);
+        fixture.frame(Vec::new()).settle();
+        step(&fixture)
+    };
+    let text = resize(PresetListStyle::TextOnly);
+    assert_eq!(paints.load(Ordering::Relaxed), 0, "Text Only paints no preview");
+    let small = resize(PresetListStyle::ThumbnailRows(24));
+    let large = resize(PresetListStyle::ThumbnailRows(34));
+    assert!(text < small && small < large, "{text} < {small} < {large}");
+    assert_eq!(resize(PresetListStyle::Zoom), original);
 }
 
 /// Find matches a row's `keywords` beside its label: in both views, a preset shown as "Rot" with the keyword
@@ -776,7 +820,7 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
 }
 
 /// The list of `look` over one group holding Alpha and Beta, with the browser's events.
-fn look_rig(look: PresetListLook) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
+fn look_rig(look: PresetListStyle) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     let rows = PresetSource::new(
@@ -786,7 +830,7 @@ fn look_rig(look: PresetListLook) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>
     let mut state = PresetState::<u32>::new();
     let mut fixture = Fixture::new(move |ui| {
         ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
-            let out = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_look(look).show(ui);
+            let out = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(look).show(ui);
             seen.borrow_mut().extend(out.events);
         });
     });
@@ -800,13 +844,13 @@ fn painted(fixture: &Fixture, text: &str) -> Rect {
     run.map(|run| run.rect).unwrap_or_else(|| panic!("{text} is painted"))
 }
 
-/// `PresetListLook::Names` (an export preset menu): a preset's name stands nearer the row's start than beside a
+/// `PresetListStyle::Names` (an export preset menu): a preset's name stands nearer the row's start than beside a
 /// thumbnail, at its group title's start, the group's title is smaller than the names under it, and a press on the title neither closes the group
 /// nor reports an open change.
 #[trial]
 fn a_names_list_leaves_no_thumbnail_room_and_its_group_titles_stay_open() {
-    let (thumbs, _) = look_rig(PresetListLook::Thumbnails);
-    let (mut names, events) = look_rig(PresetListLook::Names);
+    let (thumbs, _) = look_rig(PresetListStyle::Zoom);
+    let (mut names, events) = look_rig(PresetListStyle::Names);
     let (beside, alone) = (painted(&thumbs, "Alpha"), painted(&names, "Alpha"));
     assert!(alone.left() < beside.left(), "Alpha {alone:?} starts before Alpha beside a thumbnail {beside:?}");
     let title = painted(&names, "Group");

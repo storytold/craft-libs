@@ -14,7 +14,7 @@ pub use reorder::PresetReorder;
 
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions};
-use super::model::{CellShape, PresetListLook, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
+use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
@@ -27,7 +27,7 @@ use crate::contract::{
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
-use crate::list::{List, ListRow, RowInk, ThumbSize, ToggleCell, ToggleFace, ToggleState};
+use crate::list::{List, ListRow, RowInk, ThumbPoints, ThumbSize, ToggleCell, ToggleFace, ToggleState};
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{ContentPainterCx, IconSpec};
@@ -402,9 +402,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// How large the grid view's tiles are; the list view is the same for both.
     #[prop]
     tiles: PresetTiles,
-    /// How the list view shows its rows: beside thumbnails under folder rows, or as names alone under caption heads.
+    /// How the list view shows its rows: thumbnails at the browser's zoom or a set height, names alone, or names alone
+    /// under caption heads ([`PresetListStyle::Names`]). Grid tiles keep their own settings.
     #[prop]
-    list_look: PresetListLook,
+    list_style: PresetListStyle,
     /// Where a card shows that it is chosen under `PresetTiles::Cards`: a ring round its picture, or an outline round
     /// the whole card.
     #[prop]
@@ -521,7 +522,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
-            list_look: PresetListLook::Thumbnails,
+            list_style: PresetListStyle::Zoom,
             card_mark: CardMark::Picture,
             thumb_range: TileZoom::Ladder,
             default_open: DefaultOpen::All,
@@ -597,7 +598,7 @@ struct Shown<'a, K> {
     keys: Vec<BrowserKey>,
     open: Vec<bool>,
     tree: bool,
-    /// The groups are caption heads (`PresetListLook::Names`): rows that keys and clicks skip.
+    /// The groups are caption heads (`PresetListStyle::Names`): rows that keys and clicks skip.
     captions: bool,
     actions: usize,
 }
@@ -888,7 +889,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             reveal,
             cell_shape,
             tiles: tile_size,
-            list_look,
+            list_style,
             card_mark,
             thumb_range,
             default_open,
@@ -1012,7 +1013,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 menu_target,
                 cell_shape,
                 tiles: tile_size,
-                list_look,
+                list_style,
                 card_mark,
                 columns,
                 max_rows,
@@ -1140,7 +1141,7 @@ struct ListProps<'p, 'a, K: 'static> {
     menu_target: Option<K>,
     cell_shape: CellShape,
     tiles: PresetTiles,
-    list_look: PresetListLook,
+    list_style: PresetListStyle,
     card_mark: CardMark,
     columns: u16,
     max_rows: Option<u16>,
@@ -1184,7 +1185,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         zoom,
         cell_shape,
         tiles: tile_size,
-        list_look,
+        list_style,
         card_mark,
         columns,
         max_rows,
@@ -1198,8 +1199,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         ..
     } = &*props;
     let card_mark = *card_mark;
-    // Under `PresetListLook::Names` the list's groups are caption heads, always open.
-    let names = *view == PresetView::List && *list_look == PresetListLook::Names;
+    // Under `PresetListStyle::Names` the list's groups are caption heads, always open.
+    let names = *view == PresetView::List && *list_style == PresetListStyle::Names;
     let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, min_rows, reorder, drop_zone, row_menu, select, drags, group_heads) = (
         *list_id,
         *view,
@@ -1366,7 +1367,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let open: Vec<bool> = shown.iter().map(|&at| open_flags[at]).collect();
         let source_rows = Shown::new(rows, shown.clone(), open, (!names, names), actions.len());
         let map = Rc::new(RowMap { rows, displayed: shown.clone() });
-        let thumb_size = list_thumb(zoom);
+        let thumb_size = match props.list_style {
+            PresetListStyle::Zoom => Some(list_thumb(zoom)),
+            PresetListStyle::TextOnly | PresetListStyle::Names => None,
+            PresetListStyle::ThumbnailRows(height) => Some(ThumbSize::Custom(ThumbPoints::new(height))),
+        };
         let mut list = List::<BrowserKey>::new(label.clone())
             .id(list_id)
             .tree(!names)
@@ -1387,6 +1392,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
                 ])
                 .rename_column(NAME);
+        }
+        if props.list_style == PresetListStyle::TextOnly {
+            list = list.row_height(RowHeight::Text);
         }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
@@ -1469,8 +1477,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             if names {
                 return line;
             }
-            let draw = paint(row, icx.row.selected);
-            line.thumb_aspect(thumb_size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect))
+            if let Some(size) = thumb_size {
+                let draw = paint(row, icx.row.selected);
+                line = line.thumb_aspect(size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect));
+            }
+            line
         });
         (out.response.clone(), map, Pass { seen: seen(out.events), grid: Vec::new() })
     };

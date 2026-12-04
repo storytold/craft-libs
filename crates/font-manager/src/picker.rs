@@ -4,6 +4,9 @@
 //! list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
 
 pub(crate) mod banner;
+#[cfg(feature = "suite")]
+#[path = "picker/empty_text_tests.rs"]
+pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
 mod rows;
 #[cfg(feature = "suite")]
@@ -26,7 +29,7 @@ use craft_ui::fonts::FontRef;
 use craft_ui::list::{ListRow, ThumbSize, TrailingPart};
 use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
-use craft_ui::runtime::env::{EnvView, Label};
+use craft_ui::runtime::env::{EnvView, Label, Word};
 use craft_ui::runtime::memory::StageAccess;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
@@ -38,11 +41,17 @@ use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
 
+#[cfg(feature = "suite")]
+#[path = "picker/tooltip_texts_tests.rs"]
+pub(crate) mod tooltip_texts_tests;
+
 craft_ui::words! {
     /// The picker's words, English by default.
     #[non_exhaustive]
     pub struct FontPickerWords {
-        search: "fontPicker.search" = "Search fonts";
+        search: "fontPicker.search" = "Search and select fonts";
+        collapse_classes: "fontPicker.collapseClasses" = "Collapse Class and Tag List";
+        variable_tip: "fontPicker.variableTip" = "Show Variable Fonts";
         recent: "fontPicker.recent" = "Recent";
         /// The `Plain` picker's heading over the recent families.
         recently_used: "fontPicker.recentlyUsed" = "Recently Used Fonts";
@@ -57,7 +66,7 @@ craft_ui::words! {
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
-        no_match: "fontPicker.noMatch" = "No fonts match";
+        no_match: "fontPicker.noMatch" = "No matches found.";
         /// The name of a row's star, with `{row}` for the row's label.
         favorite: template "fontPicker.favorite" = "Favorite {row}";
         list: "fontPicker.list" = "Fonts";
@@ -65,7 +74,7 @@ craft_ui::words! {
         show_classes: "fontPicker.showClasses" = "Show Font Classes";
         no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
-        no_match_filters: "fontPicker.noMatchFilters" = "No fonts match these filters.";
+        no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
         serif: "fontPicker.classSerif" = "Serif";
         slab_serif: "fontPicker.classSlabSerif" = "Slab Serif";
         sans_serif: "fontPicker.classSansSerif" = "Sans Serif";
@@ -881,6 +890,7 @@ impl<'a> FontPicker<'a> {
             compact: false,
         }
         .label(label)
+        .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
     }
 
