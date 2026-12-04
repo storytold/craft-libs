@@ -739,25 +739,34 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // a `RowInfo` (about 300 bytes) it never uses.
                 let row = row.is_table().then(|| Box::new(row));
                 let mut ilvl = 0u8;
-                let mut ilfo = 0i32;
+                let mut ilfo = None;
                 for prl in sprm::iter(papx) {
                     if prl.op == P_ILVL {
                         ilvl = prl.operand.first().copied().unwrap_or(0).min(8);
                         continue;
                     }
                     if prl.op == P_ILFO {
-                        ilfo = match prl.operand {
+                        ilfo = Some(match prl.operand {
                             [b0, b1, ..] => i16::from_le_bytes([*b0, *b1]) as i32,
                             _ => 0,
-                        };
+                        });
                         continue;
                     }
                     if prl.sgc() == 1 {
                         fmt::apply_para(&mut pb.props, &prl);
                     }
                 }
-                if let Some(num) = num_of(ilfo) {
-                    pb.props.numbering = Some(NumRef { num, level: ilvl });
+                if let Some(ilfo) = ilfo {
+                    pb.props.numbering = match num_of(ilfo) {
+                        Some(num) => Some(NumRef { num, level: ilvl }),
+                        // A sprm that names no list takes away the list its style supplies: `num: 0` says so,
+                        // where `None` would inherit it. With no list from the style, `None` says the same.
+                        None => ctx
+                            .sheet
+                            .resolve_para(&craft_wordmodel::props::ParaProps { style: pb.props.style.clone(), ..Default::default() })
+                            .numbering
+                            .map(|_| NumRef { num: 0, level: 0 }),
+                    };
                 }
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
