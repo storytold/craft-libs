@@ -4,11 +4,12 @@
 #![cfg(feature = "raster")]
 
 use craft_pdf::interpret::InterpreterSettings;
-use craft_pdf::interpret::color::{CmykSimulation, Ink, Plate};
+use craft_pdf::interpret::color::{CmykSimulation, Ink, InkSinkFn, Plate};
 use craft_pdf::{
     open_slice,
     raster::{self, Options, RenderCache},
 };
+use std::sync::{Arc, Mutex};
 
 /// A 40 × 40 pt page with `content` and `resources`, and `objects` numbered from 5 (each a
 /// whole object body: a dictionary, or a dictionary and its stream).
@@ -179,4 +180,17 @@ fn a_non_isolated_knockout_group_multiplies_each_element_with_its_backdrop() {
     assert_eq!(s.at(20, 20), [100, 0, 100, 0], "cyan replaces the magenta, multiplied with the yellow");
     assert_eq!(s.at(32, 8), [100, 0, 100, 0], "cyan multiplied with the yellow");
     assert_eq!(s.at(37, 37), [0, 0, 100, 0], "the page");
+}
+
+/// PdfCraft patch (107): the skip of what the page shows none of leaves the inks reported.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn the_ink_sink_reports_the_inks_of_an_image_off_the_page() {
+    let image = stream(&format!("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace {GOLD}"), &[255]);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    let sink: InkSinkFn = Arc::new(move |ink: &Ink, _: &dyn Fn(f32) -> [u8; 3]| log.lock().unwrap().push(ink.name().to_owned()));
+    let pdf = page_pdf("q 10 0 0 10 60 60 cm /Im1 Do Q", "/XObject << /Im1 5 0 R >>", &[image]);
+    render_each(&pdf, &[InterpreterSettings { ink_sink: Some(sink), ..Default::default() }]);
+    assert!(seen.lock().unwrap().iter().any(|name| name == "Gold"));
 }
