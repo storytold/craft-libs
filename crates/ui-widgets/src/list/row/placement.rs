@@ -226,9 +226,21 @@ pub(super) struct Placed {
 }
 
 impl ListRow<'_> {
-    /// Whether the detail takes a second line: a heading shows it at the end of the label's line.
+    /// Whether the detail takes a second line: a heading shows it at the end of the label's line, and a row with
+    /// `detail_after` right after the label.
     pub(super) fn detail_line(&self) -> bool {
-        self.detail.is_some() && !self.heading
+        self.detail.is_some() && !self.heading && !self.detail_inline()
+    }
+
+    /// The detail that follows the label on its line (`detail_after`).
+    pub(super) fn detail_after_label(&self) -> Option<&Label> {
+        self.detail.as_ref().filter(|_| self.detail_inline())
+    }
+
+    /// `detail_after` takes effect: a heading keeps its detail at the line's end, and a row of document text or a row
+    /// whose label column holds a cell field keeps it on the second line.
+    fn detail_inline(&self) -> bool {
+        self.detail_after && !self.heading && self.document.is_none() && !self.label_has_field()
     }
 
     /// Whether the leading part holds thumbnails; without a first thumbnail or a thumbnail side none are placed.

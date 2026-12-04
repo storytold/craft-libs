@@ -515,15 +515,20 @@ impl Component for Pasteboard<'_> {
             }
         };
         let shown = |page: &PageFrame| page.name.is_some() || bounds(&view.quad(page.rect)).intersects(view.rect);
-        for page in self.pages.iter().filter(|page| shown(page)) {
-            let quad = view.quad(page.rect);
-            if self.border == PageBorder::DropShadow {
+        // Every shadow paints before any page, and every page before any line edge, so a page's shadow or fill does not
+        // cover a neighboring page that touches or overlaps it.
+        if self.border == PageBorder::DropShadow {
+            for page in self.pages.iter().filter(|page| shown(page)) {
+                let quad = view.quad(page.rect);
                 if aligned {
                     draw.surface_styled(bounds(&quad), &style.shadow);
                 } else {
                     draw.fill(&polygon(&quad.map(|corner| corner + style.shadow_offset)), style.turned_shadow);
                 }
             }
+        }
+        for page in self.pages.iter().filter(|page| shown(page)) {
+            let quad = view.quad(page.rect);
             match page.fill {
                 Some(PageFill::Color(color)) => draw.data_fill(&polygon(&quad), color),
                 Some(PageFill::Checker(checker)) => {
@@ -532,9 +537,11 @@ impl Component for Pasteboard<'_> {
                 }
                 None => {}
             }
-            // A plain page's edge is part of the page, under what the document draws past it.
-            if self.border == PageBorder::Line {
-                edge(&quad, style.outline.egui(), style.outline.into(), false);
+        }
+        // A plain page's edge is part of the page, under what the document draws past it.
+        if self.border == PageBorder::Line {
+            for page in self.pages.iter().filter(|page| shown(page)) {
+                edge(&view.quad(page.rect), style.outline.egui(), style.outline.into(), false);
             }
         }
         if let Some(under) = under {
