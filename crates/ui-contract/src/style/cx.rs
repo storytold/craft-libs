@@ -648,7 +648,8 @@ impl<'a> StyleCx<'a> {
         if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid, .. } = self.variant
             && self.env::<super::look::DisabledSolidLook>() == super::look::DisabledSolidLook::Neutral
         {
-            let neutral = craft_theme::Variant::look(craft_theme::variant::Emphasis::Filled, craft_theme::variant::Tone::Neutral).resolve(self.tokens);
+            let neutral =
+                craft_theme::Variant::look(craft_theme::variant::Emphasis::Filled, craft_theme::variant::Tone::Neutral).resolve(self.tokens);
             look.fill.disabled = neutral.fill.disabled;
             look.text.disabled = neutral.text.disabled;
             look.muted.disabled = neutral.muted.disabled;

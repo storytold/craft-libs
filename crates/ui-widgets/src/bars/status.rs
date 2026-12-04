@@ -196,7 +196,11 @@ impl StatusProgress {
             // One caption, its room the widest it says (100 % and the longest time), so the bar stays put.
             let name = self.label.resolved(&env.words);
             let join = |percent: Option<String>, time: &str| {
-                [name.as_str(), percent.as_deref().unwrap_or_default(), time].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+                [name.as_str(), percent.as_deref().unwrap_or_default(), time]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
             };
             let shown = join(fraction.map(percent), &time);
             let room = join(fraction.map(|_| percent(1.0)), &time_room);

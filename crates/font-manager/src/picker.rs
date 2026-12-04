@@ -1046,8 +1046,7 @@ impl Component for FontPicker<'_> {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
-            let widest =
-                [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+            let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
             if least { Vec2::new(cx.tokens.size.length.short.min(widest.x), widest.y) } else { widest }
         };
         let name = cx.words::<FontPickerWords>().list.clone();

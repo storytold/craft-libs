@@ -513,7 +513,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if !centred {
             self.options.role = self.value_role();
         }
-        let inline =self.field_look == super::FieldLook::Inline;
+        let inline = self.field_look == super::FieldLook::Inline;
         self.options.tabular = inline;
         self.options.ink = inline.then_some(Ink::Accent);
         self.options.inline = inline;

@@ -16,15 +16,15 @@ fn view_and_button(edge: FooterEdge) -> (Rect, Rect) {
     let mut fixture = Fixture::new(move |ui| {
         let footer = Cell::new(Rect::NOTHING);
         let mut view = Rect::NOTHING;
-        Panel::new("Narration")
-            .footer_edge(edge)
-            .footer(|ui, _| footer.set(Button::new("Add to timeline").show(ui).response.rect))
-            .show(ui, |ui, _| {
+        Panel::new("Narration").footer_edge(edge).footer(|ui, _| footer.set(Button::new("Add to timeline").show(ui).response.rect)).show(
+            ui,
+            |ui, _| {
                 view = ui.clip_rect();
                 for row in 0..40 {
                     let _ = Button::new(format!("Row {row}")).show(ui);
                 }
-            });
+            },
+        );
         out.set((view, footer.get()));
     });
     fixture.room(Vec2::new(320.0, 240.0)).settle();

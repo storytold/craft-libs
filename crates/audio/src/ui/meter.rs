@@ -286,9 +286,8 @@ impl MeterBridge<'_> {
     /// The room the scale's labels take: its widest label, the end of its range further from zero, as production sized
     /// its scale column, so a narrow bridge keeps the scale while its labels fit.
     fn scale_width(&self, style: &MeterBridgeStyle) -> f32 {
-        let label = |value: f32| {
-            format!("{value}").chars().map(|c| if c.is_ascii_digit() { style.scale_digit } else { style.scale_sign }).sum::<f32>()
-        };
+        let label =
+            |value: f32| format!("{value}").chars().map(|c| if c.is_ascii_digit() { style.scale_digit } else { style.scale_sign }).sum::<f32>();
         self.scale.as_ref().map_or(0.0, |scale| label(*scale.range.start()).max(label(*scale.range.end())))
     }
 
@@ -398,7 +397,10 @@ impl Component for MeterBridge<'_> {
             gap: control.gap,
             line: cx.tokens.typography.caption.line_height,
             // The widest of the ten digits: the face's digits are not all one width.
-            scale_digit: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().map(|digit| cx.text_width(TypeRole::Caption, digit)).fold(0.0, f32::max),
+            scale_digit: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+                .iter()
+                .map(|digit| cx.text_width(TypeRole::Caption, digit))
+                .fold(0.0, f32::max),
             scale_sign: cx.text_width(TypeRole::Caption, "-"),
             unit_width: cx.text_width(TypeRole::Caption, "dB"),
             label_width: cx.text_width(TypeRole::Caption, "TP"),

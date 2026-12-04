@@ -25,13 +25,7 @@ pub(super) const ASPECT: f32 = 16.0 / 9.0;
 /// Paints the picture of `key` into `rect` from the app's thumbnails. An item with no picture (the source has none
 /// for it: a sound) shows its kind's `glyph` centred instead, a large icon in the faint text ink, so its tile does not
 /// stand blank.
-pub(super) fn paint_thumb<K: TextureKey>(
-    cx: &ContentPainterCx<'_>,
-    rect: Rect,
-    (thumbs, source): ThumbPair<'_, K>,
-    key: &K,
-    glyph: Option<&IconId>,
-) {
+pub(super) fn paint_thumb<K: TextureKey>(cx: &ContentPainterCx<'_>, rect: Rect, (thumbs, source): ThumbPair<'_, K>, key: &K, glyph: Option<&IconId>) {
     let ctx = cx.painter.ctx().clone();
     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
     let state = thumbs.state(&ctx, source, key, &request, Priority::VISIBLE);
@@ -255,7 +249,7 @@ where
                 events.push(open_event(model, key, open_how.map_or_else(|| open_how_of(mods.cmd, mods.shift || mods.alt), |rule| rule(mods))))
             }
             CollectionEvent::EmptyContextMenu { at, .. } => events.push(BinEvent::BackgroundMenu(at)),
-            CollectionEvent::EmptyActivated { .. } =>events.push(BinEvent::BackgroundActivate),
+            CollectionEvent::EmptyActivated { .. } => events.push(BinEvent::BackgroundActivate),
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Reorder(edit) => events.extend(reorder_event(model, state.shown.as_ref(), searching, user_order, edit)),
