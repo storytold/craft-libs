@@ -17,7 +17,7 @@ use super::CanvasTool;
 use super::navigate::NavigationOptions;
 use super::tools::{HandTool, RotateViewTool, ZoomTool};
 use crate::runtime::commands::FirePhase;
-use craft_keymap::Mods;
+use craft_keymap::{Key, Mods};
 
 /// The commands that put a tool in effect while their key is held. They are scoped like [`ViewCommands`](super::ViewCommands): a canvas is
 /// an instance of the one `canvasView` scope, and a full-window dialog's canvas leaves it to the dialog. They fire
@@ -121,6 +121,10 @@ enum Tap {
 pub struct Momentary {
     /// The command whose key is down.
     held: Option<MomentaryCommands>,
+    /// Whether a key started the current hold.
+    held_from_key: bool,
+    /// The key that started the current hold, once the board has named it.
+    held_key: Option<Key>,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
     latched: Option<MomentaryTool>,
     hand: HandTool,
@@ -137,7 +141,7 @@ pub struct Momentary {
     /// The tap that ended, until [`Momentary::take_tap`] takes it.
     tapped: Option<HandTap>,
     /// The modifiers of the chord whose press started the tap in progress (Shift+Space is a tap back), when the press
-    /// came with its chord ([`fired_with`](Self::fired_with)); [`fired`](Self::fired) leaves the tap's Shift to the pass.
+    /// came with its chord ([`fired_by`](Self::fired_by)); [`fired`](Self::fired) leaves the tap's Shift to the pass.
     press_mods: Option<Mods>,
 }
 
@@ -146,6 +150,8 @@ impl Momentary {
     pub fn new(options: NavigationOptions) -> Self {
         Momentary {
             held: None,
+            held_from_key: false,
+            held_key: None,
             latched: None,
             hand: HandTool::new(options).lent(),
             zoom: ZoomTool::new(options).lent(),
@@ -221,17 +227,14 @@ impl Momentary {
         self.fire(command, phase, None);
     }
 
-    /// [`fired`](Self::fired) with `mods`, the modifiers of the chord that fired it: those of the press count toward
-    /// a tap with the pass's, and its Shift alone sets the tap's direction (Shift+Space is a tap back even when the
-    /// pass's pointer saw no Shift, and Space with Shift pressed after it in the same pass is a tap on).
-    pub(crate) fn fired_with(&mut self, command: MomentaryCommands, phase: FirePhase, mods: Mods) {
-        self.fire(command, phase, Some(mods));
-    }
-
     /// Takes a fired momentary command, with the modifiers of its chord when the caller has them (`chord`).
     fn fire(&mut self, command: MomentaryCommands, phase: FirePhase, chord: Option<Mods>) {
         let mods = chord.unwrap_or(Mods::NONE);
         let hand = command == MomentaryCommands::Hand;
+        self.held_from_key = false;
+        if phase != FirePhase::Repeat || self.held != Some(command) {
+            self.held_key = None;
+        }
         match phase {
             FirePhase::Press => {
                 self.held = Some(command);
@@ -254,6 +257,32 @@ impl Momentary {
                 };
             }
         }
+    }
+
+    /// [`fired`](Self::fired) with `mods`, the modifiers of the chord that fired it, noting whether a key fired it. The
+    /// press's modifiers count toward a tap with the pass's, and its Shift alone sets the tap's direction (Shift+Space
+    /// is a tap back even when the pass's pointer saw no Shift, and Space with Shift pressed after it in the same pass
+    /// is a tap on). Only a key's hold ends once its key is no longer down.
+    pub(crate) fn fired_by(&mut self, command: MomentaryCommands, phase: FirePhase, mods: Mods, from_key: bool) {
+        self.fire(command, phase, Some(mods));
+        self.held_from_key = from_key && self.held.is_some();
+    }
+
+    /// Returns the held command if a key started it.
+    pub(crate) fn key_held(&self) -> Option<MomentaryCommands> {
+        self.held.filter(|_| self.held_from_key)
+    }
+
+    /// Notes `key` as the key that started the current key hold, unless one is already noted.
+    pub(crate) fn note_key(&mut self, key: Key) {
+        if self.key_held().is_some() && self.held_key.is_none() {
+            self.held_key = Some(key);
+        }
+    }
+
+    /// The key that started the current key hold, if the board named it.
+    pub(crate) fn held_key(&self) -> Option<Key> {
+        self.held_key.filter(|_| self.key_held().is_some())
     }
 
     /// The tool for this pass with `mods` held. Modifiers pressed after the key still count, in any order: Cmd turns
