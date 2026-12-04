@@ -27,7 +27,7 @@ The crate has three parts:
 
 - `NotAList`: `indexes` is missing or not an array. `NoIndexes`: it is empty. `TooMany`: more than 16 entries.
 - `BadEntry`: an entry that is not an object, has neither `bytes` nor `url`, has both, is `{bytes, sha256}`, or has `bytes` that is neither an `ArrayBuffer` nor a `Uint8Array` (in page mode, one from the app page's own realm).
-- `NoBytes`: `bytes` that are empty, or were transferred away (a detached buffer reads as empty). `TooLarge`: `bytes` over 32 MiB.
+- `NoBytes`: `bytes` that are empty, were transferred away (a detached buffer reads as empty), or can no longer be read when the app copies them (a view its resizable buffer shrank past). `TooLarge`: `bytes` over 32 MiB, or more than the app's memory can hold.
 - `BadUrl`: a `url` that is not a string, not lowercase `https://` with something after it, over 1024 bytes, or holding a control character, whitespace or `\`. The bridge does not parse the URL; one the browser refuses fails when the app fetches it, which the app reports as `failed`.
 - `BadSha256`: a `sha256` that is missing (`{url}` alone), not a string, or not 64 lowercase hex digits. The URL is judged before the sha256.
 

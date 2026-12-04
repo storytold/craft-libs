@@ -134,8 +134,8 @@ impl std::fmt::Display for FontsProblem {
                 Self::NoIndexes => "`indexes` is empty: give one or more font indexes".to_string(),
                 Self::TooMany => format!("`indexes` has more than {MAX_FONT_INDEXES} entries"),
                 Self::BadEntry => "an index is `{bytes}` or `{url, sha256}`, one of them, where `bytes` is an ArrayBuffer or Uint8Array".to_string(),
-                Self::NoBytes => "an index's `bytes` are empty or were transferred away".to_string(),
-                Self::TooLarge => format!("an index's `bytes` is over {} MiB", MAX_FONT_INDEX_BYTES >> 20),
+                Self::NoBytes => "an index's `bytes` are empty, were transferred away, or can no longer be read".to_string(),
+                Self::TooLarge => format!("an index's `bytes` is over {} MiB, or more than the app's memory can hold", MAX_FONT_INDEX_BYTES >> 20),
                 Self::BadUrl => format!(
                     "an index's `url` is a lowercase https:// URL string with something after https://, of at most {MAX_FONT_INDEX_URL_BYTES} bytes, without whitespace, control characters or backslashes"
                 ),
