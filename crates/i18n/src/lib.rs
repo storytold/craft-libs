@@ -89,7 +89,7 @@ pub use date::{
 };
 pub use fold::{Folded, Folder};
 pub use format::{Digits, Format};
-pub use number::{NumberError, parse_number};
+pub use number::{DecimalDigit, NumberError, ascii_digits, decimal_digit, parse_number};
 pub use region::{HourCycle, Measurement, Paper, Region};
 pub use scripts::{Direction, Han, Script, base_direction, direction, han, scripts};
 pub use size::{FileSize, SizeUnit};
