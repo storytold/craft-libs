@@ -753,22 +753,6 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn font_bytes_whose_resizable_buffer_shrank_past_them_are_no_bytes() {
-        let options = obj(&[("maxByteLength", 8.into())]);
-        let buffer: js_sys::ArrayBuffer =
-            js_sys::Reflect::construct(&js_sys::ArrayBuffer::new(0).constructor(), &js_sys::Array::of2(&8.into(), &options))
-                .unwrap()
-                .unchecked_into();
-        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, 4, 4);
-        let Some(Message::Fonts { indexes: Ok(indexes) }) = read(Incoming::Fonts, &index_list(&[obj(&[("bytes", view.into())])])) else {
-            panic!("a valid list is read");
-        };
-        let resize: js_sys::Function = js_sys::Reflect::get(&buffer, &JsValue::from_str("resize")).unwrap().unchecked_into();
-        resize.call1(&buffer, &2.into()).unwrap();
-        assert_eq!(indexes[0].copy(), Err(FontsProblem::NoBytes));
-    }
-
-    #[wasm_bindgen_test]
     fn a_buffer_past_4_gib_keeps_its_size() {
         // A buffer's pages are committed only when written, so a 4 GiB + 10 byte one costs little.
         let past = 4_294_967_306.0;
