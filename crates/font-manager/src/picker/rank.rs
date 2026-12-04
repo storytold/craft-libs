@@ -987,7 +987,11 @@ fn list_with_read(
         rows.retain(|r| infos.has_scanned(&r.family, &filters.properties));
     }
     if let Some(script) = filters.script {
-        rows.retain(|r| matches!(read(&r.family, ReadKind::Scripts), Some(FontRead::Scripts(scripts)) if scripts.contains(&script)));
+        // A served family has no local face to read coverage from: unknown coverage keeps it listed.
+        rows.retain(|r| {
+            !infos.families.contains_key(&r.family)
+                || matches!(read(&r.family, ReadKind::Scripts), Some(FontRead::Scripts(scripts)) if scripts.contains(&script))
+        });
     }
     if filters.properties.any() {
         rows.retain(|r| infos.has(&r.family, &filters.properties, read));

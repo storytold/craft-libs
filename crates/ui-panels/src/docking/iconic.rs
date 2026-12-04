@@ -2,8 +2,8 @@
 
 use super::divider::{self, Divider, Drag};
 use super::dock_column::{
-    BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, card_rect, card_style, column_grip, describe_chevron, paint_card, paint_chevron,
-    register_edges, show_bar,
+    BarRecord, CHEVRON, ColumnArrow, ColumnBar, bar_band, bar_slots, card_bar_style, card_rect, card_style, column_grip, describe_chevron,
+    paint_card, paint_chevron, register_edges, show_bar,
 };
 use super::group::GripMarks;
 use super::{
@@ -198,6 +198,8 @@ pub struct IconicColumnStyle {
     rule_inset: f32,
     /// The card of a column shown as one ([`card`](IconicColumn::card)).
     card: SurfaceStyle,
+    /// The bar across a card's top beside block tabs.
+    card_bar: SurfaceStyle,
 }
 
 /// A column collapsed to icons: the column bar over icon groups, one cell per panel. A panel without an icon shows the
@@ -218,7 +220,7 @@ pub struct IconicColumnStyle {
 /// flyout's top is level with its group's icons, shifted by the group's `flyout_offset`, inside `within`; a flyout
 /// taller than the room below that top moves up by what it overflows and no further.
 /// The user resizes it by its top and bottom edges and the edge away from the column; each step comes back in
-/// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `height`, `flyout_offset`).
+/// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `flyout_height`, `flyout_offset`).
 ///
 /// In a floating window ([`ColumnBar::Window`]) the window's title row is the column's bar and the window's sides set
 /// its width: the column shows its icons under it, with no divider on its inner edge, and registers no edge bands.
@@ -505,7 +507,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
             .map(|heights| heights.default + sizes.strip)
             .fold(sizes.strip + sizes.least, f32::max);
-        group.height.filter(|height| height.is_finite() && *height > 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -533,7 +535,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
         let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(expanded).max(least.x).min(bounds.width());
-        let fixed = group.height.is_some_and(|height| height.is_finite() && height > 0.0);
+        let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
         let top = (icons + offset).min(bounds.bottom() - height).max(bounds.top());
@@ -570,6 +572,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             separator: cx.env::<IconGroupSeparator>(),
             rule_inset: cx.tokens.space.gap.inline,
             card: card_style(cx),
+            card_bar: card_bar_style(cx),
         }
     }
 
@@ -726,7 +729,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         // Painted here, not as the container's surface, which lies over what `paint` draws.
         let card = card_rect(cx.rect, self.card, &cx.style.sizes.column, self.edge, cx.flow.is_rtl());
         let bar = (self.bar == ColumnBar::Own).then_some(self.bar_rect);
-        paint_card(ui, cx.rect, card, &cx.style.card, bar, self.tab_look);
+        paint_card(ui, cx.rect, card, &cx.style.card, &cx.style.card_bar, bar, self.tab_look);
         if self.bar == ColumnBar::Own {
             paint_chevron(ui, self.edge, ColumnArrow::Collapse, self.expanded(), cx.flow.is_rtl(), &cx.words::<DockWords>());
         }
