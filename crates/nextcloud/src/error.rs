@@ -63,43 +63,70 @@ impl TryFrom<String> for Fingerprint {
     }
 }
 
-/// Everything that can go wrong talking to a Nextcloud server. The messages are shown to users.
+/// Everything that can go wrong talking to a Nextcloud server.
+///
+/// `Display` is technical English for logs and bug reports, not text for users: library strings don't go through the
+/// translation system. An app shows its own translated message for each variant; each variant's documentation says what
+/// it means and what the user can do about it. New variants may be added, so a `match` needs a catch-all arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
+    /// The server couldn't be reached or the connection broke: DNS, connect, TLS setup, timeout, or a body that ended
+    /// early. The detail says which. The user can check the address and their connection, then try again.
     Unreachable(String),
+    /// The server rejected the app password (HTTP 401), e.g. because it was revoked. The user signs in again.
     Unauthorized,
+    /// The file or folder isn't on the server (HTTP 404), or the folder [`Client::create`](crate::Client::create) was
+    /// to write into is missing (HTTP 409). It was probably moved or deleted on the server.
     NotFound,
+    /// The server's certificate isn't the one pinned in [`Account::trust`](crate::Account::trust). It may have been
+    /// renewed, or something is intercepting the connection: the user checks with the server's admin, then signs in
+    /// again to trust the new certificate.
     CertificateChanged,
+    /// The server's certificate isn't trusted by the system (e.g. self-signed) and no certificate is pinned yet. The
+    /// user confirms `fingerprint` with the server's admin before trusting it; [`SignIn`](crate::SignIn) asks with
+    /// [`SignInState::NeedsTrust`](crate::SignInState::NeedsTrust).
     UnknownCertificate { fingerprint: Fingerprint },
+    /// The server is busy (HTTP 429 or 503 after the retries) or in maintenance mode. The user tries again later.
     RateLimited,
+    /// More data than this crate allows: a response over its size cap, a listing of more than 100,000 entries, or a
+    /// [`Client::read_range`](crate::Client::read_range) of more than 64 MiB.
     TooLarge,
+    /// A server reply that couldn't be used (bad XML or JSON, an unexpected status or redirect, a `Content-Range` that
+    /// doesn't match), or a malformed value passed in (a remote path, a fingerprint). The detail says what was wrong.
+    /// For the user, the server sent something this app can't read.
     Malformed(String),
+    /// The server didn't store an uploaded file. The detail names why: no permission to write there (HTTP 403), the
+    /// file is larger than the server accepts (HTTP 413) or the account is out of space (HTTP 507).
     Refused(String),
+    /// A server address that can't be used, from [`SignIn::start`](crate::SignIn::start) or
+    /// [`Client::new`](crate::Client::new). The detail says what is wrong with it (e.g. `http://` for a host other than
+    /// localhost, a user name in the address, a bad port). The user checks what they typed.
     InvalidAddress(String),
+    /// Stopped before it finished: the sign-in was cancelled, its certificate wasn't trusted in
+    /// [`SignIn::confirm_trust`](crate::SignIn::confirm_trust) or it ran past
+    /// [`SIGN_IN_TIMEOUT`](crate::SIGN_IN_TIMEOUT), or a download was cancelled through its flag.
     Cancelled,
+    /// A local error: reading or writing a file, the originals cache (already open elsewhere is
+    /// [`io::ErrorKind::WouldBlock`](std::io::ErrorKind::WouldBlock)), or the OS keyring.
     Io(std::io::Error),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unreachable(d) => write!(f, "Can't reach the Nextcloud server ({d}); check the address and your connection"),
-            Error::Unauthorized => f.write_str("Nextcloud rejected the app password; sign in again"),
-            Error::NotFound => f.write_str("The file or folder is no longer on the Nextcloud server"),
-            Error::CertificateChanged => {
-                f.write_str("The Nextcloud server's certificate changed since you trusted it; check with the server's admin, then sign in again")
-            }
-            Error::UnknownCertificate { fingerprint } => write!(
-                f,
-                "The Nextcloud server's certificate isn't trusted by this computer (SHA-256 {fingerprint}); confirm the fingerprint with the server's admin before trusting it"
-            ),
-            Error::RateLimited => f.write_str("The Nextcloud server is busy; try again in a minute"),
-            Error::TooLarge => f.write_str("The Nextcloud server sent more data than expected"),
-            Error::Malformed(d) => write!(f, "The Nextcloud server sent a response that couldn't be read ({d})"),
-            Error::Refused(d) => write!(f, "The Nextcloud server didn't save the file: {d}"),
-            Error::InvalidAddress(d) => write!(f, "That isn't a usable Nextcloud address ({d}); check what you typed"),
-            Error::Cancelled => f.write_str("Cancelled"),
-            Error::Io(e) => write!(f, "Local file error: {e}"),
+            Error::Unreachable(d) => write!(f, "Nextcloud server unreachable: {d}"),
+            Error::Unauthorized => f.write_str("Nextcloud server rejected the app password (HTTP 401)"),
+            Error::NotFound => f.write_str("file or folder not found on the Nextcloud server"),
+            Error::CertificateChanged => f.write_str("Nextcloud server certificate doesn't match the pinned fingerprint"),
+            Error::UnknownCertificate { fingerprint } => write!(f, "Nextcloud server certificate not trusted by the system (SHA-256 {fingerprint})"),
+            Error::RateLimited => f.write_str("Nextcloud server busy or in maintenance mode"),
+            Error::TooLarge => f.write_str("more data than the limit allows"),
+            Error::Malformed(d) => write!(f, "malformed reply or value: {d}"),
+            Error::Refused(d) => write!(f, "Nextcloud server refused the upload: {d}"),
+            Error::InvalidAddress(d) => write!(f, "invalid Nextcloud server address: {d}"),
+            Error::Cancelled => f.write_str("cancelled"),
+            Error::Io(e) => write!(f, "local I/O error: {e}"),
         }
     }
 }
@@ -124,17 +151,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_messages_are_actionable() {
-        assert_eq!(Error::Unauthorized.to_string(), "Nextcloud rejected the app password; sign in again");
-        let e = Error::UnknownCertificate { fingerprint: Fingerprint([0; 32]) };
-        assert!(e.to_string().contains("(SHA-256 00:00:"));
-        assert_eq!(Error::InvalidAddress("bad port".into()).to_string(), "That isn't a usable Nextcloud address (bad port); check what you typed");
+    fn display_keeps_the_details() {
+        let fingerprint = Fingerprint([0xAB; 32]);
+        assert!(Error::UnknownCertificate { fingerprint }.to_string().contains(&fingerprint.to_string()));
+        for (e, detail) in [
+            (Error::Unreachable("timed out".into()), "timed out"),
+            (Error::Malformed("unexpected status 418".into()), "unexpected status 418"),
+            (Error::Refused("the account is out of space".into()), "the account is out of space"),
+            (Error::InvalidAddress("bad port".into()), "bad port"),
+        ] {
+            assert!(e.to_string().contains(detail), "{e}");
+        }
     }
 
     #[test]
     fn io_error_has_source() {
         let e = Error::from(std::io::Error::other("boom"));
-        assert_eq!(e.to_string(), "Local file error: boom");
+        assert!(e.to_string().contains("boom"), "{e}");
         assert!(std::error::Error::source(&e).is_some());
     }
 
