@@ -45,3 +45,5 @@ pub(crate) mod tools;
 pub(crate) mod wheel_turn;
 
 pub(crate) mod zoom_scheme;
+
+pub(crate) mod rotate_angle_label_scrub;
