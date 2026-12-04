@@ -203,6 +203,101 @@ fn a_tool_groups_button_is_one_node_that_reports_and_opens_the_flyout() {
     assert_eq!(named(&fixture).len(), 1, "the open flyout leaves one node named after the tool");
 }
 
+/// A tool group's corner triangle is drawn with sides of at least 4 points in every density, and the corner a press
+/// opens the flyout from holds the whole triangle.
+#[trial]
+fn a_tool_groups_corner_triangle_is_large_enough_to_see_and_press() {
+    for density in [craft_theme::Size::Compact, craft_theme::Size::Comfortable] {
+        let owner = Rc::new(Cell::new(None));
+        let seen = owner.clone();
+        let all = tools(&[UNDO, REDO]);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = FlyoutButton::new(&all, &UNDO).show(ui);
+            seen.set(Some(out.response.id));
+        });
+        fixture.density(density).settle();
+        let button = fixture.by_label("Undo").expect("the rail button").rect;
+        let shapes = fixture.frame_shapes();
+        // Antialiasing moves the opaque vertices inward and the transparent fringe outward by the same amount, so the
+        // triangle's own outline lies halfway between the two.
+        let triangles: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => {
+                    let opaque =
+                        Rect::from_points(&mesh.vertices.iter().filter(|vertex| vertex.color.a() > 0).map(|vertex| vertex.pos).collect::<Vec<_>>());
+                    let fringe = mesh.calc_bounds();
+                    Some(Rect::from_min_max(opaque.min.lerp(fringe.min, 0.5), opaque.max.lerp(fringe.max, 0.5)))
+                }
+                _ => None,
+            })
+            .filter(|bounds| button.contains_rect(*bounds) && bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x)
+            .collect();
+        let [triangle] = triangles[..] else { panic!("{density:?}: one corner triangle, not {triangles:?}") };
+        assert!(triangle.width() >= 3.9 && triangle.height() >= 3.9, "{density:?}: the triangle {triangle:?} is too small to see");
+        let mark = fixture.part_rect(owner.get().expect("the flyout button shows"), PartKey::new("mark")).expect("the corner mark");
+        assert!(mark.expand(0.5).contains_rect(triangle), "{density:?}: the press area {mark:?} does not hold the triangle {triangle:?}");
+        assert!(!mark.contains(button.center()), "{density:?}: the press area {mark:?} covers the middle of the button {button:?}");
+        let glyph = glyph_bounds(&shapes, button);
+        assert!(!mark.intersects(glyph.shrink(0.5)), "{density:?}: the press area {mark:?} overlaps the glyph {glyph:?}");
+    }
+}
+
+/// The bounds of the textured glyph mesh drawn on `button`.
+fn glyph_bounds(shapes: &[egui::Shape], button: Rect) -> Rect {
+    let glyphs: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+            _ => None,
+        })
+        .filter(|bounds| button.contains_rect(*bounds))
+        .collect();
+    let [glyph] = glyphs[..] else { panic!("one glyph on the button, not {glyphs:?}") };
+    glyph
+}
+
+/// The color of the opaque vertices of the corner triangle and of the glyph drawn on `button`.
+fn corner_and_glyph_colors(shapes: &[egui::Shape], button: Rect) -> (egui::Color32, egui::Color32) {
+    let mut corner = None;
+    let mut glyph = None;
+    for shape in shapes {
+        let egui::Shape::Mesh(mesh) = shape else { continue };
+        let bounds = mesh.calc_bounds();
+        if !button.contains_rect(bounds) {
+            continue;
+        }
+        let Some(vertex) = mesh.vertices.iter().find(|vertex| vertex.color.a() > 0) else { continue };
+        if mesh.texture_id != egui::TextureId::default() {
+            glyph = Some(vertex.color);
+        } else if bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x {
+            corner = Some(vertex.color);
+        }
+    }
+    (corner.expect("a corner triangle"), glyph.expect("a glyph"))
+}
+
+/// A tool group's corner triangle is drawn in the glyph's resting ink, selected or not, and keeps that ink while the
+/// face is drawn unavailable.
+#[trial]
+fn a_tool_groups_corner_triangle_is_drawn_in_the_glyphs_ink() {
+    for selected in [false, true] {
+        let colors = |enabled: bool| {
+            let all = tools(&[UNDO, REDO, CUT]);
+            let mut fixture = Fixture::new(move |ui| {
+                FlyoutButton::new(&all, &UNDO).selected(selected).enabled(enabled).show(ui);
+            });
+            fixture.settle();
+            let button = fixture.by_role(Role::BUTTON).first().map(|node| node.rect).expect("the rail button");
+            corner_and_glyph_colors(&fixture.frame_shapes(), button)
+        };
+        let (corner, glyph) = colors(true);
+        assert_eq!(corner, glyph, "selected {selected}: the triangle is drawn in {corner:?}, the glyph in {glyph:?}");
+        let (dimmed, _) = colors(false);
+        assert_eq!(dimmed, glyph, "selected {selected}: the unavailable triangle is drawn in {dimmed:?}, not the glyph's ink {glyph:?}");
+    }
+}
+
 /// A rail button tells assistive technology which tool is the current one: the current tool's button is pressed and
 /// every other tool's button is not, as it paints.
 #[trial]

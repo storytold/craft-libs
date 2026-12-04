@@ -8,6 +8,7 @@ pub(crate) mod info_units;
 pub(crate) mod paint_chip;
 pub(crate) mod paint_list;
 pub(crate) mod pair;
+pub(crate) mod panel_flyout;
 pub(crate) mod panels;
 pub(crate) mod picker;
 pub(crate) mod profile_prompts;
