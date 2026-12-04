@@ -46,7 +46,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             Some(text) if self.source.is_empty() => super::empty_text::width(at.0, scx.tokens, text),
             _ => 0.0,
         };
-        rows.max(empty).max(comp.ideal_width(item, self.source.len(), scx)).min(room.x)
+        rows.max(empty).max(comp.ideal_width(item, Self::line(at.0.ctx(), id), scx)).min(room.x)
     }
 
     /// The largest ideal size of the rows in this pass, the sum of their ideal widths, and the widest cell each column's
@@ -131,6 +131,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             dress: comp.dress_inputs(),
             env: EnvFacts::of(env),
         })
+    }
+
+    /// The ideal widths of the rows added up, as the last measure of the largest row recorded them (`largest_in`),
+    /// whatever room it was in: what the rows take side by side. 0 where the items were not measured.
+    pub(super) fn line(ctx: &egui::Context, id: Id) -> f32 {
+        layout_memory::measured(ctx, run_id(id)).map_or(0.0, |measured| measured.took.x)
     }
 
     /// The length of the rows side by side at their ideal widths, as the last measure of the largest row in the room

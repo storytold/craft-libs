@@ -6,10 +6,10 @@ use crate::geometry::artboard::drawn_rect;
 use crate::ui::add_beside::AddSide;
 use crate::ui::slice::Run;
 use craft_behavior::kurbo::{Point, Rect};
-use craft_behavior::{CancelReason, Cursor, CursorIcon, GestureId};
+use craft_behavior::{CancelReason, Cursor, GestureId, PaintedCursor, PointerGlyph};
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, ToolIcon};
 use egui::Pos2;
 
 /// The Artboard tool. The app owns the value, sets the snapshot (boards, selection, rules) each pass, hands it to
@@ -115,8 +115,14 @@ impl ArtboardTool {
 }
 
 impl CanvasTool for ArtboardTool {
-    fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        Cursor::System(CursorIcon::Default)
+    /// The crosshair with the tool's board icon below and right of it, the hotspot on the crosshair's centre; the
+    /// precise cursors (Caps Lock) give the plain crosshair. The overlay's boards and handles set their own cursors.
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.precise() {
+            PaintedCursor::Crosshair.into()
+        } else {
+            PaintedCursor::pointer_tool(PointerGlyph::Crosshair, ToolIcon::Artboard.icon()).into()
+        }
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
