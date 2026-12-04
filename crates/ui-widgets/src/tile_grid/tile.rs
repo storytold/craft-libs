@@ -1140,7 +1140,12 @@ impl Component for Tile<'_> {
                 (false, CaptionType::Body) => TextLook::new(CaptionType::Body.role(), ink(c(text.normal))),
                 (false, _) => TextLook::new(CaptionType::Small.role(), ink(c(text.muted))),
             },
-            name_failed: TextLook::new(if key.card { key.card_text.name_role() } else { key.caption_type.role() }, ink(cx.tone(Tone::Bad))),
+            // An offline name reads in the bad tone's text for a neutral surface, and keeps it on a selected tile whose
+            // selection is a ring, as it stands on no fill.
+            name_failed: TextLook::new(
+                if key.card { key.card_text.name_role() } else { key.caption_type.role() },
+                if filled { ink(c(colors.status.bad.on_neutral)) } else { Stateful::new(c(colors.status.bad.on_neutral)) },
+            ),
             glyph: TextLook::new(TypeRole::Title, ink(c(text.normal))),
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),

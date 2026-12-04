@@ -111,3 +111,30 @@ fn zoom_percent_follows_the_zoom_precision() {
         assert!(!whole.contains('.') && !whole.contains(','), "whole has no decimal mark: {whole}");
     });
 }
+
+/// A sign unit follows the env's sign spacing: against its number by default, after a space under `Spaced`, where a
+/// worded unit stands after its space either way.
+#[trial]
+fn a_sign_unit_follows_the_sign_spacing() {
+    use craft_ui::runtime::env::{SignSpacing, UnitKind};
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let shown = |ui: &mut egui::Ui, spacing: SignSpacing| {
+            with_env(
+                ui,
+                |o| {
+                    o.values.set(spacing);
+                },
+                |ui| {
+                    let units = Env::of(ui).units();
+                    (units.percent(20.0), units.degrees(45.0), units.pixels(12.0), units.affixes(UnitKind::Percent).1)
+                },
+            )
+        };
+        let (attached, spaced) = (shown(ui, SignSpacing::Attached), shown(ui, SignSpacing::Spaced));
+        assert!(!attached.0.contains(' ') && !attached.1.contains(' '), "attached signs stand against the number: {attached:?}");
+        assert!(spaced.0.contains(' ') && spaced.1.contains(' '), "spaced signs stand after a space: {spaced:?}");
+        assert_eq!(attached.2, spaced.2, "a worded unit is the same either way");
+        assert!(spaced.3.starts_with(' ') && spaced.3.trim() == attached.3, "a field's suffix takes the space too: {spaced:?}");
+    });
+}

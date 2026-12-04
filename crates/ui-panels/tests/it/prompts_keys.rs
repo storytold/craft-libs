@@ -46,3 +46,30 @@ fn a_message_prompt_starts_its_title_and_is_wider_than_a_dialog_prompt() {
     assert!(inset_message < inset_dialog, "the message title ({inset_message}) starts nearer the edge than the centred one ({inset_dialog})");
     assert!(message_box.width() > dialog_box.width(), "the message box ({message_box:?}) is wider than the dialog prompt ({dialog_box:?})");
 }
+
+/// The title of the unsaved-changes question, as the share of the free room left of it in its row (0 at the start
+/// edge, about 0.5 centred), in an app whose prompts are message boxes and whose dialogs centre their titles.
+fn save_question_title_share(look: craft_ui::dialog::SaveQuestionLook) -> f32 {
+    use craft_ui::contract::Role;
+    use craft_ui::dialog::{HostedUnsavedChangesDialog, PromptLook, UnsavedChangesDialog};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(craft_quit::CloseScope::Close, "saved")));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.root_value(craft_ui::dialog::DialogTitleAlign::Centre).root_value(PromptLook::Message).root_value(look);
+    fixture.idle(6);
+    let row = fixture.by_role(Role::HEADING).first().expect("the question has a title").rect;
+    let title = fixture.texts().iter().find(|run| row.contains(run.rect.center())).expect("the title is painted in its row").rect;
+    let free = (row.width() - title.width()).max(1.0);
+    (title.left() - row.left()) / free
+}
+
+/// An app whose save question is one of its form dialogs (`SaveQuestionLook::Dialog`) centres its title as those
+/// dialogs do, though its other prompts are message boxes with the title at the start.
+#[trial]
+fn a_dialog_look_save_question_centres_its_title_where_message_prompts_start_theirs() {
+    use craft_ui::dialog::SaveQuestionLook;
+    let (prompt, dialog) = (save_question_title_share(SaveQuestionLook::Prompt), save_question_title_share(SaveQuestionLook::Dialog));
+    assert!(prompt < 0.25, "under the prompt look the title starts its row: {prompt}");
+    assert!(dialog > 0.25 && dialog < 0.75, "under the dialog look the title stands about the centre: {dialog}");
+}

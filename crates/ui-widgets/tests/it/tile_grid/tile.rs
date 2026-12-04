@@ -51,6 +51,34 @@ fn a_status_tip_shows_on_hover() {
     }
 }
 
+/// The colour the name "Asset" is painted in, on a tile `selected` with `status`.
+fn name_colour(status: craft_ui::tile_grid::TileStatus, selected: bool) -> Option<Color32> {
+    let scene = move |ui: &mut egui::Ui| {
+        in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0)), |ui| {
+            Tile::new("Asset").status(status.clone()).selected(selected).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &scene);
+    frames.frame_shapes(&scene).into_iter().find_map(|shape| match shape {
+        Shape::Text(text) if text.galley.job.text == "Asset" => text.galley.job.sections.first().map(|section| section.format.color),
+        _ => None,
+    })
+}
+
+/// Regression: a selected offline tile wrote its name in the normal ink, where the selection is a ring and no fill:
+/// the name keeps the offline tone it has unselected, apart from a plain selected tile's name.
+#[trial]
+fn a_selected_offline_tiles_name_keeps_its_tone() {
+    use craft_ui::tile_grid::TileStatus;
+    let offline = TileStatus::Offline(Some("Media missing".into()));
+    let (rest, selected) = (name_colour(offline.clone(), false), name_colour(offline, true));
+    let plain = name_colour(TileStatus::default(), true);
+    assert!(rest.is_some() && selected.is_some() && plain.is_some(), "every name is painted");
+    assert_eq!(selected, rest, "selecting the tile keeps the offline name's colour");
+    assert_ne!(selected, plain, "and it stays apart from a plain name");
+}
+
 /// A keyed tile's offline sign, the band of an offline file or the badge of an unreadable one, is its own node
 /// `<key>.offline` inside the tile, and the reason shows on hovering it. A badge the app keyed is `<key>.<part>`, a
 /// node apart from the sign, the unreadable badge after it included.

@@ -152,6 +152,34 @@ impl EnvValue for InchSpelling {
     }
 }
 
+/// How a unit that is one sign (percent, degrees) stands after its number. An app sets it once on its root env with
+/// `RootEnv::values`; `Units` writes those units with it. A language whose words already space the sign keeps them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum SignSpacing {
+    /// Against the number: `12%`, `45°`.
+    #[default]
+    Attached,
+    /// After a space, as its other units stand: `12 %`, `45 °` (FilmCraft's numbers).
+    Spaced,
+}
+
+impl EnvValue for SignSpacing {
+    fn root() -> Self {
+        SignSpacing::default()
+    }
+}
+
+impl SignSpacing {
+    /// `unit` after a number as this spacing writes it: a space before a lone sign under `Spaced`.
+    pub fn suffix(self, unit: &str) -> String {
+        let mut chars = unit.chars();
+        let sign = chars.next().is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace()) && chars.next().is_none();
+        if sign && self == SignSpacing::Attached { unit.to_owned() } else { format!(" {unit}") }
+    }
+}
+
 /// What a number counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
@@ -459,14 +487,16 @@ pub struct Units {
     inches: InchSpelling,
     /// The decimals a zoom shows (`zoom_codec`).
     zoom: ZoomPrecision,
+    /// How a sign unit stands after its number.
+    signs: SignSpacing,
 }
 
 /// What every number it reads and writes depends on: the format, the unit words and the scope's words (each by its
 /// generation) and the point size.
 impl crate::contract::MemoProps for Units {
     fn key(&self, key: &mut crate::contract::MemoKey) {
-        let Units { format, words, scope_words, readers: _, point_size, inches, zoom } = self;
-        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, inches, zoom), key);
+        let Units { format, words, scope_words, readers: _, point_size, inches, zoom, signs } = self;
+        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, inches, zoom, signs), key);
     }
 }
 
@@ -495,7 +525,22 @@ const ZOOM_DECIMALS: usize = 2;
 impl Units {
     #[doc(hidden)]
     pub fn new(format: Arc<Format>, words: Arc<UnitWords>, scope_words: Arc<Words>, point_size: PointSize) -> Units {
-        Units { format, words, scope_words, readers: Arc::default(), point_size, inches: InchSpelling::default(), zoom: ZoomPrecision::default() }
+        Units {
+            format,
+            words,
+            scope_words,
+            readers: Arc::default(),
+            point_size,
+            inches: InchSpelling::default(),
+            zoom: ZoomPrecision::default(),
+            signs: SignSpacing::default(),
+        }
+    }
+
+    /// These units with sign units spaced as `signs` says.
+    pub(crate) fn sign_spacing(mut self, signs: SignSpacing) -> Units {
+        self.signs = signs;
+        self
     }
 
     /// These units with inches spelt `inches`.
@@ -516,7 +561,22 @@ impl Units {
         self.point_size.points_per_inch()
     }
 
-    fn template(&self, kind: UnitKind) -> &str {
+    /// The unit's words with `{n}` where the number goes, a sign unit spaced as the units' [`SignSpacing`] says.
+    fn template(&self, kind: UnitKind) -> std::borrow::Cow<'_, str> {
+        let words = self.words_template(kind);
+        if self.signs == SignSpacing::Spaced
+            && matches!(kind, UnitKind::Percent | UnitKind::Degrees)
+            && let Some((before, after)) = words.split_once("{n}")
+            && !after.is_empty()
+            && !after.starts_with(char::is_whitespace)
+        {
+            return std::borrow::Cow::Owned(format!("{before}{{n}}{}", self.signs.suffix(after)));
+        }
+        std::borrow::Cow::Borrowed(words)
+    }
+
+    /// The unit's words as the language spells them.
+    fn words_template(&self, kind: UnitKind) -> &str {
         let words = &*self.words;
         match kind {
             UnitKind::Pixels => words.pixels.as_str(),
@@ -598,7 +658,7 @@ impl Units {
     /// The text before and after the number in the user's language, spacing included: `("", " mm")`, `("", "%")`.
     pub fn affixes(&self, kind: UnitKind) -> (String, String) {
         let template = self.template(kind);
-        template.split_once("{n}").map_or_else(|| (String::new(), template.to_owned()), |(before, after)| (before.to_owned(), after.to_owned()))
+        template.split_once("{n}").map_or_else(|| (String::new(), template.to_string()), |(before, after)| (before.to_owned(), after.to_owned()))
     }
 
     /// The digits after the decimal mark `n` needs within `decimals`: the fewest that show it as it rounds at the most.
@@ -618,7 +678,7 @@ impl Units {
     /// language and digits.
     pub fn text(&self, kind: UnitKind, n: f64, decimals: RangeInclusive<usize>) -> String {
         let number = self.format.number_ungrouped(n, Self::digits(n, &decimals));
-        craft_i18n::fmt(self.template(kind), &[("n", &number)])
+        craft_i18n::fmt(&self.template(kind), &[("n", &number)])
     }
 
     /// `n` of `kind` with its default digits ([`UnitKind::decimals`]).

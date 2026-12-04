@@ -113,6 +113,31 @@ fn a_stepped_apps_number_row_writes_every_decimal_of_its_step() {
     assert!(!shown(craft_ui::text::NumberPrecision::Standard).iter().any(|text| text == "0.0"), "the standard precision trims it");
 }
 
+/// In a stepped app a number row writes as a drag number does: its step's decimals in full and no more where the
+/// number has none, and the finer places a value off the step has, a couple at most ("100", "23.98" by ones), where
+/// writing every decimal of the row would show "100.00" and "23.976".
+#[trial]
+fn a_stepped_apps_number_row_by_ones_writes_a_whole_number_whole_and_a_fraction_briefly() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut fields = DialogFields::new();
+        ParamDialog::new(
+            "speed",
+            "Clip Speed",
+            vec![Param::number("speed", "Speed", 100.0, 1.0, 2), Param::number("fps", "Frame Rate", 23.976, 1.0, 3)],
+        )
+        .values(Bind::bound(&mut fields))
+        .show(ui);
+    });
+    fixture.root_value(craft_ui::text::NumberPrecision::Stepped);
+    fixture.room(vec2(900.0, 700.0));
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "100"), "a whole number by ones has no decimals: {texts:?}");
+    assert!(!texts.iter().any(|text| text == "100.00"), "nor the row's zeros: {texts:?}");
+    let fraction = texts.iter().find(|text| text.starts_with("23.9")).expect("the frame rate is shown");
+    assert!(fraction.len() < "23.976".len(), "a fraction shows a couple of places, not every one: {fraction}");
+}
+
 /// A dialog that closes when unchanged shows Close in place of OK and Cancel until a value differs from the opening one.
 #[trial]
 fn an_unchanged_dialog_shows_close_until_a_field_changes() {

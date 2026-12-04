@@ -15,7 +15,7 @@ use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
-    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
+    Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
@@ -508,6 +508,8 @@ struct Line<'r> {
     bare: bool,
     /// The host refuses the row's value (`ParamRows::field_refusals`), for this reason.
     refused: Option<Label>,
+    /// The row's label names its field without a caption, with the fields as they are ([`Param::hide_caption`]).
+    caption_hidden: bool,
 }
 
 impl Line<'_> {
@@ -542,7 +544,7 @@ impl Line<'_> {
         let options = self.param.option();
         if options.resettable() {
             field = field.side(SideLabel::new().reset_dot(true));
-        } else if options.hides_caption() && !heading {
+        } else if self.caption_hidden && !heading {
             field = field.side(SideLabel::new().kind(LabelKind::Hidden));
             if own_caption {
                 field = field.layout(FieldLayout::Above);
@@ -602,17 +604,17 @@ impl Line<'_> {
     }
 
     /// A scalar field over `value` with the parameter's declared unit drawn beside the editable text, read and written
-    /// with `codec` when the row has one. A `fixed` field shows every one of its decimals ([`bound_field`]).
+    /// with `codec` when the row has one, else its decimals written as `written` says ([`bound_field`]).
     fn scalar_field(
         &self,
         units: &Units,
         value: Bind<'static, Option<f64>>,
         decimals: u32,
         codec: Option<&NumberCodec>,
-        fixed: bool,
+        written: Written,
     ) -> NumberField<'static> {
         let unit = self.param.unit;
-        let mut field = bound_field(units, self.name.clone(), value, decimals, unit, codec, fixed);
+        let mut field = bound_field(units, self.name.clone(), value, decimals, unit, codec, written);
         if let Some(unit) = unit {
             field = field.unit_kind(unit);
         }
@@ -906,6 +908,7 @@ impl<'p> Pass<'p> {
             nested,
             bare,
             refused: self.refusals.iter().find(|(refused, _)| refused == key).map(|(_, reason)| reason.clone()),
+            caption_hidden: param.option().hides_caption(&self.work),
         }
     }
 
@@ -1146,7 +1149,7 @@ impl<'p> Pass<'p> {
             let mut field = match (option.length(), option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
-                (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, every_decimal(ui, self.shaded)),
+                (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, written(ui, self.shaded, Some(step))),
             }
             .step(step);
             if let Some(key) = &line.automation_key {
@@ -1195,7 +1198,7 @@ impl<'p> Pass<'p> {
                     *decimals,
                     Some(chosen.kind),
                     None,
-                    every_decimal(ui, self.shaded),
+                    written(ui, self.shaded, Some(*step / factor)),
                 )
                 .step(*step / factor)
                 .id_salt("field");
@@ -1249,7 +1252,7 @@ impl<'p> Pass<'p> {
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             beside(ui, |ui| {
-                let mut field = line.scalar_field(self.units, line.bind(Some(value as f64), default), WHOLE, None, false).id_salt("field");
+                let mut field = line.scalar_field(self.units, line.bind(Some(value as f64), default), WHOLE, None, Written::Trimmed).id_salt("field");
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
@@ -1507,7 +1510,8 @@ impl<'p> Pass<'p> {
             group = group.tooltip(tip.clone());
         }
         let nested = line.nested;
-        let option_prefix = if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
+        let scroll_after = line.param.option().options_scroll_after();
+        let option_prefix =if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
         let group = group.show(ui, |ui, cx| {
             let mut radios = |ui: &mut Ui| {
                 for (at, (id, label)) in options.iter().enumerate() {
@@ -1546,6 +1550,13 @@ impl<'p> Pass<'p> {
             // Options side by side are neighbouring controls: each radio stands apart from the label before it.
             if in_row {
                 Row::new().wrap(true).gap(Gap::Item).show(ui, |ui, _| radios(ui));
+            } else if let Some(rows) = scroll_after {
+                // A long list scrolls in a view that many options high, so the dialog keeps its size.
+                let tokens = &Env::of(ui).tokens;
+                let height = rows as f32 * (tokens.size.control.md + tokens.space.gap.row);
+                Stack::new().room_height(height).show(ui, |ui, _| {
+                    Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| radios(ui));
+                });
             } else {
                 Stack::new().show(ui, |ui, _| radios(ui));
             }
@@ -1592,7 +1603,7 @@ impl<'p> Pass<'p> {
                     decimals,
                     Some(UnitKind::Degrees),
                     None,
-                    false,
+                    Written::Trimmed,
                 )
                 .range(range.clone())
                 .commit_decimals(decimals as usize)
@@ -1651,7 +1662,7 @@ impl<'p> Pass<'p> {
                 if alpha.is_some() {
                     let name = Label::from(self.words.opacity.fill(&[("name", line.name.as_str())]));
                     let percent = color.map(|[_, _, _, a]| (f64::from(a) * 100.0).round());
-                    let field = number_field(self.units, name, percent, WHOLE, Some(UnitKind::Percent), false)
+                    let field = number_field(self.units, name, percent, WHOLE, Some(UnitKind::Percent))
                         .range(PERCENT)
                         .enabled(color.is_some())
                         .id_salt("opacity");
@@ -1699,7 +1710,7 @@ impl<'p> Pass<'p> {
                                 ("row", (row + 1).to_string().as_str()),
                                 ("column", (column + 1).to_string().as_str()),
                             ]);
-                            let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None, false).id_salt(at);
+                            let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
                             let shown = cell.show(ui);
                             self.unparsed |= shown.edit.unparsed;
                             if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -1731,7 +1742,7 @@ impl<'p> Pass<'p> {
                 };
                 for (axis, name) in names.iter().enumerate() {
                     let field =
-                        number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent), false).range(PERCENT).id_salt(axis);
+                        number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
                     let shown = field.show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
@@ -1842,7 +1853,7 @@ impl<'p> Pass<'p> {
                     None => {}
                 }
                 let field =
-                    line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, every_decimal(ui, self.shaded)).range(range.clone());
+                    line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, written(ui, self.shaded, None)).range(range.clone());
                 let field = field.id_salt("field").enabled(self.work.number(line.key).is_some());
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
@@ -2008,19 +2019,39 @@ impl<'a> Unit<'a> {
 }
 
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.
-fn number_field(units: &Units, name: Label, value: Option<f64>, decimals: u32, unit: Option<UnitKind>, fixed: bool) -> NumberField<'static> {
-    bound_field(units, name, Bind::given(value), decimals, unit, None, fixed)
+fn number_field(units: &Units, name: Label, value: Option<f64>, decimals: u32, unit: Option<UnitKind>) -> NumberField<'static> {
+    bound_field(units, name, Bind::given(value), decimals, unit, None, Written::Trimmed)
 }
 
-/// [`number_field`] over `value`, read and written with `codec` when the row has one. A `fixed` field shows every one
-/// of its decimals.
-/// Whether a number row writes every decimal it has ("0.0 dB"): on a shaded card, as a document dialog does, and in an
-/// app whose fields write every decimal of their step ([`NumberPrecision::Stepped`]), which the row's own codec would
-/// otherwise trim.
-fn every_decimal(ui: &Ui, shaded: bool) -> bool {
-    shaded || Env::of(ui).get::<NumberPrecision>() == NumberPrecision::Stepped
+/// How a number row writes its decimals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Written {
+    /// The fewest that show the number, up to the row's.
+    Trimmed,
+    /// Every one of the row's, zeros included ("0.50").
+    Every,
+    /// As a drag number moving by `step`: every decimal the step has, zeros included, and up to two more where the
+    /// number has them, within the row's ("100" and "23.98" by ones, "0.0" by tenths).
+    Drag(f64),
 }
 
+/// The places past the step's that a drag number writes where its number has them.
+const FINER_PLACES: usize = 2;
+
+/// How a number row moving by `step` writes its decimals: every one on a shaded card, as a document dialog does; as a
+/// drag number in an app whose fields write the decimals of their step ([`NumberPrecision::Stepped`]), which the row's
+/// own codec would otherwise trim; else the fewest that show it. A row with no step writes every one in such an app.
+fn written(ui: &Ui, shaded: bool, step: Option<f64>) -> Written {
+    match (shaded, Env::of(ui).get::<NumberPrecision>() == NumberPrecision::Stepped, step) {
+        (true, _, _) => Written::Every,
+        (false, true, Some(step)) => Written::Drag(step),
+        (false, true, None) => Written::Every,
+        (false, false, _) => Written::Trimmed,
+    }
+}
+
+/// [`number_field`] over `value`, read and written with `codec` when the row has one, else with the row's decimals
+/// written as `written` says.
 fn bound_field(
     units: &Units,
     name: Label,
@@ -2028,11 +2059,18 @@ fn bound_field(
     decimals: u32,
     unit: Option<UnitKind>,
     codec: Option<&NumberCodec>,
-    fixed: bool,
+    written: Written,
 ) -> NumberField<'static> {
     let codec = codec.cloned().unwrap_or_else(|| {
         let codec = NumberCodec::new(units.reader(unit), decimals as usize);
-        if fixed && decimals > 0 { codec.fixed() } else { codec }
+        match written {
+            Written::Every if decimals > 0 => codec.fixed(),
+            Written::Drag(step) => {
+                let least = decimals_for_step(step);
+                codec.at_most(least + FINER_PLACES).at_least(least)
+            }
+            Written::Every | Written::Trimmed => codec,
+        }
     });
     NumberField::new(name, value).codec(codec)
 }

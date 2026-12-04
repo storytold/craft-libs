@@ -617,6 +617,10 @@ pub(crate) struct RowOptions {
     eyedropper_armed: bool,
     full_width: bool,
     hide_caption: bool,
+    /// The caption is hidden only while each of these fields holds one of its values ([`Param::hide_caption_when`]).
+    hide_caption_when: Vec<(String, Vec<FieldValue>)>,
+    /// A radio row's options past this many scroll in a view this many options high ([`Param::options_scroll_after`]).
+    options_scroll_after: Option<u32>,
     /// The row or section stands beside the one before it ([`Param::beside`]).
     beside: bool,
     /// The field pairs with the next one in its section ([`Param::beside_next`]).
@@ -716,9 +720,16 @@ pub(crate) enum Head {
 }
 
 impl RowOptions {
-    /// Whether the field's label names it without drawing a caption.
-    pub(crate) fn hides_caption(&self) -> bool {
+    /// Whether the field's label names it without drawing a caption, with `fields` as they are.
+    pub(crate) fn hides_caption(&self, fields: &DialogFields) -> bool {
         self.hide_caption
+            || (!self.hide_caption_when.is_empty()
+                && self.hide_caption_when.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held))))
+    }
+
+    /// How many of a radio row's options show before the rest scroll ([`Param::options_scroll_after`]).
+    pub(crate) fn options_scroll_after(&self) -> Option<u32> {
+        self.options_scroll_after
     }
 
     /// Whether the row or section stands beside the one before it.
@@ -1526,6 +1537,25 @@ impl Param {
     #[must_use]
     pub fn hide_caption(mut self) -> Self {
         self.options.get_or_insert_default().hide_caption = true;
+        self
+    }
+
+    /// For a [`ParamKind::Radio`] row of options in a column: the options stand in a view `rows` options high and the
+    /// rest scroll in it, so a long list (production's Interpret Footage colour spaces) keeps the dialog its size
+    /// instead of growing it down the window. Other kinds and options in a row are unchanged.
+    #[must_use]
+    pub fn options_scroll_after(mut self, rows: u32) -> Self {
+        self.options.get_or_insert_default().options_scroll_after = Some(rows);
+        self
+    }
+
+    /// [`hide_caption`](Param::hide_caption) only while `fields[key]` equals `value`, as
+    /// [`visible_when`](Param::visible_when) shows a row: one field that is a bare criterion in one mode of a form and a
+    /// captioned field in another (production's Find, whose text has no caption beside the project's criteria and
+    /// "Find:" in the timeline's).
+    #[must_use]
+    pub fn hide_caption_when(mut self, key: impl Into<String>, value: impl Into<FieldValue>) -> Self {
+        self.options.get_or_insert_default().hide_caption_when.push((key.into(), vec![value.into()]));
         self
     }
 

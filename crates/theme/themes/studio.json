@@ -105,6 +105,7 @@
         "state.selected": "#333333",
         "state.text_selection": "#2f6bdf",
         "state.text_selection_ink": "#ffffff",
+        "status.warn.solid": "#f0f04f",
         "surface.background": "#000000",
         "surface.canvas": "#1d1d1d",
         "surface.chrome": "#1d1d1d",
