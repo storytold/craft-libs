@@ -835,7 +835,10 @@ fn a_rounded_rotation_matches_its_placement_at_any_scale_but_an_edit_does_not() 
         placed_at(&mut s, scale, [1.0, 0.0, 0.0], quarter);
         let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
         assert!(j["nodes"][1].get("matrix").is_none(), "scale {scale}: an animated node keeps its parts");
-        assert!(j["nodes"][1].get("scale").is_some(), "scale {scale}: written in parts");
+        assert!(j["nodes"][1].get("rotation").is_some(), "scale {scale}: the rotation is written in parts");
+        // a scale of 1 is glTF's default and left out; any other is written (to JSON's rounding)
+        let written = j["nodes"][1].get("scale").map(|v| v[0].as_f64().unwrap());
+        assert!((written.unwrap_or(1.0) / scale - 1.0).abs() < 1e-15, "scale {scale}: written as {written:?}");
         for edit in [turned, back] {
             // a turn apart from the parts is refused when animated, however small the scale
             let mut s = animated();
