@@ -456,7 +456,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         while stack.len() > lv + 1 {
                             close_list(&mut stack, out);
                         }
-                        if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.1) {
+                        if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.item_open) {
                             break;
                         }
                         out.push_str(&para_html(q, false));
