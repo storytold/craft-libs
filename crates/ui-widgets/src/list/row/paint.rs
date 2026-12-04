@@ -226,7 +226,7 @@ impl ListRow<'_> {
                     draw.doc(Rect::from_min_size(Pos2::new(label.left(), top + (sizes.label_line - height) / 2.0), Vec2::new(width, height)), &text);
                 }
                 _ => {
-                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).elide();
+                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).wrap(if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide });
                     let room = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(width, sizes.label_line));
                     if self.underline == LabelUnderline::Dashed {
                         // The line runs under the shown (elided) text only.

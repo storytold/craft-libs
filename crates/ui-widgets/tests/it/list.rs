@@ -2749,3 +2749,40 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
         }
     }
 }
+
+/// A label too long for its row is cut in the middle under `elide_middle`, keeping its start and its end, and at its
+/// end otherwise; either way the shown text fits the row.
+#[trial]
+fn a_long_label_is_cut_in_the_middle_under_elide_middle_and_at_the_end_otherwise() {
+    const NAME: &str = "Start of a layer name that runs on far past the width of its row to its final end";
+    let shown = |middle: bool| {
+        let held = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let list = held.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Layers").show_items(ui, &source, &mut |_, _| ListRow::new(NAME).elide_middle(middle));
+            list.set(out.response.rect);
+        });
+        fixture.room(Vec2::new(200.0, 100.0));
+        fixture.settle();
+        let text = fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.job.text.starts_with("Start") => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the label paints");
+        (text.galley.job.text.clone(), text.visual_bounding_rect(), held.get())
+    };
+    let (middle, rect, list) = shown(true);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(middle.contains('\u{2026}'), "the cut shows an ellipsis: {middle:?}");
+    assert!(middle.starts_with("Start"), "the cut keeps the name's start: {middle:?}");
+    assert!(middle.ends_with("end"), "the cut keeps the name's end: {middle:?}");
+    assert!(middle.chars().count() < NAME.chars().count(), "the cut is shorter than the name: {middle:?}");
+    let (end, rect, list) = shown(false);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(end.starts_with("Start") && end.ends_with('\u{2026}'), "a row cuts its label at the end by default: {end:?}");
+}
