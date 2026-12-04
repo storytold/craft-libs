@@ -134,8 +134,8 @@ fn ok_applies_and_cancel_drops_the_draft() {
     assert!(model.borrow().saved, "OK applies the edit");
 }
 
-/// The footer variant puts its buttons across the foot under the page, Reset… at the start before Cancel and OK, with
-/// no search field and no Apply; its keyed Reset… resets the shown page.
+/// The footer variant puts its buttons across the foot under the page, Reset… at the start before Cancel and OK (in the
+/// platform's order), with no search field and no Apply; its keyed Reset… resets the shown page.
 #[trial]
 fn the_footer_variant_leads_the_foot_with_reset_which_resets_the_page() {
     let (mut fixture, model, _) = laid_out("general", PreferencesLayout::ClassicFooter);
@@ -150,7 +150,12 @@ fn the_footer_variant_leads_the_foot_with_reset_which_resets_the_page() {
     let [node] = keyed.as_slice() else { panic!("prefs.reset names one node, not {}", keyed.len()) };
     let reset = fixture.target(*node).expect("Reset… is on screen");
     assert!(ok.top() > row.bottom() && reset.rect.top() > row.bottom(), "the buttons stand under the page");
-    assert!(reset.rect.right() < cancel.left() && cancel.right() <= ok.left(), "Reset…, then Cancel, then OK along the foot");
+    // The foot keeps the platform's order of Cancel and OK (OK first on Windows), with Reset… at its start.
+    if cfg!(windows) {
+        assert!(reset.rect.right() < ok.left() && ok.right() <= cancel.left(), "Reset…, then OK, then Cancel along the foot");
+    } else {
+        assert!(reset.rect.right() < cancel.left() && cancel.right() <= ok.left(), "Reset…, then Cancel, then OK along the foot");
+    }
     fixture.click(&reset).settle();
     assert!(!model.borrow().draft, "Reset… resets the shown page in the draft");
 }
