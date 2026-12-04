@@ -1316,6 +1316,51 @@ fn the_apps_cancel_ends_a_session_its_hidden_canvas_left_running() {
     assert!(taken.borrow().is_empty(), "the release after the cancel drops nothing: {:?}", taken.borrow());
 }
 
+/// A secondary press on the canvas while the primary button still holds the session a hidden canvas left running
+/// keeps that session tied to the canvas: the app's cancel still ends it, and the primary release drops nothing.
+#[trial]
+fn a_secondary_press_leaves_the_apps_cancel_able_to_end_a_session_its_hidden_canvas_left_running() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(DropperTool { seen: Rc::clone(&seen) }));
+    let shown = Rc::new(Cell::new(true));
+    let canvas = Rc::new(Cell::new(Id::NULL));
+    let (shown_tool, shown_taken, shows, canvas_id) = (Rc::clone(&tool), Rc::clone(&taken), Rc::clone(&shown), Rc::clone(&canvas));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        if shows.get() {
+            let output =
+                Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+                    }
+                });
+            canvas_id.set(output.output.response.id);
+        }
+        DropSlot { common: Common::new(), taken: &shown_taken }.id_salt("slot").show_at(ui, TARGET.translate(room.min.to_vec2()));
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let (at, slot) = (room.center(), TARGET.translate(room.min.to_vec2()).center());
+    let ctx = fixture.ctx().clone();
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.5))]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the tool's drag starts a session");
+    shown.set(false);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.75))]).idle(1);
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+    fixture.frame(vec![pointer::secondary(at, true)]).idle(1);
+    fixture.frame(vec![pointer::moved(slot)]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the session runs on while the primary button holds it");
+
+    let _ = ToolHost::new().cancel(&ctx, canvas.get(), &mut *tool.borrow_mut(), CancelReason::Dismissed);
+    assert!(drag::active::<Parcel>(&ctx).is_none(), "the app's cancel ends the session after the secondary press");
+    fixture.frame(vec![pointer::release(slot)]).idle(1);
+    assert!(taken.borrow().is_empty(), "the release after the cancel drops nothing: {:?}", taken.borrow());
+}
+
 /// A tool that asks for a repaint in every drag, as a brush that previews its stroke does.
 #[derive(Default)]
 struct Painter {

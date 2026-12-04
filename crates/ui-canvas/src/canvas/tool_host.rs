@@ -856,8 +856,10 @@ impl<'m> ToolHost<'m> {
             }
             (taken, std::mem::take(&mut slot.detached_session))
         });
-        // The session a `Removed` cancel left running ends with the host's cancel too.
-        if taken.is_none() && detached.is_some_and(|started| started == drag::started(ctx)) {
+        // The session a `Removed` cancel left running ends with the host's cancel too, also when a press of another
+        // button began a gesture meanwhile; a gesture that runs a session itself ends it below.
+        let taken_started = taken.as_ref().is_some_and(|(active, _, _)| active.started);
+        if !taken_started && detached.is_some_and(|started| started == drag::started(ctx)) {
             drag::cancel(ctx, reason);
         }
         let Some((active, rect, space)) = taken else { return ToolHostResponse::default() };
@@ -1491,8 +1493,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if press.phase.is_press() {
             self.state.rehover = true;
         }
-        // Free buttons or a new press mean the session a `Removed` cancel left running ended: its button came up.
-        if frame.buttons.is_empty() || matches!(press.phase, PressPhase::Down { .. }) {
+        // Free buttons mean the session a `Removed` cancel left running ended: its button came up. A press of another
+        // button while that one is held keeps the record, so the host's cancel still ends the session.
+        if frame.buttons.is_empty() {
             self.state.detached_session = None;
         }
         match press.phase {
