@@ -17,7 +17,7 @@ use crate::contract::{
     Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
 };
 use crate::display::Text;
-use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
+use crate::form::{Field, FieldDecimals, FieldGroup, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
 
@@ -926,6 +926,7 @@ impl<'p> Pass<'p> {
         let value = self.work.number(line.key).unwrap_or(*range.start());
         let option = line.param.option();
         let places = option.range_places();
+        let fixed = option.range_fixed_places();
         let step = option.range_step();
         if option.popup_slider {
             self.popup_range(ui, line, range, value, places, step);
@@ -941,6 +942,9 @@ impl<'p> Pass<'p> {
             }
             if let Some(step) = step {
                 slider = slider.step(step);
+            }
+            if let Some(places) = fixed {
+                slider = slider.field_decimals(FieldDecimals::Fixed(places as usize));
             }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
@@ -983,10 +987,13 @@ impl<'p> Pass<'p> {
         }
     }
 
+    /// A range row's number field with its slider in a popup; the row's fixed decimals are shown zeros included, as on
+    /// the slider row.
     fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>, set_step: Option<f64>) {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
         let step = set_step.unwrap_or(default_step);
+        let fixed = line.param.option().range_fixed_places();
         let lengths = line.param.option().length();
         let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
         let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
@@ -1018,6 +1025,10 @@ impl<'p> Pass<'p> {
                 }
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
+                }
+                if let Some(places) = fixed {
+                    // At most 12, as the slider row's `FieldDecimals::Fixed` shows.
+                    field = field.fixed_decimals((places as usize).min(12));
                 }
                 let shown = field.show(ui);
                 if let Some(symbol) = &symbol {
