@@ -540,5 +540,6 @@ fn a_continuation_is_found_past_a_quoted_greater_than_sign() {
     let back = import(&export(&doc).unwrap()).unwrap();
     let numbering =
         |text: &str| back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.ends_with(text)).and_then(|p| p.props.numbering).map(|n| n.num);
+    assert!(numbering("Alpha").is_some(), "the lists are still lists");
     assert_eq!(numbering("Alpha"), numbering("Beta"), "the second list is no longer the first's continuation");
 }
