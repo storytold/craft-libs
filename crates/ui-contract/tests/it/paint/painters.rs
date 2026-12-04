@@ -454,6 +454,36 @@ fn a_kept_mesh_no_call_paints_leaves_the_context() {
     assert_eq!(take_kept_mesh_builds(&frames.ctx), 0, "the mesh painted every pass is reused throughout");
 }
 
+// When the last call stops painting kept meshes, such as when the last overlay closes or shows outlines only, the
+// meshes still leave the context's memory a few passes later.
+#[trial]
+fn kept_meshes_leave_the_context_when_no_call_paints_any() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{PaintShape, kept_mesh_count};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::{Color32, Id};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let data = DataColor::new(Color32::from_rgb(200, 90, 20));
+    let mut frames = Frames::new();
+    let ids = [Id::unique("closing marks a"), Id::unique("closing marks b")];
+    let paint = |frames: &mut Frames, ids: &[Id]| {
+        style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            for (id, x) in ids.iter().zip([20.0, 30.0]) {
+                draw.kept_mesh(*id, &(), |shapes| shapes.data_fill(&PaintShape::Circle(pos2(x, 20.0), 3.0), data));
+            }
+        });
+    };
+    paint(&mut frames, &ids);
+    assert!(kept_mesh_count(&frames.ctx) >= 2, "each id keeps a mesh");
+    for _ in 0..8 {
+        paint(&mut frames, &[]);
+    }
+    assert_eq!(kept_mesh_count(&frames.ctx), 0, "no mesh stays once no call paints any");
+}
+
 const INACTIVE_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("inactive marks");
 
 /// An inactive part that paints one square into a kept mesh and one square directly, both in the same data color.

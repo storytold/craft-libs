@@ -9,7 +9,9 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
+#[cfg(feature = "testing")]
 use crate::runtime::egui::memory;
+use crate::runtime::frame::PerViewport;
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
@@ -939,8 +941,8 @@ impl<'a> Draw<'a> {
     /// same `id` and an equal `key` paints the kept mesh without calling `build` while the pixels per point, the
     /// tessellation options, the theme's stroke widths and the way this `Draw` paints data colors stay the same. Use it
     /// for many small marks that rarely change (the anchors and handles of thousands of paths): `key` must stand for
-    /// everything `build` reads. The context keeps one mesh for each `id`, and drops it once no call has painted it for
-    /// a few passes.
+    /// everything `build` reads. The context keeps one mesh for each `id` in each viewport, and drops it once no call in
+    /// that viewport has painted it for a few passes, or when the viewport closes.
     ///
     /// On a zoomed layer the shapes are tessellated at the display's pixels per point times the layer's zoom, so the
     /// mesh's edges stay one device pixel wide, and a new zoom tessellates the mesh again.
@@ -965,15 +967,27 @@ impl<'a> Draw<'a> {
         // translucent and a fill joined into it would no longer show through.
         let join_fills = self.painter.opacity() >= 1.0;
         let made = KeptMeshFor { pixels_per_point, options, widths, data: self.data, inactive, join_fills };
+        // Each viewport counts its own passes, so each keeps its own meshes and drops the ones its passes stopped painting.
+        let viewport = crate::runtime::egui::pass::current_viewport(ctx);
         let pass = ctx.cumulative_pass_nr();
-        let mesh = match memory::with(ctx, |meshes: &mut KeptMeshes| {
+        let (found, register) = PerViewport::<KeptMeshes>::with(ctx, viewport, |meshes| {
+            let register = !std::mem::replace(&mut meshes.sweep_registered, true);
             meshes.forget_unpainted(pass);
-            let slot = meshes.slots.get_mut(&id)?;
-            let mesh =
-                slot.mesh.downcast_ref::<KeptMesh<K>>().filter(|kept| kept.made == made && kept.key == *key).map(|kept| Arc::clone(&kept.mesh))?;
-            slot.pass = pass;
-            Some(mesh)
-        }) {
+            let found = meshes.slots.get_mut(&id).and_then(|slot| {
+                let mesh = slot
+                    .mesh
+                    .downcast_ref::<KeptMesh<K>>()
+                    .filter(|kept| kept.made == made && kept.key == *key)
+                    .map(|kept| Arc::clone(&kept.mesh))?;
+                slot.pass = pass;
+                Some(mesh)
+            });
+            (found, register)
+        });
+        if register {
+            crate::runtime::frame::register_end_sweep(ctx, std::any::TypeId::of::<KeptMeshes>(), sweep_kept_meshes);
+        }
+        let mesh = match found {
             Some(mesh) => mesh,
             None => {
                 let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None, join_fills };
@@ -989,7 +1003,7 @@ impl<'a> Draw<'a> {
                 #[cfg(feature = "testing")]
                 memory::with(ctx, |builds: &mut KeptMeshBuilds| builds.0 += 1);
                 let kept = Box::new(KeptMesh { key: key.clone(), made, mesh: Arc::clone(&mesh) });
-                memory::with(ctx, |meshes: &mut KeptMeshes| meshes.slots.insert(id, KeptSlot { pass, mesh: kept }));
+                PerViewport::<KeptMeshes>::with(ctx, viewport, |meshes| meshes.slots.insert(id, KeptSlot { pass, mesh: kept }));
                 mesh
             }
         };
@@ -1070,12 +1084,33 @@ struct KeptMesh<K> {
 /// The passes a kept mesh stays in the context after the last pass that painted it.
 const KEPT_MESH_PASSES: u64 = 3;
 
-/// The meshes [`Draw::kept_mesh`] keeps in a context, by id.
+/// The meshes [`Draw::kept_mesh`] keeps in one viewport, by id. The runtime drops a viewport's record when the viewport
+/// closes.
 #[derive(Default)]
 struct KeptMeshes {
     slots: HashMap<egui::Id, KeptSlot>,
     /// The pass the unpainted meshes were last dropped in.
     swept: u64,
+    /// The end sweep is registered.
+    sweep_registered: bool,
+}
+
+impl crate::runtime::frame::Stored for KeptMeshes {
+    /// Drops the meshes of `viewport`, whose passes egui counts from zero again.
+    fn forget_restarted(ctx: &egui::Context, viewport: egui::ViewportId) {
+        PerViewport::<Self>::with_existing(ctx, viewport, |meshes| {
+            meshes.slots.clear();
+            meshes.swept = 0;
+        });
+    }
+}
+
+/// Drops, at the end of each pass, the running viewport's meshes that no call painted in the last
+/// [`KEPT_MESH_PASSES`] passes, also when no call painted a kept mesh in this pass.
+fn sweep_kept_meshes(ctx: &egui::Context) {
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    PerViewport::<KeptMeshes>::with_existing(ctx, viewport, |meshes| meshes.forget_unpainted(pass));
 }
 
 /// One kept mesh, a `KeptMesh` of its key's type, and the last pass that painted it.
@@ -1099,7 +1134,9 @@ impl KeptMeshes {
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub fn kept_mesh_count(ctx: &egui::Context) -> usize {
-    memory::with(ctx, |meshes: &mut KeptMeshes| meshes.slots.len())
+    let mut count = 0;
+    PerViewport::<KeptMeshes>::each(ctx, |meshes| count += meshes.slots.len());
+    count
 }
 
 /// How many meshes [`Draw::kept_mesh`] has tessellated in a context.
