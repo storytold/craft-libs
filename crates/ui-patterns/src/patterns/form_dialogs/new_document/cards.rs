@@ -247,6 +247,8 @@ fn route<E, S: DocumentSettings>(events: Vec<CollectionEvent<usize, E>>, cards: 
                     pick(left, cards, *index, false);
                 }
             }
+            // A click on the card already shown selected (one the details match) applies it as well.
+            CollectionEvent::Picked { key, .. } => pick(left, cards, key, false),
             CollectionEvent::Activate(index) => pick(left, cards, index, true),
             CollectionEvent::Delete(keys) => left.delete.extend(keys.iter().filter_map(|index| cards.get(*index).and_then(saved_id))),
             _ => {}
@@ -261,12 +263,18 @@ fn pick<S: DocumentSettings>(left: &mut Left<S>, cards: &[DocumentCard<S>], inde
     left.picked = Some(Picked { card: card.clone(), index, activated });
 }
 
-/// The position the grid shows selected: the card picked in the tab, else the recent document the details show.
+/// The position the grid shows selected: the card picked in the tab, else the card the details show. The Recent tab
+/// shows the recent document the details make; another tab shows the card `shows_card` names, else a card whose
+/// settings equal the details, else the first card that makes the same document.
 fn selected_of<S: DocumentSettings>(tab: TabId, session: &Session<S>, values: &S, cards: &[DocumentCard<S>]) -> Option<usize> {
     match session.card {
         Some(at) => (at < cards.len()).then_some(at),
         None if tab == TabId::Recent => cards.iter().position(|card| card.source == CardSource::Recent && card.settings.same_document(values)),
-        None => cards.iter().position(|card| values.shows_card(&card.settings)),
+        None => cards
+            .iter()
+            .position(|card| values.shows_card(&card.settings))
+            .or_else(|| cards.iter().position(|card| card.settings == *values))
+            .or_else(|| cards.iter().position(|card| card.settings.same_document(values))),
     }
 }
 
