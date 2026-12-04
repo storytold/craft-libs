@@ -381,6 +381,10 @@ struct Routed {
     whole_reset: bool,
 }
 
+/// The part an item row's own access node stands for in a collection: AccessKit requests on the row's node reach the
+/// collection under this part, the index being the hash of the row's key.
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+
 #[derive(Clone, Copy)]
 struct Node {
     owner: Id,

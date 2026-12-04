@@ -1115,7 +1115,7 @@ fn nudge_of(press: &Press) -> Option<Nudge> {
 /// or Click request on it reaches its owner as `Intent::Access` naming the part. A collection item's node is not one:
 /// the focus request makes its row the current item, and a Click activates the collection as before.
 fn stopless_part(ctx: &Context, node: &Node) -> bool {
-    node.part.is_some_and(|part| part.key != crate::contract::items::ITEM_NODE) && focus::stop_rec(ctx, (node.owner, node.part)).is_none()
+    node.part.is_some_and(|part| part.key != super::ITEM_NODE) && focus::stop_rec(ctx, (node.owner, node.part)).is_none()
 }
 
 /// Routes an AccessKit action request to the owner of its target node, whatever the focus (9.2 rule 2). A request

@@ -5,6 +5,7 @@ pub(super) mod rows;
 use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
+use crate::runtime::keys::ITEM_NODE;
 use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::ops::Range;
@@ -111,9 +112,6 @@ const TOGGLE_CELL: craft_behavior::PartKey = craft_behavior::PartKey::new("toggl
 /// (`pointer::parts_under`) name the row it is over, under the row's own shapes, so a memoized view around the
 /// collection replays while the pointer moves within one row.
 const ROW: craft_behavior::PartKey = craft_behavior::PartKey::new("items_row");
-/// The part an item row's own access node stands for in the collection: AccessKit requests on the row's node reach
-/// the collection under this part, the index being the hash of the row's key.
-pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
 
 /// The part of a collection that stands for the section row `key` (`ItemSource::section_stop`): the item step builds
 /// no row for it, so the access node that AccessKit focus goes to while the section holds the lead, and the pointer
