@@ -1449,6 +1449,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
     }
 
     fn cancel(&mut self, reason: CancelReason) {
+        // Any other cancel (a disabled host) ends the session an earlier `Removed` cancel left running, also when a
+        // press of another button began a gesture meanwhile, so its release over a drop target delivers nothing. A
+        // session started since then is not that one, and the gesture that started it ends it below.
+        if reason != CancelReason::Removed
+            && let Some(started) = self.state.detached_session.take()
+            && started == drag::started(self.ctx)
+        {
+            drag::cancel(self.ctx, reason);
+        }
         if let Some(active) = self.state.gesture.take() {
             self.ending = Some(active.id);
             self.ended_session = active.started;
@@ -1462,7 +1471,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 drag::cancel(self.ctx, reason);
             }
             // [`ToolHost::cancel`] ends that session if it comes before the release.
-            self.state.detached_session = (active.started && reason == CancelReason::Removed).then(|| drag::started(self.ctx));
+            // A gesture without a session of its own keeps the record of one an earlier cancel left running.
+            if active.started && reason == CancelReason::Removed {
+                self.state.detached_session = Some(drag::started(self.ctx));
+            }
             self.requests.readout = None;
             self.report(GesturePhase::Cancel);
             self.cancelled = true;
