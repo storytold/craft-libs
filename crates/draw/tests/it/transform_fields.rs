@@ -327,3 +327,76 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
         assert!((link.center().y - middle).abs() <= 1.0, "the link is centred across the two rows: {dump}");
     }
 }
+
+/// A Free Transform bar over its own session: the session takes the bar's edits, as an app does, and the settings
+/// keep what the bar writes.
+struct BarHarness {
+    fixture: Fixture,
+    session: Rc<RefCell<craft_draw::ui::transform::TransformSession<()>>>,
+    settings: Rc<RefCell<craft_draw::ui::transform::TransformSettings>>,
+}
+
+fn bar_harness() -> BarHarness {
+    use craft_draw::ui::transform::{TransformBar, TransformSession, TransformSettings};
+    let session = Rc::new(RefCell::new(TransformSession::<()>::new(START)));
+    let settings = Rc::new(RefCell::new(TransformSettings::default()));
+    let (shown, kept) = (Rc::clone(&session), Rc::clone(&settings));
+    let mut fixture = Fixture::new(move |ui| {
+        let edits = {
+            let session = shown.borrow();
+            let mut settings = kept.borrow_mut();
+            TransformBar::new("Transform", &session, Bind::bound(&mut *settings)).show(ui).edits
+        };
+        for edit in edits {
+            let _ = shown.borrow_mut().apply(edit, 0.0);
+        }
+    });
+    // Wide enough that the whole strip is in view.
+    fixture.window(egui::vec2(2400.0, 900.0)).settle();
+    BarHarness { fixture, session, settings }
+}
+
+impl BarHarness {
+    fn target(&self, label: &str) -> Target {
+        self.fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"))
+    }
+
+    fn grid_disabled(&self) -> bool {
+        self.fixture.tree().is_disabled_key(self.target("Reference point").node)
+    }
+}
+
+/// The Show Reference Point check stands immediately before the reference point grid, with X after the grid, and
+/// shows no text of its own: nothing else sits between the check and the grid.
+#[trial]
+fn the_show_reference_point_check_stands_unlabelled_right_before_the_grid() {
+    let h = bar_harness();
+    let check = h.target("Show Reference Point");
+    let grid = h.target("Reference point");
+    let x = h.target("X position");
+    assert!(check.rect.right() <= grid.rect.left(), "check {:?} before grid {:?}", check.rect, grid.rect);
+    assert!(grid.rect.right() <= x.rect.left(), "grid {:?} before X {:?}", grid.rect, x.rect);
+    // No label text between the box and the grid: the gap is narrower than the box itself.
+    assert!(grid.rect.left() - check.rect.right() < check.rect.width(), "check {:?} grid {:?}", check.rect, grid.rect);
+    for other in ["Interpolation", "Angle", "Width"] {
+        let rect = h.target(other).rect;
+        assert!(rect.right() <= check.rect.left() || rect.left() >= grid.rect.right(), "{other} sits between the check and the grid");
+    }
+}
+
+/// The grid is disabled, also to accessibility, while the check is off; turning it on enables the grid, shows the
+/// reference point and keeps the choice in the settings; turning it off disables the grid again.
+#[trial]
+fn the_reference_point_grid_takes_input_only_while_the_check_is_on() {
+    let mut h = bar_harness();
+    assert!(!h.session.borrow().reference_point(), "off by default");
+    assert!(h.grid_disabled(), "the grid is disabled while the check is off");
+    let check = h.target("Show Reference Point");
+    h.fixture.click(&check).settle();
+    assert!(h.session.borrow().reference_point() && h.settings.borrow().show_reference_point, "the check turns the point on");
+    assert!(!h.grid_disabled(), "the grid is enabled while the check is on");
+    let check = h.target("Show Reference Point");
+    h.fixture.click(&check).settle();
+    assert!(!h.session.borrow().reference_point() && !h.settings.borrow().show_reference_point, "the check turns the point off");
+    assert!(h.grid_disabled(), "the grid is disabled again");
+}
