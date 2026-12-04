@@ -406,8 +406,8 @@ impl SnapTargets {
 
     /// The equal gaps `moved` makes with the objects ([`add_rect`](Self::add_rect) with `LayerEdge` edges), as Smart
     /// Guides mark them: in a row (along `Axis::X`) and in a column (along `Axis::Y`), three objects where each
-    /// neighbouring pair overlaps across the run and the two gaps between them are equal to the pixel, `moved` last
-    /// (after the two others) or in the middle. Object sizes do not matter. Both gaps of each such run, none when the
+    /// neighbouring pair overlaps across the run and the two gaps between them are equal to the pixel, `moved` first,
+    /// last or in the middle. Object sizes do not matter. Both gaps of each such run, none when the
     /// gaps differ or touch.
     pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
         let moved = moved.abs();
@@ -429,13 +429,19 @@ impl SnapTargets {
                 }
             };
             let before = self.neighbour(&moved, along, false);
+            let after = self.neighbour(&moved, along, true);
             if let Some(p) = before {
                 if let Some(q) = self.neighbour(&p, along, false) {
                     push(gap(&q, &p), gap(&p, &moved));
                 }
-                if let Some(n) = self.neighbour(&moved, along, true) {
+                if let Some(n) = after {
                     push(gap(&p, &moved), gap(&moved, &n));
                 }
+            }
+            if let Some(n) = after
+                && let Some(m) = self.neighbour(&n, along, true)
+            {
+                push(gap(&moved, &n), gap(&n, &m));
             }
         }
         out

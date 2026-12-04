@@ -156,6 +156,16 @@ fn the_moved_object_in_the_middle_marks_both_gaps() {
 }
 
 #[test]
+fn the_moved_object_first_marks_both_gaps() {
+    // C 40,0 to 60,20 and D 80,0 to 100,20; B moved to 0,0 to 20,20 before them: gaps of 20 and 20.
+    let targets = layers(&[Rect::new(40.0, 0.0, 60.0, 20.0), Rect::new(80.0, 0.0, 100.0, 20.0)]);
+    let gaps = targets.equal_gaps(Rect::new(0.0, 0.0, 20.0, 20.0));
+    let ends: Vec<_> = gaps.iter().map(|g| g.ends()).collect();
+    assert_eq!(ends, [(Point::new(20.0, 10.0), Point::new(40.0, 10.0)), (Point::new(60.0, 10.0), Point::new(80.0, 10.0))]);
+    assert!(targets.equal_gaps(Rect::new(1.0, 0.0, 21.0, 20.0)).is_empty(), "gaps of 19 and 20");
+}
+
+#[test]
 fn equal_gaps_ignore_other_kinds_of_rect() {
     let mut targets = SnapTargets::new();
     targets.add_rect(Rect::new(100.0, 100.0, 300.0, 260.0), SnapKind::Selection, SnapKind::Selection);
