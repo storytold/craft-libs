@@ -1707,16 +1707,14 @@ impl BodyHooks<'_> {
             // A row of a group with a lead leaves the lead slot before its label.
             let (body, reach) = (plan.regions.body, plan.lead_reach.min(plan.regions.body.width().max(0.0)));
             let row = if plan.rtl { body.with_max_x(body.max.x - reach) } else { body.with_min_x(body.min.x + reach) };
+            let content_width = self.sizing(props).content_width();
             let input = LabelIn {
                 scope: id,
                 owner: id,
                 parent: plan.node.then_some(id),
                 row,
-                room: if self.sizing(props).content_width() {
-                    layout::ambient_room(ctx).map_or(plan.room.x, |offered| plan.room.x.max(offered))
-                } else {
-                    row.width()
-                },
+                content_width,
+                room: if content_width { layout::ambient_room(ctx).map_or(plan.room.x, |offered| plan.room.x.max(offered)) } else { row.width() },
                 content_row: false,
                 egui_cell: self.egui_cell,
                 text: resolved.label_value,

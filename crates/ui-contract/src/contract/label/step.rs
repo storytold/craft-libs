@@ -29,6 +29,9 @@ pub(crate) struct LabelIn<'a> {
     /// The width the mount offers the row. A content-sized row is as wide as its content took, so the choice between
     /// beside and above reads the room, not the row.
     pub room: f32,
+    /// The row is as wide as its content (a content-sized container): a beside label's column is part of its width, so
+    /// its measure holds only at the column it read.
+    pub content_width: bool,
     /// The row sits in a column that takes its width from its content: a beside label never stacks for want of room,
     /// since the column is as wide as the label, the gap and the control need.
     pub content_row: bool,
@@ -158,6 +161,7 @@ fn leaf_input<'a>(env: &Env, at: &LeafLabel<'a>, row: Rect, facts: LeafFacts, tr
         parent: at.parent,
         row,
         room: row.width(),
+        content_width: false,
         content_row: env.content.0,
         egui_cell: at.egui_cell,
         text: at.text,

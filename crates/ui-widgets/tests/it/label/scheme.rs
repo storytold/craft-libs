@@ -4,7 +4,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Bind, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _,
-    SideLabel,
+    SideLabel, Sizing,
 };
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::pickers::Select;
@@ -207,6 +207,30 @@ fn a_forms_check_box_row_starts_in_the_control_column() {
     let (alone, fielded, _, _, _) = check(LabelScheme::Form, false);
     assert!((alone.min.x - inspector.min.x).abs() <= SLACK, "with no labelled row the box stays at the row's start: {alone:?}");
     assert!((fielded.min.x - inspector.min.x).abs() <= SLACK, "and so does a field's: {fielded:?}");
+}
+
+/// A field as wide as its content (`Sizing::Content`) in an inspector group keeps its control whole when a longer label
+/// later in the group widens the label column: the field grows by the column, so its control starts where the other
+/// rows' controls start and nothing paints it under a clip that cuts it.
+#[trial]
+fn a_content_wide_field_grows_with_its_groups_label_column() {
+    let mut fixture = Fixture::new(|ui| {
+        FieldGroup::new("Transition").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new(SHORT).sizing(Sizing::Content).show(ui, |ui, _| {
+                Checkbox::new(Bind::given(true)).sizing(Sizing::Content).show(ui);
+            });
+            Field::new(LONG).show(ui, |ui, _| {
+                NumberField::new(LONG, Bind::given(Some(8.0))).show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let (check, number) = (control(&fixture, SHORT), control(&fixture, LONG));
+    assert!((check.min.x - number.min.x).abs() <= SLACK, "the check box starts in the group's control column: {check:?} {number:?}");
+    let shapes = fixture.frame_clipped_shapes();
+    let cut =
+        shapes.iter().filter(|(_, shape)| check.intersects(shape.visual_bounding_rect())).find(|(clip, _)| !clip.expand(SLACK).contains_rect(check));
+    assert!(cut.is_none(), "the check box {check:?} paints under a clip that cuts it: {cut:?}");
 }
 
 /// Under `FormControls::Fill` a form's select and text field fill the width their captions leave, so they end at one
