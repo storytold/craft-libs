@@ -515,6 +515,23 @@ impl<'a> Canvas<'a> {
         self.target(cx)
     }
 
+    /// Page keys and wheel scrolling opt into the bars' Overscroll-on range at their input steps.
+    fn limit_scroll(&self, view: &mut CanvasView) {
+        if self.navigation.overscroll
+            && let Some(document) = self.document_size()
+        {
+            CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, document));
+        }
+    }
+
+    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size) -> bool {
+        let moved = key.apply(view, document);
+        if matches!(key, PageKey::Scroll(_)) {
+            self.limit_scroll(view);
+        }
+        moved
+    }
+
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
     /// ease.
@@ -578,6 +595,7 @@ impl<'a> Canvas<'a> {
             let step = cx.ease_wheel(line_pan);
             if step != Vec2::ZERO {
                 pan(&mut view, step);
+                self.limit_scroll(&mut view);
                 jumped = true;
             }
             if step != Vec2::ZERO || line_pan != Vec2::ZERO {
@@ -588,6 +606,7 @@ impl<'a> Canvas<'a> {
         let glide = if halt { Vec2::ZERO } else { motion.glide.step(now) };
         if glide != Vec2::ZERO {
             pan(&mut view, glide);
+            self.limit_scroll(&mut view);
             jumped = true;
         }
         if motion.glide.gliding() {
@@ -639,7 +658,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
-                let paged = key.apply(&mut view, document);
+                let paged = self.apply_page_key(&mut view, key, document);
                 jumped |= paged;
                 navigated |= paged;
             }
@@ -679,7 +698,8 @@ impl<'a> Canvas<'a> {
                 _ => {}
             }
         }
-        let target = clamped(view, self.scroll_bounds(cx), &self.navigation);
+        let bounds = self.scroll_bounds(cx);
+        let target = clamped(view, bounds, &self.navigation);
         let navigated = navigated && target != at_start;
         if glide != Vec2::ZERO {
             motion.glide.moved(target != before_glide);
@@ -705,6 +725,11 @@ impl<'a> Canvas<'a> {
             None => {}
         }
         let shown = motion.animation.shown(&target, progress);
+        // Zoom and centre interpolate independently: valid endpoints can still lose the image strip in between.
+        // Constrain only the displayed image view; the requested target and other bounds policies stay as settled.
+        let image_bounds = bounds.filter(|target| target.scroll == ScrollBounds::Image);
+        let shown = clamped(shown, image_bounds, &self.navigation);
+        motion.animation.record_shown(image_bounds.map(|_| shown));
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
@@ -763,6 +788,9 @@ impl<'a> Canvas<'a> {
             view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(degrees, view.flip_x));
             read.jumped = true;
             read.zoomed = true;
+        }
+        if read.jumped && !read.zoomed {
+            self.limit_scroll(view);
         }
         motion.glide.read(wheel, now, !read.zoomed && self.navigation.touchpad_glide);
         read
@@ -1427,8 +1455,13 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
+        let document = DocRect::from_origin_size(Point::ZERO, target.document);
+        if target.scroll == ScrollBounds::Image {
+            CanvasScrollbars::clamp_image(&mut view, document);
+        } else {
+            let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
+        }
     }
     view
 }
