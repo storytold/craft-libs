@@ -28,7 +28,7 @@ use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _};
-use egui::{Response, Ui};
+use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
 pub(crate) mod paragraph;
@@ -914,6 +914,8 @@ pub struct CharacterControls<'a> {
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The text the number fields edit; see [`edit_target`](Self::edit_target).
+    edit_target: Option<IdSalt>,
 }
 
 impl<'a> CharacterControls<'a> {
@@ -936,7 +938,18 @@ impl<'a> CharacterControls<'a> {
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
             anti_alias_methods: &TextAntiAlias::BAR,
+            edit_target: None,
         }
+    }
+
+    /// Identifies the text the controls edit, for controls reused across selections or documents: the number fields
+    /// of the rows (size, leading, kerning, tracking, the scales, baseline shift, rotation, the East Asian and Middle
+    /// Eastern fields) take `key` as their [`NumberField::edit_target`](craft_ui::text::NumberField::edit_target).
+    /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
+    /// text has the same value, and the field keeps its focus. The variable-font axis sliders do not take the key.
+    pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Shows the controls and returns the changes the user made.
@@ -954,7 +967,7 @@ impl<'a> CharacterControls<'a> {
         let env = Env::of(ui);
         let words = env.words::<CharacterWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit };
+        let lengths = Lengths { units: &units, unit, target: self.edit_target };
 
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&words, values.leading, &size_presets);
