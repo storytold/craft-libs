@@ -1,4 +1,5 @@
-//! `Swatch`: the focus ring of a shaped well follows its outline, and a swatch with a drag payload drags it.
+//! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, and a ring
+//! well's edges stay as they are on a hairline swatch.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,7 +10,8 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::drag;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Shape, vec2};
+use egui::epaint::ColorMode;
+use egui::{Color32, Key, Modifiers, Rect, Shape, vec2};
 
 /// A swatch given a payload with `drag` starts a drag session carrying it once the pointer passes the slop, and a
 /// click on it still reports `clicked`; a swatch given `None` starts no drag.
@@ -76,4 +78,42 @@ fn a_focused_round_swatch_has_a_round_ring() {
             .count();
         assert_eq!(rings > 0, round, "{shape:?}: a circle ring round the focused well");
     }
+}
+
+/// The width and colour of each line painted inside `rect`, in paint order.
+fn lines_in(shapes: Vec<Shape>, rect: Rect) -> Vec<(f32, Color32)> {
+    let inside = rect.expand(0.5);
+    flat(shapes)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if r.stroke.width > 0.0 && inside.contains_rect(r.rect) => Some((r.stroke.width, r.stroke.color)),
+            Shape::Path(path) if path.stroke.width > 0.0 && path.points.iter().all(|p| inside.contains(*p)) => match path.stroke.color {
+                ColorMode::Solid(color) => Some((path.stroke.width, color)),
+                ColorMode::UV(_) => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A ring well (`stroke`) that is also a hairline swatch paints the same lines as a plain ring well: the hairline is the
+/// outline of a filled well, and the ring's edges keep the control edge.
+#[trial]
+fn a_hairline_ring_well_keeps_the_ring_edges() {
+    let color = Srgba::rgb(0.2, 0.4, 0.8);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            Swatch::new("Well", color).show(ui);
+            Swatch::new("Hairline well", color).hairline().show(ui);
+            Swatch::new("Ring", color).stroke().show(ui);
+            Swatch::new("Hairline ring", color).stroke().hairline().show(ui);
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.pixels_per_point(2.0).settle();
+    let shapes = fixture.frame_shapes();
+    let lines = |label: &str| lines_in(shapes.clone(), fixture.by_label(label).expect("every swatch is shown").rect);
+    assert_ne!(lines("Hairline well"), lines("Well"), "the theme tells a filled well's hairline outline from its thin one");
+    assert!(!lines("Ring").is_empty(), "a ring well paints its lines");
+    assert_eq!(lines("Hairline ring"), lines("Ring"), "a hairline ring well paints the lines of a plain ring well");
 }

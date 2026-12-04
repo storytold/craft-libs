@@ -82,6 +82,9 @@ pub struct SwatchStyle {
     radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
     edge: Stateful<StyleColor>,
+    /// The edges of a ring well's band (`paint_ring`): the control edge, also on a hairline swatch, whose lighter
+    /// outline is a filled well's.
+    band_edge: Stateful<StyleColor>,
     /// The ring on the well's outline: the accent for a selected or checked well, the focus colour on the lead cell of
     /// a table (a member runs no focus step of its own, so its outline carries the ring); clear while it is off.
     ring: Stateful<StyleColor>,
@@ -291,6 +294,11 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[style_key]
     #[prop(flag)]
     stroke: bool,
+    /// The well's outline is a hairline, one physical pixel in the border colour, in place of the thin line: the cells of a grid of colours
+    /// that sit apart, where a thin line round each cell reads as a heavy grid. A ring well (`stroke`) keeps its edges.
+    #[style_key]
+    #[prop(flag)]
+    hairline: bool,
     /// The face the well shows over its checker instead of the colour; ring, mark and mixed look unchanged.
     #[prop]
     face: Option<FacePaint>,
@@ -324,6 +332,7 @@ impl Swatch<()> {
             well: false,
             marks: CellMarks::default(),
             stroke: false,
+            hairline: false,
             face: None,
             shape: SwatchShape::default(),
             picker: None,
@@ -357,6 +366,7 @@ impl<T: Value + 'static> Swatch<T> {
             well: self.well,
             marks: self.marks,
             stroke: self.stroke,
+            hairline: self.hairline,
             face: self.face,
             shape: self.shape,
             picker: self.picker,
@@ -441,7 +451,7 @@ pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle
     let band = ring_band(well);
     let line = draw.width(StrokeWidth::Thin);
     let contrast = style.inner_edge(Some(color));
-    let edge = state.resolve(&style.edge);
+    let edge = state.resolve(&style.band_edge);
     let shape = PaintShape::Rect(well, radius);
     draw.stroke(&shape, DataWidth::points(band), DataColor::new(Color32::from(color)));
     draw.stroke(&shape, StrokeWidth::Thin, contrast);
@@ -466,7 +476,10 @@ impl<T: Value + 'static> Component for Swatch<T> {
         let colors = &cx.tokens.color;
         let metrics = SwatchMetrics::of(cx);
         let clear = cx.color(Rgba::TRANSPARENT);
-        let rest = cx.color(colors.line.control_edge);
+        // A hairline cell sits apart from its neighbours in a grid of colours: its pixel outline takes the border colour, so
+        // the grid reads as colours, not grey frames, and a white cell still shows its edge.
+        let control_edge = cx.color(colors.line.control_edge);
+        let rest = if key.hairline { cx.color(colors.line.border) } else { control_edge };
         let accent = cx.color(colors.accent.solid);
         SwatchStyle {
             metrics: Metrics::new(),
@@ -474,6 +487,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             side: if key.cell && !key.well { metrics.cell } else { metrics.side },
             radius: if key.cell && !key.well { CornerRadius::ZERO } else { metrics.radius },
             edge: Stateful::new(rest),
+            band_edge: Stateful::new(control_edge),
             ring: Stateful::new(clear).on(States::new(accent, accent, accent, accent)).when(Flags::LEAD, cx.color(colors.line.focus)),
             mark: cx.color(colors.text.normal),
             mark_size: cx.tokens.size.icon.sm,
@@ -568,6 +582,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             fill: &self.fill,
             face: self.face.as_ref(),
             stroke: self.stroke,
+            hairline: self.hairline,
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: self.shape,
@@ -596,6 +611,8 @@ struct Face<'a> {
     fill: &'a SwatchFill,
     face: Option<&'a FacePaint>,
     stroke: bool,
+    /// The outline is a hairline in place of the thin line.
+    hairline: bool,
     marks: CellMarks,
     glyph: Option<&'a IconId>,
     shape: SwatchShape,
@@ -641,7 +658,10 @@ impl Face<'_> {
                     let inner = well.shrink(draw.width(StrokeWidth::Thin));
                     paint_ring(draw, inner, color, style, self.state, self.radius(inner));
                 }
-                None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),
+                None => {
+                    let width = if self.hairline { StrokeWidth::Hairline } else { StrokeWidth::Thin };
+                    draw.stroke(&edge, width, self.state.resolve(&style.edge));
+                }
             }
             self.paint_marks(draw, well);
             draw.stroke(&edge, StrokeWidth::Thick, self.state.resolve(&style.ring));
@@ -865,6 +885,7 @@ impl SwatchFace {
             fill: &fill,
             face: None,
             stroke: false,
+            hairline: false,
             marks: CellMarks::default(),
             glyph: None,
             shape: SwatchShape::Square,
