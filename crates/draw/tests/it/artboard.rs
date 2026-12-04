@@ -28,6 +28,10 @@ impl Driven {
 }
 
 impl CanvasTool for Driven {
+    fn cursor(&self, cx: &ToolContext<'_>) -> craft_behavior::Cursor {
+        self.tool.cursor(cx)
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.with_tool(|tool| tool.press(pointer, cx))
     }
@@ -100,4 +104,21 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     placing.set(None);
     fixture.press_at(at).release_at(at);
     assert!(log.borrow().is_empty(), "a click with no placing size reports nothing: {:?}", log.borrow());
+}
+
+/// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;
+/// with the precise cursors (Caps Lock) the plain crosshair (photocraft#16823).
+#[trial]
+fn the_pasteboard_cursor_is_the_crosshair_with_the_board_icon_and_caps_lock_gives_the_crosshair() {
+    use craft_behavior::{Cursor, PaintedCursor, PointerGlyph};
+    use craft_ui::primitives::ToolIcon;
+    let (mut fixture, _, _) = shown(None);
+    let at = fixture.canvas().center();
+    fixture.move_to(at);
+    let ctx = fixture.fixture().ctx().clone();
+    let board = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Crosshair, ToolIcon::Artboard.icon())));
+    assert_eq!(craft_ui::runtime::cursor::current(&ctx), board, "the crosshair with the board icon");
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(true));
+    fixture.move_to(at + Vec2::new(4.0, 0.0));
+    assert_eq!(craft_ui::runtime::cursor::current(&ctx), Some(Cursor::Painted(PaintedCursor::Crosshair)), "Caps Lock: the crosshair");
 }

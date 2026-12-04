@@ -624,10 +624,10 @@ pub(crate) struct Replay {
 ///   collection's row among them, leaves it alone, and a move onto another part, in or out runs it; while it is under
 ///   the pointer, the modifiers are the ones its run saw; the pointer did not move in a rect its run follows the
 ///   pointer in (`pointer::follows_pointer`, which a hover position read marks), now or then; no wheel share or owed
-///   ease of this pass goes to a taker it registered; no tap of this pass lies in it; while a drag session runs, the
-///   pointer is not over it or an overlay layer it shows;
-/// - no press that is held started on it or an overlay layer it shows, none of its widgets is dragged, and none of
-///   that held in its last run;
+///   ease of this pass goes to a taker it registered; no tap of this pass lies in it, outside a rect it left to content
+///   shown after it (`replay::hole`); while a drag session runs, the pointer is not over it or an overlay layer it shows;
+/// - no press that is held started on it, outside such a rect, or on an overlay layer it shows, none of its widgets is
+///   dragged, and none of that held in its last run;
 /// - the focus is where its run left it (`replay::Held`: the same stop and egui widget of it, or none), and while the
 ///   focus is in it no key, text, IME, clipboard or AccessKit event came (`Input::Sent`, which such a run reads);
 /// - none of its stops is the target of a focus request, now or in its last run;
@@ -670,6 +670,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                     let facts = &settled.record.facts;
                     // A run of this frame read the values edited before it started.
                     let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
+                    // A dragged widget of the run is read outside the store, with the press's origin (`dragged_widget`).
                     (settled.frame < frame || settled.pass < pass_nr)
                         && settled.key == key
                         && !settled.engaged
@@ -678,7 +679,6 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                         && facts.quiet(now, edited.as_ref())
                         && !settled.record.focus.stop_ids().any(|stop| revealed == Some(stop) || routed.contains(&stop))
                         && !routed.iter().any(|id| settled.record.widgets.contains(id) || settled.record.facts.node_owners.contains(id))
-                        && !dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
                         && focused.within(&settled.record.focus, &settled.record.widgets) == settled.record.held
                 });
                 if real {
@@ -723,8 +723,11 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
     // that lay wholly in its clip ran every nested child, which holds at any view.
     let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = rect.intersect(shift.clip);
-    if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays)
-        || pointer_reaches(ctx, &settled, shown, shift.offset)
+    // The rects the run left to content shown after it, moved with the record.
+    let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
+    if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays, &holes)
+        || dragged_widget(ctx, &settled, dragged, &holes)
+        || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
         || moved(ctx, &settled, view)
     {
@@ -753,20 +756,40 @@ fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<Vi
         || crate::runtime::overlay::close_queued(ctx, &facts.layers)
 }
 
-/// Whether a press that is held started in `rect` (shown) on `layer` or in one of the overlay layers `overlays` shown,
-/// with the layer the top layer at its origin, so a press on an overlay above the view leaves it alone.
-fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLayer]) -> bool {
+/// Whether a press that is held started in `rect` (shown) on `layer`, outside the rects `holes` (on `layer`) the run left
+/// to content shown after it, or in one of the overlay layers `overlays` shown, with the layer the top layer at its
+/// origin, so a press on an overlay above the view leaves it alone. A press that started in a hole is the later
+/// content's wherever it drags to: a stroke that leaves a canvas is still the canvas's; a drag that started on the view
+/// (a tab) runs it wherever it goes, as before.
+fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLayer], holes: &[Rect]) -> bool {
     let Some(origin) = input_state::held_press_origin(ctx) else { return false };
-    let on = |layer: Layer, rect: Rect| {
-        let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
-        screen.contains(origin) && ctx.layer_id_at(origin) == Some(layer)
-    };
-    on(layer, rect) || overlays.iter().any(|shown| on(shown.layer, shown.rect))
+    (on_layer(ctx, layer, rect, origin) && !in_hole(ctx, layer, holes, origin))
+        || overlays.iter().any(|shown| on_layer(ctx, shown.layer, shown.rect, origin))
+}
+
+/// Whether egui's dragged widget is one of the kept run `settled`'s, outside the rects `holes` (on the run's layer) the
+/// run left to content shown after it: egui gives a drag to the widget under the press that takes one, and a press that
+/// began in a hole over content that takes none lands on the run's widget around it, which shows nothing there.
+fn dragged_widget(ctx: &Context, settled: &Settled, dragged: Option<Id>, holes: &[Rect]) -> bool {
+    dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
+        && !input_state::held_press_origin(ctx).is_some_and(|origin| in_hole(ctx, settled.place.layer, holes, origin))
+}
+
+/// Whether `at` (screen points) lies in `rect` on `layer`, with the layer the top layer there.
+fn on_layer(ctx: &Context, layer: Layer, rect: Rect, at: egui::Pos2) -> bool {
+    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
+    screen.contains(at) && ctx.layer_id_at(at) == Some(layer)
+}
+
+/// Whether `at` (screen points) lies in one of the rects `holes` on `layer` (`replay::hole`), with the layer the top
+/// layer there: an overlay above the hole takes the point from it.
+fn in_hole(ctx: &Context, layer: Layer, holes: &[Rect], at: egui::Pos2) -> bool {
+    holes.iter().any(|hole| on_layer(ctx, layer, *hole, at))
 }
 
 /// Whether the pointer input of this pass reaches the kept run `settled`, which replays at `rect` (shown), moved by
-/// `offset`: the pointer rules of `settled`.
-fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2) -> bool {
+/// `offset`, with `holes` the rects (moved) it left to content shown after it: the pointer rules of `settled`.
+fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, holes: &[Rect]) -> bool {
     let facts = &settled.record.facts;
     let sensed = crate::runtime::pointer::sensed(ctx, &facts.sensors, &settled.record.widgets);
     let changed = |input: Input| inputs::generation(ctx, input) != settled.seen[input as usize];
@@ -779,8 +802,9 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2) -
     let layer = settled.place.layer;
     let over = |layer: Layer, rect: Rect| ctx.rect_contains_pointer(layer, rect);
     let dragged = crate::runtime::drag::running(ctx) && (over(layer, rect) || facts.overlays.iter().any(|shown| over(shown.layer, shown.rect)));
-    let tapped = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.multi_tap))
-        .is_some_and(|tap| ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect).contains(tap.at));
+    let tapped = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.multi_tap)).is_some_and(|tap| {
+        ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect).contains(tap.at) && !in_hole(ctx, layer, holes, tap.at)
+    });
     sensed != settled.sensed
         || (!sensed.is_empty() && changed(Input::Modifiers))
         || follows
@@ -862,7 +886,8 @@ pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rec
     let pointer = crate::runtime::pointer::hover_point(ctx);
     let mut settled =
         Settled { record, frame: 0, place, rect, engaged: engaged_now, sensed, pointer, key, pass: 0, edits, output, lives, seen, view };
-    settled.engaged |= pressed(ctx, place.layer, rect.intersect(place.clip), &settled.record.facts.overlays);
+    let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect).collect();
+    settled.engaged |= pressed(ctx, place.layer, rect.intersect(place.clip), &settled.record.facts.overlays, &holes);
     with(ctx, |store, pass_nr, frame| {
         settled.frame = frame;
         settled.pass = pass_nr;
