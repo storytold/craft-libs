@@ -3,7 +3,7 @@
 //! undo state back to the IME engine and AccessKit.
 
 use super::Component;
-use super::cx::{Cx, Edit as _, PartsCx};
+use super::cx::{Cx, CxCore, Edit as _, PartsCx};
 use crate::primitives::{EditorPurpose, EditorState, ImeStamp, ImeSurface};
 use crate::runtime::access::text::{self as text_access, Line, Run, TextFacts};
 
@@ -11,7 +11,7 @@ use crate::runtime::commands::{self, CommandSet, Commands as _, Fired};
 use crate::runtime::egui::{editor as egui_editor, focus as egui_focus};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::ime;
-use craft_behavior::{EditCommand, EditorInput, PartKey};
+use craft_behavior::{EditCommand, EditorInput, PartKey, TextPos};
 use egui::{Rect, Ui};
 
 /// What `PartsCx::editor` leaves for step 8b.
@@ -22,7 +22,7 @@ pub(crate) struct EditorDecl {
 }
 
 /// Where an editor input or a command goes among the pass's events: the event's place, then its kind (IME edits, an
-/// AccessKit selection, then keys, texts and the commands keys fired). An input or command of no one event goes last.
+/// AccessKit selection or text, then keys, texts and the commands keys fired). An input or command of no one event goes last.
 pub(crate) type Order = (usize, u8);
 
 /// One step of an editor's pass, in the order of the events it came from ([`Cx::editor_steps`]).
@@ -42,6 +42,7 @@ pub(crate) struct EditorInfo {
     pub purpose: EditorPurpose,
     pub focused: bool,
     pub read_only: bool,
+    pub disabled: bool,
     pub commit_now: bool,
 }
 
@@ -61,35 +62,64 @@ pub(crate) fn keys_of(base: KeyUse, purpose: EditorPurpose) -> KeyUse {
     }
 }
 
-/// Step 8b for an editor part: its focus widget, then the pass's inputs in order (IME edits, AccessKit selection,
-/// then keys, text and edit commands). A read-only editor receives only inputs that change no text; undo and redo
+/// Step 8b for an editor part: its focus widget, then the pass's inputs in order (IME edits, AccessKit selection and
+/// text, then keys, text and edit commands). A read-only editor receives only inputs that change no text; undo and redo
 /// the editor cannot do go to the app command.
 pub(crate) fn run<C: Component>(cx: &mut Cx<'_, C>, ui: &mut Ui, step: &mut super::text::TextStep, keys: KeyUse) {
-    let Some(decl) = step.editor.take() else { return };
+    if step.editor.is_none() {
+        return;
+    }
     // A press that leaves the editor ends its gesture, as a focus loss ends a text field's draft.
     if step.commit_now {
         cx.commit();
     }
-    let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
+    run_core(cx.core, ui, step, keys);
+}
+
+/// The editor step past the commit: the same for every component type, so it is compiled once.
+fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep, keys: KeyUse) {
+    let Some(decl) = step.editor.take() else { return };
+    let (ctx, id) = (core.ctx.clone(), core.id);
     let widget = ImeSurface::of(id, decl.key).widget();
-    let focusable = super::steps::takes_focus(cx.core.resolved);
+    let focusable = super::steps::takes_focus(core.resolved);
     let focused = egui_editor::show(ui, widget, decl.rect, egui_focus::event_filter(keys.keep, false), focusable);
     // The focus widget is the component's, enabled or not: it is never one of the app's own widgets (`take_app_widgets`).
     crate::runtime::pointer::record_text_widget(&ctx, widget, id);
-    let read_only = cx.core.resolved.read_only || !cx.core.resolved.enabled;
+    let read_only = core.resolved.read_only || !core.resolved.enabled;
     let mut inputs: Vec<(Order, EditorInput)> = Vec::new();
     if focused {
         // Each input goes where its event arrived among the frame's events: an IME edit before the press or text that
-        // came after it, and keys and texts in their own order. An AccessKit selection comes after the IME edits that
-        // came before any key, and an intent of no one event (an Escape, a queued edit command) last, as routed.
+        // came after it, and keys, texts and AccessKit requests in their own order. An intent of no one event (an
+        // Escape, a queued edit command) goes last, as routed.
         let mut placed: Vec<(Order, EditorInput)> = Vec::new();
         placed.extend(ime::take_placed(&ctx, widget, read_only).into_iter().map(|(input, place)| ((place, 0), input)));
-        while let Some(request) = cx.core.intents.take_access_where(text_access::is_text_request) {
-            if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request) {
-                placed.push(((0, 1), EditorInput::select(anchor, focus)));
+        while let Some((request, place, report)) = core.intents.take_access_placed_where(text_access::is_text_request) {
+            let order = (place.unwrap_or(usize::MAX), 1);
+            let current = text_access::reported(&ctx, crate::runtime::egui::access::node_key(id));
+            let source = report.as_ref().or(current.as_ref());
+            if let Some((source, (anchor, focus))) = source.and_then(|source| source.selection_chars(&request).map(|selection| (source, selection))) {
+                let text = current.as_ref().map_or(source.text.as_str(), |current| current.text.as_str());
+                let (anchor, focus) = text_access::editor_selection(&ctx, source, text, anchor, focus);
+                let position = |at| {
+                    let mut pos = TextPos::new(0, 0);
+                    for c in text.chars().take(at) {
+                        if c == '\n' {
+                            pos.line += 1;
+                            pos.byte = 0;
+                        } else {
+                            pos.byte += c.len_utf8();
+                        }
+                    }
+                    pos
+                };
+                let (anchor, focus) = (position(anchor), position(focus));
+                placed.push((order, EditorInput::select(anchor, focus)));
+            } else if let Some(text) = text_access::requested_insert(&request) {
+                // `ReplaceSelectedText` is typed text: it goes over the editor's selection.
+                placed.push((order, EditorInput::Text(text.into())));
             }
         }
-        while let Some((input, place)) = cx.core.intents.take_editor_input(keys.keep) {
+        while let Some((input, place)) = core.intents.take_editor_input(keys.keep) {
             placed.push(((place.unwrap_or(usize::MAX), 2), input));
         }
         // A stable sort: inputs of one place keep the order they were taken in.
@@ -109,12 +139,13 @@ pub(crate) fn run<C: Component>(cx: &mut Cx<'_, C>, ui: &mut Ui, step: &mut supe
             can
         });
     }
-    cx.core.editor = Some(EditorInfo { widget, rect: decl.rect, purpose: decl.purpose, focused, read_only, commit_now: step.commit_now });
-    cx.core.editor_inputs = inputs;
+    let disabled = !core.resolved.enabled;
+    core.editor = Some(EditorInfo { widget, rect: decl.rect, purpose: decl.purpose, focused, read_only, disabled, commit_now: step.commit_now });
+    core.editor_inputs = inputs;
 }
 
-/// The editor part's widget, rect, purpose, focus and read-only state of this pass, which a body that runs inside a
-/// component reports through for the component's editor part.
+/// The editor part's widget, rect, purpose, focus, read-only and disabled state of this pass, which a body that runs
+/// inside a component reports through for the component's editor part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorHandle {
     widget: egui::Id,
@@ -122,12 +153,20 @@ pub struct EditorHandle {
     purpose: EditorPurpose,
     focused: bool,
     read_only: bool,
+    disabled: bool,
 }
 
 impl EditorHandle {
     /// The handle of the editor part step 8b set up.
     fn of(info: &EditorInfo) -> EditorHandle {
-        EditorHandle { widget: info.widget, rect: info.rect, purpose: info.purpose, focused: info.focused, read_only: info.read_only }
+        EditorHandle {
+            widget: info.widget,
+            rect: info.rect,
+            purpose: info.purpose,
+            focused: info.focused,
+            read_only: info.read_only,
+            disabled: info.disabled,
+        }
     }
 
     /// Whether the editor part holds the key focus this pass, whether or not its window has the system's.
@@ -196,7 +235,18 @@ impl EditorHandle {
             .collect();
         let text = state.lines.iter().map(|line| line.text).collect::<Vec<_>>().join("\n");
         let selection = state.selection.or(Some((state.caret_at, state.caret_at)));
-        Some(TextFacts { widget: self.widget, text, masked, editable: !self.read_only, disabled: false, lines, selection })
+        Some(TextFacts {
+            edit_target: None,
+            editor: true,
+            editor_edits: state.text_edits.map(|edits| edits.to_vec()),
+            widget: self.widget,
+            text,
+            masked,
+            editable: !self.read_only,
+            disabled: self.disabled,
+            lines,
+            selection,
+        })
     }
 }
 

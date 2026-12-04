@@ -19,9 +19,9 @@
 //! - [`TrackDecoder`] (any decoder feature): one track's packets from any demuxer to planar
 //!   `f32` in WAV channel order.
 //! - [`encode`], [`FileEncoder`]: WAV/BWF/RF64 and AIFF/AIFF-C (feature `pcm-encode`, which also
-//!   gives [`wav_float_header`]), FLAC (feature `flac-encode`), AAC-LC and ALAC in M4A
-//!   (`aac-encode`, `alac-encode`) and MP3, AC-3 and E-AC-3 streams (`mp3-encode`, `ac3-encode`,
-//!   `eac3-encode`), whole-buffer or incremental into any `Write + Seek`. Feature
+//!   gives [`wav_float_header`], [`wav_float_header_with_bwf`] and [`repair_wav`]), FLAC (feature
+//!   `flac-encode`), AAC-LC and ALAC in M4A (`aac-encode`, `alac-encode`) and MP3, AC-3 and E-AC-3
+//!   streams (`mp3-encode`, `ac3-encode`, `eac3-encode`), whole-buffer or incremental into any `Write + Seek`. Feature
 //!   `lossless-encode` turns on WAV, AIFF and FLAC; feature `encode` turns on every format and encoder.
 //! - [`PacketEncoder`] (any of `aac-encode`, `alac-encode`, `mp3-encode`, `ac3-encode`,
 //!   `eac3-encode`, `opus-encode`): planar `f32` in WAV channel order to packets of AAC-LC, ALAC,
@@ -209,8 +209,6 @@ pub use track::{LOOKAHEAD_PACKETS, TrackDecoder};
     feature = "eac3-encode"
 ))]
 pub use write::FileEncoder;
-#[cfg(feature = "pcm-encode")]
-pub use write::wav_float_header;
 #[cfg(any(
     feature = "pcm-encode",
     feature = "flac-encode",
@@ -222,6 +220,8 @@ pub use write::wav_float_header;
     feature = "vorbis-encode"
 ))]
 pub use write::{ENCODE_EXTENSIONS, encode, encode_format_for};
+#[cfg(feature = "pcm-encode")]
+pub use write::{WavRepair, repair_wav, wav_float_header, wav_float_header_with_bwf};
 #[cfg(feature = "pcm-encode")]
 pub use write::{pcm_aiff_file, pcm_aiff_header, pcm_wav_file, pcm_wav_header};
 
@@ -606,6 +606,28 @@ pub enum SampleFormat {
     Compressed,
 }
 
+/// The 64-byte EBU Tech 3285 UMID field, in SMPTE wire order.
+/// A basic identifier uses a zero source pack. Extended identifiers retain all 64 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BwfUmid {
+    /// The first 32 bytes, including the UMID label, length, instance and material number.
+    pub identifier: [u8; 32],
+    /// The extended UMID's source pack, or zero padding for a basic identifier.
+    pub source_pack: [u8; 32],
+}
+
+impl BwfUmid {
+    /// Wrap a newly assigned UUID (network byte order) in a basic SMPTE ST 330 UMID.
+    /// The caller supplies a fresh material UUID for each new managed representation.
+    pub fn from_material_uuid(uuid: [u8; 16]) -> Self {
+        let mut identifier = [0; 32];
+        identifier[..16].copy_from_slice(&[6, 10, 43, 52, 1, 1, 1, 5, 1, 1, 15, 0x20, 0x13, 0, 0, 0]);
+        identifier[16..].copy_from_slice(&uuid);
+        Self { identifier, source_pack: [0; 32] }
+    }
+}
+
 /// Broadcast Wave (`bext`) metadata.
 ///
 /// `#[non_exhaustive]`: build it with `BwfInfo::default()` and the `with_*` methods.
@@ -613,6 +635,9 @@ pub enum SampleFormat {
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BwfInfo {
+    /// Embedded UMID when supplied by the originator (BWF version 1 and later).
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub umid: Option<Box<BwfUmid>>,
     /// `Description` (up to 256 bytes).
     pub description: String,
     /// `Originator` (up to 32 bytes).
@@ -628,6 +653,12 @@ pub struct BwfInfo {
 }
 
 impl BwfInfo {
+    /// Set a basic or extended UMID for the managed output file.
+    pub fn with_umid(mut self, umid: BwfUmid) -> Self {
+        self.umid = Some(Box::new(umid));
+        self
+    }
+
     /// Sets `description`.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();

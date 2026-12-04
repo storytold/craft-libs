@@ -11,7 +11,7 @@ use super::canvas_shell::slots as keys;
 use super::options_place::{FloatingBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
 use super::regions::{Claim, SlotSize, layout};
 use super::reveal::{Aim, Reveal, Tracking};
-use super::screen_mode::{ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
+use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
 use super::title_bar::PageBand;
 use super::words::ShellWords;
 use crate::contract::overlay::{PopupRegion, Resize};
@@ -83,6 +83,9 @@ struct SlotPlace {
     /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
     floating: Option<egui::Pos2>,
     label: Option<Label>,
+    /// The region the popups opened in a bottom slot stay inside: above the bottom slots outside it, so a status bar's
+    /// menu opens right above its control.
+    popups: Option<Rect>,
 }
 
 /// A versioned slot as a memoized view: its pane and its content replay while the host's version holds and no input
@@ -110,7 +113,7 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, label } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, label, popups } = place.clone();
     if let Some(corner) = floating {
         let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false);
         let layer = FloatingBar::new(overlay, label).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
@@ -129,6 +132,9 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     }
     if let Some(label) = label {
         region = region.label(label);
+    }
+    if let Some(popups) = popups {
+        region = region.popups(popups);
     }
     if !by_content {
         let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
@@ -224,8 +230,11 @@ pub struct ShellRegion {
     common: Common,
     #[container]
     props: ContainerProps,
-    /// The shell the scope carries to its slots, and the rect popups opened inside it are contained in.
-    shell: Option<(ShellCx, Option<Rect>)>,
+    /// The shell the scope carries to its slots.
+    shell: Option<ShellCx>,
+    /// The region popups opened inside it are contained in, and the popups opened from those: a scope's, or a bottom
+    /// slot's. `None` keeps the inherited region.
+    popups: Option<PopupRegion>,
     /// Sets the shell's screen modes for everything inside the region, beside its shell: a `ScreenModeButton` in a
     /// slot reads them with `Env::get`.
     #[prop(name = "with_mode_set", vis = "")]
@@ -242,7 +251,7 @@ impl ShellRegion {
     pub fn window() -> Self {
         let props =
             ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, mode_set: None, senses_surface: false }
+        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
     }
 
     /// The content of a shell shown inside a region of another window: it fills its room, answers the screen-mode
@@ -250,20 +259,19 @@ impl ShellRegion {
     pub fn embedded() -> Self {
         let props =
             ContainerProps::new().sizing(crate::contract::Sizing::Fill).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, mode_set: None, senses_surface: false }
+        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
     }
 
     /// An inline region that fills its room and sets `shell` for everything inside it.
     pub fn scope(shell: ShellCx) -> Self {
         let props = ContainerProps::new().sizing(crate::contract::Sizing::Fill).command_scope(crate::runtime::commands::CommandScope::APP);
-        ShellRegion { common: Common::new(), props, shell: Some((shell, None)), mode_set: None, senses_surface: false }
+        let popups = Some(PopupRegion::new(None));
+        ShellRegion { common: Common::new(), props, shell: Some(shell), popups, mode_set: None, senses_surface: false }
     }
 
-    /// The scope's popups, and the popups opened from them, stay inside `rect`.
+    /// The region's popups, and the popups opened from them, stay inside `rect`.
     fn popups(mut self, rect: Rect) -> Self {
-        if let Some((_, popups)) = &mut self.shell {
-            *popups = Some(rect);
-        }
+        self.popups = Some(PopupRegion::new(Some(rect)));
         self
     }
 
@@ -273,7 +281,7 @@ impl ShellRegion {
     pub fn pane(pane: ShellPane) -> Self {
         let layout = if matches!(pane.edge, PaneEdge::Top | PaneEdge::Bottom) { BodyLayout::row() } else { BodyLayout::stack() };
         let props = ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout);
-        ShellRegion { common: Common::new(), props, shell: None, mode_set: None, senses_surface: false }
+        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
     }
 
     /// A bar or rail pane at an edge of the window: it paints the chrome surface over the whole pane and a divider
@@ -303,9 +311,11 @@ impl Component for ShellRegion {
     }
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut AppValues) {
-        if let Some((shell, popups)) = &self.shell {
+        if let Some(shell) = &self.shell {
             shell.put(values);
-            values.set(PopupRegion::new(*popups));
+        }
+        if let Some(popups) = self.popups {
+            values.set(popups);
         }
         if let Some(set) = self.mode_set {
             values.set(set);
@@ -327,6 +337,9 @@ struct Placed<'a, S> {
     title: bool,
     /// The options bar: it follows the place, and it is the options bar's height at every edge.
     options: bool,
+    /// An editor bar or rail: the user's Tab in standard screen mode hides it, while the title and the status bar
+    /// stay.
+    bars: bool,
     /// The slot's name in the shell's words, for a slot of the canvas preset.
     named: Option<fn(&ShellWords) -> Label>,
     version: VersionFn<'a, S>,
@@ -432,6 +445,19 @@ struct Parts {
     dropped: bool,
 }
 
+/// The page arrangement: the whole window, below its title, or a full-screen presentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageKind {
+    /// Fills the window with its usual page band.
+    #[default]
+    Window,
+    /// Keeps the title slot above the page and skips the page band.
+    BelowTitle,
+    /// Holds the window in full screen while the page shows.
+    Presentation,
+}
+
 /// What [`AppShell::show`] drew.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -458,6 +484,8 @@ pub struct AppShellOutput {
 pub struct ChromeState {
     /// The user hid every panel, tool and bar.
     pub hidden: bool,
+    /// In standard screen mode the user hid the editor's bars and rails with Tab; the title and status slots stay.
+    pub chrome_hidden: bool,
     /// The panels are hidden while the tools and bars stay.
     pub panels_hidden: bool,
     /// The edge whose slots a reveal shows, when one is on.
@@ -477,7 +505,12 @@ pub fn chrome_state(ctx: &Context, viewport: ViewportId) -> ChromeState {
 impl ChromeState {
     /// What `reveal` says: the one source of a pass's output and of [`chrome_state`].
     fn of(reveal: &Reveal) -> Self {
-        ChromeState { hidden: reveal.hidden(), panels_hidden: reveal.panels_hidden(), revealed: reveal.revealed_edge() }
+        ChromeState {
+            hidden: reveal.hidden(),
+            chrome_hidden: reveal.chrome_hidden(),
+            panels_hidden: reveal.panels_hidden(),
+            revealed: reveal.revealed_edge(),
+        }
     }
 }
 
@@ -501,11 +534,14 @@ impl Outcome for AppShellOutput {
 /// - **Screen mode.** The `screen_mode` binding holds the window's mode. The window's `screenMode.*` commands
 ///   (F and Shift+F cycle) change it, and a change to or from full screen is carried out through `WindowHost::act`.
 ///   In `FullScreen` no slot shows but those built with [`Slot::reveal`], during a reveal.
+///   A presentation page holds full screen without writing the binding.
 /// - **Reveal.** In body-only mode Tab (or the `window.toggle_panels` command) shows the revealing slots until the next
 ///   Tab; the pointer at the top, start or end edge shows that edge's slots, unless a button is held or a popup is
 ///   open or `edge_reveal` is off. Revealed slots cover the body and leave its rect as it is. A screen-mode change ends
 ///   a reveal. The shell takes its own window's Tab toggles from the frame state in the pass that records them: in
-///   normal mode Tab hides every slot and panel and shows them again.
+///   standard screen mode Tab hides the editor's bars and rails (the [`options_bar`](Self::options_bar) and the slots
+///   put by [`top`](Self::top), [`bottom`](Self::bottom), [`start`](Self::start) and [`end`](Self::end)) and shows them
+///   again, while the title and status slots stay shown; in the other normal-mode screen it hides every slot and panel.
 /// - **Canvas preset.** [`title_bar_if`](Self::title_bar_if), [`options_bar`](Self::options_bar),
 ///   and [`status`](Self::status) add the slots of a document editor under the keys of [`slots`](super::slots),
 ///   named by `ShellWords`; the toolbar is a panel of the dock, not a slot; each takes the host's `visible` flag, passed every frame.
@@ -584,6 +620,9 @@ pub struct AppShell<'a, S> {
     body: Option<SlotBody<'a, S>>,
     /// The full-window page and its command scope, set while it shows.
     page: Option<(CommandScope, VersionFn<'a, S>, SlotBody<'a, S>)>,
+    /// The shown page's kind; a page below the title keeps its title slot and skips the page band.
+    #[prop]
+    page_kind: PageKind,
 }
 
 impl<'a, S> AppShell<'a, S> {
@@ -609,6 +648,7 @@ impl<'a, S> AppShell<'a, S> {
             place: Bind::kept(),
             body: None,
             page: None,
+            page_kind: PageKind::default(),
         }
     }
 
@@ -633,8 +673,16 @@ impl<'a, S> AppShell<'a, S> {
 
     /// The title slot with a slot of your own, for a title that follows the host's menu bar flag.
     pub fn title(mut self, slot: Slot, version: impl Fn(&S) -> Option<u64> + 'a, add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a) -> Self {
-        self.title =
-            Some(Placed { slot, edge: PaneEdge::Top, title: true, options: false, named: None, version: Box::new(version), add: Box::new(add) });
+        self.title = Some(Placed {
+            slot,
+            edge: PaneEdge::Top,
+            title: true,
+            options: false,
+            bars: false,
+            named: None,
+            version: Box::new(version),
+            add: Box::new(add),
+        });
         self
     }
 
@@ -649,7 +697,8 @@ impl<'a, S> AppShell<'a, S> {
         self.title(Slot::new(keys::TITLE).visible(visible).reveal_if(visible), version, add)
     }
 
-    /// The options bar, a top slot keyed `"options"` that reveals in body-only mode.
+    /// The options bar, a top slot keyed `"options"` that reveals in body-only mode and hides when the user hides the
+    /// editor's chrome in standard screen mode.
     pub fn options_bar(
         mut self,
         visible: bool,
@@ -662,6 +711,7 @@ impl<'a, S> AppShell<'a, S> {
             edge: PaneEdge::Top,
             title: false,
             options: true,
+            bars: true,
             named: Some(|words| words.options.clone()),
             version: Box::new(version),
             add: Box::new(add),
@@ -669,7 +719,8 @@ impl<'a, S> AppShell<'a, S> {
         self
     }
 
-    /// The status bar, a bottom slot keyed `"status"` that never reveals.
+    /// The status bar, a bottom slot keyed `"status"` that never reveals and stays shown while the user hides the
+    /// editor's chrome in standard screen mode.
     pub fn status(mut self, visible: bool, version: impl Fn(&S) -> Option<u64> + 'a, add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a) -> Self {
         let slot = Slot::new(keys::STATUS).visible(visible);
         self.slots.push(Placed {
@@ -677,6 +728,7 @@ impl<'a, S> AppShell<'a, S> {
             edge: PaneEdge::Bottom,
             title: false,
             options: false,
+            bars: false,
             named: Some(|words| words.status.clone()),
             version: Box::new(version),
             add: Box::new(add),
@@ -727,7 +779,7 @@ impl<'a, S> AppShell<'a, S> {
         version: impl Fn(&S) -> Option<u64> + 'a,
         add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a,
     ) -> Self {
-        self.slots.push(Placed { slot, edge, title: false, options: false, named: None, version: Box::new(version), add: Box::new(add) });
+        self.slots.push(Placed { slot, edge, title: false, options: false, bars: true, named: None, version: Box::new(version), add: Box::new(add) });
         self
     }
 
@@ -765,6 +817,7 @@ impl<'a, S> AppShell<'a, S> {
             slots,
             mut body,
             mut page,
+            page_kind,
         } = self;
         let embedded = embedded || content_room.is_some();
         if let Some(title) = window_title
@@ -802,7 +855,9 @@ impl<'a, S> AppShell<'a, S> {
             let mut kept = cx.keep::<ShellState>().clone();
 
             let name: Arc<str> = words.screen_mode.as_str().into();
-            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), !embedded, mode_set);
+            let held_mode = page.as_ref().filter(|_| page_kind == PageKind::Presentation).map(|_| ScreenMode::FullScreen);
+            let by = FollowBy { os: !embedded, set: mode_set, held: held_mode };
+            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), by);
             if changed {
                 kept.reveal.clear();
             }
@@ -816,16 +871,20 @@ impl<'a, S> AppShell<'a, S> {
             }
             // A page takes no part in the reveal: the toggles are taken, so they are not replayed once it closes.
             let paged = page.is_some();
+            let covers_title = paged && page_kind != PageKind::BelowTitle;
             let toggles = take_chrome_toggles(&ctx, viewport, &window);
             if !paged {
-                kept.reveal.apply(&toggles, host_only, allow_reveal);
+                kept.reveal.apply(&toggles, host_only, allow_reveal, mode == ScreenMode::Standard);
             }
             let only = kept.reveal.only(host_only);
+            // In standard screen mode the user's Tab hides the editor's bars and rails; those slots hide and reveal
+            // like they do in body-only mode, while the title and status slots and the body's own parts stay.
+            let bars = kept.reveal.chrome_hidden();
             let pointer = pointer::frame(&ctx);
             let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Keys);
             let rtl = cx.env.direction().is_rtl();
             if !paged {
-                kept.reveal.track(Tracking::new(only, allow_reveal, edge_reveal), Aim::new(pointer.pos, frozen, cx.rect, rtl));
+                kept.reveal.track(Tracking::new(only || bars, allow_reveal, edge_reveal), Aim::new(pointer.pos, frozen, cx.rect, rtl));
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
@@ -833,7 +892,12 @@ impl<'a, S> AppShell<'a, S> {
             let plan = |is_dropped: bool| {
                 let visible: Vec<bool> = slots
                     .iter()
-                    .map(|placed| !bare && !paged && kept.reveal.shows(&placed.slot, placed.edge, only, allow_reveal, mode, is_dropped))
+                    .map(|placed| {
+                        !bare
+                            && !covers_title
+                            && (!paged || placed.title)
+                            && kept.reveal.shows(&placed.slot, placed.edge, only || (bars && placed.bars), allow_reveal, mode, is_dropped)
+                    })
                     .collect();
                 let claims: Vec<Claim> = slots
                     .iter()
@@ -844,7 +908,7 @@ impl<'a, S> AppShell<'a, S> {
                         key: placed.slot.key(),
                         edge: placed.edge,
                         extent: placed.extent(&tokens, &kept.measured),
-                        overlay: covers(&placed.slot, only),
+                        overlay: !paged && covers(&placed.slot, only || (bars && placed.bars)),
                     })
                     .collect();
                 let regions = layout(cx.rect, &claims, rtl);
@@ -874,7 +938,7 @@ impl<'a, S> AppShell<'a, S> {
 
             // A pass with no title bar has no move band: the OS moves the window from nowhere in it. A page's band is
             // the move band of its pass, and a modal over the page keeps it through the window's caption regions.
-            if !embedded && !paged && !slots.iter().zip(&visible).any(|(placed, shown)| placed.title && *shown) {
+            if !embedded && !covers_title && !slots.iter().zip(&visible).any(|(placed, shown)| placed.title && *shown) {
                 super::title_bar::set_window_movable(&ctx, false);
             }
 
@@ -887,6 +951,7 @@ impl<'a, S> AppShell<'a, S> {
                 .with_tabs(tabs)
                 .with_tab_reveal(kept.reveal.tab())
                 .with_panels_hidden(chrome.panels_hidden)
+                .with_chrome_hidden(chrome.chrome_hidden)
                 .with_reveals_key(sub(cx.id, "reveals"));
             // The room an embedded shell shows: its rect less what a scroll or a parent clips. Its dialogs are contained in
             // it.
@@ -900,17 +965,25 @@ impl<'a, S> AppShell<'a, S> {
             for edge in [RevealEdge::Top, RevealEdge::Start, RevealEdge::End] {
                 shell = shell.with_edge_reveal(edge, kept.reveal.edge(edge));
             }
-            if paged {
+            if covers_title {
                 shell = shell.with_page_band(super::title_bar::page_band_room(cx, &tokens, cx.rect, !embedded));
             }
-            // Popups stay above every bottom slot the pass shows, the covering ones included: they are painted there.
+            // Popups stay above every bottom slot the pass shows, the covering ones included: they are painted there. A
+            // bottom slot's own popups stay above only the bottom slots outside it, the ones claimed before it.
             let shell_rect = if embedded { region } else { cx.rect };
-            let floor = claims
-                .iter()
-                .filter(|claim| claim.edge == PaneEdge::Bottom)
-                .filter_map(|claim| regions.slots.iter().find(|(key, _)| *key == claim.key).map(|(_, rect)| rect.top()))
-                .fold(shell_rect.bottom(), f32::min);
-            let popups = Rect::from_min_max(shell_rect.min, pos2(shell_rect.right(), floor.max(shell_rect.top())));
+            let popups_above = |outside: &[Claim]| {
+                let floor = outside
+                    .iter()
+                    .filter(|claim| claim.edge == PaneEdge::Bottom)
+                    .filter_map(|claim| regions.slots.iter().find(|(key, _)| *key == claim.key).map(|(_, rect)| rect.top()))
+                    .fold(shell_rect.bottom(), f32::min);
+                Rect::from_min_max(shell_rect.min, pos2(shell_rect.right(), floor.max(shell_rect.top())))
+            };
+            let popups = popups_above(&claims);
+            let slot_popups = |key: SlotKey| {
+                let at = claims.iter().position(|claim| claim.key == key && claim.edge == PaneEdge::Bottom)?;
+                Some(popups_above(&claims[..at]))
+            };
             let bar_extent = slots.iter().find(|placed| placed.options).map(|placed| placed.extent(&tokens, &kept.measured));
             let mut landed = None;
             let mut floated: Vec<(RevealEdge, Rect)> = Vec::new();
@@ -937,34 +1010,11 @@ impl<'a, S> AppShell<'a, S> {
                 if unseen && !ui.is_sizing_pass() {
                     return;
                 }
-                if let Some((scope, version, SlotBody(page))) = page.as_mut() {
-                    let (room, content_extent, label) = (regions.body, content_room.is_some(), body_label.clone());
-                    let root = ui
-                        .scope_builder(UiBuilder::new().max_rect(room), |ui| match version(&*app) {
-                            Some(version) => {
-                                let view = PageView { version, room, content_extent, scope: *scope, label, add: page, app: &mut *app };
-                                MemoView::new("page", view, page_view::<S>).show(ui)
-                            }
-                            None => Some(show_page(ui, room, content_extent, *scope, label, page, app)),
-                        })
-                        .inner;
-                    // With nothing focused the page takes keys beside the window's, as a modal's root does; the window's
-                    // shell record stays.
-                    // PLAN: assumed `commands::note_page_root(ctx: &Context, viewport: ViewportId, id: Id)` (chrome-w6)
-                    if let Some(root) = root {
-                        crate::runtime::commands::note_page_root(&ctx, viewport, root);
-                    }
-                    PageBand::new().show_over_page(ui);
-                    if let Some(dialogs) = WindowDialogs::existing(ui.ctx(), &window) {
-                        dialogs.run(ui);
-                    }
-                    return;
-                }
                 let mut show_slots = |ui: &mut Ui, covering: bool, app: &mut S| {
                     for (placed, shown) in slots.iter_mut().zip(&visible) {
                         let floats = floating && placed.options;
                         // A floating bar is a layer over the body: it shows with the covering slots in every mode.
-                        if !*shown || if floats { !covering } else { covers(&placed.slot, only) != covering } {
+                        if !*shown || if floats { !covering } else { (!paged && covers(&placed.slot, only || (bars && placed.bars))) != covering } {
                             continue;
                         }
                         let by_content = placed.sized_by_content();
@@ -985,6 +1035,7 @@ impl<'a, S> AppShell<'a, S> {
                             mirrored: placed.title && mirror_title,
                             floating: floats.then(|| held.corner(regions.body, tokens.space.gap.section)),
                             label: placed.slot.name().cloned().or_else(|| placed.named.map(|name| name(&words))),
+                            popups: slot_popups(key),
                         };
                         // Read at the slot's turn, so it holds what the slots before it changed in this pass.
                         let version = (placed.version)(&*app);
@@ -1002,6 +1053,29 @@ impl<'a, S> AppShell<'a, S> {
                     }
                 };
                 show_slots(ui, false, app);
+                if let Some((scope, version, SlotBody(page))) = page.as_mut() {
+                    let (room, content_extent, label) = (regions.body, content_room.is_some(), body_label.clone());
+                    let root = ui
+                        .scope_builder(UiBuilder::new().max_rect(room), |ui| match version(&*app) {
+                            Some(version) => {
+                                let view = PageView { version, room, content_extent, scope: *scope, label, add: page, app: &mut *app };
+                                MemoView::new("page", view, page_view::<S>).show(ui)
+                            }
+                            None => Some(show_page(ui, room, content_extent, *scope, label, page, app)),
+                        })
+                        .inner;
+                    // With nothing focused the page takes keys beside the window's.
+                    if let Some(root) = root {
+                        crate::runtime::commands::note_page_root(&ctx, viewport, root);
+                    }
+                    if covers_title {
+                        PageBand::new().show_over_page(ui);
+                    }
+                    if let Some(dialogs) = WindowDialogs::existing(ui.ctx(), &window) {
+                        dialogs.run(ui);
+                    }
+                    return;
+                }
                 // Behind its body a shell paints the scrim where the user hid the chrome of a mode that shows it, else the
                 // mode's surround (Focus's black). Otherwise the body paints what it shows, and the gaps between its parts
                 // (the dock's gutters) show the window's background; Immersive's body fills the room with its own canvas.

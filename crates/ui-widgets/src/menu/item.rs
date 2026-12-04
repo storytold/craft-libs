@@ -13,13 +13,13 @@ use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Sense};
+use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
 use std::borrow::Cow;
 
-use super::level::{MenuLevel, Row};
+use super::level::{MenuLevel, ValueMark};
 
 /// The part a row's shortcut text shows in, as the face of a `Kbd`.
 const SHORTCUT: PartKey = PartKey::new("shortcut");
@@ -142,7 +142,7 @@ pub struct MenuItemStyle {
     /// The detail line under the label, in `text.muted`.
     #[style(text)]
     detail: TextLook,
-    /// The least space between the label and the shortcut: `space.gap.section`.
+    /// The least space between the label and the shortcut, and between the label and a sample: `space.gap.section`.
     shortcut_gap: f32,
     /// The gap between a submenu and its parent menu: `space.gap.tight`.
     submenu_gap: f32,
@@ -297,6 +297,8 @@ pub struct MenuItem<'a> {
     #[prop(name = "entry_checked")]
     entry: Option<bool>,
     sample: Option<(crate::list::ThumbAspect, crate::primitives::FacePaint)>,
+    /// The row is the current value of a value menu that marks it with the selection fill (`ValueMark::Fill`).
+    chosen: bool,
     ran: bool,
     /// The row took a key activation it does not run: the first key in a menu the pointer opened (`update`).
     withheld: bool,
@@ -327,6 +329,7 @@ impl<'a> MenuItem<'a> {
             keep_open: false,
             entry: None,
             sample: None,
+            chosen: false,
             ran: false,
             withheld: false,
             opens: false,
@@ -397,6 +400,8 @@ impl<'a> MenuItem<'a> {
             return Some(Mark::Check(on));
         }
         match self.entry {
+            // A filled value menu marks its current row with the selection fill (`flags`), not a mark.
+            Some(_) if level.values() && level.value_mark() == ValueMark::Fill => None,
             Some(on) if level.values() => Some(Mark::Radio(on)),
             Some(true) => Some(Mark::Check(true)),
             _ => None,
@@ -454,7 +459,7 @@ impl<'a> MenuItem<'a> {
     }
 
     fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), Row { id, text: label.to_owned(), own: self.mnemonic, enabled });
+        level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
     }
 
     /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
@@ -478,8 +483,15 @@ impl<'a> MenuItem<'a> {
         let side = cx.icon();
         let command = cx.command();
         let (mark, icon) = self.lead_columns(cx.ui.ctx(), side, cx.gap(), command, level);
-        let sample = self.sample_column(cx.ui.ctx(), line, cx.gap());
-        let trail = if self.submenu { side } else { self.keys(command).map_or(0.0, |keys| cx.face(keys).x) };
+        let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
+        let trail = if self.submenu {
+            side
+        } else {
+            self.keys(command).map_or(0.0, |keys| {
+                let least = cx.proposal == Proposal::Min;
+                level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
+            })
+        };
         Columns { mark, icon, sample, trail }
     }
 
@@ -507,13 +519,20 @@ impl Component for MenuItem<'_> {
         // A label colour over the popup card, with the text inks moved until they read on it.
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
-        // A checked row shows its mark, not a selection fill; a disabled row drops the tint.
+        // A checked row shows its mark, not a selection fill; a disabled row drops the tint. The current row of a filled
+        // value menu (`SELECTED`, `ValueMark::Fill`) takes the selection fill and its ink, under the active row's.
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
-        surface.fill = surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear));
+        surface.fill = surface
+            .fill
+            .off(States::new(rest, rest, rest, clear))
+            .on(States::new(rest, rest, rest, clear))
+            .when(Flags::SELECTED, c(tokens.color.state.selected));
         // A checked row keeps its base ink: its mark shows the check.
-        let ink = |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled)));
+        let ink = |base: Rgba| {
+            cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(text.on_selected))
+        };
         let control = cx.control();
         // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge.
         let mut metrics = control.metrics();
@@ -588,6 +607,7 @@ impl Component for MenuItem<'_> {
         cx.join_roving();
         let ctx = cx.core.ctx.clone();
         let level = cx.env.get::<MenuLevel>();
+        self.chosen = self.entry == Some(true) && level.values() && level.value_mark() == ValueMark::Fill;
         let enabled = cx.resolved.enabled;
         self.register(&ctx, &level, cx.id, cx.resolved.label, enabled);
         let (mut forward, mut back) = (false, false);
@@ -684,6 +704,7 @@ impl Component for MenuItem<'_> {
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
         flags.set(Flags::CHECKED, self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true));
+        flags.set(Flags::SELECTED, self.chosen);
         let highlighted = self.active || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
         // If aim holds an open submenu while a sibling takes the highlight, keep the parent's quieter tint.
@@ -705,7 +726,8 @@ impl Component for MenuItem<'_> {
         let detail_height = detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y);
         let trail = if self.submenu { side } else { cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()) };
         let line = label_line(cx.content_rect, detail_height);
-        let sample_column = self.sample_column(&cx.core.ctx, line.height(), gap);
+        let sample_gap = cx.style.shortcut_gap.max(gap);
+        let sample_column = self.sample_column(&cx.core.ctx, line.height(), sample_gap);
         let columns = Columns { mark: mark_column, icon: icon_column, sample: sample_column, trail };
         let placed = self.place(&columns, line, rtl, cx.style.shortcut_gap.max(gap));
         let ink = cx.resolve(&cx.style.icon.color);
@@ -747,8 +769,11 @@ impl Component for MenuItem<'_> {
         // Samples start at one edge of the shared column, after its gap, so a level's samples line up; a sample-only
         // row's sample takes the label's room and the column.
         if let Some((aspect, face)) = &self.sample {
-            let rect =
-                if self.sample_only { placed.label.union(placed.sample) } else { Flow::new(placed.sample, rtl).span(gap, aspect.of(line.height())) };
+            let rect = if self.sample_only {
+                placed.label.union(placed.sample)
+            } else {
+                Flow::new(placed.sample, rtl).span(sample_gap, aspect.of(line.height()))
+            };
             face.paint(&ui.content_painter(cx), rect);
         }
         if self.submenu {

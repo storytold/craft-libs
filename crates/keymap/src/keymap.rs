@@ -27,7 +27,7 @@ mod binding;
 mod command;
 
 pub use binding::{Binding, BindingError};
-pub use command::{CommandDef, CommandKind, DeleteKeys, ModalRule, TypingRule};
+pub use command::{CommandDef, CommandKind, DeleteKeys, Dispatch, ModalRule, TypingRule};
 
 mod editing;
 pub use editing::text_editing_chords;
@@ -229,6 +229,8 @@ pub struct Conflict {
 
 /// A binding with its scope resolved.
 type Bound = (Trigger, Scope);
+type BindingWrites = Vec<(usize, Vec<Bound>)>;
+type StoredBindingWrites = Vec<(usize, Vec<Bound>, Option<Vec<String>>)>;
 
 /// Whether `trigger` can start a command: any press can; a hold needs a chord that types a character, alone or with
 /// Shift, since the others are taken by the system and by text fields.
@@ -398,7 +400,9 @@ impl Keymap {
         self.find(command).map(|i| &self.catalog[i])
     }
 
-    /// The effective bindings of a command; empty for an unknown one.
+    /// The effective bindings of a command; empty for an unknown one. A command the app runs itself
+    /// ([`Dispatch::App`]) lists its bindings too, as the shortcut editor shows and edits them, though nothing here
+    /// matches them.
     pub fn bindings(&self, command: &CommandRef) -> Vec<Binding> {
         self.find(command).map(|i| self.current[i].iter().filter(|b| self.counts(b)).map(|b| self.public(i, b)).collect()).unwrap_or_default()
     }
@@ -453,7 +457,8 @@ impl Keymap {
         }
     }
 
-    /// The command `chord` (pressed twice when `double`) runs with `active` focus.
+    /// The command `chord` (pressed twice when `double`) runs with `active` focus. A command the app runs itself
+    /// ([`Dispatch::App`]) is none of them: its chords belong to the app's own key handling.
     pub fn lookup(&self, chord: &Chord, double: bool, active: &Active) -> Lookup {
         self.lookup_nested(chord, double, active, &[])
     }
@@ -520,6 +525,9 @@ impl Keymap {
     /// applies (an application binding with no panel focused, a panel binding with its panel focused, a context
     /// binding with its context active), gives the command or a cycle that holds it. `None` when every binding is
     /// shadowed or the command has none. Read from a table the keymap builds when its bindings change.
+    ///
+    /// A command the app runs itself ([`Dispatch::App`]) shows its first single-press binding wherever it is, home
+    /// scope first: nothing here matches its chords, so nothing here can shadow them.
     pub fn shown_chord(&self, command: &CommandRef) -> Option<Chord> {
         self.find(command).and_then(|i| self.shown[i])
     }
@@ -535,6 +543,15 @@ impl Keymap {
     fn shown_of(&self, i: usize) -> Option<Chord> {
         let home = &self.catalog[i].scope;
         let single = || self.current[i].iter().filter(|(trigger, _)| trigger.press == PressKind::Single);
+        // The app runs a command marked `Dispatch::App` on its own, so the keymap cannot tell whether a chord it also
+        // binds takes the key first: it shows the command's first binding rather than dropping it as shadowed.
+        if self.catalog[i].dispatch == Dispatch::App {
+            return single()
+                .filter(|(_, scope)| scope == home)
+                .chain(single().filter(|(_, scope)| scope != home))
+                .map(|(trigger, _)| trigger.chord)
+                .next();
+        }
         let runs = |(trigger, scope): &&Bound| {
             let name = [scope.as_str()];
             let active = match self.scopes.kind(scope) {
@@ -592,11 +609,24 @@ impl Keymap {
         }
         let mut list = self.current[i].clone();
         list.push(new.clone());
-        self.apply(i, list, &[new], policy)
+        let (assigned, writes) = self.plan_writes(i, list, &[new], policy)?;
+        self.commit(writes)?;
+        Ok(assigned)
     }
 
     /// Replaces all bindings of a command.
     pub fn set_bindings(&mut self, command: &CommandRef, bindings: Vec<Binding>, policy: Policy) -> Result<Assigned, AssignError> {
+        let (assigned, writes) = self.plan_set_bindings(command, bindings, policy)?;
+        self.commit(writes)?;
+        Ok(assigned)
+    }
+
+    pub(crate) fn check_set_bindings(&self, command: &CommandRef, bindings: Vec<Binding>, policy: Policy) -> Result<(), AssignError> {
+        let (_, writes) = self.plan_set_bindings(command, bindings, policy)?;
+        self.prepare_writes(writes).map(|_| ())
+    }
+
+    fn plan_set_bindings(&self, command: &CommandRef, bindings: Vec<Binding>, policy: Policy) -> Result<(Assigned, BindingWrites), AssignError> {
         let i = self.find(command).ok_or(AssignError::UnknownCommand)?;
         if bindings.len() > MAX_BINDINGS {
             return Err(AssignError::TooMany);
@@ -606,7 +636,7 @@ impl Keymap {
         let kept: Vec<Bound> = self.hidden(i).into_iter().filter(|h| !list.iter().any(|b| self.same(b, h))).collect();
         list.extend(kept);
         let new: Vec<Bound> = list.iter().filter(|b| !self.current[i].iter().any(|c| self.same(c, b))).cloned().collect();
-        self.apply(i, list, &new, policy)
+        self.plan_writes(i, list, &new, policy)
     }
 
     /// Removes one binding (matched by effective trigger and scope). `false` when the command does
@@ -898,7 +928,7 @@ impl Keymap {
         out.len() < MAX_CONFLICTS
     }
 
-    fn apply(&mut self, i: usize, list: Vec<Bound>, new: &[Bound], policy: Policy) -> Result<Assigned, AssignError> {
+    fn plan_writes(&self, i: usize, list: Vec<Bound>, new: &[Bound], policy: Policy) -> Result<(Assigned, BindingWrites), AssignError> {
         if list.len() > MAX_BINDINGS {
             return Err(AssignError::TooMany);
         }
@@ -916,7 +946,7 @@ impl Keymap {
         let holders: Vec<Holder> =
             clashes.iter().map(|(j, b)| Holder { command: self.catalog[*j].command.clone(), binding: self.public(*j, b) }).collect();
         let mut done = Assigned::default();
-        let mut writes: Vec<(usize, Vec<Bound>)> = Vec::new();
+        let mut writes = Vec::new();
         match policy {
             Policy::Refuse if !holders.is_empty() => return Err(AssignError::Taken(holders)),
             Policy::Refuse => {}
@@ -940,12 +970,11 @@ impl Keymap {
             }
         }
         writes.push((i, list));
-        self.commit(writes)?;
-        Ok(done)
+        Ok((done, writes))
     }
 
     /// Prepares all entries before replacing live or stored bindings, including commands whose bindings were taken.
-    fn commit(&mut self, writes: Vec<(usize, Vec<Bound>)>) -> Result<(), AssignError> {
+    fn prepare_writes(&self, writes: BindingWrites) -> Result<StoredBindingWrites, AssignError> {
         let mut prepared = Vec::with_capacity(writes.len());
         for (i, list) in writes {
             let texts = self.store_texts(i, &list)?;
@@ -955,7 +984,11 @@ impl Keymap {
         if self.overrides.len() + needed > MAX_COMMANDS {
             return Err(AssignError::Full);
         }
-        for (i, list, texts) in prepared {
+        Ok(prepared)
+    }
+
+    fn commit(&mut self, writes: BindingWrites) -> Result<(), AssignError> {
+        for (i, list, texts) in self.prepare_writes(writes)? {
             self.remove_entries(i);
             if let Some(texts) = texts {
                 self.overrides.insert(self.keys[i].clone(), texts);
@@ -1043,6 +1076,11 @@ impl Keymap {
 
     fn index_command(&mut self, i: usize) {
         let Some(list) = self.current.get(i) else { return };
+        // A command the app runs itself matches nothing here: its chords stay in the app's hands, as the raw input
+        // holds them.
+        if self.catalog[i].dispatch == Dispatch::App {
+            return;
+        }
         let holds = self.holds;
         for (k, (t, _)) in list.iter().enumerate().filter(|(_, (t, _))| holds || !t.is_hold()) {
             self.by_trigger.entry(t.effective(self.platform)).or_default().insert((i, k));
