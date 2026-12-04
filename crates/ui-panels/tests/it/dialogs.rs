@@ -1306,6 +1306,29 @@ fn typing_in_a_freshly_opened_dialog_replaces_its_first_field() {
     assert_eq!(typed_into, [Some("7".to_owned()), Some("7".to_owned())]);
 }
 
+/// A dialog that opens on a field that selects the name selects only the name, so typing keeps a file name's extension.
+#[trial]
+fn a_dialog_opening_on_a_name_field_selects_the_name_without_its_extension() {
+    let name = Rc::new(RefCell::new("Area.js".to_owned()));
+    let held = name.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        Dialog::new("Rename")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let mut text = held.borrow().clone();
+                TextField::new("Name", Bind::bound(&mut text)).select_name_on_focus().show(ui);
+                *held.borrow_mut() = text;
+            });
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_some(), "the name field has the focus");
+    fixture.type_text("Region");
+    fixture.idle(2);
+    assert_eq!(*name.borrow(), "Region.js", "typing replaced the name and kept the extension");
+}
+
 /// A dialog around an icon picker takes its size from the picker, so the category picked does not resize or move it.
 #[trial]
 fn a_dialog_around_the_icon_picker_keeps_its_size_across_categories() {
