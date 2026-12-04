@@ -1081,9 +1081,10 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
 }
 
 /// A `Presets` dialog lists the category tabs alone and opens on the first, refusing a bound `recent`, and offers no Save
-/// Document Preset; with no categories it lists one tab.
+/// Document Preset; with no categories it lists one tab, which holds the default size cards.
 #[trial]
 fn presets_only_tabs_drop_recent_saved_and_the_save_pane_and_an_empty_list_shows_one_tab() {
+    use craft_behavior::PixelSize;
     use craft_ui::patterns::form_dialogs::{DocumentTabs, PresetCategory};
     use craft_ui::runtime::access::Role;
 
@@ -1116,6 +1117,26 @@ fn presets_only_tabs_drop_recent_saved_and_the_save_pane_and_an_empty_list_shows
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     let names = tab_names(&fixture);
     assert_eq!(names.len(), 1, "one tab without categories: {names:?}");
+    let card_names = |fixture: &Fixture| -> Vec<String> {
+        let tree = fixture.tree();
+        tree.with_role(Role::LIST_ITEM).into_iter().filter_map(|key| tree.name_of(key).filter(|name| !name.is_empty()).map(str::to_owned)).collect()
+    };
+    let defaults = card_names(&fixture);
+    assert!(!defaults.is_empty(), "the one tab lists the default size cards");
+
+    // A recent document of a default size and a clipboard image add no card and hide none.
+    let mut options = DocumentOptions::default();
+    let mut recents = vec![DocumentOptions::default()];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options))
+            .categories(Vec::new())
+            .tabs(DocumentTabs::Presets)
+            .clipboard(PixelSize::new(1200, 900))
+            .recent(Bind::bound(&mut recents))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_names(&fixture), defaults, "recent documents and the clipboard stay out of the one tab");
 }
 
 /// Settings made from a picture template: the template id, which also names its picture.

@@ -165,7 +165,7 @@ pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read:
 pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, values: &S, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
     let tab = left.tab.unwrap_or(session.tab);
-    let cards = cards_of(tab, read.library, read.recent_items, &card_cx(session, values, read));
+    let cards = cards_of(tab, read.tabs, read.library, read.recent_items, &card_cx(session, values, read));
     let selected = if tab == session.tab { selected_of(tab, session, values, &cards) } else { None };
     let selection = selected.map_or_else(|| Selection::new(Vec::new(), None, None), Selection::single);
     let stamp = stamp_of(tab, cards.len());
@@ -308,9 +308,22 @@ fn tab_title<P>(tab: TabId, categories: &[PresetCategory<P>], words: &NewDocumen
     }
 }
 
-/// The cards `tab` lists.
-fn cards_of<S: DocumentSettings>(tab: TabId, library: &PresetLibrary<S>, recent_items: bool, cx: &CardCx<'_, S>) -> Vec<DocumentCard<S>> {
+/// The cards `tab` of a dialog of `tabs` lists. The all-cards tab of a `Presets` dialog without categories lists the
+/// default size cards of the Recent tab, without the recent documents or the clipboard's size.
+fn cards_of<S: DocumentSettings>(
+    tab: TabId,
+    tabs: DocumentTabs,
+    library: &PresetLibrary<S>,
+    recent_items: bool,
+    cx: &CardCx<'_, S>,
+) -> Vec<DocumentCard<S>> {
     match tab {
+        TabId::Category(0) if tabs == DocumentTabs::Presets && cx.presets.is_empty() => {
+            let defaults = CardCx { recents: &[], ..*cx };
+            let mut cards = S::recent_cards(&defaults);
+            cards.retain(|card| matches!(card.source, CardSource::Preset { .. }));
+            cards
+        }
         TabId::Category(at) => {
             cx.presets.get(at).map_or_else(Vec::new, |category| category.presets.iter().map(|preset| S::preset_card(preset, cx)).collect())
         }
