@@ -19,8 +19,8 @@ pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords
 pub use hex::{HexCodec, HexField};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberField, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle, NumberValue, RangeAlert,
-    StepArrows, UnitPlacement,
+    NamedOr, NumberEnter, NumberField, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle, NumberValue,
+    PresetClick, RangeAlert, StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
@@ -53,6 +53,12 @@ pub struct FieldStyle {
     button: f32,
 }
 
+/// The space above the first and below the last of the lines of a multi-line text in a field of `metrics`, its lines
+/// `line` high: that of a single line in its control, so a box of `n` lines shows them whole.
+pub(crate) fn lines_inset(metrics: &Metrics, line: f32) -> f32 {
+    ((metrics.min_size.y - line) / 2.0).max(0.0)
+}
+
 impl FieldStyle {
     /// The style a text-like field reads from the theme.
     pub fn at(cx: &StyleCx<'_>) -> FieldStyle {
@@ -60,7 +66,7 @@ impl FieldStyle {
         let metrics = Metrics::new()
             .padding(Insets::horizontal(control.pad_x))
             .gap(control.gap)
-            .min_size(Vec2::new(cx.tokens.size.length.short, control.height))
+            .min_size(Vec2::new(cx.tokens.size.length.short, crate::buttons::row_height(cx, control.height)))
             .ideal_width(control.field)
             // Where a row shrinks it, a field narrows to its padding and one glyph; what it shows there (an
             // ellipsis, its adornments) its content measure adds.
@@ -100,7 +106,13 @@ impl FieldStyle {
     /// The width of a field that holds `chars` characters: `chars` times the width of a `0` in the body face (CSS's
     /// `ch`), plus the field's padding on both sides. [`held_at`](Self::held_at) takes it as the field's length.
     pub fn chars_width(cx: &StyleCx<'_>, chars: u16) -> f32 {
-        let digit = cx.text_width(crate::style::TypeRole::Body, "0");
+        Self::chars_width_in(cx, crate::style::TypeRole::Body, chars)
+    }
+
+    /// [`chars_width`](Self::chars_width) with the `0` set in the face of `role`: `TypeRole::Mono` for a field that
+    /// draws its text in the monospace face.
+    pub(crate) fn chars_width_in(cx: &StyleCx<'_>, role: crate::style::TypeRole, chars: u16) -> f32 {
+        let digit = cx.text_width(role, "0");
         let digit = if digit.is_finite() && digit > 0.0 { digit } else { 0.0 };
         f32::from(chars) * digit + 2.0 * cx.control().pad_x
     }

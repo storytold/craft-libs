@@ -35,10 +35,10 @@ impl PageKey {
         device / ppp
     }
 
-    /// Photoshop's page keys for the move a focused canvas took: Page Up and Page Down scroll a canvas height up or
-    /// down, Cmd/Ctrl turns them sideways (Page Up left, Page Down right), Shift makes the step `small` points
-    /// ([`small_step`](Self::small_step)); Home and End show the corners. `None` for other moves, with Alt, or with
-    /// Shift or Cmd on Home and End. `canvas` is the canvas size in points.
+    /// Photoshop's page keys for the move a focused canvas took: Page Up and Page Down scroll a canvas height minus
+    /// 16 screen points up or down, Cmd/Ctrl turns them sideways (Page Up left, Page Down right), Shift makes the step
+    /// `small` points ([`small_step`](Self::small_step)); Home and End show the corners. `None` for other moves, with
+    /// Alt, or with Shift or Cmd on Home and End. `canvas` is the canvas size in points.
     pub fn of(step: NavMove, mods: MoveMods, canvas: Vec2, small: f32) -> Option<PageKey> {
         if mods.fine {
             return None;
@@ -53,8 +53,8 @@ impl PageKey {
         let sideways = mods.lead;
         let length = match (mods.extend, sideways) {
             (true, _) => small,
-            (false, true) => canvas.x,
-            (false, false) => canvas.y,
+            (false, true) => (canvas.x - 16.0).max(0.0),
+            (false, false) => (canvas.y - 16.0).max(0.0),
         };
         Some(PageKey::Scroll(if sideways { Vec2::new(sign * length, 0.0) } else { Vec2::new(0.0, sign * length) }))
     }

@@ -1,5 +1,6 @@
 //! photocraft#16773: Shift + Page Up / Page Down scroll 10 document pixels, rounded to whole device pixels, at any zoom
-//! and display scaling; Cmd/Ctrl + Shift do the same sideways; the page keys without Shift keep their canvas page.
+//! and display scaling; Cmd/Ctrl + Shift do the same sideways; the page keys without Shift keep their canvas page less
+//! the 16-point overlap.
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Size};
@@ -13,7 +14,7 @@ use std::rc::Rc;
 
 /// A focused canvas over a 3000 × 2000 document centred on (1500, 1000) at `zoom` (100 % = one device pixel per
 /// document pixel) on a screen of `ppp`: how far the view centre moves, in document pixels, for `key` with `mods`, and
-/// the canvas size in document pixels.
+/// the page a key without Shift scrolls in document pixels: the canvas size less the 16-point overlap.
 fn moved(ppp: f32, zoom: f64, key: Key, mods: Modifiers) -> ((f64, f64), (f64, f64)) {
     let view = Rc::new(Cell::new(None::<CanvasView>));
     let shown = Rc::clone(&view);
@@ -32,7 +33,7 @@ fn moved(ppp: f32, zoom: f64, key: Key, mods: Modifiers) -> ((f64, f64), (f64, f
     let before = view.get().expect("the canvas shows a view");
     fixture.key(key, mods);
     let after = view.get().expect("the canvas shows a view");
-    let page = (f64::from(before.rect.width()) / before.zoom, f64::from(before.rect.height()) / before.zoom);
+    let page = (f64::from(before.rect.width() - 16.0) / before.zoom, f64::from(before.rect.height() - 16.0) / before.zoom);
     ((after.center.x - before.center.x, after.center.y - before.center.y), page)
 }
 

@@ -9,6 +9,7 @@ craft_ui::words! {
         thumb_small: "thumbSize.small" = "Small";
         thumb_medium: "thumbSize.medium" = "Medium";
         thumb_large: "thumbSize.large" = "Large";
+        thumb_custom: "thumbSize.custom" = "Custom";
         toggle_visibility: "toggleCell.visibility" = "Visibility {row}";
         toggle_lock: "toggleCell.lock" = "Lock {row}";
         label_none: "list.labelNone" = "None";

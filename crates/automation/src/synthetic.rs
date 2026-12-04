@@ -8,8 +8,10 @@
 //! move, a press, a release, a key's down and up and each
 //! composition step land on separate passes as real input does. A request is validated whole before anything of it is
 //! queued, so a refused one leaves no half-queued press. The host answers the
-//! waiting replies once [`WindowHost::injected_idle`] turns true ([`crate::control::ControlChannel::poll_input`]), and
-//! withdraws a step queued for a document or focus that changed before the pass consumed it.
+//! waiting replies once [`WindowHost::injected_idle`] turns true ([`crate::control::ControlChannel::poll_input`]). When
+//! the document, layout or focus changes before a pass consumed a step, it withdraws the input aimed at a point; keys,
+//! text and input-method steps go to the focus current when they run, and a node action to its node, failing only
+//! when the node is gone ([`gone`]).
 //!
 //! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, until `ui.release`; a
 //! `ui.move` while a button is held drags. `ui.drag` is the whole gesture in one request: a press, moves in even steps
@@ -23,7 +25,8 @@
 //!
 //! A node of the access tree (`id` or `label`, [`NodeTarget`]) is clicked or focused through the node's own action
 //! instead of a point: [`crate::access::resolve`] finds it in the window's kept tree when the request arrives, so a
-//! missing, ambiguous, disabled or undeclared node is refused before anything is queued.
+//! missing, ambiguous, disabled or undeclared node is refused before anything is queued. `ui.move` to a node goes to the
+//! centre of its rect ([`access::node_rect`]). A drag with a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
 
 use std::path::PathBuf;
 
@@ -53,8 +56,14 @@ pub const DRAG_STEPS: u64 = 12;
 pub const MAX_REST: f64 = 10.0;
 
 /// The reason [`crate::control::ControlChannel::input_cancelled`] is given when the host withdrew
-/// the queued input.
+/// queued input aimed at a point.
 pub const TARGET_CHANGED: &str = "the active document or focus changed while the input was queued";
+
+/// The reason [`crate::control::ControlChannel::input_cancelled`] is given when the host withdrew a node action
+/// because its node (`node`, its number and name) is gone.
+pub fn gone(node: &str) -> String {
+    format!("{node} is no longer on screen")
+}
 
 /// The error of a document point the application cannot place on the screen.
 pub const NO_DOCUMENT: &str = "no document canvas to place document coordinates on";
@@ -167,7 +176,7 @@ fn key(p: &Params<'_>) -> Result<Option<Key>, String> {
     p.choice("key", "key", &[])?.map(|name| Key::parse(name).ok_or_else(|| format!("unknown key `{name}`"))).transpose()
 }
 
-/// Where a `ui.click` goes.
+/// Where a `ui.click` or a `ui.move` goes.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ClickTarget {
@@ -280,8 +289,8 @@ impl Click {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Move {
-    /// Target position.
-    pub at: At,
+    /// Target position: a point, or the centre of a node of the access tree.
+    pub target: ClickTarget,
     /// Modifiers held from the move on.
     pub mods: Mods,
     /// Seconds the pointer rests there before the reply.
@@ -289,20 +298,28 @@ pub struct Move {
 }
 
 impl Move {
-    /// `{x, y, coordinates?, rest?, modifiers…}`, no other fields. `rest` is seconds between 0 and [`MAX_REST`].
+    /// `{x, y, coordinates?, rest?, modifiers…}` for a point, or `{id | label, rest?, modifiers…}` for the centre of a
+    /// node of the access tree ([`NodeTarget::from_params`]); no other fields. `rest` is seconds between 0 and
+    /// [`MAX_REST`].
     pub fn from_params(params: &Value) -> Result<Self, String> {
-        let p = only(params, &["rest"])?;
+        let p = only(params, &["rest", "id", "label"])?;
         let p = Params(&p);
-        Ok(Self {
-            at: At::required(&p)?,
-            mods: p.modifiers(&KEY_MODIFIERS)?,
-            rest: p.number_in("rest", "rest", Some((0.0, MAX_REST)))?.unwrap_or(0.0),
-        })
+        let target = match NodeTarget::from_params(p.0)? {
+            Some(_) if POINT.iter().any(|field| p.0.get(field).is_some()) => {
+                return Err("a move names a node (`id` or `label`) or a point (`x`, `y`), not both".into());
+            }
+            Some(node) => ClickTarget::Node(node),
+            None => ClickTarget::At(At::required(&p)?),
+        };
+        Ok(Self { target, mods: p.modifiers(&KEY_MODIFIERS)?, rest: p.number_in("rest", "rest", Some((0.0, MAX_REST)))?.unwrap_or(0.0) })
     }
 
-    /// Queues the move in `viewport`.
+    /// Queues the move in `viewport`; a node is placed through the kept tree ([`access::node_rect`]).
     pub fn inject(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
-        let at = self.at.place(host, viewport, map)?;
+        let at = match &self.target {
+            ClickTarget::At(at) => at.place(host, viewport, map)?,
+            ClickTarget::Node(node) => access::node_rect(host, viewport, node)?.center(),
+        };
         host.inject_move(viewport, at, self.mods, self.rest);
         Ok(())
     }

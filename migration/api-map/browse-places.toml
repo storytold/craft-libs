@@ -103,9 +103,16 @@ note = "`ComparePair::new(ArrangeSpace)`, `.rtl(bool)`, `rects(area)`; the divid
 [[type]]
 name = "survey_columns"
 old = "craft_browse::ui::compare::survey_columns"
-new = "craft_browse::ui::compare::survey_columns"
+new = ""
+status = "removed"
+note = "The tile grid's `fit_columns` places survey tiles."
+
+[[type]]
+name = "fit_columns"
+old = ""
+new = "craft_ui::tile_grid::fit_columns"
 status = "replaced"
-note = "Takes the pictures' aspect: `survey_columns(n, area, aspect)`."
+note = "Use `fit_columns(count, area, aspect, egui::Vec2::ZERO, 0.0, usize::MAX)` for survey tiles without gaps, captions or a column cap."
 
 [[type]]
 name = "CompareLabels"
