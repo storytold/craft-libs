@@ -696,8 +696,11 @@ impl<'a> Imp<'a, '_, '_> {
                 if let Some(p) = find("rotation") {
                     set_param(self.b.catalog, ti, "motion", "rotation", read_param(p, rate, |v| v));
                 }
+                // `center` is the offset from the frame centre as a fraction of the clip's own source
+                // size, as Premiere Pro writes it: a 1920x1080 clip 85 px left of centre in a 1280x720
+                // sequence is `horiz` -0.0442708 (-85 / 1920).
                 if let Some(p) = find("center") {
-                    let pr = read_point_param(p, rate, |x, y| Vec2::new(fw / 2.0 + x * fw, fh / 2.0 + y * fh));
+                    let pr = read_point_param(p, rate, |x, y| Vec2::new(fw / 2.0 + x * sw, fh / 2.0 + y * sh));
                     if pr.is_animated() || pr.value.as_vec2().is_some_and(|v| (v.x - fw / 2.0).abs() > 1e-9 || (v.y - fh / 2.0).abs() > 1e-9) {
                         set_param(self.b.catalog, ti, "motion", "position", pr);
                     }
@@ -1375,8 +1378,9 @@ impl Exp<'_, '_> {
                     rate,
                     |v| v,
                 );
+                // Offset from the frame centre as a fraction of the source size, as the importer reads it.
                 self.point_param(c, PointParam { effect: "motion", pid: "position", label: "Center", xml_id: "center", size: (fw, fh) }, rate, |v| {
-                    ((v.x - fw / 2.0) / fw, (v.y - fh / 2.0) / fh)
+                    ((v.x - fw / 2.0) / sw, (v.y - fh / 2.0) / sh)
                 });
                 self.point_param(
                     c,
