@@ -256,7 +256,7 @@ impl MoreMenu {
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
         ];
         let host = &self.rows;
-        let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
+        let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
             for (row, icon, name, checked) in rows {
                 if MenuItem::new(name.clone()).icon(IconSpec::svg(IconId::new(icon))).check(checked).show(ui).ran {
                     pick = Some(row);
