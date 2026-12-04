@@ -437,11 +437,15 @@ fn tooltip_text_run(text: &str) -> TextRun<'_> {
     let Some((label, shortcut)) = first_line.rsplit_once(" (") else {
         return TextRun::new(text).wrap(Wrap::Wrap);
     };
-    if !matches!(shortcut.strip_suffix(')').and_then(|chord| chord.chars().last()), Some('[' | ']')) {
+    let is_shortcut = shortcut.strip_suffix(')').is_some_and(|text| {
+        craft_keymap::Chord::parse(text)
+            .is_ok_and(|chord| [craft_keymap::Platform::Windows, craft_keymap::Platform::Mac].into_iter().any(|os| chord.display(os) == text))
+    });
+    if !is_shortcut {
         return TextRun::new(text).wrap(Wrap::Wrap);
     }
-    // Inter can raise the closing parenthesis next to a bracket key. Shape the shortcut
-    // and its delimiters with their default glyphs, keeping the label and hint styled as usual.
+    // Inter can raise either parenthesis based on the neighboring characters in a shortcut.
+    // Use the default glyphs for the shortcut and its delimiters, leaving the label and hint alone.
     let end = first_line.len();
     TextRun::spans(vec![
         Span::new(&text[..label.len() + 1]),
