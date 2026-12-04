@@ -735,3 +735,38 @@ fn node_parts_that_are_not_finite_or_not_a_unit_rotation_are_refused() {
     (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
     assert_eq!(json_of(&write_glb(&s, &Limits::default()).unwrap())["nodes"][1]["rotation"], json!([0.0, 0.0, h, h]));
 }
+
+#[test]
+fn rotations_accepted_close_to_unit_length_are_written_at_unit_length() {
+    let length = |q: &Value| q.as_array().unwrap().iter().map(|x| x.as_f64().unwrap().powi(2)).sum::<f64>().sqrt();
+    // a node: 1 + 1/128 is accepted, and written as the identity (so left out)
+    let mut s = animated();
+    s.animations.clear();
+    s.nodes[0].trs.as_mut().unwrap().rotation = [0.0, 0.0, 0.0, 1.007_812_5];
+    s.nodes[0].transform = s.nodes[0].trs.unwrap().matrix();
+    let before = s.nodes[0].transform;
+    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+    assert!(j["nodes"][0].get("rotation").is_none(), "the identity at unit length is left out");
+    assert_eq!(s.nodes[0].transform, before, "the scene is not changed");
+    let mut s = animated();
+    s.animations.clear();
+    let trs = crate::Trs { rotation: [0.0, 0.0, 0.7, 0.71], ..s.nodes[1].trs.unwrap() };
+    (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+    assert!((length(&j["nodes"][1]["rotation"]) - 1.0).abs() < 1e-12);
+    // linear keys: every value is a rotation
+    let mut s = animated();
+    s.animations[0].channels[0].values[..4].copy_from_slice(&[0.0, 0.0, 0.0, 1.007_812_5]);
+    let back = parse(&write_glb(&s, &Limits::default()).unwrap()).unwrap();
+    assert_eq!(back.animations[0].channels[0].values[..4], [0.0, 0.0, 0.0, 1.0]);
+    // cubic keys: the values are, the tangents are written as they are
+    let mut s = animated();
+    cubic(&mut s);
+    let values = &mut s.animations[0].channels[0].values;
+    values[..4].copy_from_slice(&[0.0, 0.0, 0.0, 1.007_812_5]);
+    values[4..8].copy_from_slice(&[0.0, 0.0, 0.0, 1.007_812_5]);
+    let back = parse(&write_glb(&s, &Limits::default()).unwrap()).unwrap();
+    let written = &back.animations[0].channels[0].values;
+    assert_eq!(written[..4], [0.0, 0.0, 0.0, 1.007_812_5], "an in-tangent is not a rotation");
+    assert_eq!(written[4..8], [0.0, 0.0, 0.0, 1.0]);
+}

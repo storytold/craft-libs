@@ -1334,7 +1334,12 @@ impl Writer {
             // key times carry the min and max glTF asks of an animation input
             let input = self.floats_in(c.times.iter().map(|t| [*t]), "SCALAR", true, None)?;
             let output = if width == 4 {
-                self.floats_in(c.values.as_chunks::<4>().0.iter().copied(), "VEC4", false, None)?
+                // rotation values, accepted when close to unit length, are written at unit
+                // length; a cubic spline's tangents (the other two of each three) are not
+                let step = if c.interpolation == Interpolation::CubicSpline { 3 } else { 1 };
+                let keys = c.values.as_chunks::<4>().0.iter().enumerate();
+                let rows = keys.map(|(k, q)| if k % step == step / 2 { normalized(q.map(f64::from)).map(|x| x as f32) } else { *q });
+                self.floats_in(rows, "VEC4", false, None)?
             } else {
                 self.floats_in(c.values.as_chunks::<3>().0.iter().copied(), "VEC3", false, None)?
             };
@@ -1412,6 +1417,12 @@ fn unit(q: [f64; 4]) -> bool {
     (q.iter().map(|x| x * x).sum::<f64>().sqrt() - 1.0).abs() <= 0.01
 }
 
+/// `q` at unit length. Only for a `q` that [`unit`] accepts, so never zero.
+fn normalized(q: [f64; 4]) -> [f64; 4] {
+    let length = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    q.map(|x| x / length)
+}
+
 /// Whether two placements are the same, give or take rounding.
 fn same_placement(a: &[f64; 16], b: &[f64; 16]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-9 * (1.0 + x.abs().max(y.abs())))
@@ -1451,8 +1462,10 @@ fn node_json(n: &Node, mesh: Option<(usize, &Mesh)>, animated: bool) -> Result<V
             if t.translation != [0.0; 3] {
                 out.insert("translation".into(), json!(t.translation));
             }
-            if t.rotation != [0.0, 0.0, 0.0, 1.0] {
-                out.insert("rotation".into(), json!(t.rotation));
+            // a rotation accepted as close to unit length is written at unit length
+            let rotation = normalized(t.rotation);
+            if rotation != [0.0, 0.0, 0.0, 1.0] {
+                out.insert("rotation".into(), json!(rotation));
             }
             if t.scale != [1.0; 3] {
                 out.insert("scale".into(), json!(t.scale));
