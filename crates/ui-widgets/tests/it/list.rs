@@ -2871,3 +2871,62 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
 }
+
+/// The shapes of `shapes`, nested ones too.
+fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    shapes
+        .into_iter()
+        .flat_map(|shape| match shape {
+            egui::Shape::Vec(inner) => flat(inner),
+            shape => vec![shape],
+        })
+        .collect()
+}
+
+/// A row's targeted thumbnail is framed by corner brackets unless the row asks for a ring: one line all round it, a
+/// gap outside the thumbnail's frame, instead of four marks at its corners.
+#[trial]
+fn a_ring_target_look_frames_the_thumbnail_all_round_instead_of_brackets() {
+    use craft_ui::list::{ThumbSize, ThumbTarget, ThumbTargetLook};
+    use std::cell::Cell;
+    let framed = |look: Option<ThumbTargetLook>| {
+        let painted = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let held = painted.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = List::new("Layers").show_items(ui, &source, &mut |_, _| {
+                let held = held.clone();
+                let row = ListRow::new(NAMES[0]).thumb(ThumbSize::Medium, move |_, rect| held.set(rect)).thumb_target(ThumbTarget::First);
+                match look {
+                    Some(look) => row.thumb_target_look(look),
+                    None => row,
+                }
+            });
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let shapes = flat(fixture.frame_shapes());
+        // The thumbnail's frame lies just outside its picture; a target mark lies outside the frame.
+        let frame = painted.get().expand(2.0);
+        let near = frame.expand(8.0);
+        let enclosing = shapes
+            .iter()
+            .filter(|shape| {
+                let bounds = shape.visual_bounding_rect();
+                near.contains_rect(bounds) && bounds.contains_rect(frame) && bounds.width() > frame.width() + 1.0
+            })
+            .count();
+        let corner_marks = shapes
+            .iter()
+            .filter(|shape| matches!(shape, egui::Shape::Path(path) if !path.closed && path.points.len() == 3 && near.contains_rect(shape.visual_bounding_rect())))
+            .count();
+        (enclosing, corner_marks)
+    };
+    let (ring, ring_marks) = framed(Some(ThumbTargetLook::Ring));
+    assert!(ring > 0, "a ring encloses the thumbnail, clear of its frame");
+    assert_eq!(ring_marks, 0, "a ring draws no corner brackets");
+    let (brackets, marks) = framed(None);
+    assert!(marks >= 4, "the default look marks the thumbnail's four corners, drew {marks}");
+    assert_eq!(brackets, 0, "brackets leave the thumbnail's sides open");
+}

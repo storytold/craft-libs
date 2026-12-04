@@ -1,13 +1,15 @@
-//! One layer row: `LayerInfo` to `ListRow` (eye, thumbnails, kind icon, masks, brackets, trailing
+//! One layer row: `LayerInfo` to `ListRow` (eye, thumbnails, kind icon, masks, target marks, trailing
 //! parts, sub-rows).
 
 use craft_behavior::{ColumnKey, Cursor, CursorBadge, CursorIcon, IconId, PaintedCursor};
 use craft_keymap::Mods;
 use craft_theme::{LabelColor, Rgba, Srgba};
 use craft_ui::contract::Props as _;
-use craft_ui::list::{ListRow, RowDragSpot, RowInk, ThumbSize, ThumbTarget, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
+use craft_ui::list::{
+    ListRow, RowDragSpot, RowInk, ThumbSize, ThumbTarget, ThumbTargetLook, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart,
+};
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
-use craft_ui::primitives::{ContentPainterCx, IconSpec, StrokeWidth};
+use craft_ui::primitives::{Checker, ContentPainterCx, IconSpec, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{Corners, DataColor, SurfaceKind};
 use egui::emath::GuiRounding as _;
@@ -48,6 +50,16 @@ const KIND_GLYPH_SHARE: f32 = 0.64;
 /// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
 const TYPE_PAPER: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
 const TYPE_INK: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+/// The transparency grid behind a layer's picture, light and dark cells: white and a light grey, the same in every
+/// theme (the reference application, photocraft#20346). The canvas keeps the theme's checkerboard. An app that
+/// composites a picture over the grid itself (a thumbnail blended in linear light) takes the same two colours.
+pub const LAYER_THUMB_CHECKER: [Color32; 2] = [Color32::from_gray(255), Color32::from_gray(204)];
+
+/// How a layer's picture paints: over the layer thumbnail grid.
+fn layer_picture() -> PicturePaint {
+    let [light, dark] = LAYER_THUMB_CHECKER;
+    PicturePaint::default().grid(Checker::new().colors(DataColor::new(light), DataColor::new(dark)))
+}
 
 /// A data colour as the painter takes it.
 pub(super) fn paint_color(color: Rgba) -> Color32 {
@@ -309,7 +321,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
         row = row.thumb(size, move |painter, rect| {
-            if !paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &PicturePaint::default()) {
+            if !paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture()) {
                 paint_kind_tile(painter, rect, kind, glyph.clone());
             }
             if let Some(mark) = badge {
@@ -322,7 +334,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if frame {
             let layer = id.clone();
             row = row.extra_thumb(move |painter, rect| {
-                if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &PicturePaint::default()) {
+                if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &layer_picture()) {
                     paint_kind_tile(painter, rect, LayerKind::Frame, kind_icon(LayerKind::Frame));
                 }
             });
@@ -345,9 +357,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if active && !bar {
             match cx.selection.target {
                 LayerPart::FilterMask => {}
-                // A frame as a whole: its shape and its content.
-                LayerPart::Pixels if frame => row = row.thumb_target([ThumbTarget::First, ThumbTarget::Extra(0)]),
-                LayerPart::Pixels | LayerPart::FrameShape => row = row.thumb_target(ThumbTarget::First),
+                // The layer itself, a frame as a whole too: a thin line all round its first picture, the frame cell
+                // (the reference application, photocraft#20347).
+                LayerPart::Pixels | LayerPart::FrameShape => row = row.thumb_target(ThumbTarget::First).thumb_target_look(ThumbTargetLook::Ring),
                 part => row = row.thumb_target(info.thumb(part).unwrap_or(ThumbTarget::First)),
             }
         }

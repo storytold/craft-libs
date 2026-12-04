@@ -45,7 +45,7 @@ pub use style::{CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeInden
 pub(crate) use thumb::RowThumb;
 pub(super) use thumb::Thumb;
 use thumb::ThumbPayload;
-pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargets};
+pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargetLook, ThumbTargets};
 use trailing::Hosted;
 pub(super) use trailing::{Trailing, TrailingItem};
 pub use trailing::{TrailingFace, TrailingPart};
@@ -437,10 +437,13 @@ pub struct ListRow<'a> {
     pub(super) thumb_aspect: ThumbAspect,
     pub(super) first: Option<ThumbPaint<'a>>,
     pub(super) extras: Vec<Thumb<'a>>,
-    /// The thumbnails the row's editing is aimed at: one target, or several together (`[ThumbTarget; N]`), framed with
-    /// corner brackets whether or not the row is selected.
+    /// The thumbnails the row's editing is aimed at: one target, or several together (`[ThumbTarget; N]`), framed
+    /// whether or not the row is selected, as `thumb_target_look` says.
     #[prop(into, name = "thumb_target")]
     pub(super) targets: ThumbTargets,
+    /// How the targets are framed: corner brackets unless set.
+    #[prop(name = "thumb_target_look")]
+    pub(super) target_look: ThumbTargetLook,
     pub(super) trailing: Vec<Trailing<'a>>,
     /// The components under the label band's text, in one line (`below`).
     pub(super) below: Vec<Hosted<'a>>,
@@ -568,6 +571,7 @@ impl<'a> ListRow<'a> {
             first: None,
             extras: Vec::new(),
             targets: ThumbTargets::default(),
+            target_look: ThumbTargetLook::Brackets,
             trailing: Vec::new(),
             below: Vec::new(),
             cell_fields: Vec::new(),

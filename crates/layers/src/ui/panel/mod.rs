@@ -23,6 +23,7 @@ pub use footer::{LayersFooterAction, LayersFooterButton};
 pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_rows};
 #[cfg(feature = "screen-testing")]
 pub(crate) use row::FX_BADGE;
+pub use row::LAYER_THUMB_CHECKER;
 
 use std::cell::{Cell, RefCell};
 

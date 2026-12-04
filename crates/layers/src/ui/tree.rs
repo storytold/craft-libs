@@ -451,7 +451,8 @@ pub struct LayerSelection<Id> {
     pub layers: Vec<Id>,
     /// The active layer: the one the property rows show and whose target is framed.
     pub active: Option<Id>,
-    /// The active layer's part edits go to: its thumbnail gets the target brackets.
+    /// The active layer's part edits go to: its thumbnail is framed as the target (a line all round the layer's own
+    /// picture, brackets round a mask).
     pub target: LayerPart,
     /// An effects or Smart Filter row selected on its own (PhotoCraft's selected Smart Filter, which Delete removes):
     /// highlighted beside its layer's row and holding the lead. `None` when only layers are selected.
