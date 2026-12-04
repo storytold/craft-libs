@@ -77,6 +77,12 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   model (cues with exact tick times): SubRip, WebVTT, Scenarist SCC, MacCaption MCC, EBU STL and
   TTML / IMSC1 / DFXP readers and writers, and CEA-608 / CEA-708 byte-pair coding. Carved from
   FilmCraft.
+- [`craft-asr`](crates/asr/README.md): speech recognition behind one streaming protocol
+  (`start` / `feed` / `finish` / `poll`, partial and final segments), bounded microphone audio
+  resampled to 16 kHz mono, the Whisper model manifest with size and SHA-256 verification, and a
+  consent-gated download loop. Optional `candle` feature for CPU Whisper inference. Carved from
+  DeckCraft's live subtitles; caption layout, capture devices and slide-show timing stay with the
+  app.
 - [`craft-cdr`](crates/cdr/README.md): bounded reader and writer of `.cdr` drawings: versions 1 to
   27 and `.cmx` files read into one drawing model (pages, layers, groups, shapes, fills and
   outlines), and version 15 `.cdr` files written.
