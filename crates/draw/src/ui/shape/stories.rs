@@ -3,8 +3,9 @@
 
 use super::{
     Arrowheads, ArrowheadsPopover, BoxConstraintsPopover, LiveShape, ShapeAppearance, ShapeBar, ShapeChange, ShapePanel, ShapeToolSettings,
-    StrokeCells, VectorMode, VectorModeSelect,
+    StarGearOptions, StarGearPopover, StrokeCells, VectorMode, VectorModeSelect,
 };
+use crate::ui::pen::PathOptionsSettings;
 use crate::ui::shape_drag::{BoxConstraints, ShapeKind};
 use craft_behavior::EditEvent;
 use craft_color_ui::ui::Paint;
@@ -207,6 +208,36 @@ fn box_constraints_popover_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
         *data.value("box", BoxConstraints::default()) = *next;
     }
     StoryOutput::default()
+}
+
+fn star_gear(ui: &mut Ui, data: &mut StoryData, initial: StarGearOptions) -> StoryOutput {
+    let value = *data.value("star-gear", initial);
+    let mut open = *data.value("star-gear-open", true);
+    let out = StarGearPopover::new(Bind::given(value), Bind::bound(&mut open), DOCUMENT_PIXELS_PER_INCH).show(ui);
+    *data.value("star-gear-open", true) = open;
+    if let Some(next) = out.edit.as_ref().and_then(|event| event.value()) {
+        *data.value("star-gear", initial) = *next;
+    }
+    StoryOutput { id: Some(out.response.id), ..StoryOutput::default() }
+}
+
+#[story(StarGearPopover<'static>, covers = [Default], drive = Drive::Never)]
+fn star_gear_popover_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    star_gear(ui, data, StarGearOptions::default())
+}
+
+#[story(StarGearPopover<'static>, covers = [Open], drive = Drive::Never)]
+fn star_gear_popover_with_path_options(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    star_gear(
+        ui,
+        data,
+        StarGearOptions {
+            fixed_size: true,
+            outer_radius: Some(100.0),
+            inner_radius: Some(40.0),
+            path_options: Some(PathOptionsSettings { thickness: Some(2.0), color: Some([197, 37, 93]), ..Default::default() }),
+        },
+    )
 }
 
 #[story(VectorModeSelect<'static>, covers = [Default], drive = Drive::Never)]
