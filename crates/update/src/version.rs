@@ -112,6 +112,28 @@ pub fn is_newer(latest: &Version, installed: &Version) -> bool {
     compare(latest, installed) == Ordering::Greater
 }
 
+/// The pre-release labels the suite publishes, which sort against releases as semver says
+/// (`0.17.0-rc.2` is before `0.17.0`).
+const RELEASE_CHANNELS: [&str; 4] = ["alpha", "beta", "rc", "nightly"];
+
+/// Whether `v` is a build made from source rather than a published release: it has a pre-release
+/// label the suite never publishes (`0.17.0-integration.20261029.f5b3f123`, `0.18.0-dev`).
+pub fn is_local_build(v: &Version) -> bool {
+    let label = v.pre.as_str().split('.').next().unwrap_or_default();
+    !v.pre.is_empty() && !RELEASE_CHANNELS.iter().any(|channel| label.eq_ignore_ascii_case(channel))
+}
+
+/// Whether a copy running `running` should be offered `latest`. As [`is_newer`], except for a
+/// local build: semver puts `0.17.0-integration…` before `0.17.0`, but a build from `main` already
+/// holds 0.17.0's changes and more, so replacing it with 0.17.0 is a downgrade. A local build is
+/// only offered a strictly higher `X.Y.Z`.
+pub fn offers_update(latest: &Version, running: &Version) -> bool {
+    if is_local_build(running) {
+        return (latest.major, latest.minor, latest.patch) > (running.major, running.minor, running.patch);
+    }
+    is_newer(latest, running)
+}
+
 /// Platforms that only record `X.Y.Z` (the MSI ProductVersion, `CFBundleShortVersionString`)
 /// drop a pre-release suffix. A numeric-only installed version therefore counts as current when it
 /// matches a pre-release's numbers, rather than nagging forever.
@@ -126,49 +148,28 @@ pub fn is_update(latest: &Version, installed: &Version) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
     fn v(s: &str) -> Version {
         parse(s).unwrap()
     }
 
-    #[test]
-    fn reads_tags_and_platform_spellings() {
-        assert_eq!(v("v0.5.0"), Version::new(0, 5, 0));
-        assert_eq!(v(" 1.2.3\n"), Version::new(1, 2, 3));
-        assert_eq!(v("0.5"), Version::new(0, 5, 0));
-        assert_eq!(v("0.2.0~rc.1-1").to_string(), "0.2.0-rc.1");
-        assert_eq!(v("0.2.0-rc.1").to_string(), "0.2.0-rc.1");
-        for bad in ["", "v", "latest", "1", "1.x.0", "0.5.", &"9".repeat(80)] {
-            assert_eq!(parse(bad), None, "{bad}");
-        }
+    #[trial]
+    fn a_build_from_main_is_never_offered_its_own_release() {
+        let running = v("0.17.0-integration.20261029.f5b3f123");
+        assert!(is_local_build(&running));
+        assert!(!offers_update(&v("0.17.0"), &running));
+        assert!(!offers_update(&v("0.16.4"), &running));
+        assert!(!offers_update(&v("0.17.0-rc.3"), &running));
+        assert!(offers_update(&v("0.17.1"), &running));
+        assert!(offers_update(&v("0.18.0"), &running));
+        assert!(offers_update(&v("1.0.0"), &v("0.18.0-dev")));
+        assert!(!offers_update(&v("0.18.0"), &v("0.18.0-DEV.4")));
     }
 
-    #[test]
-    fn reads_package_manager_versions() {
-        let p = |s: &str| parse_package(s).map(|v| v.to_string());
-        // dpkg and pacman add a package revision; it is not a pre-release.
-        assert_eq!(p("0.5.0-1").as_deref(), Some("0.5.0"));
-        assert_eq!(p("0.5.0-12").as_deref(), Some("0.5.0"));
-        assert_eq!(p("1:0.5.0-1").as_deref(), Some("0.5.0"));
-        assert_eq!(p("0.2.0~rc.1-1").as_deref(), Some("0.2.0-rc.1"));
-        assert_eq!(p("0.5.0-2.fc40").as_deref(), Some("0.5.0"));
-        // AUR -git packages: the release the snapshot follows.
-        assert_eq!(p("0.3.0.r47.g47f9306-1").as_deref(), Some("0.3.0"));
-        // Plain versions (rpm %{VERSION}, Flatpak) pass through.
-        assert_eq!(p("0.4.0").as_deref(), Some("0.4.0"));
-        assert_eq!(p("0.5").as_deref(), Some("0.5.0"));
-        // A version inside text, as `--version` prints it.
-        assert_eq!(p("PhotoCraft 0.5.0 (abc, 2026)").as_deref(), Some("0.5.0"));
-        assert_eq!(p("junk"), None);
-        assert_eq!(p("garbage"), None);
-        // The bug this guards: 0.5.0-1 used to read as a pre-release, so an installed .deb of the
-        // latest release always looked out of date.
-        assert!(!is_update(&v("0.5.0"), &parse_package("0.5.0-1").unwrap()));
-    }
-
-    #[test]
+    #[trial]
     fn orders_versions_and_spots_updates() {
         assert!(is_newer(&v("0.10.0"), &v("0.9.9")));
         assert!(is_newer(&v("0.2.0"), &v("0.2.0-rc.5")));

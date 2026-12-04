@@ -16,10 +16,12 @@ pub struct Dictionary {
 const MAGIC: &[u8] = b"DCHYPH1\n";
 
 impl Dictionary {
+    /// The number of words.
     pub fn len(&self) -> usize {
         self.masks.len()
     }
 
+    /// Whether the dictionary has no words.
     pub fn is_empty(&self) -> bool {
         self.masks.is_empty()
     }
@@ -49,7 +51,8 @@ impl Dictionary {
 
     /// Deserialize data written by `Dictionary::to_bytes`.
     pub(crate) fn decode(data: &[u8]) -> Result<Dictionary, String> {
-        let raw = miniz_oxide::inflate::decompress_to_vec(data).map_err(|e| format!("hyphenation dictionary: inflate failed: {e:?}"))?;
+        let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(data, MAX_INFLATED)
+            .map_err(|e| format!("hyphenation dictionary: inflate failed: {e:?}"))?;
         let body = raw.strip_prefix(MAGIC).ok_or("hyphenation dictionary: bad header")?;
         let mut d = Dictionary { words: String::with_capacity(body.len()), offs: vec![0], masks: Vec::new() };
         let mut cur: Vec<u8> = Vec::new();
@@ -90,7 +93,7 @@ impl Dictionary {
     }
 
     /// Serialize (deflate-compressed).
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut raw = MAGIC.to_vec();
         let mut prev: Vec<u8> = Vec::new();
         for (w, m) in self.iter() {
@@ -101,7 +104,11 @@ impl Dictionary {
             raw.push(b'\n');
             prev = h;
         }
-        miniz_oxide::deflate::compress_to_vec(&raw, 10)
+        // decode refuses anything past MAX_INFLATED, so refuse to write it
+        if raw.len() > MAX_INFLATED {
+            return Err(format!("hyphenation dictionary: {} bytes exceeds the {MAX_INFLATED}-byte limit", raw.len()));
+        }
+        Ok(miniz_oxide::deflate::compress_to_vec(&raw, 10))
     }
 
     /// Deserialize data written by [`Dictionary::to_bytes`].
@@ -109,6 +116,11 @@ impl Dictionary {
         Dictionary::decode(data)
     }
 }
+
+/// The most bytes a dictionary may inflate to. The bundled US English dictionary inflates to
+/// under 2 MiB; a small stream must not be able to ask for the whole of memory before the
+/// header is checked.
+const MAX_INFLATED: usize = 64 << 20;
 
 /// `word` with `-` before every char whose bit is set in `mask`.
 #[cfg(any(test, feature = "generator"))]
@@ -142,14 +154,15 @@ pub fn parse_hyphenated(s: &str) -> (String, u64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn roundtrip() {
         let e: Vec<(String, u64)> = ["ty-pog-ra-phy", "cat", "hap-pen", "o'clock", "naïve-té", "naïve"].iter().map(|s| parse_hyphenated(s)).collect();
         let d = Dictionary::from_entries(e);
-        let back = Dictionary::from_bytes(&d.to_bytes()).unwrap();
+        let back = Dictionary::from_bytes(&d.to_bytes().unwrap()).unwrap();
         assert_eq!(back.len(), 6);
         assert_eq!(back.get("typography").map(|m| hyphenated("typography", m)), Some("ty-pog-ra-phy".to_string()));
         assert_eq!(back.get("cat"), Some(0));
