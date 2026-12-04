@@ -51,6 +51,7 @@ impl SmartLine {
     #[must_use]
     pub const fn dashed(mut self) -> Self {
         self.extension = true;
+        self.dotted = false;
         self
     }
 
