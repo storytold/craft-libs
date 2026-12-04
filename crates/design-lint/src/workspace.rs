@@ -27,64 +27,64 @@ const CLOSED: &[&str] = &[
     "SetPosition",
     "States",
     "StateMix",
-    "ShowReadouts",     // the one Show Transformation Values flag: a bool, fixed by meaning
-    "PenDraft",         // whose anchors a pen draft holds: own or foreign, fixed by meaning
+    "ShowReadouts",      // the one Show Transformation Values flag: a bool, fixed by meaning
+    "PenDraft",          // whose anchors a pen draft holds: own or foreign, fixed by meaning
     "ContentEntryFrame", // a page's entry: progress, side and whether it moves, fixed by meaning (its trials build one)
-    "CollectionEvent",  // built or matched in craft-ui-patterns
-    "ColumnAlign",      // built or matched in craft-ui-widgets
-    "ColumnEvent",      // built or matched in craft-ui-widgets
-    "DialogOutput",     // built or matched in craft-ui-canvas
-    "DocText",          // built or matched in craft-ui-widgets
-    "DockEvent",        // built or matched in craft-ui-patterns
-    "Drag",             // built or matched in craft-ui-canvas
-    "Drive",            // built or matched in craft-ui-widgets
-    "FirePhase",        // built or matched in craft-ui-canvas
-    "FocusPolicy",      // built or matched in craft-ui-canvas
-    "GridEvent",        // built or matched in craft-ui-patterns
-    "GroupAt",          // built or matched in craft-ui-patterns
-    "GroupItem",        // built or matched in craft-ui-patterns
-    "Guide",            // built or matched in craft-ui-canvas
-    "GuideColor",       // built or matched in craft-ui-patterns
-    "GuideLine",        // built or matched in craft-ui-canvas
-    "HAlign",           // built or matched in craft-ui-widgets
-    "HostAnswer",       // built or matched in craft-ui-patterns
-    "IconSpec",         // built or matched in craft-ui-widgets
-    "Inner",            // built or matched in craft-ui-panels
-    "MenuKey",          // built or matched in craft-ui-widgets
-    "Mount",            // built or matched in craft-ui-panels
-    "OpenChange",       // built or matched in craft-ui-patterns
-    "OuterEdit",        // built or matched in craft-ui-widgets
-    "Pending",          // built or matched in craft-ui-canvas
-    "ProxyColor",       // built or matched in craft-ui-patterns
-    "ReorderMove",      // built or matched in craft-ui-patterns
-    "RowState",         // built or matched in craft-ui-widgets
-    "RuleLook",         // built or matched in craft-ui-canvas
-    "RulerFace",        // matched by every ruler (craft-text, craft-pages, craft-ui-canvas): a new face must be drawn by each
-    "ShellRegions",     // built or matched in craft-ui-shell
-    "SizeLimits",       // built or matched in craft-ui-panels
-    "StoryOutput",      // built or matched in craft-ui-widgets
-    "SurfaceStyle",     // built or matched in craft-ui-widgets
-    "Target",           // built or matched in craft-ui-canvas
-    "TextOptions",      // built or matched in craft-ui-widgets
-    "TransformReach",   // `MoveOnly { points }` is built in PhotoCraft's type tool
-    "GalleryItem",      // built in WordCraft's ui-egui, one literal per tile, with its key, label and face
-    "RibbonOutput",     // built in WordCraft's ui-egui, which reports an empty ribbon output while no ribbon shows
-    "LineBreakOptions", // built field by field in WordCraft's paragraph dialog, a record of check boxes that mirrors the format
-    "AsianTypography",  // built field by field in WordCraft's paragraph dialog, a record of check boxes that mirrors the format
-    "GapEdge",          // the start and the end of a column gap: two edges, fixed by meaning, matched in WordCraft's column ruler
-    "StrokePlace",      // inside, centred on or outside an edge: three places, fixed by meaning
-    "PagerStep",        // back or next: two steps, fixed by meaning, matched in craft-pages, craft-print and PdfCraft
-    "PanePager",        // built in craft-pages, craft-print and PdfCraft's print and printer-marks dialogs
-    "PageRevision",     // built in PdfCraft's ui-egui, which keys its page pictures by the document and page revision
-    "GoTo",             // built in PdfCraft's ui-egui (link and zoom navigation) and craft-pages' tests, one per target kind
-    "NotePopupMessage", // built in PdfCraft's ui-egui, one literal per message of a note's thread
-    "DialogLayout",     // built in PdfCraft's ui-egui, which sets the dialogs' layout environment value
-    "RunWord",          // built in PdfCraft's ui-egui, one literal per word of an OCR result
-    "ScanEvent",        // matched in PdfCraft's ui-egui, whose scan tab answers each event
-    "FolderListing",    // built in PdfCraft's ui-egui and craft-ui-shell's tests, one listing per pinned folder
-    "ToastEnd",         // built or matched in craft-ui-widgets
-    "TrackLook",        // built or matched in craft-ui-widgets
-    "VariantParts",     // built or matched in craft-ui-widgets
+    "CollectionEvent",   // built or matched in craft-ui-patterns
+    "ColumnAlign",       // built or matched in craft-ui-widgets
+    "ColumnEvent",       // built or matched in craft-ui-widgets
+    "DialogOutput",      // built or matched in craft-ui-canvas
+    "DocText",           // built or matched in craft-ui-widgets
+    "DockEvent",         // built or matched in craft-ui-patterns
+    "Drag",              // built or matched in craft-ui-canvas
+    "Drive",             // built or matched in craft-ui-widgets
+    "FirePhase",         // built or matched in craft-ui-canvas
+    "FocusPolicy",       // built or matched in craft-ui-canvas
+    "GridEvent",         // built or matched in craft-ui-patterns
+    "GroupAt",           // built or matched in craft-ui-patterns
+    "GroupItem",         // built or matched in craft-ui-patterns
+    "Guide",             // built or matched in craft-ui-canvas
+    "GuideColor",        // built or matched in craft-ui-patterns
+    "GuideLine",         // built or matched in craft-ui-canvas
+    "HAlign",            // built or matched in craft-ui-widgets
+    "HostAnswer",        // built or matched in craft-ui-patterns
+    "IconSpec",          // built or matched in craft-ui-widgets
+    "Inner",             // built or matched in craft-ui-panels
+    "MenuKey",           // built or matched in craft-ui-widgets
+    "Mount",             // built or matched in craft-ui-panels
+    "OpenChange",        // built or matched in craft-ui-patterns
+    "OuterEdit",         // built or matched in craft-ui-widgets
+    "Pending",           // built or matched in craft-ui-canvas
+    "ProxyColor",        // built or matched in craft-ui-patterns
+    "ReorderMove",       // built or matched in craft-ui-patterns
+    "RowState",          // built or matched in craft-ui-widgets
+    "RuleLook",          // built or matched in craft-ui-canvas
+    "RulerFace",         // matched by every ruler (craft-text, craft-pages, craft-ui-canvas): a new face must be drawn by each
+    "ShellRegions",      // built or matched in craft-ui-shell
+    "SizeLimits",        // built or matched in craft-ui-panels
+    "StoryOutput",       // built or matched in craft-ui-widgets
+    "SurfaceStyle",      // built or matched in craft-ui-widgets
+    "Target",            // built or matched in craft-ui-canvas
+    "TextOptions",       // built or matched in craft-ui-widgets
+    "TransformReach",    // `MoveOnly { points }` is built in PhotoCraft's type tool
+    "GalleryItem",       // built in WordCraft's ui-egui, one literal per tile, with its key, label and face
+    "RibbonOutput",      // built in WordCraft's ui-egui, which reports an empty ribbon output while no ribbon shows
+    "LineBreakOptions",  // built field by field in WordCraft's paragraph dialog, a record of check boxes that mirrors the format
+    "AsianTypography",   // built field by field in WordCraft's paragraph dialog, a record of check boxes that mirrors the format
+    "GapEdge",           // the start and the end of a column gap: two edges, fixed by meaning, matched in WordCraft's column ruler
+    "StrokePlace",       // inside, centred on or outside an edge: three places, fixed by meaning
+    "PagerStep",         // back or next: two steps, fixed by meaning, matched in craft-pages, craft-print and PdfCraft
+    "PanePager",         // built in craft-pages, craft-print and PdfCraft's print and printer-marks dialogs
+    "PageRevision",      // built in PdfCraft's ui-egui, which keys its page pictures by the document and page revision
+    "GoTo",              // built in PdfCraft's ui-egui (link and zoom navigation) and craft-pages' tests, one per target kind
+    "NotePopupMessage",  // built in PdfCraft's ui-egui, one literal per message of a note's thread
+    "DialogLayout",      // built in PdfCraft's ui-egui, which sets the dialogs' layout environment value
+    "RunWord",           // built in PdfCraft's ui-egui, one literal per word of an OCR result
+    "ScanEvent",         // matched in PdfCraft's ui-egui, whose scan tab answers each event
+    "FolderListing",     // built in PdfCraft's ui-egui and craft-ui-shell's tests, one listing per pinned folder
+    "ToastEnd",          // built or matched in craft-ui-widgets
+    "TrackLook",         // built or matched in craft-ui-widgets
+    "VariantParts",      // built or matched in craft-ui-widgets
 ];
 
 /// Permission keys whose only allowed location is craft-ui-contract's `runtime::egui`.
