@@ -3,13 +3,13 @@
 /// The egui fork the library is built and tested with. Apps patch egui to exactly this.
 pub const GIT: &str = "https://github.com/storytold/egui.git";
 /// The commit of [`GIT`].
-pub const REV: &str = "e1d4e6111cb9e06a0eb055911ace8ce009df747a";
+pub const REV: &str = "d06e7da14cb4bc0e44292eecf6133263d56b07bb";
 
 /// The winit fork that egui-winit at [`REV`] is built with. Apps patch winit to exactly this.
 pub const WINIT_GIT: &str = "https://github.com/storytold/winit.git";
 /// The commit of [`WINIT_GIT`]. egui-winit at [`REV`] calls `with_tool_window`, which this commit
 /// adds, so an app that moves the egui pin moves this pin with it.
-pub const WINIT_REV: &str = "db95f4fdf0049e6888722a3c7f10d1b36d502a99";
+pub const WINIT_REV: &str = "3fd7ae64762f82a73b78bd24f453f82c4291067d";
 
 /// The packages the workspace patches to the fork (the `[patch.crates-io]` entries that name [`GIT`]).
 pub const PACKAGES: &[&str] = &[
