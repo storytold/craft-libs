@@ -76,6 +76,10 @@ fn a_short_full_window_dialog_keeps_its_footer_layout() {
 
 /// A wide window for a full-window dialog with side columns.
 const WIDE_WINDOW: egui::Vec2 = egui::Vec2::new(1400.0, 700.0);
+/// How far two measured edges may differ: half a point of rounding.
+const HALF_POINT: f32 = 0.5;
+/// How much narrower the column gets at least when the footer narrows.
+const NARROWER: f32 = 1.0;
 
 /// The last side column, filling the rest, takes the room a footer wider than it leaves in the side region, so no
 /// empty strip stands between the column and the dialog's edge (photocraft#17127); with a narrower footer it goes back
@@ -114,12 +118,15 @@ fn a_last_side_column_fills_the_room_a_wider_footer_leaves() {
     let filled = column.get();
     assert!(filled.min.x > canvas.max.x, "the column stays beside the body: {filled:?} {canvas:?}");
     let row = first.union(last);
-    assert!(filled.min.x <= row.min.x + 0.5 && filled.max.x >= row.max.x - 0.5, "the column spans the footer's button row: {filled:?} {row:?}");
+    assert!(
+        filled.min.x <= row.min.x + HALF_POINT && filled.max.x >= row.max.x - HALF_POINT,
+        "the column spans the footer's button row: {filled:?} {row:?}"
+    );
 
     wide_footer.set(false);
     fixture.settle();
     let narrow = column.get();
-    assert!(narrow.width() < filled.width() - 1.0, "with a narrower footer the column narrows again: {narrow:?} was {filled:?}");
+    assert!(narrow.width() < filled.width() - NARROWER, "with a narrower footer the column narrows again: {narrow:?} was {filled:?}");
 }
 
 /// The sample workspace on a dialog host, run once per frame.

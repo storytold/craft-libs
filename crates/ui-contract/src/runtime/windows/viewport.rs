@@ -122,7 +122,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         app_id: &app,
         x11_type: x11_window_type(spec.kind),
     };
-    viewports::show_immediate(ctx, viewport, &opens, |ui| {
+    let ran = viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
         let facts = viewports::current(&ctx);
         refresh(&ctx, viewport, facts);
@@ -143,6 +143,20 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record_placement(&ctx, viewport, key, &at_known(&ctx, viewport, viewports::current(&ctx)));
         }
     });
+    if ran.is_none() {
+        // The window did not open: it is not shown, and its container is asked to close, so the app neither waits for
+        // it nor asks again every frame.
+        log::warn!("window {:?} could not be opened", open.title);
+        shared(ctx, |shared| {
+            shared.shown.retain(|shown| *shown != viewport);
+            // A windowless root ends with its last document window: a first one that never opened counts as shown.
+            shared.had_documents = true;
+            if !shared.close_requests.contains(&open.id) {
+                shared.close_requests.push(open.id);
+            }
+        });
+        return;
+    }
     // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
     if yields_to_root_layers(ctx, viewport) != yields {
         ctx.request_repaint();
