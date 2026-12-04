@@ -280,7 +280,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     // A spine is a blend's guide line, not a layer of its own: it has no eye or lock and starts no drag.
     let spine = info.kind == LayerKind::Spine;
 
-    let mut row = ListRow::new(info.name.clone()).layer(true);
+    // A name too long for the row keeps its start and its end, cut in the middle.
+    let mut row = ListRow::new(info.name.clone()).layer(true).elide_middle(true);
     if !spine {
         row = with_toggles(cx, &info, row, bar);
     }
