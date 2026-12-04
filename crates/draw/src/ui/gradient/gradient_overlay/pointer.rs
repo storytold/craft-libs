@@ -182,7 +182,11 @@ impl GradientOverlay<'_> {
                 let (t, off) = self.located(view, &base.line, pointer);
                 let at = round_location(t);
                 // At the row's minimum a stop dragged off the line stays and moves.
-                let torn = (!held.copy && off > tear_off).then(|| stops::remove(&base.stops, StopRow::Color, i, &self.rules)).flatten();
+                let outside = self
+                    .tear_off_distance
+                    .filter(|distance| distance.is_finite() && *distance > 0.0)
+                    .map_or(off > tear_off, |distance| off >= distance);
+                let torn = (!held.copy && outside).then(|| stops::remove(&base.stops, StopRow::Color, i, &self.rules)).flatten();
                 if let Some((stops, _)) = torn {
                     out.value.stops = stops;
                     out.selected = Some(None);
