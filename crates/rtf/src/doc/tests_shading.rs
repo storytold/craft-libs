@@ -32,3 +32,9 @@ fn a_style_gives_its_shading_to_paragraphs_unless_they_set_their_own() {
     let again = import(export(&d).as_bytes()).unwrap();
     assert_eq!(shades(&again), shades(&d));
 }
+
+#[test]
+fn a_shading_index_past_the_colour_table_leaves_the_style_shading() {
+    let rtf = br"{\rtf1\ansi{\colortbl;\red200\green10\blue20;}{\stylesheet{\s1 Base;}{\s2\sbasedon1\cbpat1 Shaded;}}\pard\s2\cbpat99 A\par\pard\s2\cbpat0 B\par}";
+    assert_eq!(shades(&import(rtf).unwrap()), [Some(Rgb(200, 10, 20)), None]);
+}

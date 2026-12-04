@@ -1,6 +1,6 @@
 use super::export::HEAD_SIZES;
 use super::state::{Dest, ListLevel, St};
-use super::{Fmt, Kind, ListInfo, Para, Reader, model};
+use super::{Fmt, Kind, ListInfo, Para, Reader, Rgb, model};
 
 impl Reader {
     pub(super) fn commit_style(&mut self) {
@@ -83,6 +83,12 @@ impl Reader {
             return Kind::Heading((o + 1).min(6));
         }
         Kind::Normal
+    }
+
+    /// What `\cbpat` with colour table index `i` sets: entry 0 is auto, which clears the shading a style
+    /// gives; an index past the table sets nothing.
+    pub(super) fn cbpat_shading(&self, i: i32) -> Option<Option<Rgb>> {
+        if i <= 0 { Some(None) } else { self.colors.get(i as usize).copied() }
     }
 
     /// The paragraph formatting of `st` (kind, alignment, page break, spacing, borders, list).
