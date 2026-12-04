@@ -65,3 +65,43 @@ fn an_underline_kind_replaces_the_one_before_and_a_double_wave_survives_a_save()
         assert_eq!(props_at(p, "Three").underline, Some(Underline::Wave));
     }
 }
+
+#[test]
+fn a_formatting_change_restores_the_effects_it_altered() {
+    use craft_wordmodel::props::PropChange;
+    use craft_wordmodel::{Revision, RevisionKind};
+    // First run: was double underlined and capitalised, now single underlined. Second run: was
+    // plain, now spaced out and double struck.
+    let was = CharProps { underline: Some(Underline::Double), caps: Some(true), ..Default::default() };
+    let now = CharProps { underline: Some(Underline::Single), fmt_change: PropChange::boxed(0, was), ..Default::default() };
+    let plain = CharProps::default();
+    let now2 = CharProps {
+        spacing: Some(2.0),
+        scale: Some(150.0),
+        double_strike: Some(true),
+        strike: Some(true),
+        fmt_change: PropChange::boxed(0, plain),
+        ..Default::default()
+    };
+    let mut p = craft_wordmodel::Paragraph::with_text("Alpha", now);
+    p.push_text(" Beta", &now2);
+    let mut doc = Document::new();
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc.revisions = vec![Revision::new(RevisionKind::Format, "Ann", "2001-02-03T04:05:06Z")];
+    let back = import(export(&doc).as_bytes()).unwrap();
+    let para = back.body[0].as_para().unwrap();
+    let old_of = |word: &str| props_at(para, word).fmt_change.as_deref().expect("change").old.clone();
+    let alpha = old_of("Alpha");
+    assert_eq!((alpha.underline, alpha.caps), (Some(Underline::Double), Some(true)), "{alpha:?}");
+    let beta = old_of("Beta");
+    assert!(beta.spacing.is_none_or(|v| v == 0.0) && beta.scale.is_none_or(|v| v == 100.0) && beta.double_strike != Some(true), "{beta:?}");
+}
+
+#[test]
+fn a_single_strike_word_ends_a_double_strike() {
+    let d = import(br"{\rtf1\ansi\pard {\striked One}{\strike0 Two}{\striked\strike Three}\par}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert_eq!(props_at(p, "One").double_strike, Some(true));
+    assert_ne!(props_at(p, "Two").double_strike, Some(true));
+    assert_ne!(props_at(p, "Three").double_strike, Some(true));
+}

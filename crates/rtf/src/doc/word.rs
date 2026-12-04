@@ -34,6 +34,10 @@ impl Reader {
             }
             return;
         }
+        // `\strike` is a single line, on or off: it ends a double one.
+        if w == "strike" && self.st.fmt.extra.is_some() {
+            self.char_extra().double_strike = None;
+        }
         let x = self.char_extra_if(w);
         let Some(x) = x else { return };
         match w {

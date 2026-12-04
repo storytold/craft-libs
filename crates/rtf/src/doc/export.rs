@@ -234,6 +234,23 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     o
 }
 
+/// The control word of the underline `f` has: its kind where it keeps one, else a single line.
+fn underline_word(f: &Fmt) -> &'static str {
+    use craft_wordmodel::props::Underline as U;
+    match f.extra.as_ref().and_then(|x| x.underline).filter(|_| f.underline) {
+        Some(U::Dotted) => "\\uld",
+        Some(U::Dash) => "\\uldash",
+        Some(U::DotDash) => "\\uldashd",
+        Some(U::DotDotDash) => "\\uldashdd",
+        Some(U::Double) => "\\uldb",
+        Some(U::Thick) => "\\ulth",
+        Some(U::Words) => "\\ulw",
+        Some(U::Wave) => "\\ulwave",
+        Some(U::DoubleWave) => "\\ululdbwave",
+        _ => "\\ul",
+    }
+}
+
 /// The control words of the character effects `x` holds: hidden, caps, small caps, outline, shadow,
 /// emboss, engrave, then character spacing and scale.
 fn effect_words(x: &craft_wordmodel::props::CharProps) -> String {
@@ -256,6 +273,34 @@ fn effect_words(x: &craft_wordmodel::props::CharProps) -> String {
         out += &format!("\\{name}{value}");
     }
     out
+}
+
+/// The effect words that turn `cur`'s effects back into `old`'s, a reset (`\\caps0`, `\\expndtw0`)
+/// where `old` has none.
+fn effect_diff(old: &Fmt, cur: &Fmt, ctl: &mut String) {
+    let (o, c) = (old.extra.as_deref().cloned().unwrap_or_default(), cur.extra.as_deref().cloned().unwrap_or_default());
+    let toggles = [
+        (o.hidden, c.hidden, "v"),
+        (o.caps, c.caps, "caps"),
+        (o.small_caps, c.small_caps, "scaps"),
+        (o.outline, c.outline, "outl"),
+        (o.shadow, c.shadow, "shad"),
+        (o.emboss, c.emboss, "embo"),
+        (o.engrave, c.engrave, "impr"),
+    ];
+    for (a, b, name) in toggles {
+        if (a == Some(true)) != (b == Some(true)) {
+            *ctl += &format!("\\{name}{}", if a == Some(true) { "" } else { "0" });
+        }
+    }
+    let spacing = |x: &craft_wordmodel::props::CharProps| x.spacing.filter(|v| v.is_finite()).map_or(0, |v| (v * 20.0).round() as i32);
+    let scale = |x: &craft_wordmodel::props::CharProps| x.scale.filter(|v| v.is_finite()).map_or(100, |v| v.round() as i32);
+    if spacing(&o) != spacing(&c) {
+        *ctl += &format!("\\expndtw{}", spacing(&o));
+    }
+    if scale(&o) != scale(&c) {
+        *ctl += &format!("\\charscalex{}", scale(&o));
+    }
 }
 
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
@@ -459,17 +504,26 @@ impl Writer {
         let cur = &styled(&self.base, cur);
         let mut ctl = String::new();
         let underline = |f: &Fmt| f.underline || f.link.is_some();
-        let flags = [
-            (old.bold, cur.bold, "\\b", "\\b0"),
-            (old.italic, cur.italic, "\\i", "\\i0"),
-            (underline(old), underline(cur), "\\ul", "\\ulnone"),
-            (old.strike, cur.strike, "\\strike", "\\strike0"),
-        ];
+        let flags = [(old.bold, cur.bold, "\\b", "\\b0"), (old.italic, cur.italic, "\\i", "\\i0")];
         for (o, c, on, off) in flags {
             if o != c {
                 ctl.push_str(if o { on } else { off });
             }
         }
+        // The underline kind and double strikethrough are part of the line: a change of kind alone
+        // is a change too.
+        if (underline(old), underline_word(old)) != (underline(cur), underline_word(cur)) {
+            ctl.push_str(if underline(old) { underline_word(old) } else { "\\ulnone" });
+        }
+        let double = |f: &Fmt| f.strike && f.extra.as_ref().is_some_and(|x| x.double_strike == Some(true));
+        if (old.strike, double(old)) != (cur.strike, double(cur)) {
+            ctl.push_str(match (old.strike, double(old)) {
+                (false, _) => "\\strike0",
+                (true, true) => "\\striked",
+                (true, false) => "\\strike",
+            });
+        }
+        effect_diff(old, cur, &mut ctl);
         if (old.sup, old.sub) != (cur.sup, cur.sub) {
             ctl.push_str(if old.sup {
                 "\\super"
@@ -517,21 +571,7 @@ impl Writer {
             ctl.push_str("\\i");
         }
         if f.underline || f.link.is_some() {
-            use craft_wordmodel::props::Underline as U;
-            let kind = f.extra.as_ref().and_then(|x| x.underline).filter(|_| f.underline);
-            let name = match kind {
-                Some(U::Dotted) => "uld",
-                Some(U::Dash) => "uldash",
-                Some(U::DotDash) => "uldashd",
-                Some(U::DotDotDash) => "uldashdd",
-                Some(U::Double) => "uldb",
-                Some(U::Thick) => "ulth",
-                Some(U::Words) => "ulw",
-                Some(U::Wave) => "ulwave",
-                Some(U::DoubleWave) => "ululdbwave",
-                _ => "ul",
-            };
-            ctl += &format!("\\{name}");
+            ctl += underline_word(f);
         }
         if f.strike {
             let double = f.extra.as_ref().is_some_and(|x| x.double_strike == Some(true));
