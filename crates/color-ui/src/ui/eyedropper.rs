@@ -30,7 +30,7 @@ use craft_ui::form::Field;
 
 use super::SampleSizeSelect;
 use craft_ui::pickers::Select;
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, PaintShape};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::DataColor;
 use egui::{Color32, Pos2, Response, Ui, Vec2, vec2};
@@ -272,10 +272,17 @@ pub struct EyedropperRing {
 
 /// The pipette icon's tip, in the icon's own 24-unit box.
 pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
-/// The ring's outer radius in points.
-const RING_OUTER_RADIUS: f32 = 105.0;
-/// The width of each of the ring's two colour bands in points.
-const RING_BAND: f32 = 17.0;
+/// The radius of the ring's see-through centre in points.
+const RING_INNER_RADIUS: f32 = 71.0;
+/// Where the colour band ends and the grey band starts, in points.
+const RING_MID_RADIUS: f32 = 88.6;
+/// The ring's outer radius in points: 211 pixels across at 100 % display scaling.
+const RING_OUTER_RADIUS: f32 = 105.2;
+/// The outer band's flat neutral grey, the same over any document or interface colour.
+const RING_GREY: Color32 = Color32::from_gray(127);
+/// How far up and left of the pointer the ring's centre sits: the centre of the pixel up and left of the hotspot
+/// pixel, at 100 % display scaling.
+const RING_OFFSET: f32 = 0.5;
 /// How many segments approximate a ring.
 const RING_SEGMENTS: usize = 48;
 
@@ -329,7 +336,12 @@ impl<'a> EyedropperTool<'a> {
                 self.held = Some(EyedropperRing { center: pointer.pos, color });
                 self.picked = Some(EyedropperPick { color, background: pointer.mods.alt });
             }
-            None => self.held = None,
+            // Nothing to sample there (the pasteboard, a clear pixel of the sampled layer): the ring stays and follows
+            // the pointer, its top half the colour picked so far, else the previous colour.
+            None => {
+                let color = self.held.map_or(self.foreground, |ring| ring.color);
+                self.held = Some(EyedropperRing { center: pointer.pos, color });
+            }
         }
     }
 }
@@ -373,22 +385,18 @@ impl CanvasTool for EyedropperTool<'_> {
         self.picked = None;
     }
 
-    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (true, Some(EyedropperRing { center, color: new }), Some(style)) = (self.options.show_ring, self.held, cx.style()) else { return };
-        let tokens = style.tokens;
-        let inner = RING_OUTER_RADIUS - 2.0 * RING_BAND;
-        band(draw, center, (inner, inner + RING_BAND), (PI, TAU), new);
-        band(draw, center, (inner, inner + RING_BAND), (0.0, PI), self.foreground);
-        let grey = style.color(tokens.color.overlay.grid);
-        let ring = |radius: f32| {
-            let mut points = arc(center, radius, 0.0, TAU);
-            points.truncate(RING_SEGMENTS);
-            points.push(points[0]);
-            PaintShape::Path(points)
+    fn paint(&self, draw: &Draw<'_>, _: &ToolContext<'_>) {
+        let (true, Some(EyedropperRing { center, color: new })) = (self.options.show_ring, self.held) else { return };
+        let center = center - Vec2::splat(RING_OFFSET);
+        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (PI, TAU), new);
+        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (0.0, PI), self.foreground);
+        // Two unfeathered halves: the grey band's edges are hard, with no seam where the halves meet.
+        let half = |from: f32, to: f32| {
+            let mut outline = arc(center, RING_MID_RADIUS, from, to);
+            outline.extend(arc(center, RING_OUTER_RADIUS, from, to).into_iter().rev());
+            outline
         };
-        draw.stroke(&ring(inner + RING_BAND * 1.5), StrokeWidth::Thick, grey);
-        draw.stroke(&ring(RING_OUTER_RADIUS), StrokeWidth::Hairline, style.color(tokens.color.overlay.halo));
-        draw.stroke(&ring(inner), StrokeWidth::Hairline, style.color(tokens.color.overlay.halo));
+        draw.data_fill_tiled(&[half(0.0, PI), half(PI, TAU)], DataColor::new(RING_GREY));
     }
 
     /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box).

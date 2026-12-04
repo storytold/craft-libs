@@ -96,6 +96,31 @@ fn the_held_sampling_ring_carries_over_to_the_next_pass_tool() {
 }
 
 #[trial]
+fn the_sampling_ring_stays_where_nothing_can_be_sampled() {
+    // The left half of the canvas samples red, the right half nothing (the pasteboard, a clear pixel of the sampled
+    // layer): the ring stays and follows the pointer there, with the colour picked so far, else the previous colour.
+    let (red, yellow) = (Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(1.0, 0.8, 0.0));
+    let tool = EyedropperTool::new(EyedropperOptions::default(), move |[x, _], _, _| (x < 200.0).then_some(red)).foreground(yellow);
+    let mut tool = ToolFixture::with_view("Eyedropper", tool, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    let origin = tool.canvas().rect.min;
+    let (left, right) = (origin + vec2(100.0, 50.0), origin + vec2(300.0, 50.0));
+    tool.press_at(right);
+    let ring = tool.tool().ring().expect("a press with nothing to sample still shows the ring");
+    assert_eq!((ring.center, ring.color), (right, yellow), "both halves the previous colour");
+    assert_eq!(tool.tool_mut().take(), None, "and nothing is picked");
+    tool.move_to(left);
+    assert_eq!(tool.tool().ring().map(|r| r.color), Some(red), "a sampleable pixel shows its colour");
+    let away = right + vec2(20.0, 10.0);
+    tool.move_to(away);
+    let ring = tool.tool().ring().expect("the ring stays off the sampleable area");
+    assert_eq!((ring.center, ring.color), (away, red), "it follows the pointer with the colour picked so far");
+    tool.release_at(away);
+    assert_eq!(tool.tool().ring(), None);
+}
+
+#[trial]
 fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     // A new point: nothing at the press, an Add at the release; off the canvas or on Escape, nothing.
     let mut tool = sampler_fixture(&[]);
