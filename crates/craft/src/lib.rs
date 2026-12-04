@@ -225,6 +225,8 @@ pub use craft_kra as kra;
 pub use craft_latex as latex;
 #[cfg(feature = "layers")]
 pub use craft_layers as layers;
+#[cfg(feature = "lcp")]
+pub use craft_lcp as lcp;
 #[cfg(feature = "lottie")]
 pub use craft_lottie as lottie;
 #[cfg(feature = "macho")]
