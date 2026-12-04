@@ -181,6 +181,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 entry.height = height;
                 Ok(())
             }
+            Action::ResizeFlyoutHeight { panel, height } => {
+                if !valid_height(height) {
+                    return Err(DockError::InvalidGeometry);
+                }
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                self.group_mut(&place).ok_or(DockError::InvalidPlacement)?.flyout_height = height;
+                Ok(())
+            }
             Action::ResizeFlyoutWidth { panel, width } => {
                 if width.is_some_and(|w| !valid_width(w)) {
                     return Err(DockError::InvalidGeometry);
@@ -406,6 +414,7 @@ pub(super) fn check_leaf<'a, P: Eq + Hash>(node: &'a Node<P>, seen: &mut HashSet
 pub(super) fn check_group<'a, P: Eq + Hash>(group: &'a Group<P>, seen: &mut HashSet<&'a P>) -> Result<(), DockError> {
     if group.panels.is_empty()
         || !valid_height(group.height)
+        || !valid_height(group.flyout_height)
         || group.flyout_width.is_some_and(|w| !valid_width(w))
         || group.flyout_offset.is_some_and(|o| !valid_offset(o))
     {
