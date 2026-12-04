@@ -10,7 +10,7 @@ use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde::{Serialize, Serializer};
 
-use super::{AgentSettings, Connection, TOKEN_FILE, remove_connection, write_connection};
+use super::{AgentSettings, Connection, TOKEN_FILE, publish_connection_if_absent, read_connection, remove_connection, write_connection};
 use crate::control::ControlRequest;
 use crate::security;
 use crate::server::{self, Listening};
@@ -39,7 +39,7 @@ pub enum LinkProblem {
     },
     /// The control port setting is outside 0..=65535; nothing listens.
     PortOutOfRange(u32),
-    /// The connection file could not be written; nothing listens without it.
+    /// The connection file could not be checked or published.
     Publish(String),
     /// The app's own note ([`AgentLink::note`]), such as a folder it could not use.
     App(String),
@@ -94,17 +94,22 @@ pub struct LinkUpdate {
     pub changed: bool,
 }
 
-/// The server while it runs; dropping it stops the server and removes the connection file.
+/// The server while it runs; dropping it stops the server and removes the connection file when
+/// the file still names this server.
 struct Running {
     server: Listening,
     dir: PathBuf,
+    token: String,
     /// The `controlPort` setting it was started for (0 is any).
     port_pref: u32,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        remove_connection(&self.dir, std::process::id());
+        // Another link in this process may have published its own server since: same pid, other port.
+        if read_connection(&self.dir).is_ok_and(|c| c.is_some_and(|c| c.port == self.server.addr.port())) {
+            remove_connection(&self.dir, std::process::id());
+        }
         log::info!("agent connection on {} stopped", self.server.addr);
     }
 }
@@ -112,7 +117,7 @@ impl Drop for Running {
 /// The control server an app runs for agents while its settings let them in, and the connection
 /// file the app's `<id>-cli mcp` finds it by. The token stays in the settings folder across
 /// launches ([`TOKEN_FILE`]). Dropping the link stops the server and removes the connection file
-/// if this process wrote it.
+/// if it still names this link's server.
 pub struct AgentLink {
     dir: Option<PathBuf>,
     app: String,
@@ -127,6 +132,8 @@ pub struct AgentLink {
     /// cleared once a start succeeds or the settings change. On Windows the check starts `whoami` and PowerShell (`owner_only`), about 300 ms
     /// on the UI thread, which every retry of a taken port would otherwise pay again.
     checked_token: Option<String>,
+    /// When [`Self::sync`] next checks that the connection file still exists while the server runs.
+    check_at: Option<Instant>,
     status: AgentLinkStatus,
 }
 
@@ -149,6 +156,7 @@ impl AgentLink {
             retry_at: None,
             retry: RETRY,
             checked_token: None,
+            check_at: None,
             status: AgentLinkStatus::default(),
         }
     }
@@ -186,6 +194,7 @@ impl AgentLink {
         let retry_due = self.retry_at.is_some_and(|at| now >= at);
         let unchanged = self.applied.as_ref().is_some_and(|applied| applied.as_ref() == want);
         if unchanged && !retry_due {
+            update.changed = self.republish(now, host);
             return update;
         }
         // Only a retry with the same settings reuses the token its failed start checked: after a
@@ -196,9 +205,13 @@ impl AgentLink {
         let before = (self.status.clone(), self.applied.clone().flatten());
         self.applied = Some(want.cloned());
         self.retry_at = None;
-        self.status.problem = None;
+        if !matches!(self.status.problem, Some(LinkProblem::Publish(_))) {
+            self.status.problem = None;
+        }
         if let Err(problem) = self.apply(want, host, &mut update) {
             self.status.problem = Some(problem);
+        } else if update.requests.is_some() || self.running.is_none() {
+            self.status.problem = None;
         }
         self.status.port = self.running.as_ref().map(|r| r.server.addr.port());
         update.changed = self.status != before.0 || want != before.1.as_ref();
@@ -232,6 +245,8 @@ impl AgentLink {
                 log::info!("agents can connect on {}", running.server.addr);
                 self.running = Some(running);
                 update.requests = Some(requests);
+                self.check_at = Some(motion::now() + self.retry);
+                host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
                 Ok(())
             }
             Err(problem @ LinkProblem::TokenFile(_)) => {
@@ -259,12 +274,64 @@ impl AgentLink {
             None => fresh_token(&token_file)?,
         };
         self.checked_token = Some(token.clone());
-        let (requests, server) = server::listen(port, token, host.clone()).map_err(|e| LinkProblem::Listen { port, error: e.to_string() })?;
-        let running = Running { server, dir: dir.to_path_buf(), port_pref };
+        let (requests, server) = server::listen(port, token.clone(), host.clone()).map_err(|e| LinkProblem::Listen { port, error: e.to_string() })?;
+        let running = Running { server, dir: dir.to_path_buf(), token, port_pref };
         let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
         write_connection(dir, &connection).map_err(|e| LinkProblem::Publish(e.to_string()))?;
         self.checked_token = None;
         Ok((running, requests))
+    }
+
+    /// Writes the connection file again when it is missing while the server runs. Two windows that
+    /// share a settings folder publish one file, and the window it names removes it when it closes;
+    /// the window still open publishes itself again here. Checks at most once per retry interval
+    /// ([`RETRY`]) and asks for a repaint for the next check, so an idle window still checks. A
+    /// write that fails is shown as [`LinkProblem::Publish`] until a later check publishes the
+    /// file. Returns whether the status changed.
+    fn republish(&mut self, now: Instant, host: &WindowHost) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        if let Some(at) = self.check_at.filter(|at| now < *at) {
+            host.repaint_in(ViewportId::ROOT, (at - now).as_secs_f64());
+            return false;
+        }
+        self.check_at = Some(now + self.retry);
+        host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
+        let before = self.status.problem.clone();
+        let published = match read_connection(&running.dir) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                let token_file = running.dir.join(TOKEN_FILE);
+                std::fs::read_to_string(&token_file).and_then(|token| {
+                    if token.trim().to_ascii_lowercase() != running.token {
+                        return Err(std::io::Error::other("the token file no longer matches the running server"));
+                    }
+                    let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
+                    if publish_connection_if_absent(&running.dir, &connection)? {
+                        log::info!("agent connection on {} published again", running.server.addr);
+                    } else if matches!(read_connection(&running.dir), Ok(None)) {
+                        // A file that does not read as a connection (another version, damaged) is replaced.
+                        write_connection(&running.dir, &connection)?;
+                        log::info!("agent connection on {} published again", running.server.addr);
+                    }
+                    Ok(())
+                })
+            }
+            Err(e) => Err(e),
+        };
+        match published {
+            Ok(()) if matches!(self.status.problem, Some(LinkProblem::Publish(_))) => self.status.problem = None,
+            Ok(()) => {}
+            Err(e) => {
+                let problem = Some(LinkProblem::Publish(e.to_string()));
+                if problem != self.status.problem {
+                    log::warn!("{}", LinkProblem::Publish(e.to_string()));
+                }
+                self.status.problem = problem;
+            }
+        }
+        self.status.problem != before
     }
 
     /// Where the link stands.

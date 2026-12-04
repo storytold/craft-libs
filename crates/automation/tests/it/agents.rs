@@ -10,7 +10,7 @@ use std::time::Duration;
 use craft_automation::agents::AgentLinkStatus;
 use craft_automation::agents::{
     AgentLink, AgentSettings, AgentSwitch, CONNECTION_FILE, Connection, LinkProblem, PROBE_TIMEOUT, TOKEN_FILE, agents_allowed, probe,
-    read_connection, remove_connection, remove_stale_connection, write_connection,
+    publish_connection_if_absent, read_connection, remove_connection, remove_stale_connection, write_connection,
 };
 use craft_automation::server;
 use craft_automation::ui::agents::AgentsPage;
@@ -146,6 +146,35 @@ fn a_published_connection_reads_back_and_only_its_writer_removes_it() {
     assert!(dir.join(CONNECTION_FILE).is_file(), "another process's file stays");
     remove_connection(dir, c.pid);
     assert!(!dir.join(CONNECTION_FILE).exists());
+}
+
+/// Publishing only when absent writes a missing file, keeps a file another instance published, keeps a file that
+/// does not read as a connection, leaves no temporary file and reports a folder it cannot use.
+#[trial]
+fn publishing_if_absent_preserves_a_connection_published_after_the_read() {
+    let dir = temp_dir("conn-absent");
+    let dir = dir.path().join("settings");
+    let first = Connection::new(7878, dir.join(TOKEN_FILE), "first");
+    assert!(publish_connection_if_absent(&dir, &first).unwrap());
+    assert_eq!(read_connection(&dir).unwrap(), Some(first.clone()));
+    remove_connection(&dir, first.pid);
+    assert_eq!(read_connection(&dir).unwrap(), None);
+
+    let newer = Connection::new(7979, dir.join(TOKEN_FILE), "newer");
+    write_connection(&dir, &newer).unwrap();
+    let bytes = std::fs::read(dir.join(CONNECTION_FILE)).unwrap();
+    assert!(!publish_connection_if_absent(&dir, &first).unwrap());
+    assert_eq!(std::fs::read(dir.join(CONNECTION_FILE)).unwrap(), bytes);
+    assert_eq!(read_connection(&dir).unwrap(), Some(newer));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporary files are removed");
+
+    std::fs::remove_file(dir.join(CONNECTION_FILE)).unwrap();
+    std::fs::write(dir.join(CONNECTION_FILE), b"invalid connection").unwrap();
+    assert!(!publish_connection_if_absent(&dir, &first).unwrap());
+    assert_eq!(std::fs::read(dir.join(CONNECTION_FILE)).unwrap(), b"invalid connection");
+
+    let blocked = dir.join(CONNECTION_FILE).join("not-a-folder");
+    assert!(publish_connection_if_absent(&blocked, &first).is_err());
 }
 
 /// A damaged, foreign or port-0 file reads as none; a directory in its place is an error and is left alone; a file
@@ -288,6 +317,91 @@ fn an_unchanged_sync_starts_nothing() {
     assert_eq!(updates.iter().filter(|u| u.changed).count(), 1);
     assert!(updates.iter().all(|u| !u.stopped));
     assert!(link.status().port.is_some());
+}
+
+/// Two windows share one settings folder. Closing the one the connection file names leaves the
+/// other one discoverable: its next sync publishes it again. Closing a window the file does not
+/// name leaves the file alone.
+#[trial]
+fn closing_one_of_two_windows_keeps_the_other_discoverable() {
+    let dir = temp_dir("link-two");
+    let host = host();
+    let mut first = AgentLink::new(Some(dir.path().to_path_buf()), "first").retry_after(Duration::ZERO);
+    assert!(first.sync(Some(&on(0)), &host).requests.is_some());
+    let first_port = first.status().port.expect("first listening");
+    let second = {
+        let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "second");
+        assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+        link
+    };
+    let second_port = second.status().port.expect("second listening");
+    assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, second_port);
+
+    drop(second);
+    let update = first.sync(Some(&on(0)), &host);
+    assert!(update.requests.is_none() && !update.stopped, "the open window keeps its server");
+    let c = read_connection(dir.path()).unwrap().expect("the open window is published again");
+    assert_eq!((c.port, c.app.as_str()), (first_port, "first"));
+
+    let mut third = AgentLink::new(Some(dir.path().to_path_buf()), "third");
+    assert!(third.sync(Some(&on(0)), &host).requests.is_some());
+    let third_port = third.status().port.expect("third listening");
+    drop(first);
+    let c = read_connection(dir.path()).unwrap().expect("closing an unnamed window keeps the file");
+    assert_eq!(c.port, third_port);
+}
+
+/// The open window publishes itself again only while the token file holds its server's token: another token, a
+/// missing file or a folder in its place is a publish problem that a folder change keeps, and the matching token
+/// publishes it again and clears the problem.
+#[trial]
+fn recovery_requires_the_listeners_token_and_keeps_the_problem_across_folder_changes() {
+    let dir = temp_dir("link-recovery-token");
+    let host = host();
+    let mut first = AgentLink::new(Some(dir.path().to_path_buf()), "first").retry_after(Duration::ZERO);
+    assert!(first.sync(Some(&on(0)), &host).requests.is_some());
+    let first_port = first.status().port.expect("first listening");
+    let token_file = dir.path().join(TOKEN_FILE);
+    let original = std::fs::read_to_string(&token_file).unwrap();
+    let mut second = AgentLink::new(Some(dir.path().to_path_buf()), "second");
+    assert!(second.sync(Some(&on(0)), &host).requests.is_some());
+    assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, second.status().port.unwrap());
+
+    let replacement = if original.trim() == "0".repeat(64) { "1".repeat(64) } else { "0".repeat(64) };
+    std::fs::write(&token_file, replacement).unwrap();
+    drop(second);
+    let failed = first.sync(Some(&on(0)), &host);
+    assert!(failed.changed && failed.requests.is_none() && !failed.stopped);
+    assert_eq!(first.status().port, Some(first_port));
+    assert_eq!(read_connection(dir.path()).unwrap(), None);
+    assert!(matches!(first.status().problem, Some(LinkProblem::Publish(_))), "{:?}", first.status());
+    let problem = first.status().problem.clone();
+
+    let mut folders = on(0);
+    folders.read_root = "/in".into();
+    let kept = first.sync(Some(&folders), &host);
+    assert!(kept.changed && kept.requests.is_none() && !kept.stopped);
+    assert_eq!(first.status().port, Some(first_port));
+    assert_eq!(first.status().problem, problem);
+    assert_eq!(read_connection(dir.path()).unwrap(), None);
+
+    std::fs::remove_file(&token_file).unwrap();
+    first.sync(Some(&folders), &host);
+    assert!(matches!(first.status().problem, Some(LinkProblem::Publish(_))), "{:?}", first.status());
+    assert!(!token_file.exists(), "recovery does not create a replacement token");
+    assert_eq!(read_connection(dir.path()).unwrap(), None);
+
+    std::fs::create_dir(&token_file).unwrap();
+    first.sync(Some(&folders), &host);
+    assert!(matches!(first.status().problem, Some(LinkProblem::Publish(_))), "{:?}", first.status());
+    assert_eq!(read_connection(dir.path()).unwrap(), None);
+
+    std::fs::remove_dir(&token_file).unwrap();
+    std::fs::write(&token_file, format!("  {}\n", original.trim().to_ascii_uppercase())).unwrap();
+    let recovered = first.sync(Some(&folders), &host);
+    assert!(recovered.changed && recovered.requests.is_none() && !recovered.stopped);
+    assert_eq!(first.status().problem, None);
+    assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, first_port);
 }
 
 /// Allow Agent Control off, no settings folder and an unusable token file each keep agents out: no channel, no file,

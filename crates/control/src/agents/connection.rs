@@ -59,6 +59,23 @@ pub fn write_connection(dir: &Path, c: &Connection) -> std::io::Result<()> {
     craft_atomic::atomic_write(&path, text.as_bytes()).map_err(|e| io_error(&path, e))
 }
 
+/// Publishes `c` in `dir` (created if missing) only if the connection file is absent.
+/// Returns `true` when published and `false` when the destination already exists.
+pub fn publish_connection_if_absent(dir: &Path, c: &Connection) -> std::io::Result<bool> {
+    std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+    let path = dir.join(CONNECTION_FILE);
+    let text = serde_json::to_string_pretty(c).map_err(|e| io_error(&path, e))?;
+    let temp = dir.join(craft_atomic::temp_name(CONNECTION_FILE));
+    craft_atomic::write_new(&temp, text.as_bytes()).map_err(|e| io_error(&temp, e))?;
+    let published = std::fs::hard_link(&temp, &path);
+    let _ = std::fs::remove_file(&temp);
+    match published {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(io_error(&path, e)),
+    }
+}
+
 /// The connection published in `dir`, if any. A file of another version, with port 0, or one
 /// that does not parse (invalid UTF-8 included) counts as none: the app rewrites it when it next
 /// starts listening. Anything but a regular file (a FIFO would block the read) or a file over
