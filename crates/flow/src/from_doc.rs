@@ -113,7 +113,7 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         None => props,
     };
     let e = effective(doc, props_now);
-    f.extra = extra_of(&e);
+    f.extra = extra_of(&e, custom.is_some());
     // Kerning on or off where it differs from the document's default.
     let kerns = |k: Option<f32>| k.is_some_and(|k| k.is_finite() && k > 0.0);
     let (kern, default) = (kerns(e.kern.or(doc.styles.default_chr.kern)), kerns(doc.styles.default_chr.kern));
@@ -141,8 +141,9 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
 }
 
 /// The formatting in `e` (effective character properties) that only [`Fmt::extra`] holds;
-/// `None` when it sets none of it.
-fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
+/// `None` when it sets none of it. `styled`: the run keeps a custom character style, so a highlight
+/// of none is the run clearing the style's highlight and stays.
+fn extra_of(e: &CharProps, styled: bool) -> Option<Box<CharProps>> {
     let set = |v: Option<bool>| v.filter(|b| *b);
     let x = CharProps {
         // What it turns off, over what the style of its paragraph or span turns on, too.
@@ -166,7 +167,7 @@ fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
         // A border of width 0 (a DOCX one without `w:sz`) is drawn at the thinnest line, which is
         // all a format with no width-0 border can keep of it (storytold/wordcraft#5065).
         border: e.border.map(|b| b.as_drawn()).filter(|b| b.is_visible()),
-        highlight: e.highlight.filter(|h| *h != craft_wordmodel::props::Highlight::None),
+        highlight: e.highlight.filter(|h| styled || *h != craft_wordmodel::props::Highlight::None),
         lang: e.lang.clone().filter(|l| !l.is_empty()),
         font_cs: e.font_cs.clone().filter(|f| !f.is_empty()),
         font_ea: e.font_ea.clone().filter(|f| !f.is_empty()),
