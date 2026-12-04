@@ -69,6 +69,11 @@ pub(crate) fn over_limit(what: &'static str, got: u64, limit: u64) -> GeomError 
     GeomError::Invalid(format!("{what} {got} is over the limit of {limit}"))
 }
 
+/// Whether `why`, the text of an `Invalid` error, came from [`over_limit`].
+pub(crate) fn is_over_limit(why: &str) -> bool {
+    why.contains(" is over the limit of ")
+}
+
 /// An empty vector with room for `len` elements, or `OutOfMemory`.
 pub(crate) fn try_vec<T>(len: usize, what: &'static str) -> Result<Vec<T>> {
     let mut v = Vec::new();
@@ -109,18 +114,52 @@ fn exact_sum<const N: usize>(terms: &[f64; N]) -> f64 {
 /// `exact_cross_parts` supplies an exact expansion. The result is within one unit in the last
 /// place of the exact area, its sign is exact, and collinear contours have area 0, except when
 /// intermediate products overflow or underflow. A contour with fewer than three points has area
-/// 0. Products below the normal `f64` range lose their rounding error, so a contour with coordinate
-/// differences under about 1e-154 can lose its area.
+/// 0. Products below the normal `f64` range lose their rounding error, so when the area comes out
+/// as 0 for a contour that spans less than 1, the area is computed again with the points scaled up
+/// by a power of two (exact while no coordinate overflows), and scaled back down once. An area
+/// smaller than the smallest subnormal `f64` is 0.
 pub fn signed_area(c: &[P]) -> f64 {
+    let area = scaled_signed_area(c, 1.0);
+    if area != 0.0 || c.len() < 3 {
+        return area;
+    }
+    let (lo, hi) = c
+        .iter()
+        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let m = lo.iter().chain(&hi).fold(0.0f64, |m, v| m.max(v.abs()));
+    if !(span > 0.0 && span < 1.0 && m.is_finite()) {
+        return area;
+    }
+    // span * 2^e lies in [1, 2) when e = -floor(log2 span); at most 537 keeps 2^(-2e)
+    // representable, and the largest coordinate must stay under 2^1022 once scaled.
+    let room = 1021 - m.log2().ceil().max(0.0) as i32;
+    let e = ((-span.log2().floor()) as i32).min(537).min(room);
+    if e < 1 {
+        return area;
+    }
+    scaled_signed_area(c, 2f64.powi(e)) * pow2_neg(2 * e)
+}
+
+/// 2^-k for k in 1..=1074, built from its bits, since `powi` of 2 underflows below 2^-1022.
+fn pow2_neg(k: i32) -> f64 {
+    let k = k.clamp(1, 1074) as u64;
+    if k <= 1022 { f64::from_bits((1023 - k) << 52) } else { f64::from_bits(1u64 << (1074 - k)) }
+}
+
+/// [`signed_area`] of the contour with every coordinate multiplied by `s`, a power of two.
+fn scaled_signed_area(c: &[P], s: f64) -> f64 {
     let n = c.len();
-    let Some((start, o)) =
+    let at = |i: usize| [c[i][0] * s, c[i][1] * s];
+    let Some((start, _)) =
         c.iter().copied().enumerate().min_by(|(_, p), (_, q)| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))).filter(|_| n >= 3)
     else {
         return 0.0;
     };
+    let o = at(start);
     let (mut sum, mut error) = (0.0f64, 0.0f64);
     for i in (start..n).chain(0..start) {
-        let (a, b) = (c[i], c[(i + 1) % n]);
+        let (a, b) = (at(i), at((i + 1) % n));
         let ((ax, axe), (ay, aye)) = (two_sum(a[0], -o[0]), two_sum(a[1], -o[1]));
         let ((bx, bxe), (by, bye)) = (two_sum(b[0], -o[0]), two_sum(b[1], -o[1]));
         let (l, r) = (ax * by, ay * bx);
@@ -150,7 +189,7 @@ pub fn signed_area(c: &[P]) -> f64 {
     }
     let terms = (start..n)
         .chain(0..start)
-        .flat_map(|i| exact_cross_parts(o, c[i], c[(i + 1) % n]))
+        .flat_map(|i| exact_cross_parts(o, at(i), at((i + 1) % n)))
         .flat_map(|part| if part.abs() > f64::MAX / 2.0 { [part * 0.5, part * 0.5] } else { [part, 0.0] });
     let mut positive = terms.clone().filter(|t| t.is_sign_positive() && *t != 0.0);
     let mut negative = terms.filter(|t| t.is_sign_negative() && *t != 0.0);
@@ -683,8 +722,10 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
         if toward(q) != toward(c) {
             return q[0] > mp[0];
         }
-        let (dq, dc) = ([(q[0] - mp[0]).abs(), (q[1] - mp[1]).abs()], [(c[0] - mp[0]).abs(), (c[1] - mp[1]).abs()]);
-        dq[0] < dc[0] || (dq[0] == dc[0] && dq[1] < dc[1])
+        // One direction: the closer one comes first. Distances from M can round to one value, so
+        // compare the coordinates themselves along an axis on which the direction moves.
+        let ax = if q[0] != mp[0] { 0 } else { 1 };
+        if q[ax] > mp[ax] { q[ax] < c[ax] } else { q[ax] > c[ax] }
     };
     let mut best: Option<P> = None;
     // When P lies on the ray, the triangle collapses to a segment of the ray and nothing between
@@ -1082,6 +1123,59 @@ mod tests {
         large.reverse();
         assert_eq!(signed_area(&large), -3.0 * (k * k));
         assert_eq!(signed_area(&[[0.0, 0.0], [k, k], [2.0 * k, 2.0 * k]]), 0.0);
+    }
+
+    #[test]
+    fn signed_area_keeps_an_area_whose_terms_underflow() {
+        // Each fan product is 2^-1075, which rounds to 0, but twice the area is 2^-1074.
+        let (w, h) = (2f64.powi(-537), 2f64.powi(-538));
+        let mut r = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        assert_eq!(signed_area(&r), f64::from_bits(1));
+        let l = Limits::default();
+        let poly = checked_polygon(&r, &[], &l, &mut Work::new(&l));
+        assert!(poly.is_ok(), "{:?}", poly.err());
+        r.reverse();
+        assert_eq!(signed_area(&r), -f64::from_bits(1));
+        // Moving the contour keeps its area: a span under 1 decides, not the coordinates' size.
+        let (dw, dh) = (2f64.powi(-52), 2f64.powi(-1023));
+        for x in [0.0, 1.0] {
+            let r = [[x, 0.0], [x + dw, 0.0], [x + dw, dh], [x, dh]];
+            assert_eq!(signed_area(&r), f64::from_bits(1), "{r:?}");
+        }
+        // Tiny points on one line still have no area.
+        assert_eq!(signed_area(&[[0.0, 0.0], [w, h], [2.0 * w, 2.0 * h]]), 0.0);
+    }
+
+    #[test]
+    fn a_bridge_takes_the_closer_of_two_blockers_in_one_direction() {
+        // From M = (-L, -L), the notch tips (1, 1) and (2, 2) lie in one direction, and their
+        // distances from M round to one value; the bridge must end at (1, 1).
+        let l = 2f64.powi(60);
+        let outer = [
+            [2.0, 2.0],
+            [1.75, 12.0],
+            [1.25, 12.0],
+            [1.0, 1.0],
+            [0.75, 12.0],
+            [-2.0 * l, 12.0],
+            [-2.0 * l, -2.0 * l],
+            [4.0, -2.0 * l],
+            [4.0, 12.0],
+            [3.0, 12.0],
+        ];
+        let hole = [[-l - 256.0, -l - 512.0], [-l - 256.0, -l + 256.0], [-l, -l]];
+        let tris = triangulate(&outer, &[&hole], &Limits::default()).unwrap();
+        // No triangle covers (1, 5), inside the notch at (1, 1) and outside the outline.
+        let pts: Vec<P> = outer.iter().chain(&hole).copied().collect();
+        let q = [1.0, 5.0];
+        let covers = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|k| pts[k as usize]);
+            let s = [cross(a, b, q), cross(b, c, q), cross(c, a, q)];
+            s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)
+        };
+        assert!(!tris.iter().any(covers), "{tris:?}");
+        // The hole joins the outline at (1, 1) (index 3) from M (index 12).
+        assert!(tris.iter().any(|t| t.contains(&3) && t.contains(&12)), "{tris:?}");
     }
 
     #[test]

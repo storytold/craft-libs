@@ -10,7 +10,7 @@
 //! in the outline's own coordinates.
 
 use crate::triangulate::{
-    Limits, MAX_OUTLINE_EXTENT, Work, check_limit, checked_polygon, cross, on_edge, over_limit, point_in, segments_cross, signed_area,
+    Limits, MAX_OUTLINE_EXTENT, Work, check_limit, checked_polygon, cross, is_over_limit, on_edge, over_limit, point_in, segments_cross, signed_area,
     triangulate_counted, try_collect, try_filled, try_vec,
 };
 use crate::{GeomError, Result};
@@ -40,6 +40,8 @@ impl BevelStyle {
         match self {
             BevelStyle::None | BevelStyle::Angular => (1.0 - t, t),
             BevelStyle::Convex => (1.0 - th.sin(), 1.0 - th.cos()),
+            // cos(pi / 2) is about 6e-17, not 0: end the profile on the wall exactly.
+            BevelStyle::Concave if t >= 1.0 => (0.0, 1.0),
             BevelStyle::Concave => (th.cos(), th.sin()),
         }
     }
@@ -469,24 +471,26 @@ fn contour(src: &[P], outer: bool, bevel: f64) -> Result<Contour> {
 }
 
 /// Rings of a contour: (inset, z) from the front cap to the back cap.
-fn rings(style: BevelStyle, bevel: f64, depth: f64) -> Vec<(f64, f64)> {
+fn rings(style: BevelStyle, bevel: f64, depth: f64) -> Result<Vec<(f64, f64)>> {
     let b = bevel.clamp(0.0, depth * 0.5);
     let steps = if b > 0.0 { style.steps() } else { 0 };
+    let mut out = try_vec(2 * steps + 2, "contour rings")?;
     if steps == 0 {
-        return vec![(0.0, 0.0), (0.0, depth)];
+        out.extend([(0.0, 0.0), (0.0, depth)]);
+        return Ok(out);
     }
-    let front: Vec<(f64, f64)> = (0..=steps)
-        .map(|k| {
-            let (f, g) = style.profile(k as f64 / steps as f64);
-            (b * f, b * g)
-        })
-        .collect();
-    let mut out = front.clone();
-    let back: Vec<(f64, f64)> = front.iter().rev().map(|&(i, z)| (i, depth - z)).collect();
+    out.extend((0..=steps).map(|k| {
+        let (f, g) = style.profile(k as f64 / steps as f64);
+        (b * f, b * g)
+    }));
     // Skip a duplicate ring where the walls have zero height (bevel = depth / 2).
-    let start = if (back[0].1 - out[out.len() - 1].1).abs() <= 1e-12 * depth { 1 } else { 0 };
-    out.extend_from_slice(&back[start..]);
-    out
+    let last = out[steps];
+    let start = if (depth - last.1 - last.1).abs() <= 1e-12 * depth { 1 } else { 0 };
+    for k in (0..=steps - start).rev() {
+        let (i, z) = out[k];
+        out.push((i, depth - z));
+    }
+    Ok(out)
 }
 
 /// Whether the profile segment from ring `k` to ring `k + 1` is a straight wall (no inset change).
@@ -639,7 +643,11 @@ fn plan(o: &Outline, p: &ExtrudeParams, limits: &Limits, work: &mut Work) -> Res
     for h in &o.holes {
         cs.push(contour(h, false, p.bevel_depth * p.hole_bevel)?);
     }
-    let rings = try_collect(cs.iter().map(|c| rings(p.bevel, c.bevel, p.depth)), "contour rings")?;
+    let mut rings_of = try_vec(cs.len(), "contour rings")?;
+    for c in &cs {
+        rings_of.push(rings(p.bevel, c.bevel, p.depth)?);
+    }
+    let rings = rings_of;
     Ok(Plan { cs, rings })
 }
 
@@ -758,7 +766,8 @@ fn emit(out: &mut [OutlineMesh], split: bool, plan: &Plan, p: &ExtrudeParams, li
     }
     let beveled = plan.rings.iter().any(|rs| rs[0].0 > 0.0);
     let too_wide = |e| match e {
-        GeomError::Invalid(why) if beveled => GeomError::Invalid(format!("the bevel is too wide for the outline: {why}")),
+        // A work-limit error keeps its own wording: the bevel's width did not cause it.
+        GeomError::Invalid(why) if beveled && !is_over_limit(&why) => GeomError::Invalid(format!("the bevel is too wide for the outline: {why}")),
         e => e,
     };
     check_caps(&plan.cs, &ring_pos, beveled, limits, work).map_err(too_wide)?;
@@ -845,10 +854,10 @@ fn ring_contours(ring_pos: &[Vec<Vec<[f64; 3]>>], k: impl Fn(usize) -> usize, ro
 }
 
 /// An `Invalid` error from checking or triangulating the rounded contours, worded to say that
-/// they meet once rounded to `f32`.
+/// they meet once rounded to `f32`. A work-limit error keeps its own wording.
 fn rounded_error(e: GeomError) -> GeomError {
     match e {
-        GeomError::Invalid(why) => GeomError::Invalid(format!("the outline's contours meet once rounded to f32: {why}")),
+        GeomError::Invalid(why) if !is_over_limit(&why) => GeomError::Invalid(format!("the outline's contours meet once rounded to f32: {why}")),
         e => e,
     }
 }
@@ -1316,6 +1325,38 @@ mod tests {
         too_large(extrude(&[ring_outline()], &p, &Limits { max_outline_work: 100, ..l }), "outline work");
         // Nothing to extrude gives an empty mesh.
         assert_eq!(extrude(&[], &p, &l).unwrap(), OutlineMesh::default());
+    }
+
+    #[test]
+    fn a_work_limit_error_keeps_its_wording_on_a_bevel() {
+        // Every work limit below the one the extrusion needs stops it with the limit's own error,
+        // in whichever check the work runs out, the bevel and rounded-wall checks included.
+        let l = Limits::default();
+        for bevel in [BevelStyle::Angular, BevelStyle::Concave] {
+            let p = ExtrudeParams { bevel, ..ExtrudeParams::default() };
+            let mut w = 1u64;
+            loop {
+                match extrude(&[ring_outline()], &p, &Limits { max_outline_work: w, ..l }) {
+                    Ok(_) => break,
+                    r => assert!(over(&r, "outline work"), "{bevel:?} at {w}: {r:?}"),
+                }
+                w += w / 100 + 1;
+            }
+        }
+    }
+
+    #[test]
+    fn a_concave_profile_ends_on_the_wall() {
+        assert_eq!(BevelStyle::Concave.profile(1.0), (0.0, 1.0));
+        assert_eq!(BevelStyle::Concave.profile(0.0), (1.0, 0.0));
+        let rs = rings(BevelStyle::Concave, 2.0, 50.0).unwrap();
+        assert_eq!(rs.len(), 14);
+        assert_eq!(rs[6], (0.0, 2.0));
+        assert_eq!(rs[7], (0.0, 48.0));
+        assert!(is_wall(&rs, 6));
+        // A bevel of half the depth leaves no wall and no repeated ring.
+        assert_eq!(rings(BevelStyle::Concave, 25.0, 50.0).unwrap().len(), 13);
+        assert_eq!(rings(BevelStyle::None, 2.0, 50.0).unwrap(), [(0.0, 0.0), (0.0, 50.0)]);
     }
 
     #[test]
