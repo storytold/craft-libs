@@ -94,8 +94,8 @@ use super::readout::shown as readouts_shown;
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
 use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
-use crate::canvas_controls::paint_lines;
-use crate::canvas_controls::{SmartGuides, SmartLine};
+use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
+use crate::canvas_controls::{paint_lines, paint_measures};
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
@@ -292,6 +292,8 @@ pub struct ToolHostResponse {
     pub view: Option<CanvasView>,
     /// The snap lines of this pass from `snap_rect` and `add_snapped`.
     pub snapped: Vec<SnapLine>,
+    /// The distances of this pass from `add_measures`, painted with the snapped lines.
+    pub measures: Vec<Measure>,
     /// Where the app opens its canvas menu: a secondary press on the background the running tool did not take, a
     /// secondary click with the momentary Hand (its secondary drag pans), or the Menu key or Shift+F10.
     pub context: Option<ContextRequest>,
@@ -786,9 +788,10 @@ impl<'m> ToolHost<'m> {
         tooltip::at_pointer(ui, pass.id, state.tip.as_ref(), tip_at, phase.is_press() || state.gesture.is_some());
         response.tip = state.tip.as_ref().map(|tip| tip.spec().text.clone());
         if pass.snap.as_ref().is_some_and(|snap| snap.options().smart_guides) {
-            paint_smart_lines(ui, &env, space, &requests.snapped, smart_guide_color);
+            paint_smart_lines(ui, &env, space, &requests.snapped, &requests.measures, smart_guide_color);
         }
         response.snapped = requests.snapped;
+        response.measures = requests.measures;
         let cx = context();
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
@@ -1020,17 +1023,19 @@ fn host_style<'a>(ui: &'a Ui, env: &'a Env) -> StyleCx<'a> {
     .surface_ink(env.ink)
 }
 
-/// Paints the smart kinds of the snap `lines` over the canvas through the smart guides' one line loop, in `color` or
-/// the theme's smart guide colour. `SmartGuides` itself paints only inside a canvas body, which the host is not in.
-fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[SnapLine], color: Option<DataColor>) {
+/// Paints the smart kinds of the snap `lines` and the `measures` over the canvas through the smart guides' own loops, in
+/// `color` or the theme's smart guide colour. `SmartGuides` itself paints only inside a canvas body, which the host is
+/// not in.
+fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[SnapLine], measures: &[Measure], color: Option<DataColor>) {
     let Some(space) = space else { return };
     let smart: Vec<SmartLine> = lines.iter().filter(|line| line.kind.is_smart()).map(|line| SmartLine::of(line, space.view.visible())).collect();
-    if smart.is_empty() {
+    if smart.is_empty() && measures.is_empty() {
         return;
     }
     let content = ContentPainterCx::new(ui.painter().clone(), env, env.ink);
     let style = resolve_style(&host_style(ui, env), SmartGuides::new(&[], &[]).style_key(), ui.ctx(), <SmartGuides<'static> as Component>::style);
     paint_lines(&content, &space.view, &smart, &style, color);
+    paint_measures(&content, &space, measures, &style, color, &env.units());
 }
 
 /// The hover sample of the pass: the pointer's latest position with the pen's reading.
@@ -1198,6 +1203,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.requests.hud = asked.hud.or(self.requests.hud.take());
         self.requests.tip = asked.tip.or(self.requests.tip.take());
         self.requests.snapped.extend(asked.snapped);
+        self.requests.measures.extend(asked.measures);
         self.requests.urls.extend(asked.urls);
         self.requests.pan = asked.pan.or(self.requests.pan);
         if let Some(request) = asked.drag {

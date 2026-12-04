@@ -98,3 +98,67 @@ fn an_edges_only_rect_skips_its_centre_and_the_axes_left_out() {
     assert_eq!(x_only.y, 0.0, "no snap across y when only Axis::Y lines are asked for");
     assert!(lines.iter().all(|l| l.along == Axis::Y), "no line on the axis left out");
 }
+
+fn layers(rects: &[Rect]) -> SnapTargets {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    for r in rects {
+        targets.add_rect(*r, SnapKind::LayerEdge, SnapKind::LayerCenter);
+    }
+    targets
+}
+
+#[test]
+fn equal_gaps_in_a_row_are_marked_at_the_mean_of_the_neighbours_centres() {
+    // A 100,100 to 300,260 and C 400,100 to 500,200; B moved to 600,100 to 750,220: gaps of 100 and 100.
+    let targets = layers(&[Rect::new(100.0, 100.0, 300.0, 260.0), Rect::new(400.0, 100.0, 500.0, 200.0)]);
+    let gaps = targets.equal_gaps(Rect::new(600.0, 100.0, 750.0, 220.0));
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    let ends: Vec<_> = gaps.iter().map(|g| g.ends()).collect();
+    assert!(ends.contains(&(Point::new(300.0, 165.0), Point::new(400.0, 165.0))), "{ends:?}");
+    assert!(ends.contains(&(Point::new(500.0, 155.0), Point::new(600.0, 155.0))), "{ends:?}");
+    assert!(gaps.iter().all(|g| g.along == Axis::X && g.len() == 100.0));
+}
+
+#[test]
+fn unequal_or_touching_gaps_are_not_marked() {
+    let targets = layers(&[Rect::new(100.0, 100.0, 300.0, 260.0), Rect::new(400.0, 100.0, 500.0, 200.0)]);
+    assert!(targets.equal_gaps(Rect::new(601.0, 100.0, 751.0, 220.0)).is_empty(), "gaps of 100 and 101");
+    assert!(targets.equal_gaps(Rect::new(400.0, 300.0, 500.0, 400.0)).is_empty(), "nothing beside the moved box");
+    let touching = layers(&[Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(100.0, 0.0, 200.0, 100.0)]);
+    assert!(touching.equal_gaps(Rect::new(200.0, 0.0, 300.0, 100.0)).is_empty(), "gaps of 0");
+}
+
+#[test]
+fn equal_gaps_in_a_column_follow_the_same_rule_turned() {
+    // A 100,50 to 300,150 and C 120,250 to 220,310 (unequal sizes); B moved to 145,410 to 295,490.
+    let targets = layers(&[Rect::new(100.0, 50.0, 300.0, 150.0), Rect::new(120.0, 250.0, 220.0, 310.0)]);
+    let gaps = targets.equal_gaps(Rect::new(145.0, 410.0, 295.0, 490.0));
+    let ends: Vec<_> = gaps.iter().map(|g| g.ends()).collect();
+    assert_eq!(ends, [(Point::new(185.0, 150.0), Point::new(185.0, 250.0)), (Point::new(195.0, 310.0), Point::new(195.0, 410.0))]);
+}
+
+#[test]
+fn each_neighbouring_pair_must_overlap_across_the_run() {
+    let targets = layers(&[Rect::new(100.0, 50.0, 300.0, 150.0), Rect::new(120.0, 250.0, 220.0, 310.0)]);
+    assert!(targets.equal_gaps(Rect::new(600.0, 410.0, 750.0, 490.0)).is_empty(), "overlaps neither");
+    assert!(targets.equal_gaps(Rect::new(225.0, 410.0, 375.0, 490.0)).is_empty(), "overlaps A, not its neighbour C");
+    let gaps = targets.equal_gaps(Rect::new(210.0, 410.0, 360.0, 490.0));
+    assert!(gaps.iter().any(|g| g.position == 227.5), "10 px of overlap with C is enough: {gaps:?}");
+}
+
+#[test]
+fn the_moved_object_in_the_middle_marks_both_gaps() {
+    // A 100,50 to 300,150, C 120,450 to 220,510; B dropped at 160,260 to 310,340: gaps 110 and 110.
+    let targets = layers(&[Rect::new(100.0, 50.0, 300.0, 150.0), Rect::new(120.0, 450.0, 220.0, 510.0)]);
+    let gaps = targets.equal_gaps(Rect::new(160.0, 260.0, 310.0, 340.0));
+    let at: Vec<_> = gaps.iter().map(|g| (g.position, g.len())).collect();
+    assert_eq!(at, [(217.5, 110.0), (202.5, 110.0)]);
+}
+
+#[test]
+fn equal_gaps_ignore_other_kinds_of_rect() {
+    let mut targets = SnapTargets::new();
+    targets.add_rect(Rect::new(100.0, 100.0, 300.0, 260.0), SnapKind::Selection, SnapKind::Selection);
+    targets.add_rect(Rect::new(400.0, 100.0, 500.0, 200.0), SnapKind::Bounds, SnapKind::Center);
+    assert!(targets.equal_gaps(Rect::new(600.0, 100.0, 750.0, 220.0)).is_empty());
+}

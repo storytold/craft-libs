@@ -11,6 +11,7 @@ use craft_ui::canvas::{
     NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion,
     canvas_space, tool_pass,
 };
+use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{
     Bind, Common, Component, Cx, DragPreview, DropMark, DropTarget, MeasureCx, MemoProps, MemoView, Pointer as _, Props as _, Sampler as _,
@@ -578,6 +579,8 @@ struct Probe {
     secondary: bool,
     every_move: bool,
     snaps: bool,
+    /// Adds an equal gap's measure every pass.
+    gaps: bool,
     drags: Vec<(Pos2, f64)>,
     /// Whether Space was held at each drag.
     space_drags: Vec<bool>,
@@ -599,6 +602,7 @@ impl Probe {
             secondary: false,
             every_move: false,
             snaps: false,
+            gaps: false,
             drags: Vec::new(),
             space_drags: Vec::new(),
             pass_time: 0.0,
@@ -630,6 +634,14 @@ impl CanvasTool for Probe {
         self.movement.push(cx.pointer_moved());
         if self.snaps {
             let _ = cx.snap_rect(craft_behavior::kurbo::Rect::new(98.0, 40.0, 198.0, 90.0));
+        }
+        if self.gaps {
+            let mut targets = SnapTargets::new();
+            for r in [(10.0, 40.0, 30.0, 60.0), (50.0, 40.0, 70.0, 60.0)] {
+                targets.add_rect(craft_behavior::kurbo::Rect::new(r.0, r.1, r.2, r.3), SnapKind::LayerEdge, SnapKind::LayerCenter);
+            }
+            let gaps = targets.equal_gaps(craft_behavior::kurbo::Rect::new(90.0, 40.0, 110.0, 60.0));
+            cx.add_measures(gaps.iter().map(|g| Measure::gap(g).labelled("20 px")));
         }
     }
 
@@ -1786,6 +1798,51 @@ fn matched_smart_lines_are_drawn_and_reported() {
     assert!(coloured.iter().any(|shape| strokes_in(shape, color)), "a smart line is drawn in `smart_guide_color` when it is set");
     let (plain, _) = shapes(true, None);
     assert!(!plain.iter().any(|shape| strokes_in(shape, color)), "and not otherwise");
+}
+
+#[trial]
+fn a_gap_measure_is_painted_with_its_label_below_the_line_only_with_smart_guides() {
+    let color = Color32::from_rgb(12, 200, 34);
+    let shapes = |smart: bool| {
+        let log = Log::default();
+        let mut options = SnapOptions::default();
+        options.smart_guides = smart;
+        let mut main = Probe::new("main", &log);
+        main.gaps = true;
+        let mut rig = Rig::with(
+            main,
+            &log,
+            Some(Snap::new(Arc::new(SnapTargets::new()), options)),
+            Setup { smart_color: Some(DataColor(color)), ..Setup::default() },
+        );
+        rig.fixture.idle(2);
+        rig.fixture.frame_shapes()
+    };
+    let mut lines = Vec::new();
+    let mut pills = Vec::new();
+    for shape in shapes(true) {
+        collect_in(&shape, color, &mut lines, &mut pills);
+    }
+    assert_eq!((lines.len(), pills.len()), (2, 2), "a line and a pill per gap: {lines:?} {pills:?}");
+    for (line, pill) in lines.iter().zip(&pills) {
+        assert!(pill.min.y > line.max.y, "the pill is below its line: {pill:?} {line:?}");
+        assert!((pill.center().x - line.center().x).abs() <= 1.0, "and centred on the gap: {pill:?} {line:?}");
+    }
+    let (mut lines, mut pills) = (Vec::new(), Vec::new());
+    for shape in shapes(false) {
+        collect_in(&shape, color, &mut lines, &mut pills);
+    }
+    assert!(lines.is_empty() && pills.is_empty(), "nothing with Smart Guides off: {lines:?} {pills:?}");
+}
+
+/// The bounds of the line segments and filled rectangles in `color` among `shape` and the shapes inside it.
+fn collect_in(shape: &Shape, color: Color32, lines: &mut Vec<Rect>, rects: &mut Vec<Rect>) {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_in(shape, color, lines, rects)),
+        Shape::LineSegment { points, stroke } if stroke.color == color => lines.push(Rect::from_two_pos(points[0], points[1])),
+        Shape::Rect(r) if r.fill == color => rects.push(r.rect),
+        _ => {}
+    }
 }
 
 /// Whether `shape` or a shape inside it is a line or path stroked in `color`.

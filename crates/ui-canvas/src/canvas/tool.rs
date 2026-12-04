@@ -5,6 +5,7 @@
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
 use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
+use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -238,6 +239,7 @@ pub(crate) struct ToolRequests {
     pub(crate) view: Option<CanvasView>,
     pub(crate) ease: Option<ViewEase>,
     pub(crate) snapped: Vec<SnapLine>,
+    pub(crate) measures: Vec<Measure>,
     pub(crate) autoscroll_at: Option<Pos2>,
     /// The pan's scroll-all-windows choice, from [`ToolContext::pan_view`].
     pub(crate) pan: Option<bool>,
@@ -566,6 +568,12 @@ impl<'a> ToolContext<'a> {
     /// Adds the snap lines a canvas control the tool shows snapped this pass, handed to the host in the same pass.
     pub fn add_snapped(&mut self, lines: impl IntoIterator<Item = SnapLine>) {
         self.requests.snapped.extend(lines);
+    }
+
+    /// Adds distances the tool shows this pass (the equal gaps of a move, [`Measure::gap`]): the host paints them with
+    /// the snapped lines, in the smart guide colour and only with Smart Guides on.
+    pub fn add_measures(&mut self, measures: impl IntoIterator<Item = Measure>) {
+        self.requests.measures.extend(measures);
     }
 
     /// Sets the view for a pan (as [`set_view`](Self::set_view)); the host reports it as [`ViewPan`](super::ViewPan).
