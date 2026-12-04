@@ -1900,6 +1900,47 @@ fn inspection_stream_limit_applies_before_loading_compressed_objects() {
     assert!(Document::open_with_stream_limit(bytes, None, 512).is_err());
 }
 
+#[test]
+fn inspection_view_shares_the_parse_but_not_the_editor_caches() {
+    let mut doc = Document::new_empty();
+    let extra = doc.add(Object::String(crate::cos::PdfString::literal(b"extra".to_vec())));
+    doc.update_dict(doc.root().unwrap(), |catalog| catalog.set(b"Extra".to_vec(), Object::Ref(extra))).unwrap();
+    let bytes = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
+    let source = Document::open(bytes).unwrap();
+    let root = source.root().unwrap();
+    source.try_get(root.num).unwrap();
+
+    let view = source.inspection_view(512);
+    assert_eq!(view.source_identity(), source.source_identity(), "a view must not reparse");
+    assert!(view.stream_limited());
+    assert!(!source.stream_limited(), "the view's limit must not reach the editor");
+    assert!(view.cache.lock().unwrap().is_empty(), "the view must not start from the editor's cache");
+
+    assert!(matches!(&*view.try_get(extra.num).unwrap(), Object::String(_)));
+    assert!(view.cache.lock().unwrap().contains_key(&extra.num));
+    assert!(!source.cache.lock().unwrap().contains_key(&extra.num), "reading through the view must not fill the editor's cache");
+}
+
+#[test]
+fn original_read_state_ends_with_any_object_or_trailer_edit() {
+    assert!(!Document::new_empty().is_original_read_state(), "a document built in memory has no original state");
+    let bytes = Arc::new(crate::cos::write_full(&Document::new_empty(), &crate::cos::SaveOptions::default()).unwrap());
+    let source = Document::open(bytes).unwrap();
+    assert!(source.is_original_read_state());
+    assert!(source.clone().is_original_read_state());
+
+    let mut edited_object = source.clone();
+    let root = edited_object.root().unwrap();
+    edited_object.update_dict(root, |catalog| catalog.set(b"Lang".to_vec(), Object::Name(b"en".to_vec()))).unwrap();
+    assert!(!edited_object.is_original_read_state());
+
+    let mut edited_trailer = source.clone();
+    edited_trailer.trailer_mut().set(b"Info".to_vec(), Object::Dict(Dict::new()));
+    assert!(!edited_trailer.is_modified(), "is_modified does not see a direct trailer edit");
+    assert!(!edited_trailer.is_original_read_state());
+    assert!(source.is_original_read_state(), "edits to clones must not change the source");
+}
+
 /// A /Prev chain that loops back on itself stops at the loop (and says so).
 #[test]
 fn looping_revision_chains_stop() {
