@@ -238,6 +238,12 @@ impl<'a> FindBar<'a> {
                     out.closed = true;
                 }
             });
+            // A press on Previous or Next fires its command in this pass, after the take above. Left in the queue it
+            // goes to the app at the frame's end unless a later pass of the frame runs (a layout that settles in one
+            // pass has none), so the bar takes it here.
+            while let Some((command, _)) = cx.take_command::<FindStep>() {
+                step = Some(command == FindStep::Previous);
+            }
             if let (Some(with), Some(true)) = (with.as_deref_mut(), open.as_deref().copied()) {
                 Row::new().show(ui, |ui, _| {
                     let edit = TextField::new(words.replace_with.clone(), Bind::given(with.clone())).submits().select_all(to_with).show(ui);
