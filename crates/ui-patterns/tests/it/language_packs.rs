@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use craft_ui::contract::Role;
 use craft_ui::patterns::language_packs::{
     BarOffer, BarResponse, BarState, Consent, LanguagePackWords, MissingPackBar, consent, shown, shown_error, shown_lines,
 };
@@ -114,6 +115,10 @@ fn the_bar_gets_the_list_then_shows_the_work_running() {
     let all = names(&fixture);
     assert!(!all.iter().any(|n| n.starts_with("Install (")), "no action while it installs: {all:?}");
     assert!(painted(&fixture).iter().any(|t| t.contains("Installing") && t.contains("29")), "the whole percent done: {:?}", painted(&fixture));
+    // A screen reader names the progress bar by the work it shows.
+    let bar = fixture.by_role(Role::PROGRESS_INDICATOR).into_iter().next().unwrap_or_else(|| panic!("the progress bar: {all:?}"));
+    let name = fixture.tree().name_of(bar.node).unwrap_or_default().to_string();
+    assert!(name.contains("Installing") && name.contains("29"), "the progress bar's name: {name:?}");
 }
 
 #[trial]

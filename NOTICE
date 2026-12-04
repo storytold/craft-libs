@@ -7,11 +7,10 @@ Third-party material
 
 Optional DWG bridge
 
-`craft-dwg` uses `acadrust` 0.6.6 as a separate dependency for DWG reading and writing. It is
-built from the storytold fork, https://github.com/storytold/acadrust, at tag `storytold/v0.6.6`
-(commit `5d5c482b3fcb3dc77e8281474461760f32959436`, the upstream v0.6.6 release), otherwise
-unmodified. It is licensed under the Mozilla Public License 2.0. The license text and upstream
-third-party notices are retained in `licenses/dwg/`; the upstream project is
+`craft-dwg` uses `acadrust` 0.6.9 as a separate dependency for DWG reading and writing. It is
+built unmodified from the storytold fork at commit `468b9d8e317755209020d5d3f2f1c8a76210c47f`:
+https://github.com/storytold/acadrust. It is licensed under the Mozilla Public License 2.0. The
+license text and upstream third-party notices are retained in `licenses/dwg/`; upstream is
 https://github.com/hakanaktt/acadrust.
 
 The byte-level bridge source was moved from CADCraft `crates/dwg` at revision
@@ -136,6 +135,16 @@ crates/raw (craft-raw) is moved from LightCraft, with behaviour ported from two 
   revision 5ff567a4a2e067bef1b6bce152c11e7f727ccbaf.
   https://github.com/storytold/lightcraft
   Copyright (c) 2026 ArtCraft Team and the LightCraft contributors.
+  The lossless ORF decoder (crates/raw/src/orfc.rs), selection regressions, 23 full-sensor
+  references, and optional black-box reference checker with its tests
+  are ported from LightCraft #3964 at revision
+  225282d856868c4cb9063c72dd331c5bbcdadd1e. Its provenance record is kept in
+  crates/raw/docs/orf.md; this is distinct from the decoder withdrawn in #3775.
+  The 14-bit high-resolution stream support (the six-byte stream prefix, the 14-bit
+  sample range) and its four full-sensor references are ported from bd78's clean-room
+  specification and corpus test in LightCraft #3949 at revision
+  0a20c096bc7654c1c15da5de7bf5227a0d146506; no #3949 code was copied. What came from
+  where is recorded in crates/raw/docs/orf.md.
 - PhotoCraft, crates/raw/src/dng.rs, hasselblad.rs and tests/it/dng.rs (default-crop defaults,
   white-level fallbacks, the 8-bit rule for lossy JPEG, Hasselblad's per-site black levels),
   revision c1b22bdaae2a1359ba3d164eca4d4b0c7378b547.

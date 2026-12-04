@@ -23,9 +23,10 @@
 //!     // The click's own pass says whether it was the person's: only theirs may turn downloading on.
 //!     let decided = consent(store.downloads_on(), response.injected, || store.enable_downloads());
 //!     if decided.is_on() {
-//!         match offer {
-//!             BarOffer::Install { .. } => start_install(pack),
-//!             BarOffer::Get => start_fetch(language),
+//!         if offer == BarOffer::Get {
+//!             start_fetch(language);
+//!         } else {
+//!             start_install(pack);
 //!         }
 //!     } else if let Some(why) = decided.message(&Env::of(ui).words::<LanguagePackWords>()) {
 //!         show_error(why);
@@ -187,7 +188,7 @@ pub fn consent(downloads_on: bool, injected: bool, enable: impl FnOnce() -> Resu
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BarOffer {
-    /// The list has the pack: Install, with its size in bytes (built with [`BarOffer::install`]).
+    /// The list has the pack: Install, with its size in bytes. [`BarOffer::install`] makes one.
     #[non_exhaustive]
     Install {
         /// The pack's download size in bytes.
@@ -198,8 +199,8 @@ pub enum BarOffer {
 }
 
 impl BarOffer {
-    /// Install, for a pack of `size` bytes.
-    pub fn install(size: u64) -> Self {
+    /// The offer to install a listed pack of `size` bytes.
+    pub const fn install(size: u64) -> Self {
         BarOffer::Install { size }
     }
 }
@@ -213,7 +214,7 @@ pub enum BarState {
     Idle,
     /// The list is being fetched.
     Fetching,
-    /// The pack is installing: bytes done of the total (built with [`BarState::installing`]).
+    /// The pack is installing: bytes done of the total. [`BarState::installing`] makes one.
     #[non_exhaustive]
     Installing {
         /// Bytes done.
@@ -224,8 +225,8 @@ pub enum BarState {
 }
 
 impl BarState {
-    /// Installing, with `done` bytes of `total`.
-    pub fn installing(done: u64, total: u64) -> Self {
+    /// The pack is installing, `done` bytes of `total`.
+    pub const fn installing(done: u64, total: u64) -> Self {
         BarState::Installing { done, total }
     }
 }
@@ -302,9 +303,9 @@ impl MissingPackBar {
                     let fraction = done.min(total) as f64 / total as f64;
                     let whole = u128::from(done.min(total)) * 100 / u128::from(total);
                     let percent = Env::of(ui).units().percent(whole as f64);
-                    let progress = words.installing.fill(&[("percent", &percent)]);
-                    Progress::new(fraction as f32).label(progress.clone()).show(ui);
-                    Text::new(progress).show(ui);
+                    let installing = words.installing.fill(&[("percent", &percent)]);
+                    Progress::new(fraction as f32).label(installing.clone()).show(ui);
+                    Text::new(installing).show(ui);
                 }
                 BarState::Fetching => {
                     Text::new(words.fetching.clone()).show(ui);
