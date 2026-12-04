@@ -215,6 +215,8 @@ fn a_hidden_field_and_a_hidden_phonetic_guide_stay_hidden_in_a_save() {
     for word in ["Someone", "Base"] {
         let at = saved.find(word).unwrap_or_else(|| panic!("{word} is gone: {saved}"));
         let group = saved[..at].rfind('{').unwrap();
-        assert!(saved[group..at].contains("\\v"), "{word} is not hidden: {saved}");
+        // The last of `\v` and `\v0` before the text counts: `\v0` shows it.
+        let hidden = saved[group..at].split('\\').map(str::trim).rfind(|w| matches!(*w, "v" | "v0"));
+        assert_eq!(hidden, Some("v"), "{word} is not hidden: {saved}");
     }
 }
