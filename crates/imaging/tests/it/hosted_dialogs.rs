@@ -11,6 +11,7 @@ use craft_imaging::ui::layer_style::{HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
+use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -290,4 +291,144 @@ fn the_curves_dialog_shows_the_tone_bar_the_point_fields_and_the_hint() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let point = host.borrow().get::<CurvesDialog>().and_then(|dialog| dialog.value().0.curves[0].points().map(|points| points[1]));
     assert_eq!(point, Some([96.0, 160.0]), "setting Input moves the point");
+}
+
+// Pattern Overlay's optional library-copy ask stays separate from the pending style.
+const PATTERN_COPY: &str = "Create a new preset from the current pattern";
+
+fn pattern_copy_rows(rows: &[(&str, &str)]) -> craft_ui::patterns::presets::PresetSource<'static, String> {
+    use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
+    let inputs: Vec<(String, String)> = rows.iter().map(|(key, name)| ((*key).to_owned(), (*name).to_owned())).collect();
+    PresetSource::new(inputs, PresetFns::new(|rows, _| rows.iter().map(|(key, name)| PresetRow::item(key.clone(), name.clone(), 0)).collect()))
+}
+
+fn pattern_copy_dialog(enabled: bool) -> HostedLayerStyle {
+    let mut params = StyleParams::default();
+    params.set("pattern", craft_imaging::layer_style::StyleValue::Text("source-key".into()));
+    let effect = EffectInstance { id: EffectId(1), kind: EffectKind::PatternOverlay, on: true, params };
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let dialog = HostedLayerStyle::new("Layer Style", draft, vec!["R".into(), "G".into(), "B".into()])
+        .patterns(pattern_copy_rows(&[("source-key", "Original Name")]));
+    if enabled { dialog.pattern_preset_creation(|key| key == "source-key") } else { dialog }
+}
+
+#[trial]
+fn pattern_preset_creation_is_opt_in_and_stays_off_other_effect_pages() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(pattern_copy_dialog(false));
+    fixture.idle(10);
+    let before = host.borrow().get::<HostedLayerStyle>().unwrap().draft().clone();
+    assert!(fixture.by_label(PATTERN_COPY).is_none(), "existing hosts have no copy button by default");
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty());
+    assert_eq!(host.borrow().get::<HostedLayerStyle>().unwrap().draft(), &before);
+
+    let mut other = pattern_copy_dialog(true);
+    other.draft_mut().style.effects[0].kind = EffectKind::ColorOverlay;
+    host.borrow_mut().open(other);
+    fixture.idle(10);
+    assert!(fixture.by_label(PATTERN_COPY).is_none(), "opting in does not add it to another effect page");
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty());
+}
+
+#[trial]
+fn a_pattern_copy_click_reports_the_source_key_once_without_editing_or_asking_for_a_name() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let id = host.borrow_mut().open(pattern_copy_dialog(true));
+    fixture.idle(10);
+    let before = host.borrow().get::<HostedLayerStyle>().unwrap().draft().clone();
+    let picker = fixture.by_label("Pattern").expect("the real picker");
+    let copy = fixture.by_label(PATTERN_COPY).expect("the host opted in");
+    let window = fixture.by_role(craft_ui::contract::Role::DIALOG).into_iter().find(|node| node.rect.contains_rect(copy.rect)).expect("the dialog");
+    assert!(picker.rect.right() <= copy.rect.left(), "the plus follows the picker and its arrow");
+    assert!(window.rect.contains_rect(picker.rect) && window.rect.contains_rect(copy.rect), "both controls fit completely inside the dialog");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(copy.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == PATTERN_COPY), "the real hover paints the exact tooltip");
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty(), "hover is not a copy");
+
+    fixture.click(&copy).idle(3);
+    assert_eq!(
+        host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks(),
+        vec![LayerStyleAsk::NewPattern("source-key".into())],
+        "the key, not its different display name, reaches the host"
+    );
+    fixture.idle(3);
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty(), "a later pass does not repeat the click");
+    assert_eq!(host.borrow().get::<HostedLayerStyle>().unwrap().draft(), &before, "copy is not a style or selection edit");
+    assert_eq!(host.borrow().stack().ids().collect::<Vec<_>>(), vec![id], "no name dialog opens");
+    fixture.click(&copy).idle(3);
+    assert_eq!(
+        host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks(),
+        vec![LayerStyleAsk::NewPattern("source-key".into())],
+        "a repeated activation also requests exactly one copy"
+    );
+    assert_eq!(host.borrow().get::<HostedLayerStyle>().unwrap().draft(), &before);
+    fixture.idle(3);
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty());
+}
+
+#[trial]
+fn the_top_pattern_dialog_copy_button_can_be_focused_and_activated_by_keyboard() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let underneath = host.borrow_mut().open(brightness_contrast());
+    fixture.idle(10);
+    let top = host.borrow_mut().open(pattern_copy_dialog(true));
+    fixture.idle(10);
+    let before = host.borrow().get::<HostedLayerStyle>().unwrap().draft().clone();
+    let copy = fixture.by_label(PATTERN_COPY).expect("the top dialog exposes its Copy button");
+
+    for _ in 0..32 {
+        if fixture.focused().map(NodeKey::of) == Some(copy.node) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(copy.node), "Tab puts keyboard focus on Copy");
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty(), "focus alone does not copy");
+
+    fixture.key(Key::Space, Modifiers::NONE).idle(3);
+    assert_eq!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks(), vec![LayerStyleAsk::NewPattern("source-key".into())]);
+    fixture.idle(3);
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty(), "later passes do not repeat the copy");
+    assert_eq!(host.borrow().get::<HostedLayerStyle>().unwrap().draft(), &before, "copy leaves the draft unchanged");
+    assert_eq!(host.borrow().stack().ids().collect::<Vec<_>>(), vec![underneath, top], "the same dialogs remain open in order");
+}
+
+#[trial]
+fn refreshed_pattern_rows_keep_the_selection_and_offer_the_new_library_entry() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(pattern_copy_dialog(true));
+    fixture.idle(10);
+    let before = host.borrow().get::<HostedLayerStyle>().unwrap().draft().clone();
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedLayerStyle>().unwrap();
+        dialog.set_patterns(pattern_copy_rows(&[("source-key", "Original Name"), ("copy-key", "Saved Copy")]));
+        dialog.set_pattern_preset_creation(|key| matches!(key, "source-key" | "copy-key"));
+    }
+    fixture.idle(3);
+    assert_eq!(host.borrow().get::<HostedLayerStyle>().unwrap().draft(), &before, "refreshing rows does not select a copy");
+    let picker = fixture.by_label("Pattern").expect("the real picker");
+    fixture.click(&picker).idle(3);
+    assert!(fixture.by_label("Original Name").is_some());
+    let saved = fixture.by_label("Saved Copy").expect("the newly supplied row is in the real reopened picker");
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty(), "opening the refreshed picker is not a copy");
+    fixture.click(&saved).idle(3);
+    assert_eq!(
+        host.borrow().get::<HostedLayerStyle>().unwrap().draft().style.effect(EffectId(1)).unwrap().params.get("pattern"),
+        Some(&craft_imaging::layer_style::StyleValue::Text("copy-key".into())),
+        "only the explicit row click changes the selection"
+    );
+    let copy = fixture.by_label(PATTERN_COPY).expect("the copy button remains");
+    fixture.click(&copy).idle(3);
+    assert_eq!(
+        host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks(),
+        vec![LayerStyleAsk::NewPattern("copy-key".into())],
+        "the refreshed host resolver accepts the appended key"
+    );
 }

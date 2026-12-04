@@ -62,6 +62,8 @@ craft_ui::words! {
         scale: "layerStyle.fieldScale" = "Scale";
         method: "layerStyle.fieldMethod" = "Method";
         pattern: "layerStyle.fieldPattern" = "Pattern";
+        /// The optional Pattern Overlay copy button and its tooltip.
+        new_pattern_preset: "layerStyle.newPatternPreset" = "Create a new preset from the current pattern";
         link: "layerStyle.fieldLink" = "Link with Layer";
         depth: "layerStyle.fieldDepth" = "Depth";
         direction: "layerStyle.fieldDirection" = "Direction";

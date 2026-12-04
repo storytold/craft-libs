@@ -63,6 +63,8 @@ pub struct LayerStyleOutput {
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
     pub fill_default: Option<(EffectId, String, StyleValue)>,
+    /// Copy the shown Pattern Overlay pattern to the host library; no style or draft edit.
+    pub new_pattern: Option<String>,
 }
 
 impl Outcome for LayerStyleOutput {
@@ -123,6 +125,7 @@ pub struct LayerStyleDialog<'a> {
     blend_keys: Option<&'a HashMap<String, String>>,
     blend_modes: &'a [Entry<String>],
     patterns: Option<&'a PresetSource<'a, String>>,
+    pattern_preset_creation: Option<&'a (dyn Fn(&str) -> bool + Send + Sync)>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
@@ -141,6 +144,7 @@ impl<'a> LayerStyleDialog<'a> {
             blend_keys: None,
             blend_modes: &[],
             patterns: None,
+            pattern_preset_creation: None,
             user_contours: &[],
             sampler: None,
             style_presets: None,
@@ -181,6 +185,13 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// Offers a Pattern Overlay copy button. The host decides which shown keys it can resolve, including aliases.
+    /// Without this opt-in there is no button; [`LayerStyleOutput::new_pattern`] requests a library copy, not a style edit.
+    pub fn pattern_preset_creation(mut self, copyable: &'a (dyn Fn(&str) -> bool + Send + Sync)) -> Self {
+        self.pattern_preset_creation = Some(copyable);
+        self
+    }
+
     /// The host's contour library, after the built-in presets in every contour picker.
     pub fn user_contours(mut self, contours: &'a [Contour]) -> Self {
         self.user_contours = contours;
@@ -212,6 +223,7 @@ impl<'a> LayerStyleDialog<'a> {
             blend_keys,
             blend_modes,
             patterns,
+            pattern_preset_creation,
             user_contours,
             sampler,
             style_presets,
@@ -246,6 +258,7 @@ impl<'a> LayerStyleDialog<'a> {
                     specs,
                     blend_modes,
                     patterns,
+                    pattern_preset_creation,
                     user_contours,
                     sampler,
                     gradient_presets,
@@ -272,6 +285,7 @@ impl<'a> LayerStyleDialog<'a> {
             contour_action: extras.contour_action,
             edit_contour: extras.edit_contour,
             fill_default: extras.fill_default,
+            new_pattern: extras.new_pattern,
         }
     }
 
@@ -328,6 +342,7 @@ struct PageEnv<'a> {
     specs: &'a [EffectSpec],
     blend_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
+    pattern_preset_creation: Option<&'a (dyn Fn(&str) -> bool + Send + Sync)>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
@@ -346,6 +361,7 @@ struct Extras {
     contour_action: Option<ContourAction>,
     edit_contour: Option<ContourRequest>,
     fill_default: Option<(EffectId, String, StyleValue)>,
+    new_pattern: Option<String>,
 }
 
 /// The pass's working copy of the draft, for the view state the pass changes, and what the pass reported.
@@ -426,6 +442,7 @@ impl Work {
                     style: &draft.style,
                     blend_modes: env.blend_modes,
                     patterns: env.patterns,
+                    pattern_preset_creation: env.pattern_preset_creation,
                     user_contours: env.user_contours,
                     sampler: env.sampler,
                     gradient_presets: env.gradient_presets,
@@ -440,6 +457,7 @@ impl Work {
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
+                self.extras.new_pattern = out.new_pattern;
             }
             (LayerStylePage::Effect(_), None) => {}
             (LayerStylePage::Styles, _) => {
