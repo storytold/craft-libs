@@ -89,13 +89,17 @@ pub enum CardText {
     /// `Page`'s name, detail, hover fill and selection edge on a resting tile: at rest the card lays a light veil of
     /// `surface.scrim` over the surface under it.
     PageTile,
+    /// For cards of sources to start from (FilmCraft's Import page): the tile's icon in the accent at the picture's
+    /// reading start, as tall as the picture, with no well under it; a strong name and the detail under it, both at the
+    /// reading start; a flat card as `Page`'s: no fill of its own at rest, the hover fill under the pointer.
+    Source,
 }
 
 impl CardText {
     /// The type role of the name.
     pub(super) fn name_role(self) -> craft_theme::TypeRole {
         match self {
-            CardText::File | CardText::PresetStrong | CardText::Page | CardText::PageTile => craft_theme::TypeRole::BodyStrong,
+            CardText::File | CardText::PresetStrong | CardText::Page | CardText::PageTile | CardText::Source => craft_theme::TypeRole::BodyStrong,
             CardText::Preset => craft_theme::TypeRole::Body,
         }
     }
@@ -113,6 +117,12 @@ impl CardText {
     /// Whether the card is a page card (`Page` or `PageTile`).
     pub(super) fn page(self) -> bool {
         matches!(self, CardText::Page | CardText::PageTile)
+    }
+
+    /// Whether the card is flat, with no fill of its own at rest and the hover fill under the pointer: a page card or a
+    /// source card.
+    pub(super) fn flat(self) -> bool {
+        self.page() || self == CardText::Source
     }
 }
 

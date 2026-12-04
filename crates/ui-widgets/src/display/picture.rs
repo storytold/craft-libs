@@ -100,7 +100,7 @@ pub struct Picture<'a> {
     /// a picture that is a mask on the surface it sits on, such as an equation.
     #[prop]
     checker: bool,
-    /// Paints `text` as a muted caption centred in the picture's rect, over what the content paints, and gives it to a
+    /// Paints `text` muted, in the body type, centred in the picture's rect, over what the content paints, and gives it to a
     /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
     #[prop(into)]
     placeholder: Option<Label>,
@@ -252,7 +252,8 @@ impl Component for Picture<'_> {
         self.paint_content(ui, cx);
         if let Some(placeholder) = self.placeholder.as_ref().map(|text| cx.env.resolve(text)).filter(|text| !text.as_str().is_empty()) {
             let draw = ui.draw();
-            let run = TextRun::new(placeholder.as_str()).role(TypeRole::Caption).color(draw.role(|c| c.text.muted)).align(HAlign::Center);
+            // The body type, as a centred empty-state notice says what a surface lacks: production set "Audio only" so.
+            let run = TextRun::new(placeholder.as_str()).role(TypeRole::Body).color(draw.role(|c| c.text.muted)).align(HAlign::Center);
             draw.text(cx.content_rect, &run);
         }
     }

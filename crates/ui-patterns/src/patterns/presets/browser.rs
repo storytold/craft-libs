@@ -315,12 +315,21 @@ pub struct PresetMark {
     face: ToggleFace,
     name: Label,
     tooltip: Option<Label>,
+    on_tone: Tone,
 }
 
 impl PresetMark {
     /// A mark drawn with the icon `on` while on and `off` while off, named `name` for a screen reader.
     pub fn new(on: IconId, off: IconId, name: impl Into<Label>) -> Self {
-        Self { face: ToggleFace::icons(on, off), name: name.into(), tooltip: None }
+        Self { face: ToggleFace::icons(on, off), name: name.into(), tooltip: None, on_tone: Tone::Neutral }
+    }
+
+    /// Draws the on icon in `tone`'s ink, so a marked preset reads as marked (a favourite's star in `Warn`); the row's
+    /// glyph ink by default.
+    #[must_use]
+    pub fn on_tone(mut self, tone: Tone) -> Self {
+        self.on_tone = tone;
+        self
     }
 
     /// Sets the tooltip of the mark.
@@ -1441,7 +1450,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 line = line.automation_key(key.clone());
             }
             if let (Some(mark), Some(on)) = (&props.mark, row.mark) {
-                let mut cell = ToggleCell::new(MARK, mark.face.clone(), ToggleState::of(on), mark.name.clone()).always_visible();
+                let mut cell =
+                    ToggleCell::new(MARK, mark.face.clone(), ToggleState::of(on), mark.name.clone()).always_visible().on_tone(mark.on_tone);
                 if let Some(tooltip) = &mark.tooltip {
                     cell = cell.tooltip(tooltip.clone());
                 }

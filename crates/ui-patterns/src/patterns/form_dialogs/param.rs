@@ -665,6 +665,8 @@ pub(crate) struct RowOptions {
     option_descriptions: Vec<(String, Label)>,
     /// The row's select has a search field.
     searchable: bool,
+    /// The row's open list shows every option down to the screen's edge (`Select::lists_every_option`).
+    lists_every_option: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
     /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
@@ -1058,6 +1060,14 @@ impl Param {
     #[must_use]
     pub fn searchable(mut self) -> Self {
         self.options.get_or_insert_default().searchable = true;
+        self
+    }
+
+    /// A choice row's open list shows every option down to the screen's edge, past the dropdown's share of the window
+    /// (`Select::lists_every_option`): a short list of standard values that reads as a whole (FilmCraft's Timebase).
+    #[must_use]
+    pub fn lists_every_option(mut self) -> Self {
+        self.options.get_or_insert_default().lists_every_option = true;
         self
     }
 
@@ -1962,6 +1972,11 @@ impl RowOptions {
     /// Whether a choice row's select has a search field.
     pub(crate) fn searchable(&self) -> bool {
         self.searchable
+    }
+
+    /// Whether a choice row's open list shows every option.
+    pub(crate) fn lists_every_option(&self) -> bool {
+        self.lists_every_option
     }
 
     /// Whether a choice row's list has a separator before the option at `index`.

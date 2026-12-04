@@ -227,6 +227,11 @@
         "line_height": 16.0,
         "size": 11.5
       },
+      "page_title": {
+        "font": "ui_semibold",
+        "line_height": 20.0,
+        "size": 15.0
+      },
       "title": {
         "font": "ui_semibold",
         "line_height": 18.0,

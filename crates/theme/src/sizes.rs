@@ -250,6 +250,9 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.typography.display.size" Num 16.0..=64.0 => t.display.size;
         "base.typography.display.line_height" Num 16.0..=80.0 => t.display.line_height;
         "base.typography.display.font" Font 0.0..=0.0 => t.display.font;
+        "base.typography.page_title.size" Num 8.0..=48.0 => t.page_title.size;
+        "base.typography.page_title.line_height" Num 8.0..=64.0 => t.page_title.line_height;
+        "base.typography.page_title.font" Font 0.0..=0.0 => t.page_title.font;
     }
     out
 }

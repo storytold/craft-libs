@@ -179,6 +179,11 @@ pub struct Select<'a, T: Value + 'static> {
     /// Options the search never hides, shown after the matches.
     #[prop(func = "Fn(&T) -> bool")]
     search_kept: Option<SearchKept<'a, T>>,
+    /// The open list shows every option it has room for on the screen, past the dropdown's share of the window, and
+    /// scrolls only beyond the screen's edge: a short list of standard values that reads as a whole (FilmCraft's
+    /// Timebase, export Format and frame rate). Without it the list stops at the dropdown's share and scrolls.
+    #[prop(flag)]
+    lists_every_option: bool,
     /// The open list is at least this wide, in points, within the screen; the field's width without it.
     #[prop(quantity = "width of the open list, in points")]
     list_width: Option<f32>,
@@ -238,6 +243,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             search_label: None,
             no_matches: None,
             search_kept: None,
+            lists_every_option: false,
             list_width: None,
             placeholder: None,
             unlisted_label: None,
@@ -523,6 +529,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mut acted = false;
         let list = cx.id.with("options");
         let overlay = Overlay::dropdown().list(list);
+        // The list as tall as its options within the screen, not the dropdown's share of the window.
+        let overlay = if self.lists_every_option { overlay.fit(crate::contract::overlay::OverlayFit::Content) } else { overlay };
         let overlay = match self.list_width {
             Some(width) if width.is_finite() && width > 0.0 => overlay.min_width(MinWidth::Points(width)),
             _ => overlay,

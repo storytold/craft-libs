@@ -138,6 +138,19 @@ pub enum StartAction {
     ExpandPinned(PathBuf),
 }
 
+/// How far a [`StartLayout::Greeting`] page stands from its room's edges, app-wide. An app sets it once at its root
+/// (`RootEnv::values`); the default is `Roomy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GreetingInset {
+    /// The roomy padding (`space.pad.roomy`).
+    #[default]
+    Roomy,
+    /// The page margin (`space.inset.page_margin`), as a Column page stands from its sides: FilmCraft's Import page.
+    PageMargin,
+}
+
 /// How the start screen is laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -785,7 +798,11 @@ impl StartScreen<'_> {
         };
         // A Greeting page is a page of its own with no rail beside it, so it stands the roomy padding from the room's
         // edges; the gallery keeps the regular padding of a body beside its rail.
-        let page_pad = if layout == StartLayout::Greeting { Pad::Roomy } else { Pad::Regular };
+        let page_pad = match (layout, env.get::<GreetingInset>()) {
+            (StartLayout::Greeting, GreetingInset::PageMargin) => Pad::PageMargin,
+            (StartLayout::Greeting, _) => Pad::Roomy,
+            _ => Pad::Regular,
+        };
         let page_stack = || Stack::new().gap(Gap::Section).pad(page_pad).fill_width();
         // The page stack fills its room, so its own measure is the room. The least width is that of the same body in a
         // content-sized column, where a fill-width child only follows the column.
@@ -1171,7 +1188,7 @@ struct GreetingHeadings<'p> {
 /// do not apply to it.
 fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, templates: &[Template], recent: &[RecentFile], max_recent: usize) {
     if let Some(title) = headings.title {
-        Text::new(title.clone()).role(TypeRole::Heading).show(ui);
+        Text::new(title.clone()).role(TypeRole::PageTitle).show(ui);
     }
     if !templates.is_empty() {
         match page.templates_title {

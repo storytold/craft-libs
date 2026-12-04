@@ -1252,3 +1252,62 @@ fn a_column_page_takes_its_rhythm_from_the_page_sizes() {
         assert!(roomy > standard + 1.0, "{what} grows with the page sizes: {standard} → {roomy}");
     }
 }
+
+/// With `RecentRowLook::Inline` a recent file's folder follows its name on the name's line; stacked, it takes a line
+/// of its own under the name.
+#[trial]
+fn an_inline_recent_row_sets_the_folder_on_the_names_line() {
+    let rows = |inline: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let files = [RecentFile::new("/srv/projects/Projects/Travel.fcproj", "Travel.fcproj")];
+            craft_ui::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    if inline {
+                        overrides.values.set(craft_ui::shell::RecentRowLook::Inline);
+                    }
+                },
+                |ui| {
+                    let _ = RecentList::new(&files).show(ui);
+                },
+            );
+        });
+        fixture.room(egui::Vec2::new(800.0, 400.0)).settle();
+        let texts = fixture.texts();
+        let name = texts.iter().find(|painted| painted.text.starts_with("Travel.fcproj")).map(|painted| painted.rect).expect("the name");
+        let folder = texts.iter().find(|painted| painted.text.contains("/srv/projects/Projects")).map(|painted| painted.rect).expect("the folder");
+        (name, folder)
+    };
+    let (name, folder) = rows(true);
+    assert!((folder.center().y - name.center().y).abs() < name.height() / 2.0, "inline, the folder is on the name's line: {folder:?}, {name:?}");
+    let (name, folder) = rows(false);
+    assert!(folder.top() >= name.bottom() - 0.5, "stacked, the folder is under the name: {folder:?}, {name:?}");
+}
+
+/// Where the title of a greeting page lands, with the app's page-margin inset set or not.
+fn greeting_title(margin: bool) -> egui::Rect {
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut view, mut sort) = (RecentView::List, RecentSort::Opened);
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                if margin {
+                    overrides.values.set(craft_ui::shell::GreetingInset::PageMargin);
+                }
+            },
+            |ui| {
+                let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).layout(StartLayout::Greeting).title("Import").show(ui);
+            },
+        );
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0)).settle();
+    fixture.texts().iter().find(|painted| painted.text == "Import").map(|painted| painted.rect).expect("the page title")
+}
+
+/// An app that sets `GreetingInset::PageMargin` stands its greeting page further in from the room's edges than the
+/// roomy default: the page margin is the wider of the two.
+#[trial]
+fn a_greeting_page_at_the_page_margin_stands_further_in() {
+    let (roomy, margin) = (greeting_title(false), greeting_title(true));
+    assert!(margin.left() > roomy.left() && margin.top() > roomy.top(), "the page margin moves the title in: {margin:?} against {roomy:?}");
+}

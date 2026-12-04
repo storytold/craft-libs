@@ -88,6 +88,16 @@ fn select_first(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Select::new("Blend mode", data.bind("first", 0u8), &entries).show(ui).into()
 }
 
+/// A list of standard values shown whole (`lists_every_option`, FilmCraft's frame rates): open, it runs past the
+/// dropdown's share of the window down to the screen's edge.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never, title = "Every option listed")]
+fn select_lists_every_option(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries: Vec<Entry<u8>> = RATES.iter().enumerate().map(|(at, rate)| Entry::new(at as u8, *rate)).collect();
+    Select::new("Frame rate", data.bind("rate", 6u8), &entries).lists_every_option().show(ui).into()
+}
+
+const RATES: [&str; 13] = ["10", "12", "12.5", "15", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120"];
+
 /// A filled select (`SelectLook::Filled`, VectorCraft's status bar): `surface.control` with no edge until it has focus.
 #[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
 fn select_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
