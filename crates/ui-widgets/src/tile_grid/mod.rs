@@ -92,9 +92,10 @@ pub enum CardText {
     /// `Page`'s name, detail, hover fill and selection edge on a resting tile: at rest the card lays a light veil of
     /// `surface.scrim` over the surface under it.
     PageTile,
-    /// For cards of sources to start from (FilmCraft's Import page): the tile's icon in the accent at the picture's
-    /// reading start, as tall as the picture, with no well under it; a strong name and the detail under it, both at the
-    /// reading start; a flat card as `Page`'s: no fill of its own at rest, the hover fill under the pointer.
+    /// For cards of sources to start from (FilmCraft's Import page): the tile's icon in the accent at the picture's top
+    /// corner at the reading start, a large thumbnail's size (no taller than the picture), with no well under it and the
+    /// rest of a taller picture left open; a strong name and the detail under it, both at the reading start; a flat card
+    /// as `Page`'s: no fill of its own at rest, the hover fill under the pointer.
     Source,
 }
 
