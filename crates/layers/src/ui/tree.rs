@@ -298,6 +298,9 @@ pub enum ThumbBadge {
     SmartObject,
     /// A shape layer: a path with an anchor point on each corner, as Photoshop's.
     Shape,
+    /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
+    /// (photocraft#20359). The row's description names the layer a video layer.
+    Video,
 }
 
 /// What a layer is.
