@@ -37,11 +37,18 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The width a collection that fills the width takes where it is not given one, in a measuring run under a body
-    /// sized from its content: the header's least width, else its largest row's, with no rows its empty text's, at
-    /// least the width it asks for (`Collection::ideal_width`), up to `room`. The column it sits in holds it at that
-    /// width and shows it across the width the column settles on.
+    /// sized from its content: the header's least width, else its largest row's (none where the collection does not
+    /// take its width from its items), with no rows its empty text's, at least the width it asks for
+    /// (`Collection::ideal_width`), up to `room`. The column it sits in holds it at that width and shows it across the
+    /// width the column settles on.
     pub(super) fn width_from_content(&mut self, comp: &C, at: (&Ui, &Env), id: Id, room: Vec2, item: Option<Vec2>, scx: &StyleCx<'_>) -> f32 {
-        let rows = if self.header.has_columns() { self.header.least_width() } else { self.largest_in(comp, at, id, room).x };
+        let rows = if self.header.has_columns() {
+            self.header.least_width()
+        } else if comp.width_from_items() {
+            self.largest_in(comp, at, id, room).x
+        } else {
+            0.0
+        };
         let empty = match comp.items().empty.as_ref() {
             Some(text) if self.source.is_empty() => super::empty_text::width(at.0, scx.tokens, text),
             _ => 0.0,
@@ -59,14 +66,16 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Builds the rows once to measure the largest and records it under `sub(id, "largest")` for `extent`, when this
     /// pass's width comes from the rows, the collection `measures_items`, or a column takes its widest cell's width.
+    /// A collection that does not take its width from its items (`Collection::width_from_items`) builds them here only
+    /// for `measures_items` or a content column.
     pub(super) fn record_largest(&mut self, comp: &C, at: &Measuring<'_, '_>, id: Id) {
         let room = match at.at {
             ShowAt::Rect(rect) => rect.size(),
             ShowAt::Flow => crate::layout::flow_room(at.ui, at.place),
         };
         let room = Self::inner_room(comp, &at.env.tokens, room);
-        if self.source.is_empty() || (room.x.is_finite() && !self.content_sized(comp) && !comp.measures_items() && !self.header.has_content_columns())
-        {
+        let widths = (!room.x.is_finite() || self.content_sized(comp)) && comp.width_from_items();
+        if self.source.is_empty() || (!widths && !comp.measures_items() && !self.header.has_content_columns()) {
             return;
         }
         self.header.measure(at.scx);
