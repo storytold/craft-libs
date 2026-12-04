@@ -1351,7 +1351,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     if let Some(zone) = drop_zone {
         let target = ZoneDrop { source: response.id, rows, zone };
         if let Some((key, at)) = drag::zone_target(ui, list_id.with("drop zone"), zone, &target) {
-            events.push(PresetEvent::DropAt { key, at, mods: crate::runtime::pointer::frame(ui.ctx()).pick_mods });
+            events.push(PresetEvent::DropAt { key, at, mods: drag::drop_modifiers(ui.ctx()) });
         }
     }
     let toggle = |flags: &mut Vec<bool>, events: &mut Vec<PresetEvent<K>>, at: usize, open: Option<bool>| {
