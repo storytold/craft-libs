@@ -36,8 +36,11 @@ impl FileData {
 
 /// A message from the host.
 pub enum Message {
-    /// What the host supports; `handoff`: it routes files the app hands off.
-    Host { version: String, handoff: bool },
+    /// What the host supports; `handoff`: it routes files the app hands off; `autosave`: it
+    /// stores every `save` of the open document in place, in the order received (an export or
+    /// `saveAs` is a different file, told apart by its name), so the app may save by itself after
+    /// each change.
+    Host { version: String, handoff: bool, autosave: bool },
     /// Open a document as File › Open would. `name` is already cleaned ([`crate::cleaned_name`]); `None` when the page
     /// sent no name or one that cleans to nothing.
     Open { name: Option<String>, data: FileData },
@@ -233,6 +236,7 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
         Incoming::Host => Message::Host {
             version: string(data, "version").unwrap_or_else(|| VERSION.to_string()),
             handoff: get(data, "handoff").as_bool() == Some(true),
+            autosave: get(data, "autosave").as_bool() == Some(true),
         },
         Incoming::Open => {
             let name = cleaned_name(string(data, "name").as_deref());
@@ -387,6 +391,21 @@ mod tests {
             js_sys::Reflect::set(&data, &key.into(), &value).unwrap();
             assert!(read(Incoming::AttachPdf, &data).is_none(), "invalid {key} must be dropped");
         }
+    }
+
+    #[wasm_bindgen_test]
+    fn host_capabilities_are_true_only_for_true() {
+        let read_host = |data: JsValue| match read(Incoming::Host, &data) {
+            Some(Message::Host { handoff, autosave, .. }) => (handoff, autosave),
+            _ => panic!("a host message is read"),
+        };
+        assert_eq!(read_host(obj(&[])), (false, false));
+        assert_eq!(read_host(obj(&[("autosave", "yes".into())])), (false, false));
+        assert_eq!(read_host(obj(&[("autosave", 1.into())])), (false, false));
+        assert_eq!(read_host(obj(&[("autosave", false.into())])), (false, false));
+        assert_eq!(read_host(obj(&[("autosave", true.into())])), (false, true));
+        assert_eq!(read_host(obj(&[("handoff", true.into())])), (true, false));
+        assert_eq!(read_host(obj(&[("handoff", true.into()), ("autosave", true.into())])), (true, true));
     }
 
     fn buffer(len: u32) -> js_sys::ArrayBuffer {
