@@ -93,3 +93,12 @@ fn the_length_limit_counts_the_name_without_its_edge_spaces() {
     let saved = document_xml(&craft_docx::write(&craft_docx::read(&package(&bookmarked("1", &name, "x"))).unwrap()).unwrap());
     assert_eq!(bookmark_names(&saved), [name], "{saved}");
 }
+
+#[test]
+fn a_name_padded_without_end_keeps_its_bookmark_in_bounded_size() {
+    let name = format!("{}x{}", " ".repeat(1 << 20), " ".repeat(1 << 20));
+    let saved = document_xml(&craft_docx::write(&craft_docx::read(&package(&bookmarked("1", &name, "x"))).unwrap()).unwrap());
+    let names = bookmark_names(&saved);
+    assert_eq!(names.len(), 1, "the bookmark is kept");
+    assert!(names[0].trim() == "x" && names[0].len() <= 512, "kept {} bytes", names[0].len());
+}
