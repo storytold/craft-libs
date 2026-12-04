@@ -187,6 +187,10 @@ pub(crate) struct Record {
     /// as its own pass last saw them, or as [`act`] last commanded. A caller that records the window's place records
     /// this one, so a caller that follows the window places it here and sends it nothing.
     known: Option<Rect>,
+    /// Whether the window's own pass last saw it minimized, maximized or full screen. Its own pass reads the window
+    /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
+    /// maximized window is never read as a normal window that moved.
+    known_held: bool,
     /// The place the window's own pass last saw.
     seen: Option<Rect>,
     /// The smallest inner size its caller asks for, as the window's builder carries it.

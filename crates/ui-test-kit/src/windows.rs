@@ -42,6 +42,9 @@ thread_local! {
     static FOCUSED: Cell<Option<ViewportId>> = const { Cell::new(None) };
     /// The children whose next pass reports a close request, as the window system sends one once.
     static CLOSES: RefCell<Vec<ViewportId>> = const { RefCell::new(Vec::new()) };
+    /// The window facts the root's input lists for every child, whatever the child's own passes see
+    /// ([`Windows::child_listed`]); `None` lists what they see.
+    static LISTED: RefCell<Option<ViewportInfo>> = const { RefCell::new(None) };
     /// The window facts the root reports.
     static ROOT_INFO: RefCell<ViewportInfo> = RefCell::new(ViewportInfo::default());
     /// The children whose windows are open: those that ran a pass and are still shown. Like an integration, every pass's
@@ -150,7 +153,8 @@ fn all_viewports() -> egui::ViewportIdMap<ViewportInfo> {
     all.insert(ViewportId::ROOT, ROOT_INFO.with(|info| info.borrow().clone()));
     CHILDREN.with(|children| {
         for id in children.borrow().iter() {
-            all.insert(*id, with_facts(*id, |info| info.clone()));
+            let listed = LISTED.with(|listed| listed.borrow().clone());
+            all.insert(*id, listed.unwrap_or_else(|| with_facts(*id, |info| info.clone())));
         }
     });
     all
@@ -370,6 +374,7 @@ impl Windows {
         CHILD_MODIFIERS.with(|held| held.set(Modifiers::NONE));
         CHILD_INFO.with(|info| *info.borrow_mut() = ViewportInfo::default());
         OWN_INFO.with(|own| own.borrow_mut().clear());
+        LISTED.with(|listed| *listed.borrow_mut() = None);
         CHILDREN.with(|children| children.borrow_mut().clear());
         FOCUSED.with(|focused| focused.set(None));
         CLOSES.with(|closes| closes.borrow_mut().clear());
@@ -390,6 +395,13 @@ impl Windows {
     /// The window facts child passes report from now on.
     pub fn child_info(&self, info: ViewportInfo) {
         CHILD_INFO.with(|kept| *kept.borrow_mut() = info);
+    }
+
+    /// The window facts the root's input lists for every child from now on, whatever the child's own passes see: eframe's
+    /// listing of a child window can stay passes behind the child's own pass, which reads the window (wordcraft#8838).
+    /// `None` lists what the children's passes see.
+    pub fn child_listed(&self, info: Option<ViewportInfo>) {
+        LISTED.with(|kept| *kept.borrow_mut() = info);
     }
 
     /// The window facts `viewport` reports: its own for a child opened from another child, else those
