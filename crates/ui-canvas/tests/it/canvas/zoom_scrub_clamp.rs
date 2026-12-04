@@ -1,8 +1,10 @@
+//! A scrubby zoom drag that reaches the zoom range's end counts later moves from where it clamped.
+
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
+use craft_ui::canvas::ZoomDrag;
+use craft_ui::testing::trial;
 use egui::{Pos2, Rect, Vec2};
-
-use super::ZoomDrag;
 
 const SCHEME: ZoomScheme = ZoomScheme::PHOTOSHOP;
 const SIZE: Size = Size::new(800.0, 600.0);
@@ -16,7 +18,7 @@ fn scrub(drag: &mut ZoomDrag, view: &mut CanvasView, rates: f32) {
     drag.drag(view, ANCHOR + Vec2::new(rates * ZoomDrag::DOUBLING, 0.0), SIZE, 1.0, &SCHEME);
 }
 
-#[test]
+#[trial]
 fn reversing_after_the_maximum_starts_from_the_last_clamped_position() {
     let mut view = view();
     let original_doc_point = view.to_doc(ANCHOR);
@@ -32,7 +34,7 @@ fn reversing_after_the_maximum_starts_from_the_last_clamped_position() {
     assert!(view.to_doc(ANCHOR).distance(original_doc_point) < 1e-9);
 }
 
-#[test]
+#[trial]
 fn reversing_after_the_minimum_counts_from_the_minimum() {
     let mut view = view();
     let original_doc_point = view.to_doc(ANCHOR);
@@ -44,7 +46,7 @@ fn reversing_after_the_minimum_counts_from_the_minimum() {
     assert!(view.to_doc(ANCHOR).distance(original_doc_point) < 1e-9);
 }
 
-#[test]
+#[trial]
 fn moves_inside_the_range_still_count_from_the_original_press() {
     let mut view = view();
     let mut drag = ZoomDrag::begin(&view, ANCHOR, true, 1.0);
@@ -54,7 +56,7 @@ fn moves_inside_the_range_still_count_from_the_original_press() {
     }
 }
 
-#[test]
+#[trial]
 fn another_clamp_in_the_same_drag_uses_the_baseline_it_already_holds() {
     let mut view = view();
     let mut drag = ZoomDrag::begin(&view, ANCHOR, true, 1.0);
@@ -64,7 +66,7 @@ fn another_clamp_in_the_same_drag_uses_the_baseline_it_already_holds() {
     }
 }
 
-#[test]
+#[trial]
 fn jumping_straight_to_the_opposite_limit_keeps_the_first_baseline() {
     let min = SCHEME.min(SIZE);
     let max = SCHEME.max_device();

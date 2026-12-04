@@ -677,13 +677,15 @@ pub(crate) mod tests {
             for (left, right) in [(0.1, 20.35), (0.13, 20.38), (0.24, 20.35), (0.26, 20.37)] {
                 // The last pair snaps the left edge's endpoint by one pixel while the right edge stays put.
                 let quad = [Pos2::new(left, 8.0), Pos2::new(right, 8.0), Pos2::new(right, 18.0), Pos2::new(left, 18.0)];
-                let paint = |draw: &Draw<'_>| dotted_outline(draw, &quad, clip, 2.0, dot_color);
+                let pixels_per_point = 2.0_f32;
+                let paint = |draw: &Draw<'_>| dotted_outline(draw, &quad, clip, pixels_per_point, dot_color);
                 let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::OnPanel, paint);
                 let mut right_dots: Vec<_> = colored_dots(&shapes, color)
                     .into_iter()
                     .filter(|dot| dot.left() == 20.0 && dot.top() > 8.0 && dot.top() >= clip_top && dot.top() < 18.0)
                     .map(|dot| {
-                        assert_eq!(dot.size(), Vec2::splat(0.5));
+                        // each dot is one device pixel
+                        assert_eq!(dot.size(), Vec2::splat(pixels_per_point.recip()));
                         dot.top()
                     })
                     .collect();

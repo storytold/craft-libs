@@ -1,1 +1,9 @@
 config_version = 1
+
+[[exception]]
+name = "grid-dash-texture-mask"
+kind = "marker"
+rule = "raw-colour/const"
+path = "crates/ui-canvas/src/canvas_controls/grid/mod.rs"
+reason = "The pixel grid's dash texture is a coverage mask (white where a dash is) that the mesh's vertex colour, the grid's own colour, tints; no raw colour reaches the screen."
+count = 1

@@ -24,6 +24,12 @@ pub(crate) mod task_bar;
 
 pub use bands::{range_bands, rect_around};
 pub use grid::{CanvasGrid, GridAxis, GridCrowding, GridLine, GridLines, GridStyle, MAX_LINES};
+
+/// The pixel grid's device-pixel meshes, for the crate's trials.
+#[doc(hidden)]
+pub mod grid_mesh {
+    pub use super::grid::{dash_texture, device_aligned, pixel_crossings, pixel_lines};
+}
 pub use line_preview::{LineGuideStyle, StraightLinePreview};
 pub use marquee::{Marquee, MarqueeLook, MarqueeShape, MarqueeStyle, Run};
 pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineColor, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs};
