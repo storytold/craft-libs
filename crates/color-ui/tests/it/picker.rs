@@ -10,7 +10,7 @@ use craft_color_ui::ui::{
 };
 use craft_host::{AppInfo, Host};
 use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, OklchModel, RgbModel, Rgba, Size, Srgba, ThemeId};
-use craft_ui::contract::{Bind, EditResponse, Role, ShowContainer as _};
+use craft_ui::contract::{Bind, EditResponse, Role, SaveKey, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog, dialog_id};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
@@ -454,6 +454,70 @@ fn the_color_picker_dialog_stands_its_buttons_over_the_second_group_in_photoshop
         assert!((1.9..=2.3).contains(&wide), "{look:?}: the dialog is about twice as wide as the area: {wide}");
         assert!((1.4..=1.8).contains(&tall), "{look:?}: and about one and a half times as tall: {tall}");
     }
+}
+
+/// Placement belongs to the opt-in key, independently of the picker ID and its answer.
+#[trial]
+fn the_hosted_color_picker_remembers_dragged_placement_across_answers_and_clamps_it() {
+    const PLACEMENT: SaveKey = SaveKey::new("craft_color_ui.test_picker_placement");
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let window = vec2(1500.0, 1000.0);
+    fixture.window(window);
+    let color = Srgba::rgb(1.0, 0.0, 0.0);
+    let rect = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("the picker is shown").rect;
+    let drag = |fixture: &mut Fixture, title: &str, by: egui::Vec2| {
+        let before = rect(fixture);
+        let from = fixture.texts().iter().find(|run| run.text == title).expect("the title is painted").rect.center();
+        fixture.drag_at(from, by).settle();
+        let moved = rect(fixture);
+        let shift = moved.min - before.min;
+        assert!(shift.x > by.x / 2.0 && shift.y > by.y / 2.0, "the picker follows a real title drag: {before:?} to {moved:?}");
+        assert!((moved.size() - before.size()).length() < 1.0, "the move keeps the picker size");
+        moved
+    };
+
+    let foreground = dialogs.borrow_mut().open(ColorPickerDialog::foreground(color).remember_placement(PLACEMENT));
+    fixture.settle();
+    let accepted = drag(&mut fixture, "Color Picker (Foreground Color)", vec2(180.0, 120.0));
+    let ok = fixture.by_label("OK").expect("the picker shows OK");
+    fixture.click(&ok).settle();
+    let answer = dialogs.borrow_mut().take_by_id::<ColorPickerDialog>(foreground);
+    assert!(matches!(answer, Some(DialogResult::Ok(answer)) if answer.key == "foreground"));
+
+    let background = dialogs.borrow_mut().open(ColorPickerDialog::background(color).web_colors_remembered(false).remember_placement(PLACEMENT));
+    assert_ne!(foreground, background);
+    fixture.settle();
+    assert!(rect(&fixture).min.distance(accepted.min) < 1.0, "the other ID opens where OK left the picker");
+    let cancelled = drag(&mut fixture, "Color Picker (Background Color)", vec2(95.0, 70.0));
+    let cancel = fixture.by_label("Cancel").expect("the picker shows Cancel");
+    fixture.click(&cancel).settle();
+    assert!(matches!(dialogs.borrow_mut().take_by_id::<ColorPickerDialog>(background), Some(DialogResult::Cancel)));
+
+    let unkeyed = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill Color", color));
+    fixture.settle();
+    assert!(rect(&fixture).min.distance(cancelled.min) > 50.0, "a picker without the key keeps its ordinary placement");
+    assert!(dialogs.borrow_mut().cancel_by_id(fixture.ctx(), unkeyed));
+    fixture.settle();
+
+    let reopen = dialogs.borrow_mut().open(ColorPickerDialog::foreground(color).remember_placement(PLACEMENT));
+    fixture.settle();
+    assert!(rect(&fixture).min.distance(cancelled.min) < 1.0, "Cancel kept the final drag and the unkeyed picker did not replace it");
+    assert!(dialogs.borrow_mut().cancel_by_id(fixture.ctx(), reopen));
+    fixture.settle();
+
+    let smaller = cancelled.max.to_vec2() - vec2(70.0, 60.0);
+    fixture.window(smaller).settle();
+    dialogs.borrow_mut().open(ColorPickerDialog::background(color).remember_placement(PLACEMENT));
+    fixture.settle();
+    let clamped = rect(&fixture);
+    assert!(
+        clamped.left() >= 0.0 && clamped.top() >= 0.0 && clamped.right() <= smaller.x + 1.0 && clamped.bottom() <= smaller.y + 1.0,
+        "{clamped:?}"
+    );
+    assert!(clamped.min.distance(cancelled.min) > 35.0, "the smaller viewport requires the picker to move");
+    assert!((clamped.size() - cancelled.size()).length() < 1.0, "clamping keeps the picker size");
 }
 
 /// The Color Swatches button switches the dialog to the swatch view, which marks the cell of the current colour; a click
