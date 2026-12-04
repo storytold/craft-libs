@@ -4,14 +4,15 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, MeasureCx, Outcome, PaintUi, Props as _, Role, SideLabel,
-    Sizing, Validity, WordSetCx as _,
+    Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome, PaintUi, Props as _, Role,
+    SideLabel, Sizing, Validity, WordSetCx as _,
 };
-use crate::runtime::env::{Label, UnitKind};
+use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
+use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, StyleCx};
-use crate::text::{NumberField, RangeAlert};
+use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
-use craft_behavior::{Flow, Metrics, Mixed, Proposal, Sense, decimals_for_step};
+use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, decimals_for_step};
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
 
@@ -33,6 +34,22 @@ pub enum SliderFieldLayout {
     Inline,
 }
 
+/// The decimals a slider field's number field shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FieldDecimals {
+    /// The number field's own look: its unit kind's decimals, or `typed_decimals` at most; a percent shows the decimals
+    /// its step needs in full, at most one ("67" with a step of 1, "66.7" with a step of 0.1 or finer).
+    #[default]
+    Look,
+    /// Exactly the decimals the step needs, zeros included, a percent too: "66.70" over 66.7 with a step of 0.01, where
+    /// the percent look shows "66.7"; "0.50" over a plain 0.5 with a step of 0.01.
+    Step,
+    /// Exactly this many decimals (at most 12), zeros included, a percent too: the decimals a value declares, such as
+    /// a colour channel's.
+    Fixed(usize),
+}
+
 /// The style of a slider field: the gap between its parts, the line height and the stacked number field's width.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -51,18 +68,25 @@ pub struct SliderFieldStyle {
 /// scrub by the enclosing `Field`'s label is one edit stream (begin, updates, commit) of the one binding.
 ///
 /// The step moves the slider's keys and wheel and the field's keys, wheel and scrub; typed values snap to it unless
-/// `typed_decimals` sets their independent precision. Without a step the field steps by a hundredth on a range 10 wide
-/// or less and by 1 on a longer one, and by default rounds typed values to the places that step needs. The field and
-/// the slider are Tab stops in the order they are read: the field and then the slider when stacked, the slider and then
-/// the field when inline. A click on the row's label focuses the number field in either layout. A log or power scale
-/// curves the
-/// slider's track only: the field, typing and steps stay linear.
+/// `typed_decimals` sets their independent precision. Typed values, the field's steps and label scrubs are held to
+/// `range`, or to `typed_range` where it is set, which may reach past the track (unbounded for a value with no limit);
+/// the thumb then sits at the track's nearer end. Without a step the field steps by a hundredth on a range 10 wide
+/// or less and by 1 on a longer one, and by default rounds typed values to the places that step needs. An explicit
+/// `number_codec` controls the display; otherwise the field shows its own look's decimals (for a percent, its step's up
+/// to one) unless `field_decimals` asks for the step's or a fixed count. That choice leaves typing's snap to the step as
+/// it was. A scrub keeps the step's precision even when the field shows fewer places, so a field showing whole numbers
+/// over a hundredth step still moves by hundredths. The field and the slider are Tab stops in the order they are read:
+/// the field then the slider when stacked, the slider then the field when inline. Clicking the label focuses the number
+/// field in either layout. A log, power or custom scale curves only the track: field, typing and steps stay in model units.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct SliderField<'a> {
     #[common]
     common: Common,
     value: Bind<'a, f64>,
     range: RangeInclusive<f64>,
+    /// An independent range for the numeric child; by default it shares the slider's range.
+    #[prop]
+    numeric_range: Option<RangeInclusive<f64>>,
     /// Whether the caption and the number field share a line over the slider, or the slider and then the number field
     /// share one line for a row labelled by an enclosing `Field`.
     #[prop]
@@ -70,21 +94,58 @@ pub struct SliderField<'a> {
     /// How positions along the slider's track map to values.
     #[prop]
     scale: SliderScale,
+    /// The number field's codec. Without one it reads and writes using the environment's locale and unit kind.
+    /// Range limits, typed-value snapping and model-unit steps still belong to this slider field.
+    #[prop]
+    number_codec: Option<NumberCodec>,
     /// The change of one arrow press, wheel notch or label scrub point, and by default the grid typed values snap to.
     #[prop(quantity = "step")]
     step: Option<f64>,
     /// The decimal places retained and shown for typed values (at most 12), independently of the step; typing no longer snaps to it.
     #[prop]
     typed_decimals: Option<usize>,
+    /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
+    #[prop]
+    round_trip_f32: bool,
+    /// The decimals the number field shows: its own look (the default), exactly the step's, or exactly a fixed count,
+    /// a percent included ("66.70" with a step of 0.01, not the percent look's "66.7"). Typed values snap to the step as
+    /// they do without it.
+    #[prop]
+    field_decimals: FieldDecimals,
     /// The change of one wheel notch over the slider where it is coarser than the step.
     #[prop(quantity = "step")]
     wheel_step: Option<f64>,
     /// When a press on the slider's track sets the value (`Slider::track_press`): on its release or drag by default.
     #[prop]
     track_press: TrackPress,
+    /// The change per point of a scrub on the number field or its caption, in the field's shown units
+    /// (`NumberField::scrub_step`), in place of the field's step: the range over the track's width moves the value as
+    /// far as the same drag on the slider's thumb. An omitted, non-positive or non-finite rate scrubs by the step.
+    #[prop(quantity = "step")]
+    scrub_step: Option<f64>,
+    /// Optional independent vertical-key and accessibility nudges for the full clipped row, including its caption.
+    /// Its focused numeric child keeps the normal editor precedence and its original typing/wheel properties.
+    #[prop]
+    key_policy: Option<ScalarKeyPolicy>,
+    /// Pointer sensitivity bindings forwarded to the real slider and numeric/label scrub; not key/wheel policy.
+    #[prop]
+    pointer_modifiers: craft_behavior::DragModifiers,
+    /// Optional zero-origin model grid for this field's real slider pointer values, not its numeric/label editor.
+    /// None preserves original pointer snapping. Keys, wheel and accessibility keep their independent policies.
+    #[prop(quantity = "step")]
+    pointer_model_step: Option<f64>,
     /// What the number counts: the field shows its unit and reads its spellings.
     #[prop]
     unit_kind: Option<UnitKind>,
+    /// The lengths the value is kept and shown in ([`NumberField::length`]): the binding, the range, the slider and its
+    /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
+    /// own decimals. A set `step` is in `lengths.stored`: the field steps by it converted to `lengths.shown` and snaps
+    /// typed values to it unless `typed_decimals` is set; without a `step` the field keeps the shown unit's own step.
+    /// `typed_decimals`, `field_decimals` and `unit_kind` then apply to the slider only. A `number_codec` reads and
+    /// writes the field's text in `lengths.shown`, and `scrub_step` is a rate in `lengths.shown`. A `key_policy`
+    /// amount is in `lengths.stored`.
+    #[prop]
+    lengths: Option<LengthUnits>,
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
     #[prop(into)]
     unit: Option<Label>,
@@ -107,10 +168,26 @@ pub struct SliderField<'a> {
     /// a short field and the number, as production's Opacity, not the room it is offered.
     #[prop]
     short: bool,
+    /// The range typed values, arrow steps and label scrubs are held to, wider than the track; `None` holds them to
+    /// `range`. An unbounded range means open.
+    #[prop]
+    typed_range: Option<RangeInclusive<f64>>,
     /// The number field selects its whole value when it takes focus, so typing replaces it
     /// ([`NumberField::select_on_focus`]): a click on the value selects it, a drag across it keeps the range.
     #[prop(flag)]
     select_on_focus: bool,
+    /// The number field writes a positive value with its sign ([`NumberField::explicit_plus`]), and a value that
+    /// rounds to zero unsigned: the slider and its field show that value the same way.
+    #[prop(flag)]
+    explicit_plus: bool,
+    /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
+    /// in a whole-number field is 2. A slider drag or a step is unchanged.
+    #[prop(flag)]
+    truncate_typed: bool,
+    /// Leave the number field empty and omit the slider thumb and fill while this row is disabled.
+    /// The bound value is retained and shown normally when the row is enabled again.
+    #[prop(flag)]
+    blank_when_disabled: bool,
     /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
     field_width: f32,
     /// The field's range alert of this pass, which `finish` reports.
@@ -155,13 +232,22 @@ impl<'a> SliderField<'a> {
             common: Common::new(),
             value,
             range,
+            numeric_range: None,
             layout: SliderFieldLayout::Stacked,
             scale: SliderScale::Linear,
+            number_codec: None,
             step: None,
             typed_decimals: None,
+            round_trip_f32: false,
+            field_decimals: FieldDecimals::Look,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
+            scrub_step: None,
+            key_policy: None,
+            pointer_modifiers: craft_behavior::DragModifiers::default(),
+            pointer_model_step: None,
             unit_kind: None,
+            lengths: None,
             unit: None,
             fill: true,
             track_face: None,
@@ -169,7 +255,11 @@ impl<'a> SliderField<'a> {
             field_sizing: None,
             marks: None,
             short: false,
+            typed_range: None,
             select_on_focus: false,
+            explicit_plus: false,
+            truncate_typed: false,
+            blank_when_disabled: false,
             field_width: 0.0,
             out_of_range: None,
         }
@@ -195,11 +285,21 @@ impl<'a> SliderField<'a> {
         Look {
             track_press: self.track_press,
             range: self.range.clone(),
+            typed_range: self.typed_range.clone(),
+            numeric_range: self.numeric_range.clone(),
             scale: self.scale,
+            number_codec: self.number_codec.clone(),
             step: self.step,
             typed_decimals: self.typed_decimals,
+            round_trip_f32: self.round_trip_f32,
+            field_decimals: self.field_decimals,
             wheel_step: self.wheel_step,
+            scrub_step: self.scrub_step,
+            key_policy: self.key_policy,
+            pointer_modifiers: self.pointer_modifiers,
+            pointer_model_step: self.pointer_model_step,
             unit_kind: self.unit_kind,
+            lengths: self.lengths,
             unit: self.unit.clone(),
             fill: self.fill,
             thumb: self.thumb,
@@ -208,6 +308,9 @@ impl<'a> SliderField<'a> {
             marks: self.marks.clone(),
             short: self.short,
             select_on_focus: self.select_on_focus,
+            explicit_plus: self.explicit_plus,
+            truncate_typed: self.truncate_typed,
+            blank: false,
         }
     }
 }
@@ -225,11 +328,22 @@ enum FieldMarks {
 struct Look {
     track_press: TrackPress,
     range: RangeInclusive<f64>,
+    /// The number field's range, when wider than the track's.
+    typed_range: Option<RangeInclusive<f64>>,
+    numeric_range: Option<RangeInclusive<f64>>,
     scale: SliderScale,
+    number_codec: Option<NumberCodec>,
     step: Option<f64>,
     typed_decimals: Option<usize>,
+    round_trip_f32: bool,
+    field_decimals: FieldDecimals,
     wheel_step: Option<f64>,
+    scrub_step: Option<f64>,
+    key_policy: Option<ScalarKeyPolicy>,
+    pointer_modifiers: craft_behavior::DragModifiers,
+    pointer_model_step: Option<f64>,
     unit_kind: Option<UnitKind>,
+    lengths: Option<LengthUnits>,
     unit: Option<Label>,
     fill: bool,
     thumb: SliderThumb,
@@ -239,6 +353,9 @@ struct Look {
     marks: Option<FieldMarks>,
     short: bool,
     select_on_focus: bool,
+    explicit_plus: bool,
+    truncate_typed: bool,
+    blank: bool,
 }
 
 /// The composite's check, which its children check their values with.
@@ -254,10 +371,20 @@ impl Look {
         self.set_step().unwrap_or(if (self.range.end() - self.range.start()).abs() <= SHORT_RANGE { SHORT_STEP } else { LONG_STEP })
     }
 
+    /// `shown` held to the track's range, in either order of its ends: a value typed past the track (inside
+    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show.
+    fn on_track(&self, shown: Mixed<f64>) -> Mixed<f64> {
+        let (start, end) = (*self.range.start(), *self.range.end());
+        match shown {
+            Mixed::Same(value) => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
+            Mixed::Mixed => Mixed::Mixed,
+        }
+    }
+
     /// The slider showing `shown`. Its check is the composite's, so a value the composite refuses or warns about
     /// looks invalid or warned on the slider too, and a value it fixes is fixed before the composite adopts it.
     fn slider<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, face: Option<TrackFace<'c>>) -> Slider<'c> {
-        let mut bind = Bind::given(shown);
+        let mut bind = Bind::given(if self.blank { Mixed::Mixed } else { shown });
         if let Some(reset) = self.reset {
             bind = bind.reset(reset);
         }
@@ -270,7 +397,13 @@ impl Look {
             .fill(self.fill)
             .thumb(self.thumb)
             .short(self.short)
-            .label(name.clone());
+            .label(name.clone())
+            .pointer_modifiers(self.pointer_modifiers);
+        let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
+        let slider = match self.pointer_model_step {
+            Some(step) => slider.pointer_model_step(step),
+            None => slider,
+        };
         let slider = match &self.marks {
             Some(FieldMarks::Plain(marks)) => slider.marks(marks),
             Some(FieldMarks::Labelled(marks)) => slider.marks_labelled(marks.iter().cloned()),
@@ -280,8 +413,13 @@ impl Look {
             Some(face) => slider.track_face(face),
             None => slider,
         };
-        let slider = match self.set_step() {
+        // Exact-float fields retain their numeric step without imposing that grid on the SDR track.
+        let slider = match self.set_step().filter(|_| !self.round_trip_f32) {
             Some(step) => slider.step(step),
+            None => slider,
+        };
+        let slider = match self.key_policy.filter(|policy| policy.is_valid()) {
+            Some(policy) => slider.delegated_scalar(policy),
             None => slider,
         };
         match self.wheel_step {
@@ -290,11 +428,18 @@ impl Look {
         }
     }
 
-    /// The number field showing `shown`, with the composite's check as the slider has it.
-    fn field<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>) -> NumberField<'c> {
-        let number = match shown {
-            Mixed::Same(value) => Mixed::Same(Some(value)),
-            Mixed::Mixed => Mixed::Mixed,
+    /// How many shown units make one stored unit for a length field; `None` without lengths or for a pair with no scale.
+    fn length_scale(&self, env: &EnvView<'_>) -> Option<f64> {
+        self.lengths.and_then(|lengths| env.units().length_scale(lengths))
+    }
+
+    /// The number field showing `shown`, with the composite's check as the slider has it. `length_scale` is
+    /// [`Look::length_scale`]'s answer.
+    fn field<'c>(&self, name: &Label, shown: Mixed<f64>, check: Check<'c>, length_scale: Option<f64>) -> NumberField<'c> {
+        let number = match (self.blank, shown) {
+            (true, _) => Mixed::Same(None),
+            (false, Mixed::Same(value)) => Mixed::Same(Some(value)),
+            (false, Mixed::Mixed) => Mixed::Mixed,
         };
         let mut bind = Bind::given(number);
         if let Some(reset) = self.reset {
@@ -303,31 +448,80 @@ impl Look {
         if let Some(check) = check {
             bind = bind.check_with(check, |check, value| value.map_or(Validity::Ok, |value| lifted(check.validity(&value))));
         }
+        // `numeric_range` (the same idea under another name, from main) applies when `typed_range` is not set.
+        let typed_range = self.typed_range.clone().or_else(|| self.numeric_range.clone()).unwrap_or_else(|| self.range.clone());
+        if let Some(lengths) = self.lengths {
+            // The decimals below are in the stored unit; a length field keeps the shown unit's own. A set step is in the
+            // stored unit, so the field steps by it in the shown unit and snaps typed values to it; without one the field
+            // keeps the shown unit's own step. The key policy's amount is in the stored unit too, and the field's
+            // accessibility step is in the shown one; a pair with no scale shows the stored value, as the field does.
+            let access_step = self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0) * length_scale.unwrap_or(1.0);
+            let field = NumberField::length(name.clone(), bind, lengths)
+                .range(typed_range)
+                .scrub_by_label()
+                .pointer_modifiers(self.pointer_modifiers)
+                .scalar_access_step(access_step);
+            let field = match (self.set_step(), length_scale) {
+                (Some(step), Some(scale)) => field.step(step * scale).snap_typed(self.typed_decimals.is_none()),
+                _ => field,
+            };
+            return self.finish_field(field);
+        }
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
-            .range(self.range.clone())
+            .range(typed_range)
+            .round_trip_f32(self.round_trip_f32)
             .step(step)
             .snap_typed(typed_decimals.is_none() && self.set_step().is_some())
             .commit_decimals(typed_decimals.unwrap_or_else(|| decimals_for_step(step)))
-            .scrub_by_label();
+            .scrub_by_label()
+            .pointer_modifiers(self.pointer_modifiers)
+            .scalar_access_step(self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0));
         let field = match typed_decimals {
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
-        let field = if self.select_on_focus { field.select_on_focus() } else { field };
+        // Fixed decimals win over the most decimals and over the percent look.
+        let shown = match self.field_decimals {
+            FieldDecimals::Look => None,
+            FieldDecimals::Step => Some(decimals_for_step(step)),
+            FieldDecimals::Fixed(decimals) => Some(decimals),
+        };
+        let field = match shown {
+            Some(decimals) => field.fixed_decimals(decimals.min(12)),
+            None => field,
+        };
         let field = match self.unit_kind {
             Some(kind) => field.unit_kind(kind),
             None => field,
         };
+        self.finish_field(field)
+    }
+
+    /// `field` with the parts a length field and a plain one share: the scrub rate and reader, focus selection, sizing
+    /// and the unit text.
+    fn finish_field<'c>(&self, field: NumberField<'c>) -> NumberField<'c> {
+        let field = match self.scrub_step {
+            Some(rate) => field.scrub_step(rate),
+            None => field,
+        };
+        let field = match &self.number_codec {
+            Some(codec) => field.codec(codec.clone()),
+            None => field,
+        };
+        let field = if self.select_on_focus { field.select_on_focus() } else { field };
+        let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
         };
-        match &self.unit {
+        let field = match &self.unit {
             Some(unit) => field.unit(unit.clone()),
             None => field,
-        }
+        };
+        if self.blank { field.unit_placement(UnitPlacement::After) } else { field }
     }
 }
 
@@ -366,15 +560,16 @@ impl Component for SliderField<'_> {
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        // Hover-only geometry belongs to this real row, not a new focus stop or input proxy.
+        if self.key_policy.is_some_and(ScalarKeyPolicy::is_valid) { Sense::HOVER } else { Sense::empty() }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let shown = shown_of(cx.value());
         let name = cx.label();
         let look = self.look();
-        let slider = cx.child("slider", &mut look.slider(&name, shown, None, None), Proposal::Ideal);
-        let field = cx.child("field", &mut look.field(&name, shown, None), Proposal::Ideal);
+        let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
+        let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
         if cx.proposal == Proposal::Ideal {
             self.field_width = field.x;
         }
@@ -390,13 +585,29 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        craft_behavior::same_in_f32(*proposed, *host)
+        if self.round_trip_f32 { (*proposed as f32) == (*host as f32) } else { craft_behavior::same_in_f32(*proposed, *host) }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(policy) = self.key_policy.filter(|policy| policy.is_valid()) else { return };
+        let helper = self.look().slider(&cx.label(), shown_of(cx.value()), None, None);
+        while let Some((movement, modifiers)) = cx.intents().take_scalar_move() {
+            if !cx.resolved.enabled || cx.resolved.read_only || (cx.gesture().is_some() && !cx.in_wheel_run()) {
+                continue;
+            }
+            if let Some(next) = helper.scalar_nudged(policy, cx.value().copied(), movement, modifiers) {
+                if cx.in_wheel_run() {
+                    cx.commit();
+                }
+                cx.set(next);
+            }
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shown = shown_of(cx.value());
         let name = cx.label();
-        let look = self.look();
+        let look = Look { blank: self.blank_when_disabled && !cx.resolved.enabled, ..self.look() };
         let (track, field) = match self.layout {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
@@ -411,10 +622,10 @@ impl Component for SliderField<'_> {
         // The group has no stop, so its tooltip, and with it the reason it is disabled, is carried by the first stop.
         let face = self.track_face.take();
         let bind = self.value.reborrow();
-        let field_view = look.field(&name, shown, Some(bind.check_of()));
+        let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-        let slider = look.slider(&name, shown, Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {
@@ -450,6 +661,15 @@ impl Component for SliderField<'_> {
             }
         });
         cx.adopt(&dragged, &start, |value, mine| *mine = *value);
+        if cx.resolved.enabled
+            && !cx.resolved.read_only
+            && let Some(policy) = self.key_policy.filter(|policy| policy.is_valid())
+        {
+            register_scalar(
+                &cx.core.ctx,
+                ScalarRow::new(cx.id, dragged.response.id, policy, cx.visible, cx.response.layer_id).editor(typed.response.id),
+            );
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {

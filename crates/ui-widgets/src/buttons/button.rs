@@ -10,7 +10,7 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
@@ -203,8 +203,9 @@ pub struct Button<'a> {
     /// Whether a command button shows its command's chord after the label.
     #[prop]
     chord: ButtonChord,
-    /// The kind of popup the button opens: AccessKit reports it.
+    /// The kind of popup the button opens: AccessKit reports it, and, while selected, it shows the on look.
     #[prop(into)]
+    #[style_key]
     popup: Option<PopupKind>,
     /// Whether the popup the button opens is open, as the host knows it.
     #[prop(into)]
@@ -213,6 +214,11 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// The face pads its label by the tight gap at each side and is at least as wide as it is high: a bar's short
+    /// painted label ("F1", "+") packs as its icon buttons do.
+    #[style_key]
+    #[prop(flag)]
+    tight: bool,
 }
 
 impl<'a> Button<'a> {
@@ -235,6 +241,7 @@ impl<'a> Button<'a> {
             popup: None,
             expanded: None,
             arrangement: Arrangement::default(),
+            tight: false,
         }
         .label(label)
     }
@@ -295,13 +302,17 @@ impl<'a> Button<'a> {
     }
 }
 
-/// A side menu stands on the brand surface: its names and icons read in the ink of strong fills, a disabled page's
-/// dimmed, and its bands are that ink laid thinly over the brand colour (hover lighter than the page shown), not the
-/// panel's state fills, which painted a light band with dark text over the rail. The row of the page shown (`on`)
-/// keeps its band, so the menu marks where the page is. Returns the ink and the band fill, for every control of the
-/// place (`Button`, `IconButton`).
+/// A side menu's names and icons read in the ink of the surface it stands on, a disabled page's dimmed, and its bands
+/// are that ink laid thinly over the surface (hover lighter than the page shown), not the panel's state fills;
+/// translucent bands keep the rail's surface visible in every state. The row of the page shown (`on`) keeps its band,
+/// so the menu marks where the page is. Returns the ink and the band fill, for every control of the place (`Button`,
+/// `IconButton`).
 pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleColor>, craft_theme::Stateful<StyleColor>) {
-    let ink = cx.tokens.color.text.on_strong;
+    let ink = match cx.surface_ink {
+        Ink::OnDark => cx.tokens.color.text.on_strong,
+        Ink::Accent => cx.tokens.color.accent.text,
+        _ => cx.tokens.color.text.normal,
+    };
     let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
     let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
     let (clear, hover, shown) =
@@ -328,8 +339,23 @@ impl Component for Button<'_> {
             Some(tint) => ButtonStyle::tinted(cx, tint),
             None => ButtonStyle::of(cx),
         };
+        // A button that opens a popup shows the on look while selected, as a toggle does: a menu that picks a channel
+        // other than its default marks that it is set. A tinted face keeps its tint.
+        if key.popup.is_some() && key.tint.is_none() {
+            let (off, on) = (cx.variant_look(), face::on_parts(cx));
+            style.surface = face::on_surface(cx, &off, &on);
+            style.icon.color = style.icon.color.on(on.text.off);
+            style.text.color = style.text.color.on(on.text.off);
+        }
         if key.arrangement == Arrangement::Stacked {
-            style.metrics = face::stacked_metrics(cx, &cx.variant_look());
+            let parts = face::arranged_look(cx, key.arrangement);
+            style.surface = face::surface(cx, &parts);
+            style.metrics = face::stacked_metrics(cx, &parts);
+        }
+        if key.tight {
+            let gap = cx.tokens.space.gap.tight;
+            (style.metrics.padding.start, style.metrics.padding.end) = (gap, gap);
+            style.metrics.min_size.x = style.metrics.min_size.x.max(style.metrics.min_size.y);
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));
