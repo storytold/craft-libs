@@ -500,12 +500,10 @@ fn shapes_of_second_page(
     let tile = fixture.by_label("Page 2").expect("second page").rect;
     let shapes = fixture.frame_shapes();
     // Nothing painted anywhere is NaN or infinite (checked before the tile filter below, which a NaN rect never passes).
+    // A shape with nothing to show has no bounds, which is not NaN.
     for shape in &shapes {
-        match shape {
-            egui::Shape::Rect(rect) => assert!(rect.rect.min.is_finite() && rect.rect.max.is_finite(), "a rect is finite: {rect:?}"),
-            egui::Shape::Mesh(mesh) => assert!(mesh.vertices.iter().all(|vertex| vertex.pos.is_finite()), "a mesh is finite"),
-            _ => {}
-        }
+        let bounds = shape.visual_bounding_rect();
+        assert!(bounds == egui::Rect::NOTHING || (bounds.min.is_finite() && bounds.max.is_finite()), "a shape is finite: {shape:?}");
     }
     let rects: Vec<_> = shapes
         .iter()
@@ -545,7 +543,8 @@ fn frame_of_second_page(
 fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) -> egui::Rect {
     let (rects, _, meshes) = shapes_of_second_page(pages, arrangement);
     // The visible lines as long as a page's edge (the check box's is short).
-    let lines: Vec<_> = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.width() > 40.0).collect();
+    let lines: Vec<_> =
+        rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.size().max_elem() > 40.0).collect();
     assert!(!lines.is_empty(), "{label}: a line is drawn round the page");
     let first = lines[0].rect;
     let off_by = |a: egui::Rect, b: egui::Rect| [a.left() - b.left(), a.top() - b.top(), a.right() - b.right(), a.bottom() - b.bottom()];
@@ -555,7 +554,7 @@ fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrange
     }
     let placeholder = rects
         .iter()
-        .filter(|rect| rect.fill.a() > 0 && rect.rect.width() > 40.0)
+        .filter(|rect| rect.fill.a() > 0 && rect.rect.size().max_elem() > 40.0)
         .max_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
         .expect("the placeholder")
         .rect;
@@ -592,34 +591,58 @@ fn the_strip_placeholder_fills_the_cell_frame() {
     );
 }
 
-/// A page size that is tiny, huge, zero or not a number still gives a placeholder the frame agrees with, and no
-/// painted rect is NaN or infinite. Both sides scale together into 1..=65535, so the page's ratio is kept: 0.4 x 0.3 is
-/// 4:3 and 200000 x 100000 is 2:1, as the frame and the placeholder both show. A size that is not finite and positive
-/// is square; a 65535:1 sliver is as wide as the cell.
+/// The frame's width and height agree with `ratio` (width over height) to the whole pixel each side is rounded to.
+fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
+    let (wide, high) = (f64::from(frame.width()), f64::from(frame.height()));
+    let off = if ratio >= 1.0 { (wide / ratio - high).abs() } else { (wide - high * ratio).abs() };
+    assert!(off <= 2.5, "{label}: the frame {frame:?} has the page's ratio {ratio} within rounding (off by {off})");
+}
+
+/// A page size that is tiny, huge, zero or not a number still gives a placeholder the frame agrees with, and nothing
+/// painted is NaN or infinite. The page's ratio is kept, clamped to 1/64..64 (a 1e39 x 1 sliver is 64:1, 1 x 1e39
+/// is 1:64), so 0.4 x 0.3 is 4:3, 2.4 x 0.6 is 4:1 and 200000 x 100000 is 2:1; a size that is not finite and
+/// positive is square.
 #[trial]
 fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
-    // The width over the height the frame must have, where the page can show it.
     let cases = [
-        (1e39, 1.0, None),
-        (f64::NAN, f64::NAN, Some(1.0)),
-        (f64::INFINITY, 1.0, Some(1.0)),
-        (0.0, 0.0, Some(1.0)),
-        (0.4, 0.3, Some(4.0 / 3.0)),
-        (200_000.0, 100_000.0, Some(2.0)),
-        (3e-3, 1e-3, Some(3.0)),
+        (1e39, 1.0, 64.0),
+        (1.0, 1e39, 1.0 / 64.0),
+        (1e-6, 0.4, 1.0 / 64.0),
+        (f64::NAN, f64::NAN, 1.0),
+        (f64::INFINITY, 1.0, 1.0),
+        (0.0, 0.0, 1.0),
+        (0.4, 0.3, 4.0 / 3.0),
+        (0.8, 0.6, 4.0 / 3.0),
+        (2.4, 0.6, 4.0),
+        (200_000.0, 100_000.0, 2.0),
+        (3e-3, 1e-3, 3.0),
     ];
     for (width, height, ratio) in cases {
         let label = format!("{width} x {height}");
         let size = kurbo::Size::new(width, height);
-        let frame = one_outline_filled_by_the_placeholder(
-            &label,
-            SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), size]),
-            ThumbnailArrangement::Organize,
-        );
-        if let Some(ratio) = ratio {
-            let shown = f64::from(frame.width() / frame.height());
-            assert!((shown - ratio).abs() <= 0.03 * ratio, "{label}: the frame {frame:?} keeps the page's ratio {ratio} (is {shown})");
-        }
+        let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), size]);
+        let frame = one_outline_filled_by_the_placeholder(&label, pages, ThumbnailArrangement::Organize);
+        assert_frame_ratio(&label, frame, ratio);
+    }
+}
+
+/// The strip's cards take the first page's shape, so a hostile first page must not make every card millions of points
+/// tall: the first card's tile is finite and no taller than 64 times its width (plus its caption), and a normal first
+/// page of the same pages is far shorter.
+#[trial]
+fn a_hostile_first_page_keeps_the_strip_cards_bounded() {
+    let normal = kurbo::Size::new(595.0, 842.0);
+    for (width, height) in [(1e-6, 0.4), (1.0, 1e39), (f64::NAN, 1.0)] {
+        let label = format!("first page {width} x {height}");
+        let pages = SizedPages::failing_sizes([kurbo::Size::new(width, height), normal]);
+        let mut picked = Selection::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(ThumbnailArrangement::Strip).show(ui);
+        });
+        fixture.room(vec2(300.0, 800.0)).settle();
+        let tile = fixture.by_label("Page 1").expect("first page").rect;
+        assert!(tile.min.is_finite() && tile.max.is_finite(), "{label}: the card {tile:?} is finite");
+        assert!(tile.height() <= 64.0 * tile.width() + 100.0, "{label}: the card {tile:?} is no taller than 64 times its width");
     }
 }
 

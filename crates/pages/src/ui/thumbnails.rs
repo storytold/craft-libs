@@ -612,36 +612,21 @@ fn editing<'g>(
     }
 }
 
-/// Page `at`'s shape as two whole numbers in 1..=65535: the one shape the tile's frame and the placeholder are both
-/// drawn from, so they cannot disagree. A page in range keeps its sides in whole points; one that is not (under a
-/// point, or past 65535) has both sides scaled together until the longer is 65535, so the ratio is kept (to the
-/// rounding of the shorter side). A size that is not finite and positive is square.
-fn page_sides(source: &dyn PageSource, at: usize) -> (u16, u16) {
-    let size = source.page_size(at);
-    let (wide, high) = (size.width, size.height);
-    if !(wide.is_finite() && high.is_finite() && wide > 0.0 && high > 0.0) {
-        return (u16::MAX, u16::MAX);
-    }
-    let longer = wide.max(high);
-    if wide.min(high).round() >= 1.0 && longer.round() <= f64::from(u16::MAX) {
-        return (wide.round() as u16, high.round() as u16);
-    }
-    let side = |points: f64| {
-        // A ratio past 65535:1 keeps the shorter side at 1. A product that overflows to infinity clamps to the top.
-        let scaled = (points / longer * f64::from(u16::MAX)).round();
-        (scaled.clamp(1.0, f64::from(u16::MAX)) as u16).max(1)
-    };
-    (side(wide), side(high))
-}
+/// The widest a page's shape is taken to be over its height; the narrowest is one over it. Long receipts and banners
+/// stay within 64:1, while a hostile size (1e-6 x 0.4, or past 65535 a side) would make a strip card, which takes the
+/// first page's shape, millions of points tall.
+const MAX_PAGE_RATIO: f64 = 64.0;
 
-/// Page `at`'s width over its height, from the sides the frame uses.
+/// Page `at`'s width over its height: the one shape the tile's frame and the placeholder are both drawn from, so they
+/// cannot disagree. Square when the size is not finite and positive, else kept within 1/64 to 64.
 fn aspect_of(source: &dyn PageSource, at: usize) -> f32 {
-    let (wide, high) = page_sides(source, at);
-    f32::from(wide) / f32::from(high)
+    let size = source.page_size(at);
+    let sane = size.width.is_finite() && size.height.is_finite() && size.width > 0.0 && size.height > 0.0;
+    let ratio = if sane { size.width / size.height } else { 1.0 };
+    ratio.clamp(1.0 / MAX_PAGE_RATIO, MAX_PAGE_RATIO) as f32
 }
 
 /// Page `at`'s picture shape as the tile takes it.
 fn page_aspect(source: &dyn PageSource, at: usize) -> ThumbAspect {
-    let (wide, high) = page_sides(source, at);
-    ThumbAspect::new(wide, high)
+    ThumbAspect::from_ratio(aspect_of(source, at))
 }
