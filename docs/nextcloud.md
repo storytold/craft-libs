@@ -147,8 +147,8 @@ The Memories API is not documented as stable. It is detected at run time, and ca
 `InvalidAddress` is a server address that can't be used (e.g. `http://` for a host other than localhost), from
 `SignIn::start` or `Client::new`. `Error` is `#[non_exhaustive]`. Its `Display` is technical English for logs, not for
 users: an app maps each variant to its own translated text, and each variant's documentation says what it means for the
-user (e.g. `Unauthorized`: sign in again). `429` and `503` are retried with backoff, at most 3 times. Nextcloud's maintenance mode (`503` with
-`X-Nextcloud-Maintenance-Mode: 1`) is `RateLimited` at once, without retries.
+user (e.g. `Unauthorized`: sign in again). `429` and `503` are retried with backoff, at most 3 times. Nextcloud's
+maintenance mode (`503` with `X-Nextcloud-Maintenance-Mode: 1`) is `RateLimited` at once, without retries.
 
 ## Originals cache
 
