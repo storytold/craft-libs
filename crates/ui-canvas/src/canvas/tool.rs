@@ -642,7 +642,9 @@ impl<'a> ToolContext<'a> {
     }
 
     /// Hands `payload` to a drag session shown with `preview`: the content of the gesture the tool runs. The gesture
-    /// goes on; the tool keeps its `drag` calls until the release.
+    /// goes on; the tool keeps its `drag` calls until the release. When the app stops showing the canvas for a pass,
+    /// the tool's gesture ends with a `CancelReason::Removed` cancel once the canvas shows again, and the session runs
+    /// on until its button is released.
     pub fn start_drag<P: Clone + Send + Sync + 'static>(&mut self, payload: P, preview: DragPreview) {
         self.requests.drag = Some(DragRequest { payload: Arc::new(payload), also: None, preview });
     }

@@ -1447,8 +1447,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.ending = None;
             self.ended_session = false;
             // The runtime ends a session only on its button's release, Escape or blur; a cancel made here ends it too.
-            // It returns at once when the runtime ended the session already.
-            if active.started {
+            // It returns at once when the runtime ended the session already. A canvas shown again after a pass away
+            // (`Removed`) leaves the session running: the button still holds it, and its release drops it.
+            if active.started && reason != CancelReason::Removed {
                 drag::cancel(self.ctx, reason);
             }
             self.requests.readout = None;

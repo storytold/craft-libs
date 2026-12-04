@@ -1174,7 +1174,11 @@ impl CanvasTool for DropperTool {
         self.seen.borrow_mut().push(("release", cx.over_drop_target()));
     }
 
-    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if reason == CancelReason::Removed {
+            self.seen.borrow_mut().push(("removed", cx.over_drop_target()));
+        }
+    }
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
@@ -1227,6 +1231,46 @@ fn a_tools_start_drag_session_reaches_a_target_and_the_tool_reads_over_drop_targ
     fixture.frame(vec![pointer::release(away)]).idle(1);
     assert_eq!(seen.borrow().last(), Some(&("release", false)), "a release off the target reads none: {:?}", seen.borrow());
     assert_eq!(taken.borrow().clone(), vec![7], "a release off the target drops nothing");
+}
+
+/// A canvas the app stops showing while its tool's drag session runs (another document shown in its place) ends the
+/// tool's press with one `Removed` cancel when it shows again, and the session goes on: the button still holds it, so
+/// the release over a target drops there.
+#[trial]
+fn a_session_started_by_a_tool_outlives_its_canvas_being_hidden_for_a_pass() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(DropperTool { seen: Rc::clone(&seen) }));
+    let shown = Rc::new(Cell::new(true));
+    let (shown_tool, shown_taken, shows) = (Rc::clone(&tool), Rc::clone(&taken), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        if shows.get() {
+            Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+                }
+            });
+        }
+        DropSlot { common: Common::new(), taken: &shown_taken }.id_salt("slot").show_at(ui, TARGET.translate(room.min.to_vec2()));
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let (at, slot) = (room.center(), TARGET.translate(room.min.to_vec2()).center());
+    let ctx = fixture.ctx().clone();
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.5))]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the tool's drag starts a session");
+    shown.set(false);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.75))]).idle(1);
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(slot)]).idle(1);
+    assert_eq!(seen.borrow().iter().filter(|(call, _)| *call == "removed").count(), 1, "the press ends once: {:?}", seen.borrow());
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the session runs on while the button holds it");
+    fixture.frame(vec![pointer::release(slot)]).idle(1);
+    assert_eq!(taken.borrow().clone(), vec![7], "the release over the target drops there");
+    assert!(drag::active::<Parcel>(&ctx).is_none(), "the session ends at its release");
 }
 
 /// A tool that asks for a repaint in every drag, as a brush that previews its stroke does.
