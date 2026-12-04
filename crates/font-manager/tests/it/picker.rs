@@ -433,6 +433,17 @@ fn an_indic_face_passes_its_own_scripts_filter() {
     assert!(with(FontScript::Gujarati).is_empty(), "nothing covers Gujarati: {:?}", with(FontScript::Gujarati));
 }
 
+/// A served family has no local face, so its scripts are unknown: a script filter keeps it listed.
+#[trial]
+fn a_script_filter_keeps_a_served_family() {
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Thai);
+    let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec!["Gotham".to_owned()], FontPickerSettings::default(), Some(filters));
+    open(&mut fx);
+    assert!(present(&fx, "Gotham"), "the served family lists");
+    assert!(!present(&fx, "Inter"), "a local family without Thai is filtered out");
+}
+
 #[trial]
 fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order() {
     let catalog = three_faces();
@@ -966,7 +977,7 @@ fn mesh_tints(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::Colo
 }
 
 /// The painted tint colours of the missing-font warning icon in `mode`/`contrast`, enabled or disabled, together with
-/// the theme's `status.warn.fg`, `text.normal` and `text.disabled` colours.
+/// the theme's `status.warn.solid` (at 3:1 on the well), `text.normal` and `text.disabled` colours.
 fn missing_warning_colors(
     mode: craft_theme::Mode,
     contrast: craft_theme::Contrast,
@@ -990,36 +1001,38 @@ fn missing_warning_colors(
             .shown_as("Inter")
             .enabled(enabled)
             .show(ui);
-        held.set((Some(out.edit.response.id), color(tokens.status.warn.fg.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
+        // The warning ink: the solid, pushed to the non-text minimum on the field's well.
+        let warn = craft_theme::ensure_contrast(tokens.status.warn.solid, tokens.surface.sunken, craft_theme::non_text_contrast_min(contrast));
+        held.set((Some(out.edit.response.id), color(warn.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
     });
     fx.theme(mode, contrast);
     fx.in_room(Room::Window);
     fx.settle();
-    let (id, warn_fg, text_normal, text_disabled) = seen.get();
+    let (id, warn_solid, text_normal, text_disabled) = seen.get();
     let picker = id.expect("the picker");
     let mark = fx.part_rect(picker, PartKey::new("missing")).expect("the field carries a mark while the family is not installed");
     let mut tints = Vec::new();
     mesh_tints(&fx.frame_shapes(), mark, &mut tints);
     tints.dedup();
-    (tints, warn_fg, text_normal, text_disabled)
+    (tints, warn_solid, text_normal, text_disabled)
 }
 
 #[trial]
-fn the_missing_font_warning_icon_paints_in_status_warn_fg_and_dims_when_disabled() {
+fn the_missing_font_warning_icon_paints_in_status_warn_solid_and_dims_when_disabled() {
     use craft_theme::{Contrast, Mode};
 
     for (mode, contrast) in [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Dark, Contrast::High)] {
-        let (tints, warn_fg, text_normal, _) = missing_warning_colors(mode, contrast, true);
-        assert_ne!(warn_fg, text_normal, "{mode:?} {contrast:?}: warning ink differs from neutral text ink");
+        let (tints, warn_solid, text_normal, _) = missing_warning_colors(mode, contrast, true);
+        assert_ne!(warn_solid, text_normal, "{mode:?} {contrast:?}: warning ink differs from neutral text ink");
         assert!(!tints.is_empty(), "{mode:?} {contrast:?}: the missing-font warning icon paints");
         assert!(
-            tints.iter().all(|tint| *tint == warn_fg),
-            "{mode:?} {contrast:?}: the warning icon paints in status.warn.fg {warn_fg:?}, not {tints:?}"
+            tints.iter().all(|tint| *tint == warn_solid),
+            "{mode:?} {contrast:?}: the warning icon paints in status.warn.solid {warn_solid:?}, not {tints:?}"
         );
     }
 
-    let (tints, warn_fg, _, text_disabled) = missing_warning_colors(Mode::Dark, Contrast::Standard, false);
-    assert_ne!(text_disabled, warn_fg, "disabled ink differs from warning ink");
+    let (tints, warn_solid, _, text_disabled) = missing_warning_colors(Mode::Dark, Contrast::Standard, false);
+    assert_ne!(text_disabled, warn_solid, "disabled ink differs from warning ink");
     assert!(!tints.is_empty(), "a disabled picker still paints its warning icon");
     assert!(
         tints.iter().all(|tint| *tint == text_disabled),
@@ -1454,4 +1467,55 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
     assert!(present(&fx, "Noto Sans CJK SC"), "plain picker with East Asian filter lists CJK font");
     assert!(!present(&fx, "Inter"), "plain picker with East Asian filter excludes Latin font");
     assert!(!present(&fx, "Sarabun"), "plain picker with East Asian filter excludes Thai font");
+}
+
+/// In the `Toolbar` layout the host's scripts make a Script select in the filter row: a pick from it narrows the
+/// list to the faces of that script, as the script chips do in the `Chips` layout.
+#[trial]
+fn the_toolbar_script_select_filters_by_script() {
+    let deva = face_mapping("Test Devanagari", &['\u{0915}', '\u{093E}']);
+    let catalog = catalog_of(&[INTER_REGULAR, &deva]);
+    let picked = Rc::new(RefCell::new(FontFilters::default()));
+    let kept = Rc::clone(&picked);
+    let mut family = "Inter".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut filters = kept.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .scripts(&[FontScript::Latin, FontScript::Devanagari])
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    let inters = |fx: &Fixture| fx.texts().iter().filter(|painted| painted.text.contains("Inter")).count();
+    let before = inters(&fx);
+    let select = fx.by_label("Script").expect("the Script select in the toolbar row");
+    fx.click(&select);
+    fx.settle();
+    let devanagari = fx.by_label("Devanagari").expect("the select lists the host's scripts");
+    fx.click(&devanagari);
+    fx.settle();
+    assert_eq!(picked.borrow().script, Some(FontScript::Devanagari), "the pick is the filters' script");
+    assert!(inters(&fx) < before, "a Latin-only family leaves the list ({} of {before} left)", inters(&fx));
+}
+
+/// A kept script the host no longer offers still narrows the list, so the closed Script select names it rather than
+/// showing a blank face.
+#[trial]
+fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let mut family = "Inter".to_owned();
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Thai);
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .scripts(&[FontScript::Latin, FontScript::Devanagari])
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    assert!(present(&fx, "Thai"), "the closed select names the kept script");
 }
