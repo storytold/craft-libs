@@ -149,6 +149,9 @@ pub struct Select<'a, T: Value + 'static> {
     /// if supplied, receives the bound value. This adds no option to the list.
     #[prop(into)]
     unlisted_label: Option<Label>,
+    /// Shown, muted, and read as the accessible value while the value is mixed; the pickers' "Mixed" without it.
+    #[prop(into)]
+    mixed_label: Option<Label>,
     /// Adds the host's content to each entry's row.
     #[prop(func = "Fn(&T, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, T>>,
@@ -193,6 +196,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             list_width: None,
             placeholder: None,
             unlisted_label: None,
+            mixed_label: None,
             decorate: None,
             picture: None,
             picture_only: false,
@@ -214,6 +218,11 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             Some(label) => (Some(label), false),
             None => (self.placeholder.as_ref(), true),
         }
+    }
+
+    /// The unresolved word a mixed value shows: the [`mixed_label`](Select::mixed_label), else the pickers' word.
+    fn mixed_word(&self, words: &PickerWords) -> Label {
+        self.mixed_label.clone().unwrap_or_else(|| words.mixed.clone())
     }
 
     /// The unresolved face text and whether it stands in for a pick.
@@ -346,7 +355,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     /// cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
     /// texts and pictures stay the same (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let mixed = cx.words::<PickerWords>().mixed.clone();
+        let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
         let face = |(text, picture): (Label, bool)| cx.face(self.sized_face(text, picture, fit));
         let size = if self.look == SelectLook::Quiet {
@@ -417,16 +426,20 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The picked entry's place among the entries that can be picked, shown as its label, so AccessKit steps and sets it.
-    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face.
+    /// A value that names no entry reads as its unlisted label or placeholder, and a mixed value as its mixed word, as
+    /// shown on the face.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let stops = step_stops(self.entries);
         let range = 0.0..=stops.len().saturating_sub(1) as f64;
         let held = self.position(cx.value());
-        let unlisted = self.unlisted_face().0.filter(|_| held.is_none() && cx.value().is_some());
+        let unheld = match cx.value() {
+            Some(_) => self.unlisted_face().0.cloned().filter(|_| held.is_none()),
+            None => Some(self.mixed_word(&cx.words::<PickerWords>())),
+        };
         let numeric = match held.and_then(|held| stops.iter().position(|&stop| stop == held)) {
             Some(at) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
-            None => match unlisted {
-                Some(text) => Numeric::empty(range).text(cx.env.resolve(text).as_str()),
+            None => match unheld {
+                Some(text) => Numeric::empty(range).text(cx.env.resolve(&text).as_str()),
                 None => Numeric::empty(range),
             },
         };
@@ -531,7 +544,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let held = self.position(cx.value());
-        let mixed = cx.words::<PickerWords>().mixed.clone();
+        let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let (text, muted) = self.shown(cx.value(), &mixed);
         let text = text.map_or(Label::Empty, |text| cx.env.resolve(text));
         let mut face = SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0));
