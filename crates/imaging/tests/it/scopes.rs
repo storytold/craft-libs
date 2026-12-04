@@ -4,7 +4,7 @@
 use craft_behavior::EditEvent;
 use craft_imaging::ui::{
     ChannelColor, HistogramSet, LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeCells, ScopeChannel, ScopeTarget, ScopeWords, ToneZone,
-    ToneZones, VectorscopeFrame, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues, video_scope_cells,
+    ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues, video_scope_cells,
 };
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
@@ -210,6 +210,41 @@ fn vectorscope_reds(targets: Vec<ScopeTarget>) -> (usize, usize) {
         .count();
     let dots = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if red(circle.fill))).count();
     (outlines, dots)
+}
+
+/// The stroked rings, the straight lines, the filled dots and the hue letters of an empty vectorscope without targets
+/// under `graticule`.
+fn graticule_marks(graticule: VectorscopeGraticule) -> (usize, usize, usize, usize) {
+    let mut fixture = Fixture::new(move |ui| {
+        let counts = [0; 16];
+        let frame = VectorscopeFrame::new(&counts, 4, 4, None);
+        with_env(
+            ui,
+            |env| {
+                env.values.set(graticule);
+            },
+            |ui| VectorscopePlot::new("Vectorscope", &frame).show(ui),
+        );
+    });
+    fixture.room(egui::vec2(300.0, 300.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let rings = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if circle.stroke.width > 0.0 && circle.radius > 8.0)).count();
+    let lines = shapes.iter().filter(|shape| matches!(shape, Shape::LineSegment { .. }) || matches!(shape, Shape::Path(path) if !path.closed && path.points.len() == 2)).count();
+    let dots = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if circle.fill.a() > 0 && circle.radius < 8.0)).count();
+    let letters = fixture.texts().iter().filter(|run| ["R", "Y", "G", "C", "B", "M"].contains(&run.text.as_str())).count();
+    (rings, lines, dots, letters)
+}
+
+/// A video editor's graticule is the ticked outer ring and a half ring (fewer rings than the image editor's four), its
+/// many degree ticks and two axes in place of six spokes, and its hue letters alone, with no spoke dots.
+#[trial]
+fn the_degrees_graticule_ticks_its_ring_and_writes_its_letters_without_dots() {
+    let (rings, spokes, spoke_dots, _) = graticule_marks(VectorscopeGraticule::Rings);
+    let (ticked, lines, dots, letters) = graticule_marks(VectorscopeGraticule::Degrees);
+    assert!(ticked < rings, "fewer rings: {ticked} against {rings}");
+    assert!(lines > spokes, "degree ticks and axes outnumber the spokes: {lines} against {spokes}");
+    assert!(spoke_dots > 0 && dots == 0, "no spoke dots ({dots}) where the rings' spokes end in them ({spoke_dots})");
+    assert!(letters >= 6, "the hues are lettered: {letters}");
 }
 
 /// A target's box takes its hue, as production's colour-bar boxes do; with targets the boxes mark the hues, so the

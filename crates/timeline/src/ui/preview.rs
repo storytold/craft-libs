@@ -62,6 +62,18 @@ fn crop_uv(crop: [f32; 4]) -> Rect {
     Rect::from_min_max(pos2(left, top), pos2((1.0 - right).max(left + 0.01), (1.0 - bottom).max(top + 0.01)))
 }
 
+/// What a preview's [`outline`](FramePreview::outline) runs round.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum OutlineAround {
+    /// The fitted frame, just inside it: the side of a trim that the keys move.
+    #[default]
+    Picture,
+    /// The whole view, just inside its edge, at a hairline: a view that follows another (a monitor ganged to the
+    /// Program monitor), whatever the picture's aspect leaves round it.
+    View,
+}
+
 /// The style of the preview: the status line's look.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -72,6 +84,7 @@ pub struct PreviewStyle {
     #[style(text)]
     status: TextLook,
     outline: Option<StyleColor>,
+    around: OutlineAround,
     letterbox: Letterbox,
 }
 
@@ -98,10 +111,14 @@ pub struct FramePreview<'a> {
     /// of this size, as it fits a frame, with the status centred in it.
     #[prop(quantity = "pixels")]
     blank: Option<Vec2>,
-    /// Strokes the fitted frame rect, just inside the frame, in this tone's ink.
+    /// Strokes the outline [`outline_around`](Self::outline_around) gives, in this tone's ink.
     #[style_key]
     #[prop]
     outline: Option<Tone>,
+    /// What the outline runs round: the fitted frame by default.
+    #[style_key]
+    #[prop]
+    outline_around: OutlineAround,
 }
 
 /// A host's frame for a picture laid out at a size in points: the texture and its size in pixels, `None` for none.
@@ -113,12 +130,24 @@ pub(crate) type PictureProvider<'a> = Box<dyn FnMut(usize, Vec2) -> Option<(Text
 impl<'a> FramePreview<'a> {
     /// A preview named `label` of `frame` (texture and size in pixels); `None` shows the status alone.
     pub fn new(label: impl Into<Label>, frame: Option<(TextureId, Vec2)>) -> Self {
-        FramePreview { common: Common::new(), frame, provider: None, fit: FrameFit::Letterbox, status: None, blank: None, outline: None }.label(label)
+        FramePreview { common: Common::new(), frame, provider: None, fit: FrameFit::Letterbox, status: None, blank: None, outline: None, outline_around: OutlineAround::Picture }
+            .label(label)
     }
 
     fn status_text(&self) -> Option<&str> {
         self.status.as_ref().map(Label::as_str).filter(|text| !text.is_empty())
     }
+}
+
+/// The preview's outline round the fitted frame `picture` or round the whole view, inside it, so a frame that spans
+/// its box keeps all four sides of its outline in view.
+fn paint_outline(ui: &mut PaintUi<'_>, cx: &Cx<'_, FramePreview<'_>>, picture: Rect) {
+    let Some(color) = cx.style.outline else { return };
+    let (rect, width) = match cx.style.around {
+        OutlineAround::Picture => (picture, StrokeWidth::Medium),
+        OutlineAround::View => (cx.rect, StrokeWidth::Hairline),
+    };
+    ui.draw().stroke_placed(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokePlace::Inside, width, color);
 }
 
 impl Component for FramePreview<'_> {
@@ -136,6 +165,7 @@ impl Component for FramePreview<'_> {
             metrics: Metrics::new(),
             status: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
             outline: key.outline.map(|tone| cx.tone(tone)),
+            around: key.outline_around,
             letterbox: cx.env::<Letterbox>(),
         }
     }
@@ -171,10 +201,7 @@ impl Component for FramePreview<'_> {
                 }
                 let (target, uv) = frame_rect(area, size, self.fit);
                 ui.content_painter(cx).picture(texture, target, uv, 0.0);
-                // Inside the frame, so a frame that spans its box keeps all four sides of its outline in view.
-                if let Some(color) = cx.style.outline {
-                    ui.draw().stroke_placed(&PaintShape::Rect(target, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Medium, color);
-                }
+                paint_outline(ui, cx, target);
                 if let (Some(run), Some(line)) = (run, line) {
                     let at = Rect::from_min_size(pos2(rect.center().x - line.x / 2.0, rect.max.y - line.y), line);
                     ui.draw().text(at, &run);
@@ -190,9 +217,7 @@ impl Component for FramePreview<'_> {
                     }
                     None => rect,
                 };
-                if let Some(color) = cx.style.outline {
-                    ui.draw().stroke_placed(&PaintShape::Rect(target, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Medium, color);
-                }
+                paint_outline(ui, cx, target);
                 if let (Some(run), Some(line)) = (run, line) {
                     ui.draw().text(Rect::from_center_size(target.center(), line), &run);
                 }

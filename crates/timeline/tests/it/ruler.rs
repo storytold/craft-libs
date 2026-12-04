@@ -64,6 +64,48 @@ fn a_wheel_over_the_ruler_zooms_the_timeline_about_the_pointer() {
     assert!(view.borrow().points_per_second > focused, "the focused ruler passed the wheel to the view");
 }
 
+/// A monitor's ruler draws its playhead as the head alone: no line rises from the head through the marker row above
+/// it.
+#[trial]
+fn nothing_rises_above_a_monitor_rulers_playhead_head() {
+    let playhead_at = Tick::from_seconds_f64(10.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let mut playhead = playhead_at;
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, Tick::from_seconds_f64(60.0)).strip().show(ui, |ui, _| {
+            with_env(
+                ui,
+                |env| {
+                    env.values.set(MarkerPlacement::InRuler);
+                },
+                |ui| {
+                    TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).show(ui);
+                },
+            );
+        });
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    let x = ruler.left() + (10.0 * POINTS_PER_SECOND) as f32;
+    let shapes = fixture.frame_shapes();
+    // The head is the one shape across the playhead wider than a line and narrower than the ruler's own fill.
+    let heads: Vec<Rect> = shapes
+        .iter()
+        .map(|shape| shape.visual_bounding_rect())
+        .filter(|bounds| bounds.min.x < x && bounds.max.x > x && bounds.width() > 4.0 && bounds.width() < ruler.width() / 4.0)
+        .collect();
+    let head = *heads.first().expect("the playhead's head");
+    assert!(ruler.top() < head.top() - 1.0, "the ruler has room above the head: {ruler:?}, {head:?}");
+    let rising: Vec<Rect> = shapes
+        .iter()
+        .map(|shape| shape.visual_bounding_rect())
+        .filter(|bounds| bounds.width() < 2.0 && (bounds.center().x - x).abs() < 1.0 && bounds.top() < head.top() - 0.5)
+        .collect();
+    assert!(rising.is_empty(), "a line rises above the playhead's head at {head:?}: {rising:?}");
+}
+
 #[trial]
 fn split_edit_marks_sit_under_the_tick_labels_video_above_audio() {
     let mut fixture = Fixture::new(|ui| {

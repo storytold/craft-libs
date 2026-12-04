@@ -8,7 +8,7 @@ use super::zones::ZONE;
 use super::{
     COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, LevelCodes,
     LevelFrame, LevelScale, ScopeCells, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeTarget, ScopeView,
-    ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
+    ToneZone, ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
 };
 use crate::scopes::{ChannelMask, ClippingMask, HUES, SATURATIONS, Vectorscope, hue_saturation};
 use crate::ui::histogram::ChannelColor;
@@ -266,6 +266,29 @@ fn vectorscope_targets(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let targets = [ScopeTarget::new(0.0, 0.75, "R", true), ScopeTarget::new(0.5, 0.6, "C", false)];
     let frame = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None).targets(&targets);
     VectorscopePlot::new("Vectorscope", &frame).show(ui).into()
+}
+
+/// [`VectorscopeGraticule::Degrees`], a video editor's graticule: the ticked outer ring, the half ring and the axes,
+/// hairline targets captioned out along their hues; and with no targets, plain hue letters.
+#[story(VectorscopePlot<'static>, covers = [], drive = Drive::Never, title = "Degrees graticule")]
+fn vectorscope_degrees(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let counts = Vectorscope::from_rgba(&scope_pixels());
+    let targets = [ScopeTarget::new(0.0, 0.75, "R", true), ScopeTarget::new(0.5, 0.6, "C", false)];
+    let with_targets = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None).targets(&targets);
+    let lettered = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None);
+    with_env(
+        ui,
+        |env| {
+            env.values.set(VectorscopeGraticule::Degrees);
+        },
+        |ui| {
+            ui.horizontal(|ui| {
+                VectorscopePlot::new("Vectorscope with targets", &with_targets).show(ui);
+                VectorscopePlot::new("Vectorscope", &lettered).show(ui).into()
+            })
+            .inner
+        },
+    )
 }
 
 fn video_story(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale) -> StoryOutput {

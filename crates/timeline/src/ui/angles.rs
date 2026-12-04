@@ -378,6 +378,9 @@ impl Component for AngleCells<'_> {
             fill_letterbox(ui, rect);
         }
         let draw = ui.draw();
+        // Each caption stands inside where the active outline runs, so the outline frames it rather than crossing it,
+        // in every cell alike.
+        let outline = cx.style.inset + draw.width(StrokeWidth::Heavy);
         for (i, cell) in self.cells.iter().take(self.count()).enumerate() {
             let r = self.cell_rect(rect, i, cx.flow.is_rtl());
             if cx.part_if_declared(CELL.at(i as u64)).is_some_and(|p| p.hovered) {
@@ -396,9 +399,10 @@ impl Component for AngleCells<'_> {
             }
             let caption = cx.env.resolve(&cell.caption);
             let run = TextRun::new(caption.as_str()).role(TypeRole::Caption).color(cx.style.caption).elide();
-            let layout = draw.layout(&run, (r.width() - cx.style.chip_horizontal_padding).max(0.0));
+            let room = r.shrink(outline + cx.style.chip_margin);
+            let layout = draw.layout(&run, (room.width() - cx.style.chip_horizontal_padding).max(0.0));
             let chip = Rect::from_min_size(
-                pos2(r.left() + cx.style.chip_margin, r.bottom() - layout.size().y - cx.style.chip_horizontal_padding - cx.style.chip_margin),
+                pos2(room.left(), room.bottom() - layout.size().y - cx.style.chip_horizontal_padding),
                 layout.size() + Vec2::splat(cx.style.chip_horizontal_padding),
             );
             draw.fill(&PaintShape::Rect(chip, cx.style.radius), cx.style.chip);

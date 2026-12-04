@@ -20,7 +20,7 @@ use crate::primitives::{PaintShape, RectSide, RulerFace, StrokeWidth, TextRun, T
 use crate::runtime::env::{Label, UnitKind};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::Remember as _;
-use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::geometry::{across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
@@ -174,9 +174,22 @@ pub enum RulerNumbers {
 /// The type role of the tick labels.
 const LABEL_ROLE: TypeRole = TypeRole::Caption;
 
-/// A strip is as thick as its tick labels and the gap above them need, and no thinner than a small icon.
-fn thickness(tokens: &UiTokens) -> f32 {
-    tokens.size.icon.sm.max(tokens.typography.get(LABEL_ROLE).line_height + tokens.space.gap.tight)
+/// The widest number an upright left strip writes whole: hundreds read whole, and a thousand's last digit is cut at the
+/// strip's edge.
+const UPRIGHT_SAMPLE: &str = "888";
+
+/// A strip is as thick as its tick labels and the gap above them need, and no thinner than a small icon. Upright
+/// numbers read across the left strip, so there it is also as thick as an upright number and the gap before it; the
+/// two strips stay one thickness, so the corner stays square.
+fn thickness(cx: &StyleCx<'_>) -> f32 {
+    let tokens = cx.tokens;
+    let gap = tokens.space.gap.tight;
+    let across = match cx.env::<RulerNumbers>() {
+        RulerNumbers::Stacked => 0.0,
+        // A laid-out label is a whole number of points wide.
+        RulerNumbers::Upright => cx.text_width(LABEL_ROLE, UPRIGHT_SAMPLE).ceil() + gap,
+    };
+    tokens.size.icon.sm.max(tokens.typography.get(LABEL_ROLE).line_height + gap).max(across)
 }
 
 /// The top strip, the left strip and the corner inside `rect`.
@@ -302,7 +315,7 @@ impl<'a> Rulers<'a> {
 
     /// The part of the canvas's rect `full` inside the strips: where the view lies.
     pub fn content_rect(cx: &StyleCx<'_>, full: Rect) -> Rect {
-        Self::content_rect_of(full, thickness(cx.tokens))
+        Self::content_rect_of(full, thickness(cx))
     }
 
     /// The top strip, the left strip and the corner where they meet inside the canvas's rect `full`, each as thick as
@@ -310,7 +323,7 @@ impl<'a> Rulers<'a> {
     pub fn strips(ui: &egui::Ui, full: Rect) -> (Rect, Rect, Rect) {
         let env = crate::runtime::env::Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
-        strips(full, thickness(cx.tokens))
+        strips(full, thickness(&cx))
     }
 
     /// The ticks of one ruler over `values` (ruler units from the zero point): the one tick rule of every ruler, so a
@@ -442,7 +455,7 @@ impl Component for Rulers<'_> {
         let c = &cx.tokens.color;
         RulersStyle {
             metrics: Metrics::new(),
-            thickness: thickness(cx.tokens),
+            thickness: thickness(cx),
             pad: cx.tokens.space.gap.tight,
             pitch: cx.tokens.typography.get(LABEL_ROLE).size,
             face: key.face.unwrap_or(RulerFace::of(cx.set())),

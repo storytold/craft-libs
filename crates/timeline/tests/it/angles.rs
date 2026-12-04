@@ -99,6 +99,36 @@ fn angle_grid_reports_a_secondary_activation_apart_from_a_press() {
     assert_eq!(seen.borrow().1.len(), 3, "and no secondary activation");
 }
 
+/// The active cell's caption plate stands inside the active outline, which frames it rather than running across it.
+#[trial]
+fn the_active_angles_caption_stands_inside_its_outline() {
+    let mut fixture = Fixture::new(|ui| {
+        let cells: Vec<_> = ["Angle one", "B", "C", "D"].into_iter().map(AngleCell::new).collect();
+        let _ = AngleGrid::new("Angles", &cells, 2, 2).active(0).show(ui);
+    });
+    fixture.room(egui::vec2(400.0, 300.0)).settle();
+    let cell = fixture.by_label("Angle one").expect("the active cell").rect;
+    let caption = fixture.texts().iter().find(|run| run.text == "Angle one").map(|run| run.rect).expect("the caption");
+    let shapes = fixture.frame_shapes();
+    let outline = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.stroke.width > 1.0 && cell.contains_rect(r.rect) => Some((shape.visual_bounding_rect(), r.stroke.width)),
+            _ => None,
+        })
+        .expect("the active outline");
+    let inner = outline.0.shrink(outline.1);
+    let plate = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.fill.a() > 0 && r.rect.contains_rect(caption) && r.rect.width() < cell.width() / 2.0 => Some(r.rect),
+            _ => None,
+        })
+        .next()
+        .expect("the caption's plate");
+    assert!(inner.contains_rect(plate), "the caption's plate {plate:?} stands inside the outline's inner edge {inner:?}");
+}
+
 /// The Record chip stands in the view's top start corner a regular pad in, as production's did: where the grid
 /// letterboxes its picture it stays in that corner, off the picture.
 #[trial]

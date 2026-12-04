@@ -725,7 +725,7 @@ impl Component for TimelineView<'_> {
             metrics: Metrics::new(),
             // The bar's thumb ends zoom; the app's root look says whether they show grips.
             look: cx.scroll_bar_of(ScrollBarKind::Docked).zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
-            playhead: cx.color(cx.tokens.color.accent.solid),
+            playhead: cx.color(cx.tokens.color.line.focus),
             snap: cx.color(cx.tokens.color.overlay.line),
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,

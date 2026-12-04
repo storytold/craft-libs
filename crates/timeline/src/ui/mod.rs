@@ -70,7 +70,7 @@ pub use markers::{
 };
 pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
 pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};
-pub use preview::{FrameFit, FramePreview, Letterbox, frame_rect};
+pub use preview::{FrameFit, FramePreview, Letterbox, OutlineAround, frame_rect};
 pub use property_rows::{
     Cell, KeyEvents, NavigatorState, PropertyRowInfo, PropertyRows, PropertyRowsOutput, PropertyRowsWords, RowEvent, RowKey, RowKind,
 };

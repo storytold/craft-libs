@@ -605,13 +605,13 @@ impl TimelineRuler<'_> {
     }
 }
 
-/// The playhead: a line across the whole ruler under a pentagon head, square above its point, that stands on the
-/// bottom edge of `rect`, on the tick row, so it leaves the markers and the tick labels clear.
+/// The playhead's head: a pentagon, square above its point, that stands on the bottom edge of `rect`, on the tick row,
+/// so it leaves the markers and the tick labels clear. Nothing rises above it; the playhead's line runs down from its
+/// point, through the lanes the view draws below.
 fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick, rect: Rect) {
     let style = cx.style;
     let draw = ui.draw();
     let x = axis.x_of(shown, rect.left());
-    draw.stroke(&PaintShape::Path(vec![Pos2::new(x, cx.rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
     let half = style.head_width / 2.0;
     let tip = rect.bottom();
     let top = (tip - style.head_height).max(rect.top());
@@ -680,7 +680,7 @@ impl Component for TimelineRuler<'_> {
             bar: cx.color(c.text.faint),
             cap: cx.color(c.text.normal),
             bracket: cx.color(c.text.muted),
-            head: cx.color(c.accent.solid),
+            head: cx.color(c.line.focus),
             rendered: cx.color(c.data.green),
             real_time: cx.color(c.data.yellow),
             needs_render: cx.color(c.data.red),

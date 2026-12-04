@@ -162,7 +162,8 @@ pub struct VideoScopes<'a> {
     /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
-    /// Strokes the scopes' whole area outside its edge in this tone's ink, as a monitor's picture outline does.
+    /// Strokes the scopes' whole area just inside its edge in this tone's ink, at a hairline, as a ganged monitor's view
+    /// outline does.
     #[prop]
     outline: Option<Tone>,
 }
@@ -366,7 +367,7 @@ impl Component for ScopeWell {
     }
 }
 
-/// The scopes' outline: the area's edge stroked outside in a tone's ink. Not interactive, and no node of its own.
+/// The scopes' outline: the area's edge stroked inside in a tone's ink. Not interactive, and no node of its own.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(sample = ScopesOutline::sample)]
 struct ScopesOutline {
@@ -414,7 +415,8 @@ impl Component for ScopesOutline {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(ink) = cx.style.ink {
-            ui.draw().stroke_placed(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Medium, ink);
+            // Inside the area: the outline paints within its own rect, as a ganged monitor's picture view's does.
+            ui.draw().stroke_placed(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Hairline, ink);
         }
     }
 

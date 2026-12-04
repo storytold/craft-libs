@@ -105,7 +105,7 @@ pub use raw_develop::{
 pub use scopes::{
     COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet,
     ScopeChannel, ScopeCommand, ScopeFrame, ScopeMenuAction, ScopePanel, ScopePanelOutput, ScopePanelState, ScopeReadout, ScopeSettings, ScopeSource,
-    ScopeView, ScopeWords, ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot, ZoneScale, ZoneValues, scope_point,
+    ScopeView, ScopeWords, ToneZone, ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, ZoneScale, ZoneValues, scope_point,
 };
 pub use scopes::{
     ChannelLayout, LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale, ScopeCells, ScopeTarget, VideoScope, VideoScopeFrame, VideoScopes,
