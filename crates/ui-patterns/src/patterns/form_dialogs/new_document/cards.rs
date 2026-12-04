@@ -2,7 +2,7 @@
 
 use super::presets::{DEFAULT_ID, DocumentOptions, DocumentPreset, NewDocumentPresetWords, PresetCategory, size_line};
 use super::settings::{CardCx, CardSource, DocumentCard, DocumentSettings, RasterSetup};
-use super::{NewDocumentWords, Read, Session, background_label, depth_label, mode_label};
+use super::{DocumentTabs, NewDocumentWords, PicturePainter, Read, Session, background_label, depth_label, mode_label};
 use crate::buttons::{Button, ButtonOutput};
 use crate::contract::{Bind, CollectionEvent, MemoProps, Props as _, SelectMode, Show as _, ShowCollection as _, clicked};
 use crate::display::{Shade, Text};
@@ -12,9 +12,10 @@ use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::env::{Env, EnvValue, Label, UnitKind};
 use crate::style::TypeRole;
 use crate::tabs::{Tab, TabKind, TabStrip};
-use crate::tile_grid::{CardText, GridZoom, Tile, TileGrid};
+use crate::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, keyed};
-use egui::{CornerRadius, Rect, Stroke, StrokeKind, Ui, vec2};
+use egui::epaint::PathShape;
+use egui::{CornerRadius, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::borrow::Cow;
 use std::cell::Cell;
 
@@ -31,27 +32,51 @@ pub(super) enum TabId {
 }
 
 impl TabId {
-    /// The id of the `tab` binding: `"recent"`, the category's id, or `"saved"`.
-    pub(super) fn key<P>(self, categories: &[PresetCategory<P>]) -> String {
-        match self {
-            TabId::Recent => RECENT_KEY.to_owned(),
-            TabId::Saved => SAVED_KEY.to_owned(),
-            TabId::Category(at) => categories.get(at).map_or_else(|| RECENT_KEY.to_owned(), |category| category.id.to_string()),
+    /// The tabs the strip lists, in order: Recent, the categories and Saved for `RecentPresetsSaved` (Saved second, after
+    /// Recent, when `saved_after_recent`); the categories alone for `Presets`, or one tab of every card (`Category(0)`)
+    /// when there are none.
+    pub(super) fn shown(tabs: DocumentTabs, categories: usize, saved_after_recent: bool) -> Vec<TabId> {
+        let listed = (0..categories).map(TabId::Category);
+        match tabs {
+            DocumentTabs::RecentPresetsSaved if saved_after_recent => [TabId::Recent, TabId::Saved].into_iter().chain(listed).collect(),
+            DocumentTabs::RecentPresetsSaved => std::iter::once(TabId::Recent).chain(listed).chain(std::iter::once(TabId::Saved)).collect(),
+            DocumentTabs::Presets => (0..categories.max(1)).map(TabId::Category).collect(),
         }
     }
 
-    /// The tab a [`key`](Self::key) names; `None` for an id no tab has.
-    pub(super) fn from_key<P>(key: &str, categories: &[PresetCategory<P>]) -> Option<TabId> {
-        match key {
-            RECENT_KEY => Some(TabId::Recent),
-            SAVED_KEY => Some(TabId::Saved),
-            _ => categories.iter().position(|category| category.id == key).map(TabId::Category),
+    /// The tab a dialog of `tabs` opens on: the first one [`shown`](Self::shown) lists.
+    pub(super) fn first(tabs: DocumentTabs) -> TabId {
+        match tabs {
+            DocumentTabs::RecentPresetsSaved => TabId::Recent,
+            DocumentTabs::Presets => TabId::Category(0),
         }
+    }
+
+    /// The id of the `tab` binding: `"recent"`, the category's id, or `"saved"`. A position past the categories is
+    /// Recent's id under `RecentPresetsSaved` and the all-cards tab's under `Presets`.
+    pub(super) fn key<P>(self, tabs: DocumentTabs, categories: &[PresetCategory<P>]) -> String {
+        let missing = match tabs {
+            DocumentTabs::RecentPresetsSaved => RECENT_KEY,
+            DocumentTabs::Presets => ALL_KEY,
+        };
+        match self {
+            TabId::Recent => RECENT_KEY.to_owned(),
+            TabId::Saved => SAVED_KEY.to_owned(),
+            TabId::Category(at) => categories.get(at).map_or_else(|| missing.to_owned(), |category| category.id.to_string()),
+        }
+    }
+
+    /// The tab a [`key`](Self::key) names among those [`shown`](Self::shown); `None` for an id no shown tab has, so
+    /// `"recent"` and `"saved"` name nothing under `Presets`.
+    pub(super) fn from_key<P>(key: &str, tabs: DocumentTabs, categories: &[PresetCategory<P>]) -> Option<TabId> {
+        TabId::shown(tabs, categories.len(), false).into_iter().find(|tab| tab.key(tabs, categories) == key)
     }
 }
 
 const RECENT_KEY: &str = "recent";
 const SAVED_KEY: &str = "saved";
+/// The id of the one tab a `Presets` dialog without categories lists.
+const ALL_KEY: &str = "all";
 
 /// The card the user picked in this pass.
 pub(super) struct Picked<S> {
@@ -99,10 +124,6 @@ const CARD_COLUMNS: usize = 3;
 /// The columns of Recent's cards with `recent_items`.
 const RECENT_COLUMNS: usize = 4;
 
-/// The picture size of Recent's cards with `recent_items`, against a preset card's: four of them take about the room
-/// three preset cards do.
-const RECENT_ZOOM: f64 = 0.75;
-
 /// What the cards of the open tab are built from.
 fn card_cx<'a, S: DocumentSettings>(session: &Session<S>, values: &'a S, read: &Read<'a, S>) -> CardCx<'a, S> {
     CardCx {
@@ -125,8 +146,7 @@ pub(super) fn clipboard_at<S: DocumentSettings>(session: &Session<S>, values: &S
 /// Shows the full-width category strip above the two columns.
 pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
-    let tabs: Vec<TabId> =
-        std::iter::once(TabId::Recent).chain((0..read.categories.len()).map(TabId::Category)).chain(std::iter::once(TabId::Saved)).collect();
+    let tabs = TabId::shown(read.tabs, read.categories.len(), read.saved_after_recent);
     let source = keyed(&tabs, |tab| *tab);
     let strip = TabStrip::new(words.tabs.clone())
         .kind(TabKind::Text)
@@ -145,7 +165,7 @@ pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read:
 pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, values: &S, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
     let tab = left.tab.unwrap_or(session.tab);
-    let cards = cards_of(tab, read.library, read.recent_items, &card_cx(session, values, read));
+    let cards = cards_of(tab, read.tabs, read.library, read.recent_items, &card_cx(session, values, read));
     let selected = if tab == session.tab { selected_of(tab, session, values, &cards) } else { None };
     let selection = selected.map_or_else(|| Selection::new(Vec::new(), None, None), Selection::single);
     let stamp = stamp_of(tab, cards.len());
@@ -187,19 +207,24 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
             .card_text(match look {
                 PresetCardLook::Outline => CardText::Preset,
                 PresetCardLook::OutlineStrong => CardText::PresetStrong,
-                PresetCardLook::Page => CardText::Page,
+                PresetCardLook::Page | PresetCardLook::Glyph => CardText::Page,
                 PresetCardLook::PageTile => CardText::PageTile,
             })
-            .fill_row()
-            .aspect(2.0);
+            .column_rule(ColumnRule::FillRow)
+            // Square pictures fill their cards: a grid whose every card paints its own picture takes their aspect.
+            .aspect(if read.pictures.is_some() && !cards.is_empty() && cards.iter().all(|card| card.picture.is_some()) { 1.0 } else { 2.0 });
+        if look == PresetCardLook::Glyph {
+            // The glyphs need less room than pages: four cards to a row.
+            grid = grid.card_columns(RECENT_COLUMNS);
+        }
         if items {
-            // Four smaller cards to a row, about the room three preset cards take.
-            grid = grid.card_columns(RECENT_COLUMNS).zoom(GridZoom::Fixed(RECENT_ZOOM));
+            // Four cards to a row in the pane's room, as the preset cards fill it.
+            grid = grid.card_columns(RECENT_COLUMNS);
         }
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,
             &list,
-            &mut |index, _| tile_of(&cards[*index], look),
+            &mut |index, _| tile_of(&cards[*index], look, read.pictures),
         );
         route(shown.response.events, &cards, left);
     }
@@ -222,6 +247,8 @@ fn route<E, S: DocumentSettings>(events: Vec<CollectionEvent<usize, E>>, cards: 
                     pick(left, cards, *index, false);
                 }
             }
+            // A click on the card already shown selected (one the details match) applies it as well.
+            CollectionEvent::Picked { key, .. } => pick(left, cards, key, false),
             CollectionEvent::Activate(index) => pick(left, cards, index, true),
             CollectionEvent::Delete(keys) => left.delete.extend(keys.iter().filter_map(|index| cards.get(*index).and_then(saved_id))),
             _ => {}
@@ -236,12 +263,18 @@ fn pick<S: DocumentSettings>(left: &mut Left<S>, cards: &[DocumentCard<S>], inde
     left.picked = Some(Picked { card: card.clone(), index, activated });
 }
 
-/// The position the grid shows selected: the card picked in the tab, else the recent document the details show.
+/// The position the grid shows selected: the card picked in the tab, else the card the details show. The Recent tab
+/// shows the recent document the details make; another tab shows the card `shows_card` names, else a card whose
+/// settings equal the details, else the first card that makes the same document.
 fn selected_of<S: DocumentSettings>(tab: TabId, session: &Session<S>, values: &S, cards: &[DocumentCard<S>]) -> Option<usize> {
     match session.card {
         Some(at) => (at < cards.len()).then_some(at),
         None if tab == TabId::Recent => cards.iter().position(|card| card.source == CardSource::Recent && card.settings.same_document(values)),
-        None => None,
+        None => cards
+            .iter()
+            .position(|card| values.shows_card(&card.settings))
+            .or_else(|| cards.iter().position(|card| card.settings == *values))
+            .or_else(|| cards.iter().position(|card| card.settings.same_document(values))),
     }
 }
 
@@ -259,21 +292,38 @@ fn tab_title<P>(tab: TabId, categories: &[PresetCategory<P>], words: &NewDocumen
     match tab {
         TabId::Recent => words.recent.clone(),
         TabId::Saved => words.saved.clone(),
-        TabId::Category(at) => categories.get(at).map_or_else(Label::default, |category| match category.id.as_ref() {
-            "photo" => words.photo.clone(),
-            "print" => words.print.clone(),
-            "art" => words.art.clone(),
-            "web" => words.web.clone(),
-            "mobile" => words.mobile.clone(),
-            "film" => words.film.clone(),
-            _ => category.title.clone(),
-        }),
+        // Past the categories is the one tab of every card a `Presets` dialog without categories lists.
+        TabId::Category(at) => categories.get(at).map_or_else(
+            || words.cards.clone(),
+            |category| match category.id.as_ref() {
+                "photo" => words.photo.clone(),
+                "print" => words.print.clone(),
+                "art" => words.art.clone(),
+                "web" => words.web.clone(),
+                "mobile" => words.mobile.clone(),
+                "film" => words.film.clone(),
+                _ => category.title.clone(),
+            },
+        ),
     }
 }
 
-/// The cards `tab` lists.
-fn cards_of<S: DocumentSettings>(tab: TabId, library: &PresetLibrary<S>, recent_items: bool, cx: &CardCx<'_, S>) -> Vec<DocumentCard<S>> {
+/// The cards `tab` of a dialog of `tabs` lists. The all-cards tab of a `Presets` dialog without categories lists the
+/// default size cards of the Recent tab, without the recent documents or the clipboard's size.
+fn cards_of<S: DocumentSettings>(
+    tab: TabId,
+    tabs: DocumentTabs,
+    library: &PresetLibrary<S>,
+    recent_items: bool,
+    cx: &CardCx<'_, S>,
+) -> Vec<DocumentCard<S>> {
     match tab {
+        TabId::Category(0) if tabs == DocumentTabs::Presets && cx.presets.is_empty() => {
+            let defaults = CardCx { recents: &[], ..*cx };
+            let mut cards = S::recent_cards(&defaults);
+            cards.retain(|card| matches!(card.source, CardSource::Preset { .. }));
+            cards
+        }
         TabId::Category(at) => {
             cx.presets.get(at).map_or_else(Vec::new, |category| category.presets.iter().map(|preset| S::preset_card(preset, cx)).collect())
         }
@@ -391,17 +441,33 @@ pub enum PresetCardLook {
     /// `Page`'s paper, text, hover fill and selection edge on a card with a resting tile (`CardText::PageTile`): at
     /// rest a light veil of the scrim darkens the dialog under the card.
     PageTile,
+    /// A line-art glyph in content ink on `Page`'s flat card: a sheet with a folded corner in the preset's
+    /// orientation, a clipboard on the Clipboard card. PhotoCraft's preset cards.
+    Glyph,
 }
 
-/// The tile of a card: the page at the card's aspect in `look`, the title and the size line.
-fn tile_of<S: DocumentSettings>(card: &DocumentCard<S>, look: PresetCardLook) -> Tile<'static> {
+/// The tile of a card: its square picture when it has one and the dialog paints pictures, else the page at the card's
+/// aspect in `look`; then the title and the size line.
+fn tile_of<'p, S: DocumentSettings>(card: &DocumentCard<S>, look: PresetCardLook, pictures: Option<&'p PicturePainter<'p>>) -> Tile<'p> {
     let page = card.settings.page();
     let tile = Tile::new(card.title.clone()).detail(card.line.clone());
-    let tile = match look {
-        PresetCardLook::Outline | PresetCardLook::OutlineStrong => {
-            tile.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| paint_page(painter, rect, page))
+    let tile = match (pictures, &card.picture) {
+        (Some(paint), Some(picture)) => {
+            let picture = picture.clone();
+            tile.thumb(ThumbAspect::new(1, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| paint(&picture, painter, rect))
         }
-        PresetCardLook::Page | PresetCardLook::PageTile => tile.page(page.0, page.1),
+        _ => match look {
+            PresetCardLook::Outline | PresetCardLook::OutlineStrong => {
+                tile.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| paint_page(painter, rect, page))
+            }
+            PresetCardLook::Page | PresetCardLook::PageTile => tile.page(page.0, page.1),
+            PresetCardLook::Glyph => {
+                let clipboard = card.source == CardSource::Clipboard;
+                tile.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| {
+                    if clipboard { paint_clipboard(painter, rect) } else { paint_sheet(painter, rect, page) }
+                })
+            }
+        },
     };
     match &card.tooltip {
         Some(tooltip) => tile.tooltip(tooltip.clone()),
@@ -422,4 +488,32 @@ fn page_rect(room: Rect, width: f64, height: f64) -> Rect {
     let (width, height) = (width.max(1.0) as f32, height.max(1.0) as f32);
     let scale = (room.width().min(PAGE_SIDE) / width).min(room.height().min(PAGE_SIDE) / height);
     Rect::from_center_size(room.center(), vec2(width * scale, height * scale))
+}
+
+/// The tallest side of a card's glyph, in points.
+const GLYPH_SIDE: f32 = 56.0;
+
+/// A sheet with its top end corner folded, in the page's orientation: landscape for a wide page, portrait otherwise.
+fn paint_sheet(painter: &ContentPainterCx<'_>, picture: Rect, (width, height): (f64, f64)) {
+    let side = picture.height().min(GLYPH_SIDE);
+    let size = if width > height { vec2(side, side * 0.75) } else { vec2(side * 0.75, side) };
+    let sheet = Rect::from_center_size(picture.center(), size);
+    let fold = side * 0.25;
+    let ink = Stroke::new(painter.stroke_width(StrokeWidth::Thin), painter.ink());
+    let (left, top, right, bottom) = (sheet.left(), sheet.top(), sheet.right(), sheet.bottom());
+    // Under right-to-left the fold stays at the top right: the glyph pictures a sheet, not a reading direction.
+    let outline = vec![pos2(left, top), pos2(right - fold, top), pos2(right, top + fold), pos2(right, bottom), pos2(left, bottom)];
+    painter.painter.add(PathShape::closed_line(outline, ink));
+    painter.painter.add(PathShape::line(vec![pos2(right - fold, top), pos2(right - fold, top + fold), pos2(right, top + fold)], ink));
+}
+
+/// A clipboard: a board with its clip at the top middle.
+fn paint_clipboard(painter: &ContentPainterCx<'_>, picture: Rect) {
+    let side = picture.height().min(GLYPH_SIDE);
+    let board = Rect::from_center_size(picture.center(), vec2(side * 0.72, side));
+    let ink = Stroke::new(painter.stroke_width(StrokeWidth::Thin), painter.ink());
+    let corner = CornerRadius::same((side * 0.05).round() as u8);
+    painter.painter.rect_stroke(board, corner, ink, StrokeKind::Inside);
+    let clip = Rect::from_center_size(pos2(board.center().x, board.top()), vec2(side * 0.36, side * 0.14));
+    painter.painter.rect_filled(clip, corner, painter.ink());
 }

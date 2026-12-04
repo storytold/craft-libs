@@ -1,5 +1,6 @@
 //! `Draw`: what a component paints content with. It takes only `StyleColor` or `DataColor`.
 
+use super::FlagMark;
 use super::content::{DocRun, DocText, FaceRun};
 use super::record::PaintRecord;
 use super::rule::{RectSide, RuleKind};
@@ -18,6 +19,10 @@ use std::cell::RefCell;
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
 const NONE_DIAGONAL_INSET: f32 = 0.15;
 
+/// How far a layer's zoom may be from 1 before its text is laid out again at the zoomed size: closer, the stretch is
+/// below a device pixel on a long label.
+const SHARP_SCALE_TOLERANCE: f32 = 1e-3;
+
 /// What a swatch well shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -26,10 +31,38 @@ pub enum WellFill {
     Color(Srgba),
     /// The mixed mark: the values differ.
     Mixed,
+    /// The mixed mark as a question mark in `text.muted`: the values differ.
+    Question,
     /// The sunken "no colour" diagonal in `status.bad`.
     None,
     /// The sunken well with no mark: the base of a swatch icon.
     Empty,
+}
+
+/// The mark a well shows for a mixed value: the dash, or a question mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MixedMark {
+    /// A dash across the middle of the well.
+    #[default]
+    Dash,
+    /// A question mark in the middle of the well.
+    Question,
+}
+
+impl MixedMark {
+    /// The well of a mixed value with this mark.
+    pub const fn fill(self) -> WellFill {
+        match self {
+            MixedMark::Dash => WellFill::Mixed,
+            MixedMark::Question => WellFill::Question,
+        }
+    }
+
+    /// The well of `color`, or of a mixed value with this mark for `None`.
+    pub fn well(self, color: Option<Srgba>) -> WellFill {
+        color.map_or(self.fill(), WellFill::Color)
+    }
 }
 
 impl From<Option<Srgba>> for WellFill {
@@ -211,6 +244,8 @@ pub struct DrawEnv<'a> {
     pub tokens: &'a UiTokens,
     pub direction: Direction,
     pub ink: Ink,
+    /// The shape used to paint the layout's flagged spans.
+    pub mark: FlagMark,
 }
 
 /// How a `Draw` paints colours from data.
@@ -435,12 +470,44 @@ impl<'a> Draw<'a> {
             return;
         }
         let ink = ink_color(self.env.tokens, self.env.ink);
-        if layout.rotation == 0.0 {
-            self.painter.galley(pos, layout.galley.clone(), ink);
-        } else {
-            let shape = egui::epaint::TextShape::new(pos, layout.galley.clone(), ink).with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
-            self.painter.add(shape);
+        // On a zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
+        let scale = crate::runtime::egui::areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
+        let scaled = (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
+            .then(|| super::text::galley_at_scale(self.painter.ctx(), &layout.galley, scale))
+            .flatten();
+        let (galley, at, scale) = match scaled {
+            Some(galley) => (galley, Pos2::new(pos.x * scale, pos.y * scale), scale),
+            None => (layout.galley.clone(), pos, 1.0),
+        };
+        let mut shape = egui::epaint::TextShape::new(at, galley, ink);
+        if layout.rotation != 0.0 {
+            shape = shape.with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
         }
+        let mut shape = Shape::Text(shape);
+        if scale != 1.0 {
+            shape.transform(egui::emath::TSTransform::from_scaling(1.0 / scale));
+        }
+        self.painter.add(shape);
+        if !layout.flags.is_empty() {
+            let flags: Vec<_> =
+                layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();
+            super::paint_galley_flags(self.painter, pos, layout.rotation, &layout.galley, &flags, self.env.mark, self.env.tokens.stroke.thin);
+        }
+    }
+
+    /// Paints a flag mark with the document stroke's colour and width, inheriting clipping and data opacity.
+    pub fn flag_mark(&self, a: Pos2, b: Pos2, mark: FlagMark, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        let stroke = self.line(width.into(), color.into());
+        super::paint_flag_mark(self.painter, a, b, mark, stroke.color, stroke.width);
+    }
+
+    /// Paints a shared handle in `state`, inheriting this draw's clipping and opacity.
+    pub fn handle(&self, look: &crate::style::HandleLook, shape: super::HandleShape, center: Pos2, state: &crate::style::StateSet) {
+        let mut shapes = super::Handle::shapes(look, shape, center, state);
+        for shape in &mut shapes {
+            self.data.shape(self.env.tokens, shape);
+        }
+        self.painter.extend(shapes);
     }
 
     /// Paints `icon` centred in `rect`, in the colour or ink the spec names, mirrored under right-to-left when it is
@@ -450,9 +517,11 @@ impl<'a> Draw<'a> {
         let side = rect.width().min(rect.height());
         let square = Rect::from_center_size(rect.center(), Vec2::splat(side));
         match icon.source {
-            super::IconSource::Swatch(swatch) => {
-                // The icon's `None` is its own empty swatch (a mixed or theme-decided colour), so it keeps the dash.
-                self.swatch_well(square, CornerRadius::ZERO, swatch.map_or(WellFill::Mixed, WellFill::Color));
+            super::IconSource::Swatch(_) | super::IconSource::NoColorSwatch => {
+                // The mixed or theme-decided colour keeps its dash.
+                let fill =
+                    if let super::IconSource::Swatch(color) = icon.source { color.map_or(WellFill::Mixed, WellFill::Color) } else { WellFill::None };
+                self.swatch_well(square, CornerRadius::ZERO, fill);
                 self.paint(&PaintShape::Rect(square, CornerRadius::ZERO), None, Some(Stroke::new(self.width(StrokeWidth::Thin), color)));
                 return;
             }
@@ -688,7 +757,8 @@ impl<'a> Draw<'a> {
     }
 
     /// Paints the well of a colour swatch over `well` with corners `radius`: the colour, over a checkerboard where it is
-    /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed`, a `status.bad`
+    /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
+    /// `Question`, a `status.bad`
     /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
     /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
     /// chip paint their wells with it and add their own edges.
@@ -721,6 +791,12 @@ impl<'a> Draw<'a> {
                 self.paint(shape, sunken, None);
                 let dash = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.text.muted));
                 self.paint(&super::glyph::dash(bounds), None, Some(dash));
+            }
+            WellFill::Question => {
+                self.paint(shape, sunken, None);
+                let run = TextRun::new("?").role(TypeRole::Caption).color(StyleColor(crate::style::rgba_color(colors.text.muted)));
+                let layout = self.layout(&run, f32::INFINITY);
+                self.galley(bounds.center() - layout.size() / 2.0, &layout);
             }
             WellFill::None => {
                 self.paint(shape, sunken, None);

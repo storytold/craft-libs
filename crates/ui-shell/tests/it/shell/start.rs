@@ -7,8 +7,8 @@ use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::shell::{
-    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentSort, RecentView, ShellWords, StartAction,
-    StartLayout, StartLink, StartPlace, StartScreen, Template,
+    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentRemove, RecentRows, RecentSort, RecentView,
+    ShellWords, StartAction, StartLayout, StartLink, StartPlace, StartScreen, Template,
 };
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -196,6 +196,85 @@ fn a_recent_row_names_its_full_path_and_reveals_remove_on_hover_or_focus() {
     let clear = fixture.by_role(Role::MENU_ITEM).into_iter().nth(2).expect("the row's menu offers Clear");
     fixture.click(&clear).idle(2);
     assert!(log.borrow().contains(&StartAction::ClearRecent), "Clear reports ClearRecent: {:?}", log.borrow());
+}
+
+/// `RecentRemove::Always` shows every row's remove part with the pointer away and nothing focused, where the default
+/// shows none, and the shown part removes its own row's file.
+#[trial]
+fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
+    let at_rest = |remove: RecentRemove| {
+        let log: Log = Rc::default();
+        let seen = Rc::clone(&log);
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+        let mut fixture = Fixture::new(move |ui| {
+            let out = RecentList::new(&files).remove(remove).show(ui);
+            seen.borrow_mut().extend(out.actions);
+        });
+        fixture.room(egui::Vec2::new(700.0, 500.0));
+        fixture.settle();
+        fixture.frame(vec![moved(egui::pos2(699.0, 499.0))]);
+        fixture.idle(2);
+        let removes: Vec<Target> = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter(|button| fixture.tree().name_of(button.node).is_some_and(|name| name.starts_with("Remove")))
+            .collect();
+        (fixture, log, removes)
+    };
+    let (_, _, hidden) = at_rest(RecentRemove::Revealed);
+    assert!(hidden.is_empty(), "the default list keeps its remove parts hidden at rest");
+    let (mut fixture, log, shown) = at_rest(RecentRemove::Always);
+    assert_eq!(shown.len(), 2, "the always list shows one remove part per row");
+    let flyer = recent_row(&fixture, "Flyer.psd").expect("the Flyer row shows");
+    let remove = shown.iter().find(|button| flyer.rect.contains(button.center())).expect("the Flyer row has its remove part");
+    fixture.click(remove).idle(2);
+    assert_eq!(
+        log.borrow().as_slice(),
+        [StartAction::RemoveRecent(PathBuf::from("/tmp/work/Flyer.psd"))],
+        "the shown part removes its own row's file"
+    );
+}
+
+/// A list that is a page's own section (`heading_sections`) shows its heading taller than the panel section's
+/// heading of the default list, so a page's section reads at the page's heading size.
+#[trial]
+fn a_heading_section_list_shows_a_taller_heading_than_the_default() {
+    let heading_height = |page: bool| {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let mut fixture = Fixture::new(move |ui| {
+            let list = RecentList::new(&files).heading("Presentations");
+            let _ = if page { list.heading_sections() } else { list }.show(ui);
+        });
+        fixture.room(egui::Vec2::new(700.0, 500.0));
+        fixture.settle();
+        fixture.texts().iter().find(|run| run.text == "Presentations").map_or(0.0, |run| run.rect.height())
+    };
+    let (panel, page) = (heading_height(false), heading_height(true));
+    assert!(panel > 0.0, "the heading shows by default");
+    assert!(page > panel, "the page section's heading is taller than the panel section's: {page} against {panel}");
+}
+
+/// A list that always shows remove keeps every row's remove part in one end column: a row with a note ("(missing)")
+/// shows the note before its remove part, not between the part and the row's end.
+#[trial]
+fn an_always_shown_remove_keeps_one_end_column_past_a_rows_note() {
+    let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd").note("(missing)"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = RecentList::new(&files).remove(RecentRemove::Always).show(ui);
+    });
+    fixture.room(egui::Vec2::new(700.0, 500.0));
+    fixture.settle();
+    let removes: Vec<Target> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| fixture.tree().name_of(button.node).is_some_and(|name| name.starts_with("Remove")))
+        .collect();
+    let of = |file: &str| {
+        let row = recent_row(&fixture, file).expect("the row shows");
+        removes.iter().find(|button| row.rect.contains(button.center())).expect("the row has its remove part").rect
+    };
+    let (noted, plain) = (of("Poster.psd"), of("Flyer.psd"));
+    assert!((noted.center().x - plain.center().x).abs() < 0.5, "both remove parts share the end column: {noted:?} and {plain:?}");
 }
 
 /// A recent file's menu offers Show in Folder exactly where the platform can reveal a file, and the menu key (off
@@ -568,6 +647,136 @@ fn the_pinned_section_takes_the_apps_title() {
     assert!(!fixture.texts().iter().any(|run| run.text == "Pinned Folders"), "the built-in word is replaced");
 }
 
+/// An app may name the recent files itself (`recent_title`), in place of the built-in "Recent", on a Column page and
+/// over the list view; the title also names the list.
+#[trial]
+fn the_recent_section_takes_the_apps_title() {
+    for layout in [StartLayout::Column, StartLayout::default()] {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let (mut view, mut sort) = (RecentView::List, RecentSort::Opened);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).layout(layout).recent_title("Recent Files").show(ui);
+        });
+        fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Recent Files"), "the app's title heads the section in {layout:?}");
+        assert!(!fixture.texts().iter().any(|run| run.text == "Recent"), "the built-in word is replaced in {layout:?}");
+        let list = fixture
+            .by_role(Role::LIST_BOX)
+            .into_iter()
+            .chain(fixture.by_role(Role::LIST))
+            .find(|list| fixture.tree().name_of(list.node) == Some("Recent Files"));
+        assert!(list.is_some(), "the app's title names the list in {layout:?}");
+    }
+}
+
+/// The painted recent rows of `files` on a Column page with `rows`, the accent text color of the page's theme, and the
+/// fixture, in a 1600 by 900 room.
+fn column_rows(files: Vec<RecentFile>, rows: RecentRows) -> (Fixture, Rc<RefCell<egui::Color32>>, Log) {
+    let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
+    let seen_accent = Rc::clone(&accent);
+    let log: Log = Rc::default();
+    let seen = Rc::clone(&log);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen_accent.borrow_mut() = egui::Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.accent.text));
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let out = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+            .layout(StartLayout::Column)
+            .title("Welcome")
+            .recent_rows(rows)
+            .show(ui);
+        seen.borrow_mut().extend(out.actions);
+    });
+    fixture.room(egui::Vec2::new(1600.0, 900.0)).settle();
+    log.borrow_mut().clear();
+    (fixture, accent, log)
+}
+
+/// The color of the run `text` the frame draws inside `within`.
+fn ink_in(fixture: &mut Fixture, text: &str, within: egui::Rect) -> Option<egui::Color32> {
+    fixture.frame_shapes().iter().find_map(|shape| match shape {
+        egui::Shape::Text(shown) if shown.galley.text() == text && within.contains(shown.pos) => {
+            shown.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    })
+}
+
+/// `RecentRows::OneLine` draws each recent file on one line: a row shorter than the two-line row, the folder after the
+/// name on the name's line, the name in the accent ink and the folder in the two-line row's detail ink, at rest and
+/// once the row is selected. The row keeps the two-line row's name and still opens its file on a click.
+#[trial]
+fn one_line_recent_rows_put_the_folder_beside_the_accent_name() {
+    let files = || vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let (mut two, _, _) = column_rows(files(), RecentRows::TwoLines);
+    let (mut one, accent, log) = column_rows(files(), RecentRows::OneLine);
+    let (tall, short) = (target(&two, "Poster.psd, /tmp/work").rect, target(&one, "Poster.psd, /tmp/work").rect);
+    assert!(short.height() < tall.height(), "a one-line row ({short:?}) is shorter than a two-line row ({tall:?})");
+    let flyer = target(&one, "Flyer.psd, /tmp/work").rect;
+    assert!(flyer.top() >= short.bottom() - 0.5, "the rows do not overlap: {short:?} {flyer:?}");
+    let runs = one.texts();
+    let in_row = |text: &str| runs.iter().find(|run| run.text == text && short.contains(run.rect.center())).map(|run| run.rect);
+    let (name, folder) = (in_row("Poster.psd").expect("the name shows"), in_row("/tmp/work").expect("the folder shows in the row"));
+    assert!(folder.left() > name.right(), "the folder follows the name: {name:?} {folder:?}");
+    assert!(folder.center().y > name.top() && folder.center().y < name.bottom(), "the folder is on the name's line: {name:?} {folder:?}");
+
+    let accent = *accent.borrow();
+    assert_eq!(ink_in(&mut one, "Poster.psd", short), Some(accent), "the name is in the accent ink");
+    let detail = ink_in(&mut two, "/tmp/work", tall).expect("the two-line row draws its folder");
+    assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(detail), "at rest the folder is in the detail ink");
+
+    // A click selects the row: its folder takes the selected row's detail ink, as the two-line row's does.
+    let row = target(&one, "Poster.psd, /tmp/work");
+    one.click(&row).idle(2);
+    assert!(log.borrow().contains(&StartAction::OpenRecent(PathBuf::from("/tmp/work/Poster.psd"))), "a click opens the file: {:?}", log.borrow());
+    let row = target(&two, "Poster.psd, /tmp/work");
+    two.click(&row).idle(2);
+    let selected = ink_in(&mut two, "/tmp/work", tall).expect("the selected two-line row draws its folder");
+    assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(selected), "a selected row's folder is in the selected detail ink");
+}
+
+/// The textured meshes a frame paints inside `within`: each one's texture and texture coordinates.
+fn textures_in(shapes: &[egui::Shape], within: egui::Rect, out: &mut Vec<(egui::TextureId, Vec<[u32; 2]>)>) {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => textures_in(inner, within, out),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && within.contains(mesh.calc_bounds().center()) => {
+                out.push((mesh.texture_id, mesh.vertices.iter().map(|vertex| [vertex.uv.x.to_bits(), vertex.uv.y.to_bits()]).collect()));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A two-line recent row whose file has no picture draws the list's `icon` on its thumbnail tile, and the `file` icon
+/// when the list names none.
+#[trial]
+fn a_recent_row_without_a_picture_draws_the_lists_icon_on_its_tile() {
+    use craft_behavior::IconId;
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    use craft_ui::shell::ThumbKey;
+    let files = |name: &str| vec![RecentFile::new(format!("/tmp/{name}/{name}.psd"), format!("{name}.psd"))];
+    let (clock, plain) = (files("clock"), files("plain"));
+    let source = FakeThumbSource::<ThumbKey>::new()
+        .blank([ThumbKey::Recent(PathBuf::from("/tmp/clock/clock.psd")), ThumbKey::Recent(PathBuf::from("/tmp/plain/plain.psd"))]);
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbnails = Thumbnails::<ThumbKey>::in_context(ui.ctx(), "recent-icon", ThumbnailOptions::new());
+        ui.push_id("clock", |ui| {
+            let _ = RecentList::new(&clock).heading("Clock").icon(IconId::new("clock")).thumbnails(&thumbnails, &source).show(ui);
+        });
+        ui.push_id("plain", |ui| {
+            let _ = RecentList::new(&plain).heading("Plain").thumbnails(&thumbnails, &source).show(ui);
+        });
+    });
+    fixture.room(egui::Vec2::new(700.0, 700.0)).settle();
+    let (clock, plain) = (target(&fixture, "clock.psd, /tmp/clock").rect, target(&fixture, "plain.psd, /tmp/plain").rect);
+    let shapes = fixture.frame_shapes();
+    let (mut drawn_clock, mut drawn_plain) = (Vec::new(), Vec::new());
+    textures_in(&shapes, clock, &mut drawn_clock);
+    textures_in(&shapes, plain, &mut drawn_plain);
+    assert!(!drawn_clock.is_empty() && !drawn_plain.is_empty(), "both tiles draw an icon: {drawn_clock:?} {drawn_plain:?}");
+    assert_ne!(drawn_clock, drawn_plain, "the list's icon replaces the file icon on the tile");
+}
+
 fn home_screen(has_recent: bool) -> (Fixture, Log) {
     let log: Log = Rc::default();
     let seen = Rc::clone(&log);
@@ -588,6 +797,28 @@ fn home_screen(has_recent: bool) -> (Fixture, Log) {
         seen.borrow_mut().extend(out.actions);
     });
     (fixture, log)
+}
+
+/// Home shown in a dialog, whose body measures with no height limit: every part gets a finite place inside the dialog,
+/// in a narrow window and a wide one.
+#[trial]
+fn the_home_screen_in_a_dialog_lays_out_inside_it() {
+    use craft_ui::contract::{Props as _, ShowContainer as _};
+    let links = [StartLink::url("Learn", None, "https://example.test/learn")];
+    let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = craft_ui::dialog::Dialog::new("Home").id_salt("home").modeless().resizable(true).show(ui, |ui, _| {
+            StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).links(&links).home_layout("Photo app", &[]).show(ui)
+        });
+    });
+    for room in [egui::vec2(700.0, 500.0), egui::vec2(1400.0, 900.0)] {
+        fixture.room(room).settle();
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+        for label in ["Photo app", "New…", "Open…"] {
+            let part = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows in {room:?}")).rect;
+            assert!(dialog.contains_rect(part), "{label} {part:?} lies inside the dialog {dialog:?} in {room:?}");
+        }
+    }
 }
 
 /// At a desktop width the navigation stays left of the recent files and the community links sit below it.
@@ -834,6 +1065,57 @@ fn an_empty_recent_list_says_so_at_the_reading_start() {
     let line = fixture.by_label("Nothing opened yet").expect("the empty line shows");
     assert!(line.rect.left() < 60.0, "the line starts at the list's start edge: {:?}", line.rect);
     assert!(line.rect.width() < 300.0, "the line is as wide as its text: {:?}", line.rect);
+}
+
+/// Header options replace the section's title and keep trailing controls separate from its rows.
+#[trial]
+fn a_recent_list_owns_one_heading_and_its_trailing_controls() {
+    let files = Rc::new(RefCell::new(vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")]));
+    let supplied = files.clone();
+    let customized = Rc::new(RefCell::new(false));
+    let custom = customized.clone();
+    let default_title = Rc::new(RefCell::new(String::new()));
+    let title = default_title.clone();
+    let heading = "Presentations";
+    let control = "Clear recent presentations";
+    let mut fixture = Fixture::new(move |ui| {
+        *title.borrow_mut() = Env::of(ui).words::<ShellWords>().recent.as_str().to_owned();
+        let current = supplied.borrow().clone();
+        let list = RecentList::new(&current);
+        let list = if *custom.borrow() {
+            list.heading(heading).controls(|ui, _| {
+                if craft_ui::contract::clicked(&Button::new(control).show(ui)) {
+                    supplied.borrow_mut().clear();
+                }
+            })
+        } else {
+            list
+        };
+        let _ = list.show(ui);
+    });
+    fixture.room(egui::vec2(700.0, 500.0)).settle();
+    let default = default_title.borrow().clone();
+    let headings = |fixture: &Fixture, title: &str| fixture.texts().iter().filter(|run| run.text == title).count();
+    assert_eq!(headings(&fixture, &default), 1);
+    assert!(fixture.by_label(control).is_none());
+    let original_title = fixture.texts().iter().find(|run| run.text == default).unwrap().rect;
+    let original_row = fixture.by_label("Poster.psd, /tmp/work").expect("the default recent row").rect;
+    assert!(original_title.bottom() <= original_row.top());
+
+    *customized.borrow_mut() = true;
+    fixture.settle();
+    assert_eq!(headings(&fixture, heading), 1);
+    assert_eq!(headings(&fixture, &default), 0, "the supplied heading replaces the default");
+    let title = fixture.texts().iter().find(|run| run.text == heading).unwrap().rect;
+    let clear = fixture.by_label(control).expect("the header's own control");
+    let row = fixture.by_label("Poster.psd, /tmp/work").expect("the recent row");
+    assert!(clear.rect.left() >= title.right());
+    assert!(clear.rect.top() < title.bottom() && title.top() < clear.rect.bottom());
+    assert!(row.rect.top() >= clear.rect.bottom());
+    fixture.click(&clear).idle(2);
+    assert!(files.borrow().is_empty());
+    assert!(fixture.by_label("Poster.psd, /tmp/work").is_none());
+    assert_eq!(headings(&fixture, heading), 1);
 }
 
 /// The template cards of a greeting page, as `(width, height)` of the card named "Memo", for the knobs `shape` sets.

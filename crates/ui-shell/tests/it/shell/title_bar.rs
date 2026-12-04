@@ -637,7 +637,9 @@ fn a_fitted_bar_keeps_its_controls_an_item_gap_apart() {
         };
         let _ = TitleBar::new().frame(frame).show_fitted(ui, leading, trailing);
     });
-    fixture.room(vec2(1000.0, 80.0)).settle();
+    // The app draws the window's frame, so the menu bar lives in the window on every OS. Without this a Mac host puts
+    // it at the top of the screen and the File title never shows in the window.
+    fixture.chrome(craft_host::target::WindowChrome::Integrated).room(vec2(1000.0, 80.0)).settle();
     let item = item.get();
     assert!(item > 0.0, "the theme has an item gap");
     let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;

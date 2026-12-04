@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed, Selection};
-use craft_color_ui::palette::{SwatchColor, SwatchGroup};
+use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote, read_swatches};
 use craft_color_ui::ui::{
     ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked, HarmonyWheel,
     PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel,
@@ -341,18 +341,79 @@ fn a_disabled_fill_stroke_rgb_row_does_not_switch_its_units() {
     assert!(state.borrow().rgb_percent, "with the rows disabled a double click switches nothing");
 }
 
+/// The panel's number fields and hex fields as a host that gives `edited` with a well of `well` shows them.
+struct ShownFields {
+    /// The number fields' values.
+    numbers: Vec<Option<f64>>,
+    /// The hex fields' text, in capitals.
+    hex: Vec<String>,
+    /// How many of those fields are disabled.
+    disabled: usize,
+    /// Whether the out-of-gamut chip shows.
+    gamut_chip: bool,
+}
+
+fn shown_fields(layout: ColorPanelLayout, mode: ColorPanelMode, well: Srgba, edited: Option<PickedColor>) -> ShownFields {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode, ..Default::default() };
+        let _ = ColorPanel::new(Bind::bound(&mut state), [well, BLUE]).layout(layout).shown(ColorPanelShown::Mode(mode)).edited(edited).show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let tree = fixture.tree();
+    let (spins, texts) = (fixture.by_role(Role::SPIN_BUTTON), fixture.by_role(Role::TEXT_INPUT));
+    ShownFields {
+        numbers: spins.iter().filter_map(|field| tree.numeric_of(field.node)).map(|number| number.value).collect(),
+        hex: texts.iter().filter_map(|field| tree.value_of(field.node)).map(str::to_ascii_uppercase).collect(),
+        disabled: spins.iter().chain(&texts).filter(|field| tree.is_disabled_key(field.node)).count(),
+        gamut_chip: fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some(),
+    }
+}
+
+/// A host's `edited(None)` (a mixed selection, None or a pattern) leaves the rows, the hex field and the readout
+/// without a value and disabled, and shows no out-of-gamut chip, in both layouts, rather than showing the well the
+/// host passed (the first object's colour). With the colour given, the same fields show it and take edits. The well is
+/// a printable-out teal, so the chip shows for it.
+#[trial]
+fn a_mixed_color_shows_no_value_in_the_rows_the_hex_field_or_the_readout() {
+    let well = Srgba::from_hex("#12D994").expect("a colour");
+    let cases = [
+        (ColorPanelLayout::FillStroke, ColorPanelMode::RgbSliders, true),
+        (ColorPanelLayout::ForegroundBackground, ColorPanelMode::RgbSliders, false),
+        (ColorPanelLayout::ForegroundBackground, ColorPanelMode::HueCube, true),
+    ];
+    for (layout, mode, has_hex) in cases {
+        let given = shown_fields(layout, mode, well, Some(PickedColor::rgb(well)));
+        let numbers = &given.numbers;
+        assert!(numbers.contains(&Some(18.0)) && numbers.contains(&Some(217.0)), "{mode:?}: the colour's R and G show: {numbers:?}");
+        assert_eq!(given.hex.iter().any(|text| text.contains("12D994")), has_hex, "{mode:?}: the hex shows the colour: {:?}", given.hex);
+        assert_eq!(given.disabled, 0, "{mode:?}: the fields take edits");
+        assert!(given.gamut_chip, "{mode:?}: the colour's out-of-gamut chip shows");
+        let mixed = shown_fields(layout, mode, well, None);
+        let numbers = &mixed.numbers;
+        assert!(!numbers.is_empty() && numbers.iter().all(Option::is_none), "{mode:?}: no number shows for a mixed colour: {numbers:?}");
+        assert!(mixed.hex.iter().all(|text| !text.contains("12D994")), "{mode:?}: the hex is not the well's: {:?}", mixed.hex);
+        assert_eq!(mixed.disabled, mixed.numbers.len() + mixed.hex.len(), "{mode:?}: every field is disabled");
+        assert!(!mixed.gamut_chip, "{mode:?}: no chip for a mixed colour");
+    }
+}
+
 /// A Color panel whose host supplies authoritative native CMYK components.
 fn native_cmyk_panel(picked: PickedColor) -> (Fixture, Rc<RefCell<PickedColor>>, Edits) {
+    native_panel_in(picked, ColorPanelLayout::FillStroke, ColorPanelMode::CmykSliders)
+}
+
+/// A Color panel in `layout` and `mode` whose host supplies authoritative native CMYK components.
+fn native_panel_in(picked: PickedColor, layout: ColorPanelLayout, mode: ColorPanelMode) -> (Fixture, Rc<RefCell<PickedColor>>, Edits) {
     let host = Rc::new(RefCell::new(picked));
     let edits: Edits = Default::default();
     let (color, output) = (host.clone(), edits.clone());
     let mut fixture = Fixture::new(move |ui| {
         let picked = *color.borrow();
-        let mut state = ColorPanelState { mode: ColorPanelMode::CmykSliders, ..Default::default() };
+        let mut state = ColorPanelState { mode, ..Default::default() };
         let shown = ColorPanel::new(Bind::bound(&mut state), [picked.color; 2])
-            .layout(ColorPanelLayout::FillStroke)
+            .layout(layout)
             .edited(Some(picked))
-            .shown(ColorPanelShown::Mode(ColorPanelMode::CmykSliders))
+            .shown(ColorPanelShown::Mode(mode))
             .show(ui);
         for (_, event) in &shown.edits {
             if let Some(picked) = event.landed() {
@@ -431,6 +492,127 @@ fn a_canceled_native_channel_drag_restores_the_hosts_original_color() {
     assert_eq!(*host.borrow(), picked, "the host restores the complete opening colour");
     fixture.release_at(cyan.center() + Vec2::new(25.0, 0.0)).settle();
     assert_eq!(*host.borrow(), picked, "release after Cancel cannot reapply the preview");
+}
+
+/// The color the last finished edit reports it started from: the `before` of its Commit or Set.
+fn last_before(edits: &Edits) -> PickedColor {
+    edits
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|(_, event)| match event {
+            EditEvent::Commit { before: Mixed::Same(before), .. } | EditEvent::Set { before: Mixed::Same(before), .. } => Some(*before),
+            _ => None,
+        })
+        .expect("a finished edit")
+}
+
+/// A ramp drag starts from the host's complete color: Cancel restores the native inks and Undo of a committed drag
+/// returns to them, even after the host applies the drag's live updates.
+#[trial]
+fn a_ramp_drag_restores_and_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::new(0.2, 0.4, 0.6, 0.7), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    let ramp = fixture.by_label("Color Ramp").expect("the ramp");
+    let from = ramp.rect.left_center() + Vec2::new(10.0, 0.0);
+    fixture.drag_hold_at(from, Vec2::new(60.0, 0.0)).settle();
+    assert_ne!(*host.borrow(), picked, "the host applies the live ramp preview");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let canceled = edits
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|(_, event)| match event {
+            EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => Some(*before),
+            _ => None,
+        })
+        .expect("the ramp drag cancels");
+    assert_eq!(canceled, picked, "Cancel carries the host's exact opening color and model");
+    assert_eq!(*host.borrow(), picked, "the host restores the complete opening color");
+    fixture.release_at(from + Vec2::new(60.0, 0.0)).settle();
+    fixture.drag_at(from, Vec2::new(60.0, 0.0)).settle();
+    assert_ne!(*host.borrow(), picked, "the ramp drag lands a new color");
+    assert_eq!(last_before(&edits), picked, "the committed drag undoes to the host's color and model");
+}
+
+/// Without an `edited` color, a canceled ramp drag restores the well's color from before the drag, after the host
+/// applies the drag's live updates to its wells.
+#[trial]
+fn a_canceled_ramp_drag_restores_the_wells_color() {
+    let start = Srgba::new(0.2, 0.4, 0.6, 0.7);
+    let wells = Rc::new(Cell::new([start, BLUE]));
+    let edits: Edits = Default::default();
+    let (colors, output) = (wells.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode: ColorPanelMode::CmykSliders, ..Default::default() };
+        let shown = ColorPanel::new(Bind::bound(&mut state), colors.get()).show(ui);
+        for (target, event) in &shown.edits {
+            if let Some(picked) = event.landed() {
+                let mut now = colors.get();
+                now[usize::from(*target == PanelTarget::Background)] = picked.color;
+                colors.set(now);
+            }
+        }
+        output.borrow_mut().extend(shown.edits);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let ramp = fixture.by_label("Color Ramp").expect("the ramp");
+    let from = ramp.rect.left_center() + Vec2::new(10.0, 0.0);
+    fixture.drag_hold_at(from, Vec2::new(60.0, 0.0)).settle();
+    assert_ne!(wells.get()[0], start, "the host applies the live ramp preview");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let canceled = edits.borrow().iter().rev().find_map(|(_, event)| match event {
+        EditEvent::Cancel { before, .. } => Some(*before),
+        _ => None,
+    });
+    assert_eq!(canceled, Some(Some(Mixed::Same(PickedColor { color: start, model: None }))), "Cancel carries the well's color");
+    assert_eq!(wells.get(), [start, BLUE], "the host restores the well's color");
+}
+
+/// A hex entry, in the cubes' readout and in the FillStroke layout's hex field, undoes to the host's complete color,
+/// its native inks included.
+#[trial]
+fn a_hex_entry_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::new(0.2, 0.4, 0.6, 0.7), native);
+    for (layout, mode) in
+        [(ColorPanelLayout::ForegroundBackground, ColorPanelMode::HueCube), (ColorPanelLayout::FillStroke, ColorPanelMode::CmykSliders)]
+    {
+        let (mut fixture, host, edits) = native_panel_in(picked, layout, mode);
+        let hex = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&hex);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("996633");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        assert_ne!(*host.borrow(), picked, "{layout:?}: the hex entry lands a new color");
+        assert_eq!(last_before(&edits), picked, "{layout:?}: the hex entry undoes to the host's color and model");
+    }
+}
+
+/// A click on the FillStroke layout's White well undoes to the host's complete color, its native inks included.
+#[trial]
+fn a_white_well_pick_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::new(0.2, 0.4, 0.6, 0.7), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    let white = fixture.by_label("White").expect("the White well");
+    fixture.click(&white).settle();
+    assert_ne!(*host.borrow(), picked, "the White well lands white");
+    assert_eq!(last_before(&edits), picked, "the White well's pick undoes to the host's color and model");
+}
+
+/// A click on the out-of-gamut chip undoes to the host's complete color, its native inks included.
+#[trial]
+fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::rgb(0.0, 0.0, 1.0), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    let chip = fixture.by_label("Out of gamut for printing: click for the nearest printable color").expect("the out-of-gamut chip");
+    fixture.click(&chip).settle();
+    assert_ne!(*host.borrow(), picked, "the chip lands the nearest printable color");
+    assert_eq!(last_before(&edits), picked, "the chip's pick undoes to the host's color and model");
 }
 
 /// The rect of the FillStroke spectrum in Web Color for a foreground of `color`.
@@ -824,6 +1006,39 @@ fn a_palette_reports_the_actual_swatch_when_its_color_matches_the_bound_color() 
     assert_eq!(reports.borrow().swatches, [0], "Tab returns to the host's current swatch");
 }
 
+/// With `select_by_color` off, a swatch of the bound color is not selected: no index selects none, an index out of
+/// range selects none, and an index selects only its swatch. On by default, the swatch of the bound color is selected.
+#[trial]
+fn a_palette_with_select_by_color_off_selects_no_swatch_of_the_bound_color() {
+    let swatches = palette_swatches();
+    let green = swatch("Green");
+    let selected = |by_color: Option<bool>, index: Option<usize>| {
+        let swatches = swatches.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let palette = SwatchPalette::new("Swatches", Bind::given(green), &swatches).selected_swatch(index);
+            let palette = match by_color {
+                Some(on) => palette.select_by_color(on),
+                None => palette,
+            };
+            let _ = palette.show(ui);
+        });
+        fixture.room(PALETTE_WIDE).settle();
+        SWATCHES
+            .iter()
+            .filter(|(name, _)| {
+                let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} cell"));
+                fixture.tree().selected_of(cell.node) == Some(true)
+            })
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(None, None), ["Green"], "by default the swatch of the bound color is selected");
+    assert_eq!(selected(Some(true), Some(99)), ["Green"], "an index out of range falls back to the bound color");
+    assert!(selected(Some(false), None).is_empty(), "off, the swatch of the bound color is not selected");
+    assert!(selected(Some(false), Some(99)).is_empty(), "off, an index out of range selects no swatch");
+    assert_eq!(selected(Some(false), Some(4)), ["Blue"], "off, the index alone selects its swatch");
+}
+
 /// The FillStroke layout shows its Recent Colors caption while the host's list is empty, as it does with colors in
 /// it; a host that gives no recent colors gets no row.
 #[trial]
@@ -898,6 +1113,95 @@ fn swatches_rig(groups: Vec<SwatchGroup>, state: SwatchesState) -> (Fixture, Rc<
     });
     fixture.room(Vec2::new(320.0, 400.0)).settle();
     (fixture, edits)
+}
+
+fn palette_color_count(groups: &[SwatchGroup]) -> usize {
+    groups.iter().flat_map(|group| &group.entries).filter(|entry| entry.color().is_some()).count()
+}
+
+/// Our own swatches cross ACT's 256-colour limit, with groups and a non-RGB colour that ACT cannot retain.
+fn act_export_groups() -> Vec<SwatchGroup> {
+    let mut entries = vec![SwatchEntry::new("Gray", SwatchColor::Gray(0.5))];
+    entries.extend((0..257).map(|i| SwatchEntry::new(format!("Color {i}"), SwatchColor::Rgb([i as f32 / 256.0, 0.0, 0.0]))));
+    let second = entries.split_off(129);
+    vec![SwatchGroup { name: "First".into(), entries }, SwatchGroup { name: "Second".into(), entries: second }]
+}
+
+#[trial]
+fn the_act_menu_export_reports_its_palette_losses_only_after_a_successful_save() {
+    use craft_ui::patterns::presets::PresetFileRequest;
+
+    let groups = act_export_groups();
+    let mut state = SwatchesState::default();
+    let words = SwatchesWords::default();
+    let format = craft_i18n::Format::from_tag("en-US");
+    let empty = [SwatchGroup { name: "Empty".into(), entries: Vec::new() }];
+    for (command, state) in SwatchesMenu::states(&empty) {
+        if matches!(command, SwatchesCommand::Export | SwatchesCommand::ExportAct | SwatchesCommand::ExportExchange) {
+            assert!(!state.is_enabled(), "{command:?} needs at least one swatch");
+        }
+    }
+    let output = SwatchesMenu::run_command(&groups, &mut state, SwatchesCommand::ExportAct, RED, &words);
+    assert!(output.edit.is_none() && output.status.is_none(), "asking for a file neither edits the library nor reports a completed export");
+    let request = output.file.expect("the ACT export asks for a file");
+    let PresetFileRequest::Save { file_name, extensions, bytes, .. } = &request else { panic!("a save request") };
+    assert_eq!(extensions, &["act".to_owned()]);
+    let (back, _) = read_swatches(bytes, file_name).expect("the menu's bytes are a readable ACT palette");
+    assert_eq!(palette_color_count(&back), 256, "ACT holds at most 256 colours");
+    assert_eq!(back.len(), 1, "ACT has no groups");
+    assert!(back[0].entries.iter().all(|entry| matches!(entry.color(), Some(SwatchColor::Rgb(_)))), "ACT stores RGB colours");
+
+    let saved = request.saved(file_name).unwrap();
+    let done = SwatchesPanel::apply_file(&mut state, &saved, &words, &Default::default(), &format);
+    assert!(done.edit.is_none(), "saving never edits the swatch library");
+    let report = done.report.expect("the saved file carries the menu's loss report");
+    assert!(report.notes.contains(&SwatchNote::GroupsFlattened));
+    assert!(report.notes.contains(&SwatchNote::ConvertedToRgb(1)));
+    assert!(report.notes.contains(&SwatchNote::Truncated(palette_color_count(&groups) - palette_color_count(&back))));
+    let status = done.status.expect("a successful lossy export explains what was lost");
+    for line in SwatchesPanel::note_lines(&report, true, &words, &format) {
+        assert!(status.text.as_str().contains(&line), "the status includes every export note: {line}");
+    }
+    let repeated = SwatchesPanel::apply_file(&mut state, &saved, &words, &Default::default(), &format);
+    assert!(repeated.report.is_none() && repeated.status.is_none(), "the saved report is consumed once");
+}
+
+#[trial]
+fn failed_or_abandoned_act_exports_do_not_leak_loss_notes_into_the_next_export() {
+    use craft_ui::patterns::presets::{PresetFileFailure, PresetFileRequest};
+
+    let groups = act_export_groups();
+    let mut state = SwatchesState::default();
+    let words = SwatchesWords::default();
+    let format = craft_i18n::Format::from_tag("en-US");
+    let failed = SwatchesMenu::run_command(&groups, &mut state, SwatchesCommand::ExportAct, RED, &words).file.unwrap();
+    let error = SwatchesPanel::apply_file(&mut state, &failed.failed("Palette.act", PresetFileFailure::Denied), &words, &Default::default(), &format);
+    assert!(error.edit.is_none() && error.report.is_none());
+    assert_eq!(error.status.expect("a write failure is reported").tone, craft_theme::variant::Tone::Bad);
+    let late = SwatchesPanel::apply_file(&mut state, &failed.saved("Palette.act").unwrap(), &words, &Default::default(), &format);
+    assert!(late.report.is_none() && late.status.is_none(), "a failed write clears its success notes");
+
+    for command in [SwatchesCommand::Export, SwatchesCommand::ExportExchange] {
+        // Cancelling the host's picker sends no Saved event. Its notes must not reach a later ACO or ASE save.
+        let abandoned = SwatchesMenu::run_command(&groups, &mut state, SwatchesCommand::ExportAct, RED, &words);
+        assert!(abandoned.file.is_some() && abandoned.status.is_none());
+        let next = SwatchesMenu::run_command(&groups, &mut state, command, RED, &words);
+        assert!(next.edit.is_none() && next.status.is_none());
+        let request = next.file.unwrap();
+        let PresetFileRequest::Save { file_name, bytes, .. } = &request else { panic!("a save request") };
+        let (back, _) = read_swatches(bytes, file_name).unwrap();
+        assert_eq!(palette_color_count(&back), palette_color_count(&groups), "{command:?} retains every colour");
+        let done = SwatchesPanel::apply_file(&mut state, &request.saved(file_name).unwrap(), &words, &Default::default(), &format);
+        let report = done.report.expect("the current export's report");
+        assert!(
+            !report.notes.iter().any(|note| matches!(note, SwatchNote::Truncated(_) | SwatchNote::ConvertedToRgb(_))),
+            "no stale ACT loss notes: {report:?}"
+        );
+        if command == SwatchesCommand::ExportExchange {
+            assert_eq!(back.len(), groups.len(), "ASE retains the groups");
+            assert!(done.status.is_none(), "a lossless ASE export has no loss warning");
+        }
+    }
 }
 
 #[trial]
@@ -1470,4 +1774,23 @@ fn the_color_guide_variation_cells_stand_apart() {
     assert!(next.left() >= first.right() + 1.0, "a gap lies between two cells of a row: {first:?}, {next:?}");
     let below = cells.iter().find(|cell| cell.top() > first.center().y).expect("a second row of cells");
     assert!(below.top() >= first.bottom() + 1.0, "a gap lies between two rows: {first:?}, {below:?}");
+}
+
+#[trial]
+fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
+    use craft_color_ui::ui::{InfoDocumentSizes, InfoPanel, InfoReadings};
+
+    let sizes = Some(InfoDocumentSizes::new("351.6K", "468.8K"));
+    let cases = [(Some([400, 300]), sizes.clone(), "Doc: 351.6K/468.8K"), (Some([400, 300]), None, "Doc: 400 x 300"), (None, sizes, "No document")];
+    for (document, sizes, expected) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            let readings = InfoReadings::new().document(document).document_sizes(sizes.clone());
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let lines: Vec<_> =
+            fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| text.starts_with("Doc:") || *text == "No document").collect();
+        assert_eq!(lines, [expected]);
+        assert!(fixture.by_label(expected).is_some(), "the readout is available to assistive technology");
+    }
 }

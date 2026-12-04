@@ -13,8 +13,8 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NamedOr, NumberField, NumberPick};
-use egui::{Color32, Painter, Rect, Shape, Stroke, Ui, vec2};
+use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue};
+use egui::{Color32, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
@@ -29,6 +29,8 @@ use craft_font_manager::picker::FontPicker;
 pub(crate) struct Lengths<'u> {
     pub(crate) units: &'u Units,
     pub(crate) unit: DocUnit,
+    /// The edit target of every number field the rows draw ([`NumberField::edit_target`]); `None` sets none.
+    pub(crate) target: Option<IdSalt>,
 }
 
 /// A length field of a row: its label, side label, value in points and range in points.
@@ -80,6 +82,14 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 }
 
 impl Lengths<'_> {
+    /// `field` with the rows' edit target, when one is set.
+    fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
+        match self.target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        }
+    }
+
     /// A field over a length in points, shown in the unit: its event in points and the preset row picked. The field
     /// fills its grid cell.
     pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
@@ -96,6 +106,7 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
+            let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -123,7 +134,7 @@ impl Lengths<'_> {
                 .presets(presets)
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
-            let field = field.codec(NumberCodec::new(units.reader(None), 0));
+            let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
             match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -152,6 +163,7 @@ impl Lengths<'_> {
             } else {
                 field.codec(NumberCodec::new(units.reader(None), 0))
             };
+            let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -339,7 +351,7 @@ pub(crate) fn toggle_row<C>(ui: &mut Ui, label: Option<&Label>, toggles: &[Toggl
             let bind = Bind::given(mixed(toggle.on));
             let button = ToggleButton::new(toggle.name.clone(), bind).icon(IconId::new(toggle.icon)).icon_only();
             let out = disabled_for(button, &toggle.name, toggle.disabled.as_ref()).show(ui);
-            edits.extend(out.events.map(&toggle.change));
+            edits.extend(out.edit.events.map(&toggle.change));
         }
     });
     edits

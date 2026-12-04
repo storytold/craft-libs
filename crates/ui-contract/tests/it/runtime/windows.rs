@@ -5,7 +5,7 @@
 //! window is minimized, injected keys across a focus loss, non-finite injected points, a repeated injected press, the
 //! window that has the keys, a wheel with no known pointer, what a layer in a popup window keeps while it is open, that
 //! it closes after its timeout, the placement of a minimized window, the root frame decided again, a held close, `act`,
-//! and a hosted window's Control-click and window-input policy.
+//! a hosted window's Control-click and window-input policy, and the shown windows under a desktop point.
 
 use craft_behavior::{Cursor, CursorIcon, PointerButton, Sense};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
@@ -88,6 +88,35 @@ fn a_press_is_released_after_an_os_resize_of_an_undecorated_window() {
         frame(vec![]);
         assert_eq!(!down.get(), released, "{os:?} {chrome:?}: the press after the OS resize");
     }
+}
+
+/// An OS resize of an undecorated window whose pass also carries the platform's own primary release adds no second
+/// release.
+#[trial]
+fn an_os_resize_with_a_native_release_adds_no_release() {
+    let os = Os::Windows;
+    let shell = ShellInfo::default().os(os).caps(Caps::native(os)).window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)));
+    let releases = Cell::new(0);
+    let sized = |width: f32| ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))), ..ViewportInfo::default() };
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            releases.set(ui.ctx().input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }))
+                    .count()
+            }));
+        });
+    };
+    windows.root_info(sized(800.0));
+    frame(vec![]);
+    frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    frame(vec![press(Pos2::new(20.0, 20.0))]);
+    windows.root_info(sized(812.0));
+    frame(vec![release(Pos2::new(20.0, 20.0))]);
+    assert_eq!(releases.get(), 1, "the pass carries the platform's release alone");
 }
 
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so the
@@ -477,6 +506,61 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
 }
 
+/// Opens a menu layer in a palette's popup window, then runs `frames` frames in which no window of the app has the
+/// focus, as on macOS between the palette's window giving up the focus and the new popup window taking it. When the
+/// layer still shows, the popup window then takes the focus for a while. Returns whether the layer shows at the end and
+/// the reasons it closed.
+fn open_popup_with_no_window_focused(frames: usize) -> (bool, Vec<CloseReason>) {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let (open, closed) = (Cell::new(false), RefCell::new(Vec::new()));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if open.get() {
+                    Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let palette = builder_titled(&frame(), "tool").0;
+    // The palette's window keeps the focus through the frame the popup window opens in.
+    windows.focus(palette);
+    open.set(true);
+    let popup = popup_window(&frame(), palette).expect("the layer opened in the palette shows in a popup window");
+    windows.focus(ViewportId::from_hash_of("between windows"));
+    let mut out = frame();
+    for _ in 1..frames {
+        out = frame();
+    }
+    if popup_window(&out, palette).is_some() {
+        windows.focus(popup);
+        for _ in 0..PAST_THE_WAIT {
+            out = frame();
+        }
+    }
+    let shown = popup_window(&out, palette).is_some();
+    (shown, closed.take())
+}
+
+/// A popup window that takes the focus as it opens stays open through the frames in which neither its opener nor
+/// itself has the focus yet, and stays open once it has it.
+#[trial]
+fn a_popup_window_stays_open_while_the_focus_moves_to_it() {
+    let (shown, closed) = open_popup_with_no_window_focused(2);
+    assert_eq!(closed, [], "no rule closed the layer while the focus moved to its window");
+    assert!(shown, "the layer still shows in its popup window once that window has the focus");
+}
+
+/// A popup window that opened while the focus left the app closes once the wait for the focus to reach it is over.
+#[trial]
+fn a_popup_window_closes_when_the_focus_never_reaches_it() {
+    let (shown, closed) = open_popup_with_no_window_focused(PAST_THE_WAIT);
+    assert!(!shown, "the layer closed");
+    assert_eq!(closed.first(), Some(&CloseReason::Outside), "the app being away closed it");
+}
+
 /// A layer in a popup window keeps the scroll that a focus move below its view gave it while it is open, and starts at
 /// the top when it opens again.
 #[trial]
@@ -642,6 +726,32 @@ fn a_popup_window_stays_after_the_press_in_another_window_that_opened_it() {
     frame(vec![press(at), release(at)]);
     frame(vec![]);
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later press in the main window closes it");
+}
+
+/// A scroll region in the body of a tool window takes the wheel over it: the body is the base of the window's own
+/// viewport, not a layer above it.
+#[trial]
+fn a_scroll_region_in_a_tool_window_takes_the_wheel() {
+    use craft_behavior::WheelTaker;
+    use craft_ui::testing::wheel::{register, take};
+    let windows = Windows::new();
+    let view = egui::Id::unique("tool_window_view");
+    let taken = Cell::new(None);
+    let frame = |child: Vec<Event>| {
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
+                if let Some(scroll) = take(ui.ctx(), view) {
+                    taken.set(Some(scroll));
+                }
+            });
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    frame(vec![wheel(-30.0)]);
+    assert!(taken.get().is_some(), "the region in the tool window takes the wheel");
 }
 
 /// A window that a modal in another window blocks takes no wheel, as it takes no press or key: what is under the
@@ -1144,6 +1254,85 @@ fn a_viewport_mount_stays_in_a_full_screen_or_wayland_maximized_window() {
     assert!(!own_window(&out) && in_root(&out), "the main window went full screen: the dialog shows in it and is still open");
 }
 
+/// A viewport mount whose spec opens over a full-screen window (a presenter's window beside its show) keeps a window
+/// of its own from a full-screen, or on Wayland maximized, main window, where a mount without it shows in that window.
+#[trial]
+fn a_viewport_mount_that_opens_over_full_screen_keeps_its_own_window() {
+    let frame = |windows: &Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("Presenter", Some(WindowSpec::tool().over_full_screen(true))).show(ui, |_, _| {});
+            Palette::new("Tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let own_window = |out: &Out, title: &str| out.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some(title));
+    for (backend, fullscreen, maximized) in [(Backend::X11, true, false), (Backend::Wayland, true, false), (Backend::Wayland, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { fullscreen: Some(fullscreen), maximized: Some(maximized), ..ViewportInfo::default() });
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(frame(&windows));
+        }
+        let out = out.expect("the frames ran");
+        let case = format!("{backend:?}, full screen {fullscreen}, maximized {maximized}");
+        assert!(own_window(&out, "Presenter"), "{case}: the window that opens over full screen has its own");
+        assert!(!own_window(&out, "Tool"), "{case}: another mount shows in the main window");
+    }
+}
+
+/// A container whose header the OS title bar stands for, recording whether its header ran.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Titled {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    header: Rc<Cell<bool>>,
+}
+
+impl Component for Titled {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TitledStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Titled {
+    fn header(&mut self, _: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        self.header.set(true);
+    }
+}
+
+/// A header the OS title bar stands for is left out in an OS window of its own whose frame the OS draws, and kept in
+/// a window the app frames and in the layer that stands in for the window over a full-screen main window.
+#[trial]
+fn the_os_title_bar_stands_for_a_header_only_in_an_os_framed_window() {
+    let header_ran = |windows: &Windows, chrome: WindowChrome| {
+        let ran = Rc::new(Cell::new(false));
+        for _ in 0..3 {
+            ran.set(false);
+            windows.frame(vec![], vec![], |ui| {
+                let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::document().chrome(chrome));
+                let props = ContainerProps::new().mount(mount).header(craft_ui::contract::HeaderRegion::new().os_title(true));
+                Titled { common: Common::new(), props, header: Rc::clone(&ran) }.label("Second").id_salt("second").show(ui, |_, _| {});
+            });
+        }
+        ran.get()
+    };
+    assert!(!header_ran(&Windows::new(), WindowChrome::Native), "the OS title bar stands for the header");
+    assert!(header_ran(&Windows::new(), WindowChrome::Integrated), "a window the app frames keeps the header");
+    let layer = Windows::new();
+    layer.root_info(ViewportInfo { fullscreen: Some(true), ..ViewportInfo::default() });
+    assert!(header_ran(&layer, WindowChrome::Native), "the layer keeps the header");
+}
+
 /// A window sized by its content sends no size before it has reported its place, so it never opens at what its body
 /// took in room the OS has not given; once it has reported, it takes its content's size.
 #[trial]
@@ -1284,6 +1473,48 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
     assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(second.scale), "the window takes the second monitor's scale");
 }
 
+/// A palette's window over the main window is the window under a point inside it while it is shown. While the app's
+/// state hides it (under the main window's modal) or the window is minimized, the main window is the one under that
+/// point, and the palette's window is not listed.
+#[trial]
+fn a_hidden_or_minimized_window_is_under_no_point() {
+    let windows = Windows::new();
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+    let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
+    let frame = |modal: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+            });
+            if modal {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+            }
+        })
+    };
+    let (id, _) = builder_titled(&frame(false), "tool");
+    windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+    let host = WindowHost::of(&windows.ctx);
+    let under = |modal: bool| {
+        for _ in 0..3 {
+            frame(modal);
+        }
+        let point = windows.facts(id).outer_rect.map_or(placed.center(), |rect| rect.center());
+        (host.viewport_at(point), host.viewports_at(point).contains(&id))
+    };
+    assert_eq!(under(false), (Some(id), true), "the shown palette is under its own center");
+    let shown = windows.facts(id);
+    assert!(
+        shown.outer_rect.is_some_and(|rect| rect.width() > 0.0 && rect.height() > 0.0 && main.contains_rect(rect)),
+        "the palette lies over the main window: {shown:?}"
+    );
+    assert_eq!(under(true), (Some(ViewportId::ROOT), false), "the palette hidden under the modal: the main window is under the point");
+    assert_eq!(under(false), (Some(id), true), "the modal closed: the palette is under the point again");
+    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(id) });
+    assert_eq!(under(false), (Some(ViewportId::ROOT), false), "the palette minimized: the main window is under the point");
+}
+
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland
 /// compositors find the app's icon and rules by it.
 #[trial]
@@ -1337,31 +1568,36 @@ fn a_window_focus_loss_releases_injected_held_keys() {
 }
 
 /// A withdrawal after a step whose pass ran keeps the rest of that step's request (a key press's own release, when the
-/// press opened a dialog that changed the document) and drops the requests queued behind it.
+/// press opened a dialog that changed the document), drops the click at a point queued behind it, whose point now
+/// means another place, and keeps the key queued behind that, which goes to the focus current when it runs.
 #[trial]
-fn a_withdrawal_keeps_the_rest_of_the_request_whose_step_ran() {
+fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
-    let (a_down, b_pressed) = (Cell::new(false), Cell::new(false));
+    let (a_down, b_pressed, clicked) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
             ui.ctx().input(|input| {
                 a_down.set(input.key_down(egui::Key::A));
                 b_pressed.set(b_pressed.get() || input.key_pressed(egui::Key::B));
+                clicked.set(clicked.get() || input.pointer.primary_pressed());
             });
         });
     };
     frame();
     host.inject_key(ViewportId::ROOT, Key::A, Mods::NONE, false);
+    host.inject_click(ViewportId::ROOT, Pos2::new(40.0, 40.0), PointerButton::Primary, 1, Mods::NONE, false);
     host.inject_key(ViewportId::ROOT, Key::B, Mods::NONE, false);
     frame();
     assert!(a_down.get(), "the press of A ran");
     host.withdraw_injected(ViewportId::ROOT);
-    for _ in 0..6 {
+    for _ in 0..8 {
         frame();
     }
     assert!(!a_down.get(), "A's own release still came");
-    assert!(!b_pressed.get(), "the request behind it was dropped");
+    assert!(!clicked.get(), "the click at a point behind it was dropped");
+    assert!(b_pressed.get(), "the key behind the click still ran");
+    assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
 }
 
@@ -1614,6 +1850,78 @@ fn a_palette_hides_while_the_root_shows_a_modal_or_popup_and_returns_when_it_clo
     assert_eq!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened meanwhile opens hidden");
     let back = (0..3).filter_map(|_| visibility(&frame(false, false))).reduce(|_, latest| latest);
     assert_eq!(back, Some(true), "the palette returns once the modal closed");
+}
+
+/// A window-rank layer of the root window with a focus scope of its own (a floating pane, a bar over a canvas) is no
+/// modal or popup: a palette that opens while it shows opens visible, and one already open stays.
+#[trial]
+fn a_palette_stays_while_the_root_shows_a_floating_pane() {
+    let windows = Windows::new();
+    let frame = |pane: bool, second: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if pane {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating()));
+                Modal { common: Common::new(), props }.id_salt("pane").show(ui, |_, _| {});
+            }
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if second {
+                Palette::new("second", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+        })
+    };
+    let hidden = |out: &Out| out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && *command == ViewportCommand::Visible(false));
+    let first = frame(false, false);
+    assert_ne!(builder_titled(&first, "tool").1.visible, Some(false), "the palette opens visible");
+    assert!(!hidden(&first), "the palette shows before the pane opens");
+    for _ in 0..3 {
+        assert!(!hidden(&frame(false, false)), "the palette shows before the pane opens");
+    }
+    for _ in 0..4 {
+        assert!(!hidden(&frame(true, false)), "the palette does not hide when the pane opens beside it");
+    }
+    let out = frame(true, true);
+    assert!(!hidden(&out), "neither palette hides in the frame that opens the second");
+    assert_ne!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened beside the pane opens visible");
+    for _ in 0..3 {
+        assert!(!hidden(&frame(true, true)), "neither palette hides under the pane");
+    }
+}
+
+/// A palette window stays shown while the root window shows a floating, modeless layer, as a canvas's contextual task bar
+/// is: it takes keys within its own focus scope, but it is neither a popup nor a modal, so a click on the palette cannot
+/// bring the palette over anything it guards.
+#[trial]
+fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
+    let windows = Windows::new();
+    let frame = |floating: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if floating {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().modeless()));
+                Modal { common: Common::new(), props }.id_salt("bar").show(ui, |_, _| {});
+            }
+        })
+    };
+    // The palette's visibility as its window would have it: opened as its builder says, then each Visible command.
+    let first = frame(false);
+    let (tool, builder) = builder_titled(&first, "tool");
+    let mut shown = builder.visible != Some(false);
+    let follow = |shown: &mut bool, out: Out| {
+        for (id, command) in out.commands {
+            if let (true, ViewportCommand::Visible(visible)) = (id == tool, command) {
+                *shown = visible;
+            }
+        }
+    };
+    follow(&mut shown, first);
+    for _ in 0..3 {
+        follow(&mut shown, frame(false));
+    }
+    assert!(shown, "the palette shows before the floating layer opens");
+    for _ in 0..4 {
+        follow(&mut shown, frame(true));
+    }
+    assert!(shown, "the palette is not hidden beside the floating layer");
 }
 
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed
