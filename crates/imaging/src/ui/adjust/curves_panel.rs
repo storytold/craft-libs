@@ -22,6 +22,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::frame;
 use craft_ui::style::TypeRole;
 use egui::{Id, Response, Ui};
 
@@ -175,12 +176,29 @@ impl Fit {
     /// not the panel's.
     fn keep(&self, ui: &Ui, response: &Response) {
         let Some(plot) = self.plot else { return };
-        if craft_ui::runtime::measure::active(ui.ctx()) {
+        let ctx = ui.ctx();
+        if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ctx) {
             return;
         }
         let rest = response.rect.bottom() - self.top - plot;
-        if rest.is_finite() {
-            ui.ctx().data_mut(|d| d.insert_temp(self.id, rest.max(0.0)));
+        if !rest.is_finite() {
+            return;
+        }
+        let rest = rest.max(0.0);
+        let changed = ctx.data_mut(|d| {
+            // Laying out the same rows around a different plot height can leave a rounding difference.
+            let changed = d.get_temp::<f32>(self.id).is_none_or(|old| (rest - old).abs() > 0.5);
+            if changed {
+                d.insert_temp(self.id, rest);
+            }
+            changed
+        });
+        if changed {
+            if frame::discardable(ctx) {
+                frame::discard_pass(ctx, "the Curves panel's height outside the plot changed");
+            } else {
+                frame::request_repaint(ctx);
+            }
         }
     }
 }

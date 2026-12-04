@@ -685,3 +685,29 @@ fn a_panel_sized_to_its_room_follows_its_height_and_never_overlaps() {
     }
     assert!(heights[1] > heights[0] && heights[2] > heights[1] + 150.0, "the graph grows with the room: {heights:?}");
 }
+
+/// A panel opened in an idle window fills its room in the opening frame.
+#[trial]
+fn a_new_panel_fills_its_room_in_the_opening_frame() {
+    use craft_imaging::ui::adjust::{CurvesPanel, ToneChannels, ToneCurves, ToneSpace};
+
+    let open = Rc::new(Cell::new(false));
+    let opened = Rc::clone(&open);
+    let remaining = Rc::new(Cell::new(f32::INFINITY));
+    let room_left = Rc::clone(&remaining);
+    let mut fixture = Fixture::new(move |ui| {
+        if opened.get() {
+            let reserve = 40.0;
+            let channels = ToneChannels::of(ToneSpace::Rgb, false);
+            let curves = ToneCurves::identity(&channels);
+            let bottom = ui.clip_rect().bottom() - reserve;
+            let panel = CurvesPanel::new("Curves", Bind::given(curves), channels).fill_height(reserve).show(ui);
+            room_left.set(bottom - panel.response.rect.bottom());
+        }
+    });
+    fixture.room(Vec2::new(360.0, 700.0)).settle();
+    open.set(true);
+    fixture.frame(Vec::new());
+    let left = remaining.get();
+    assert!(left.abs() < 1.0, "the panel fills the room above the reserve, with {left} points left");
+}
