@@ -649,8 +649,9 @@ pub fn decode_reduced(bytes: &[u8], min_long: usize, limits: &Limits) -> Result<
 
 /// Everything [`decode`] learns about a raw file except its samples: geometry, orientation, CFA, colour data,
 /// as-shot white balance, opcode lists (embedded lens corrections) and the camera, read from the headers without
-/// decompressing the pixel data, for imports. Equal to [`RawImage::info`] of the decoded image. Black and white
-/// levels are not included (some formats measure them from the samples).
+/// decompressing the pixel data, for imports. Equal to [`RawImage::info`] of the decoded image, except for the
+/// `color.baseline_exposure` of a CR3 whose white level the full decode raised ([`ColorData::baseline_exposure`]).
+/// Black and white levels are not included (some formats measure them from the samples).
 pub fn probe_info(bytes: &[u8]) -> Result<RawInfo> {
     probe_info_with(bytes, &Limits::default())
 }
@@ -1001,9 +1002,11 @@ pub struct ColorData {
     pub analog_balance: Option<[f64; 3]>,
     pub as_shot_neutral: Option<[f64; 3]>,
     pub as_shot_white_xy: Option<[f64; 2]>,
-    /// EV to add for a "normal" rendering (`BaselineExposure` + `BaselineExposureOffset`).
-    /// A full CR3 decode also includes compensation for sample-derived white headroom;
-    /// a header-only probe cannot determine that adjustment.
+    /// EV to add for a "normal" rendering (`BaselineExposure` + `BaselineExposureOffset`). A full decode of a CR3
+    /// whose samples run past Canon's stated white level raises the white level to where the sensor saturates and
+    /// adds the change here, so samples under the old level render as before (`docs/cr3.md` → White level). A
+    /// header-only probe can't see the samples: a full decode's value minus [`probe_info`]'s is how far the white
+    /// level was raised, in stops.
     pub baseline_exposure: f64,
     /// `BaselineSharpness`: sharpening relative to a reference camera (`None`: the DNG default,
     /// 1). Read and written back by DNG export.

@@ -282,106 +282,161 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         notices: Default::default(),
         level_sources: Default::default(),
     };
-    // Canon's stated white level can sit below the sensor's true saturation (EOS RP: 14558
-    // stated, 16383 real). Extend it to a saturation pile-up above it, so highlight data
-    // between the stated level and the real clip point is not treated as clipped. No-op when
-    // no such pile-up exists, and for header-only decodes (no samples).
-    extend_white(&mut image);
+    // Canon's stated white level can sit below where the sensor saturates (see `docs/cr3.md` → White level). A
+    // white level measured from the data is already the top of the data.
+    if mode == Mode::Full && levels.white.is_some() {
+        extend_white(&mut image);
+    }
     image.validate_for(mode)?;
     Ok(image)
 }
 
-// The white extension below is LightCraft's `saturation.rs` (CR3 part).
-/// A saturation plateau must be at least this many times as populated as the average value just below it.
-const MIN_SPIKE: f64 = 16.0;
-/// At most this share of the plateau may lie above it (a real clip point is the top of the data).
-const MAX_ABOVE: f64 = 0.02;
-// CR3 gain-normalized saturation can occupy several nearby codes, rather than one exact value.
-const CR3_BINS: usize = 256;
-const CR3_PLATEAU_BINS: usize = 8;
-const CR3_MIN_SAMPLES: u64 = 64;
+/// Above the stated white level the search runs on coarse bins of this share of the range above black: a plateau
+/// made by a digital ISO pull (Canon's −⅓-stop ISOs) is spread over a few hundred values, not one.
+const ABOVE_BIN: f32 = 1.0 / 128.0;
+/// Samples above the stated white level worth acting on: at least this share of the samples read, and
+/// `ABOVE_MIN` of them.
+const ABOVE_SHARE: f64 = 1e-5;
+const ABOVE_MIN: u64 = 64;
+/// A saturation plateau above the stated white level holds at least `PLATEAU_MIN` samples of its colour, and at
+/// least `PLATEAU_SPIKE` times the mean of the `PLATEAU_REFERENCE` bins below it (skipping the one right under the
+/// plateau, which a spread plateau spills into)...
+const PLATEAU_MIN: u64 = 32;
+const PLATEAU_SPIKE: f64 = 3.0;
+const PLATEAU_REFERENCE: usize = 8;
+/// ...and has next to nothing above it: at most this share of the plateau lies more than two bins over its peak.
+const PLATEAU_MAX_ABOVE: f64 = 0.02;
+/// Samples at the top of the data that are strays, not where the data ends.
+const STRAYS: u64 = 16;
 
-/// The lower edge of a terminal pile-up, ignoring a few brighter outliers. A continuous
-/// highlight distribution has comparable density below it and therefore has no plateau.
-fn cr3_plateau(hist: &[[u64; 3]; CR3_BINS], first: &[[u16; 3]; CR3_BINS], colour: usize, from: usize, white: f32) -> Option<f32> {
-    let (start, end, count) = (from + 1..=CR3_BINS)
-        .map(|end| {
-            let start = end.saturating_sub(CR3_PLATEAU_BINS).max(from);
-            let count: u64 = hist[start..end].iter().map(|bin| bin[colour]).sum();
-            (start, end, count)
-        })
-        .max_by_key(|&(_, end, count)| (count, end))?;
-    let below_start = start.saturating_sub(CR3_PLATEAU_BINS);
-    let below: u64 = hist[below_start..start].iter().map(|bin| bin[colour]).sum();
-    let above: u64 = hist[end..].iter().map(|bin| bin[colour]).sum();
-    let density = count as f64 / (end - start) as f64;
-    let below_density = below as f64 / (start - below_start).max(1) as f64;
-    if count < CR3_MIN_SAMPLES || (below > 0 && density < MIN_SPIKE * below_density) || above as f64 > MAX_ABOVE * count as f64 {
+/// Where the sensor saturates when the samples run past Canon's stated white level: the lowest lower edge of a
+/// colour's pile-up above that level, or the top of the bit depth when no pile-up is found but the data reaches that
+/// top. `None` when next to nothing lies above the stated level, when the data ends under the top without piling up
+/// (no measured saturation point), or when the image isn't single-plane CFA data with sane levels.
+///
+/// A sample above the stated level counts only when a same-colour neighbour is above it too: saturation covers an
+/// area, while a hot pixel stands alone. A few dozen hot pixels at the top of the bit depth (a long night exposure)
+/// would otherwise hide a pulled ISO's plateau far under it and leave that plateau unclipped.
+fn saturation_above_white(image: &RawImage) -> Option<f32> {
+    if image.format != RawFormat::Cr3 || image.cpp != 1 || !(1..=16).contains(&image.bits) {
         return None;
     }
-    let threshold = (density / MIN_SPIKE).max(MIN_SPIKE * below_density).max(1.0);
-    (start..end).find(|&bin| hist[bin][colour] as f64 >= threshold).map(|bin| first[bin][colour] as f32).filter(|&point| point > white)
-}
-
-/// Recover real CR3 samples beyond a conservatively stated common white level. Search
-/// coarse bins so gain-spread saturation (e.g. R100) is found too. With enough above-white
-/// data but no clear pile-up, the bit-depth ceiling keeps all that unclipped headroom.
-/// One shared range and its compensating baseline EV preserve lower tones and colour ratios.
-fn extend_white(image: &mut RawImage) -> bool {
-    if image.format != crate::RawFormat::Cr3 || !image.color.baseline_exposure.is_finite() || !(1..=16).contains(&image.bits) {
-        return false;
-    }
-    let (RawData::U16(data), Some(cfa)) = (&image.data, &image.cfa) else { return false };
-    let (old, black) = (image.white_at(0), image.black.mean());
-    let ceiling = ((1u32 << image.bits) - 1) as f32;
-    if image.cpp != 1
-        || !cfa.valid()
-        || image.width.checked_mul(image.height) != Some(data.len())
-        || !black.is_finite()
-        || !old.is_finite()
-        || black < 0.0
-        || old <= black
-        || old >= ceiling
-        || image.white.is_empty()
-        || image.white.iter().any(|w| *w != old)
-    {
-        return false;
-    }
+    let (RawData::U16(data), Some(cfa)) = (&image.data, &image.cfa) else { return None };
+    let full = ((1u32 << image.bits) - 1) as f32;
+    let (white, black) = (image.white_at(0), image.black.mean());
     let a = image.active_area;
     let fits = |start: usize, len: usize, max: usize| start.checked_add(len).is_some_and(|end| end <= max);
-    if a.width == 0 || a.height == 0 || !fits(a.x, a.width, image.width) || !fits(a.y, a.height, image.height) {
-        return false;
+    // a hostile file can state any levels: NaN, negative, inverted or per-sample ones are left alone
+    let usable = black.is_finite()
+        && white.is_finite()
+        && black >= 0.0
+        && white > black
+        && white < full
+        && image.white.iter().all(|&w| w == white)
+        && cfa.valid()
+        && image.width.checked_mul(image.height) == Some(data.len())
+        && a.width > 0
+        && a.height > 0
+        && fits(a.x, a.width, image.width)
+        && fits(a.y, a.height, image.height);
+    if !usable {
+        return None;
     }
-    let step = ((ceiling - black) / CR3_BINS as f32).ceil().max(1.0);
-    let mut hist = [[0u64; 3]; CR3_BINS];
-    let mut first = [[u16::MAX; 3]; CR3_BINS];
-    let mut over = [0u64; 3];
-    for y in a.y..a.y + a.height {
-        for (x, &v) in data[y * image.width + a.x..][..a.width].iter().enumerate() {
-            if v as f32 > ceiling {
-                return false;
+    // coarse bins over the upper half of the range (down to the stated level when that is lower), so the bins under
+    // a plateau just over the stated level can still serve as its reference
+    let base = (black + 0.5 * (full - black)).min(white).floor() as usize;
+    let bin = ((ABOVE_BIN * (full - black)) as usize).max(1);
+    let top = full as usize;
+    let bins = top.saturating_sub(base) / bin + 1;
+    let mut hist = vec![[0u64; 3]; bins];
+    // integer samples above `white` are those above its floor (`white` is finite, in 0..full)
+    let white_floor = white as usize;
+    let (right, bottom) = (a.x + a.width, a.y + a.height);
+    let bright = |x: usize, y: usize| data.get(y * image.width + x).is_some_and(|&v| usize::from(v) > white_floor);
+    let (pw, ph) = (cfa.width, cfa.height);
+    let not_alone = |x: usize, y: usize| {
+        (x >= a.x + pw && bright(x - pw, y))
+            || (x + pw < right && bright(x + pw, y))
+            || (y >= a.y + ph && bright(x, y - ph))
+            || (y + ph < bottom && bright(x, y + ph))
+    };
+    let (mut read, mut above, mut at_top) = (0u64, 0u64, 0u64);
+    for y in (a.y..bottom).step_by(crate::shared::sample_row_step(a.height)) {
+        let Some(row) = data.get(y * image.width + a.x..).and_then(|r| r.get(..a.width)) else { continue };
+        for (x, &v) in (a.x..).zip(row) {
+            read += 1;
+            let v = usize::from(v);
+            if v < base {
+                continue;
             }
-            let c = cfa.color_at(a.x + x, y).min(2) as usize;
-            let bin = (((v as f32 - black).max(0.0) / step) as usize).min(CR3_BINS - 1);
-            hist[bin][c] += 1;
-            first[bin][c] = first[bin][c].min(v);
-            over[c] += u64::from(v as f32 > old);
+            if v > white_floor {
+                if !not_alone(x, y) {
+                    continue;
+                }
+                above += 1;
+                at_top += u64::from(v >= top);
+            }
+            if let Some(h) = hist.get_mut((v - base) / bin) {
+                h[usize::from(cfa.color_at(x, y).min(2))] += 1;
+            }
         }
     }
-    let above: u64 = over.iter().sum();
-    let pixels = a.width * a.height;
-    if above < CR3_MIN_SAMPLES || (above as f64) < pixels as f64 * 1e-5 {
+    if (above as f64) < (read as f64 * ABOVE_SHARE).max(ABOVE_MIN as f64) {
+        return None;
+    }
+    // the bin holding the stated level: a pile-up can start in it (a stated level just under a spread plateau)
+    let first = white_floor.saturating_sub(base) / bin;
+    let pile_up = |c: usize| {
+        let count = |i: usize| hist.get(i).map_or(0, |h| h[c]);
+        // a pile-up is the top of the data (a few strays above it aside), not its busiest bin: a bright sky just over
+        // the stated level can hold more samples than a small clipped patch
+        let mut strays = 0;
+        let top = (first..bins).rev().find(|&i| {
+            strays += count(i);
+            strays > STRAYS
+        })?;
+        let peak = (top.saturating_sub(2).max(first)..=top).max_by_key(|&i| (count(i), i))?;
+        let n = count(peak);
+        let reference =
+            (peak.saturating_sub(1 + PLATEAU_REFERENCE)..peak.saturating_sub(1)).map(count).sum::<u64>() as f64 / PLATEAU_REFERENCE as f64;
+        let spike = PLATEAU_SPIKE * reference.max(1.0);
+        let beyond: u64 = (peak + 3..bins).map(count).sum();
+        if (n as f64) < spike || n < PLATEAU_MIN || beyond as f64 > PLATEAU_MAX_ABOVE * n as f64 {
+            return None;
+        }
+        // a spread plateau covers the bins under its peak that still stand out from the reference
+        let mut edge = peak;
+        while edge > first && count(edge - 1) as f64 >= spike && count(edge - 1) * 2 >= n {
+            edge -= 1;
+        }
+        Some(((base + edge * bin) as f32).clamp(white, full))
+    };
+    // No pile-up found: data that reaches the top of the bit depth piles up there behind a busy patch of light that
+    // the bins can't tell from it; data that ends under the top has no measured saturation point and keeps the stated
+    // level. A pile-up at or just over the stated level keeps it too.
+    let level = match (0..3).filter_map(pile_up).reduce(f32::min) {
+        Some(level) => level,
+        None if at_top > STRAYS => full,
+        None => return None,
+    };
+    (level > white + 1.0).then_some(level)
+}
+
+/// Raise Canon's stated white level to [`saturation_above_white`] and add the change to the baseline exposure, so
+/// samples under the old level render as before while those above it stay real light instead of counting as
+/// clipped. The samples are not touched. A header-only decode can't see the samples, so a full decode's
+/// `baseline_exposure` minus the probe's is how far the white level was raised, in stops.
+fn extend_white(image: &mut RawImage) -> bool {
+    if !image.color.baseline_exposure.is_finite() {
         return false;
     }
-    let from = (((old - black) / step) as usize).min(CR3_BINS - 1);
-    let new = (0..3)
-        .map(|c| if over[c] < CR3_MIN_SAMPLES { ceiling } else { cr3_plateau(&hist, &first, c, from, old).unwrap_or(ceiling) })
-        .fold(ceiling, f32::min);
-    let ev = ((new - black) as f64 / (old - black) as f64).log2();
-    if new <= old || !ev.is_finite() {
+    let Some(level) = saturation_above_white(image) else { return false };
+    let (old, black) = (image.white_at(0), image.black.mean());
+    let ev = (f64::from(level - black) / f64::from(old - black)).log2();
+    if !ev.is_finite() || ev <= 0.0 {
         return false;
     }
-    image.white.fill(new);
+    image.white.fill(level);
     image.color.baseline_exposure += ev;
     true
 }
@@ -874,23 +929,72 @@ mod tests {
         }
     }
 
-    /// Canon's stated white (EOS RP: 14558) below a pile-up at 16383 is extended to it, the samples unchanged and
-    /// the BaselineExposure raised by the stops that keep unclipped tones where they were; once only.
+    /// A 128 x 128 RGGB CR3 mosaic, 14 bits, black `black` and stated white `white`, whose samples are `scene(x, y)`.
+    fn mosaic(black: f32, white: f32, scene: impl Fn(usize, usize) -> u16) -> RawImage {
+        RawImage {
+            width: 128,
+            height: 128,
+            data: RawData::U16((0..128 * 128).map(|i| scene(i % 128, i / 128)).collect()),
+            black: BlackLevel::uniform(black),
+            active_area: Rect::new(0, 0, 128, 128),
+            crop: Rect::new(0, 0, 128, 128),
+            ..levels_image(white)
+        }
+    }
+
+    /// Light brightening from `black` at the left edge of a [`mosaic`] to `to` at its right edge, with a little noise.
+    fn ramp(black: f32, to: f32, x: usize, y: usize) -> f32 {
+        black + (to - black) * x as f32 / 127.0 + ((x * 31 + y * 17) % 23) as f32 - 11.0
+    }
+
+    /// EOS RP: `ColorData` says 14558; the sensor is linear up to a pile-up at 16383.
+    fn eos_rp() -> RawImage {
+        mosaic(512.0, 14558.0, |x, y| ramp(512.0, 18000.0, x, y).min(16383.0) as u16)
+    }
+
+    /// EOS R100 at ISO 640, a digitally pulled ISO: `ColorData` says `white`; the samples pile up over 13300..13700.
+    fn r100(white: f32) -> RawImage {
+        mosaic(2048.0, white, |x, y| {
+            let v = ramp(2048.0, 16000.0, x, y);
+            if v >= 13300.0 { 13300 + ((x * 7919 + y * 104_729) % 400) as u16 } else { v as u16 }
+        })
+    }
+
+    /// One bin of the search above the stated level: 1/128 of the range above black.
+    fn bin(black: f32) -> f32 {
+        (16383.0 - black) / 128.0
+    }
+
+    /// Canon's stated white (EOS RP: 14558) under a pile-up at 16383 is raised to the pile-up's lower edge, the
+    /// samples unchanged and the baseline exposure raised by the stops that keep every sample under the old level
+    /// where it was; once only.
     #[test]
     fn white_extends_to_a_saturation_plateau_above_the_stated_level() {
-        let mut r = levels_image(14558.0);
-        if let RawData::U16(d) = &mut r.data {
-            d[..2048].fill(16383);
-        }
+        let mut r = eos_rp();
         r.color.baseline_exposure = 0.5;
         let samples = r.data.clone();
         assert!(extend_white(&mut r));
-        assert_eq!(r.white_at(0), 16383.0);
-        assert!((r.color.baseline_exposure - (0.5 + ((16383.0f64 - 528.0) / (14558.0 - 528.0)).log2())).abs() < 1e-6);
+        let level = r.white_at(0);
+        assert!((16383.0 - bin(512.0)..16383.0).contains(&level), "{level}");
         assert_eq!(r.data, samples);
-        let ev = r.color.baseline_exposure;
+        let ev = r.color.baseline_exposure - 0.5;
+        let rendered = |v: f32, white: f32, ev: f64| (v - 512.0) / (white - 512.0) * 2f32.powf(ev as f32);
+        assert!((rendered(9000.0, level, ev) - rendered(9000.0, 14558.0, 0.0)).abs() < 1e-5);
         assert!(!extend_white(&mut r), "idempotent");
-        assert_eq!(r.color.baseline_exposure, ev);
+        assert_eq!(r.color.baseline_exposure - 0.5, ev);
+    }
+
+    /// The visible bug: everything at or above the white level counts as clipped and gets rebuilt, so where a sky
+    /// crosses the stated level a hard-edged pale band appears. After the raise the light between the stated level
+    /// and the pile-up stays under the white level.
+    #[test]
+    fn light_between_the_stated_level_and_the_pile_up_is_not_clipped() {
+        let mut r = eos_rp();
+        let RawData::U16(d) = r.data.clone() else { panic!("u16 samples") };
+        let between: Vec<u16> = d.iter().copied().filter(|&v| f32::from(v) > 14558.0 && f32::from(v) < 16383.0 - bin(512.0)).collect();
+        assert!(between.len() > 1000, "the ramp crosses the stated level");
+        assert!(extend_white(&mut r));
+        assert!(between.iter().all(|&v| f32::from(v) < r.white_at(0)));
     }
 
     #[test]
@@ -910,36 +1014,112 @@ mod tests {
 
     #[test]
     fn white_extension_finds_a_spread_plateau() {
-        let mut r = levels_image(10439.0);
-        if let RawData::U16(d) = &mut r.data {
-            for (i, v) in d.iter_mut().take(3072).enumerate() {
-                *v = 13300 + (i * 37 % 401) as u16;
-            }
-        }
+        let mut r = r100(10439.0);
         assert!(extend_white(&mut r), "the R100-style plateau spans hundreds of codes");
-        assert!((13300.0..=13364.0).contains(&r.white_at(0)), "{}", r.white_at(0));
+        assert!((13300.0 - 2.0 * bin(2048.0)..=13400.0).contains(&r.white_at(0)), "{}", r.white_at(0));
+    }
+
+    /// A stated level inside a spread plateau's lowest bin: the plateau is still a plateau, not unclipped light (the
+    /// top of the range would leave its samples unflagged and turn them magenta).
+    #[test]
+    fn a_stated_level_just_under_a_spread_plateau_is_kept() {
+        let r = r100(13320.0);
+        // kept, or raised at most to where the plateau's samples still count as clipped (0.99 of the white level)
+        let level = saturation_above_white(&r).unwrap_or(13320.0);
+        assert!(level <= 2048.0 + (13300.0 - 2048.0) / 0.99, "{level}");
+    }
+
+    /// Most samples above the stated level are a sky just over it; the clipped patch where a pulled ISO saturates
+    /// (16100, under the 14-bit range) is far smaller, yet it is the top of the data and so the saturation point.
+    #[test]
+    fn a_small_pile_up_above_a_bright_sky_is_found() {
+        let r = mosaic(512.0, 14558.0, |x, y| match (x, y) {
+            (100..112, 100..112) => 16100,
+            (_, 0..64) => 14600 + ((x * 31 + y * 17) % 100) as u16,
+            _ => ramp(512.0, 14000.0, x, y) as u16,
+        });
+        let level = saturation_above_white(&r).expect("found");
+        assert!((16100.0 - bin(512.0)..=16100.0).contains(&level), "{level}");
+    }
+
+    /// Light above the stated level that ends under the top of the bit depth without piling up has no measured
+    /// saturation point, so the stated level stays (a 90D at ISO 100 topped out at 15047 over a stated 13036, an R7 at
+    /// ISO 25600 at 15673 over 13660).
+    #[test]
+    fn light_past_the_stated_level_that_ends_under_the_top_keeps_it() {
+        let mut r = mosaic(2048.0, 14558.0, |x, y| ramp(2048.0, 15800.0, x, y) as u16);
+        assert!(!extend_white(&mut r));
+        assert_eq!((r.white_at(0), r.color.baseline_exposure), (14558.0, 0.0));
     }
 
     #[test]
-    fn white_extension_keeps_unclipped_data_past_the_stated_level() {
-        let mut r = levels_image(14558.0);
+    fn a_coloured_highlight_need_not_clip_all_three_channels() {
+        // a red light: the red sites of the top half saturate, green and blue stay under the stated level
+        let mut r = mosaic(512.0, 14558.0, |x, y| match (x % 2, y % 2, y < 64) {
+            (0, 0, true) => 16383,
+            (_, _, true) => 9000,
+            _ => ramp(512.0, 14000.0, x, y) as u16,
+        });
+        assert!(extend_white(&mut r));
+        assert!((16383.0 - bin(512.0)..16383.0).contains(&r.white_at(0)), "{}", r.white_at(0));
+    }
+
+    /// The top half is a busy patch of light spread over the 8 bins under the top, which hides a pile-up at 16383 from
+    /// the bin search; the data still reaches the top of the bit depth, so that is the saturation point.
+    #[test]
+    fn data_reaching_the_top_takes_it_when_a_busy_patch_hides_the_pile_up() {
+        let r = mosaic(512.0, 14558.0, |x, y| match (x, y) {
+            (0..16, 64..80) => 16383,
+            (_, 0..64) => 15400 + ((x * 7919 + y * 104_729) % 980) as u16,
+            _ => ramp(512.0, 14000.0, x, y) as u16,
+        });
+        assert_eq!(saturation_above_white(&r), Some(16383.0));
+    }
+
+    #[test]
+    fn data_under_the_stated_level_and_lone_hot_pixels_are_left_alone() {
+        let mut r = mosaic(512.0, 14558.0, |x, y| ramp(512.0, 14000.0, x, y) as u16);
+        assert!(!extend_white(&mut r));
+        // hot pixels above it, however many, are not light worth a new white level
+        let mut r = mosaic(512.0, 14558.0, |x, y| if x % 5 == 0 && y % 5 == 0 { 16383 } else { ramp(512.0, 14000.0, x, y) as u16 });
+        assert!(!extend_white(&mut r));
+        assert_eq!((r.white_at(0), r.color.baseline_exposure), (14558.0, 0.0));
+    }
+
+    /// A long exposure's hot pixels at the top of the bit depth, about 20 of each colour, don't hide a pulled ISO's
+    /// plateau far under it: with the white level at the top, the plateau's samples would land at 0.8 of it, count
+    /// as unclipped light and turn magenta.
+    #[test]
+    fn hot_pixels_at_the_top_do_not_hide_a_lower_plateau() {
+        let mut r = r100(10439.0);
         if let RawData::U16(d) = &mut r.data {
-            for (i, v) in d.iter_mut().enumerate() {
-                *v = 528 + (i * 37 % 15855) as u16;
-            }
-        }
-        assert!(extend_white(&mut r), "unclipped data past the stated white is still real light");
-        assert_eq!(r.white_at(0), 16383.0);
-        let mut r = levels_image(14558.0);
-        let cfa = r.cfa.clone().unwrap();
-        if let RawData::U16(d) = &mut r.data {
-            for (i, v) in d.iter_mut().enumerate() {
-                if cfa.color_at(i % 64, i / 64) == 0 {
-                    *v = 16383;
+            // in the dark left of the frame, each one further than a CFA period from the others of its colour
+            for k in 0..20 {
+                let (x, y) = (8 * (k % 5) + 2, 8 * (k / 5) + 2);
+                for (dx, dy) in [(0, 0), (3, 0), (0, 3), (3, 3)] {
+                    d[(y + dy) * 128 + x + dx] = 16383;
                 }
             }
         }
-        assert!(extend_white(&mut r), "a coloured highlight need not clip all three channels");
-        assert_eq!(r.white_at(0), 16383.0);
+        let level = saturation_above_white(&r).expect("found");
+        assert!((13300.0 - 2.0 * bin(2048.0)..=13400.0).contains(&level), "{level}");
+    }
+
+    #[test]
+    fn hostile_levels_and_areas_keep_the_stated_white_level() {
+        for (black, white) in [(f32::NAN, 14558.0), (-5.0, 14558.0), (512.0, f32::NAN), (512.0, 16383.0), (512.0, 70000.0), (15000.0, 14558.0)] {
+            let mut r = eos_rp();
+            r.black = BlackLevel::uniform(black);
+            r.white = vec![white];
+            assert!(!extend_white(&mut r), "{black} {white}");
+        }
+        let mut r = eos_rp();
+        r.color.baseline_exposure = f64::NAN;
+        assert!(!extend_white(&mut r));
+        for area in [Rect::new(usize::MAX, 0, 2, 128), Rect::new(0, 0, 0, 0), Rect::new(100, 0, 64, 128)] {
+            let mut r = eos_rp();
+            r.active_area = area;
+            assert!(!extend_white(&mut r), "{area:?}");
+        }
     }
 }

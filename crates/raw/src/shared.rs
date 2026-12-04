@@ -57,12 +57,16 @@ pub(crate) fn black_from_columns_sourced(
     (black, LevelSource::MaskedPixels)
 }
 
-/// Samples of up to 512 evenly spaced rows of the active area, for [`white_from_data`]: the borders can hold
-/// their own saturated runs (0xffff junk on RW2, masked rows at 16383 on some Canon CR2s). The step is odd so both
-/// row parities, and with them every CFA site, are read.
+/// The step between about 512 evenly spaced rows of an area `height` rows tall. It is odd so both row parities, and
+/// with them every CFA site, are read.
+pub(crate) fn sample_row_step(height: usize) -> usize {
+    (height / 512).max(1) | 1
+}
+
+/// Samples of up to 512 evenly spaced rows of the active area ([`sample_row_step`]), for [`white_from_data`]: the
+/// borders can hold their own saturated runs (0xffff junk on RW2, masked rows at 16383 on some Canon CR2s).
 pub(crate) fn active_rows(data: &[u16], w: usize, a: Rect) -> Vec<u16> {
-    let step = (a.height / 512).max(1) | 1;
-    (a.y..a.y + a.height).step_by(step).filter_map(|y| data.get(y * w + a.x..y * w + a.x + a.width)).flatten().copied().collect()
+    (a.y..a.y + a.height).step_by(sample_row_step(a.height)).filter_map(|y| data.get(y * w + a.x..y * w + a.x + a.width)).flatten().copied().collect()
 }
 
 /// White level estimate: the saturation plateau if a noticeable number of samples sit at the maximum value,
