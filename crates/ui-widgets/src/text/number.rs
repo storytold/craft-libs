@@ -235,6 +235,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// Keep typed numbers in the draft until the field commits.
+    #[prop]
+    commit_typed: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
     /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
     #[prop]
@@ -365,6 +368,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
+            commit_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
             automatic: false,
@@ -449,6 +453,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn scrub_by_label(mut self) -> Self {
         self.scrub = true;
+        self
+    }
+
+    /// Apply typed numbers when text commits. Scrubbing, sliders and steps still edit as they move.
+    #[must_use]
+    pub fn commit_typed(mut self) -> Self {
+        self.commit_typed = true;
         self
     }
 
@@ -655,6 +666,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             inner: self.number_codec(&env.units()),
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
+            commit_typed: self.commit_typed,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
             truncate: self.truncate_typed,

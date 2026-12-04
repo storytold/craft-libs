@@ -198,6 +198,7 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason
         let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
             .range(0.0..=100.0)
             .unit_kind(UnitKind::Percent)
+            .commit_typed()
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
