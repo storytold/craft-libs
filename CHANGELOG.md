@@ -9,6 +9,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
   unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
   including table styles, proxy objects and text across DXF round trips.
+- A hatch's elliptic boundary edge angles (DXF groups 50 and 51) are circular angles in degrees
+  in the DXF, and acadrust converts them to and from the ellipse parameter the DWG keeps (0.6.7
+  and 0.6.8). Callers that converted these angles themselves for 0.6.6 must remove that
+  conversion, or the angles are converted twice.
+- DWG 2004, 2010, 2013 and 2018 output includes acadrust's AC18 section map fix
+  (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
+  empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
 ### Windowless root
 
