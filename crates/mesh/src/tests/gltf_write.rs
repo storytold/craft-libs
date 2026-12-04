@@ -805,35 +805,69 @@ fn node_parts_are_compared_with_the_transform_at_the_rotation_they_are_written_w
     assert!(j["nodes"][1].get("rotation").is_some());
 }
 
-#[test]
-fn a_rounded_rotation_matches_its_placement_at_a_large_scale_but_an_edit_does_not() {
-    // a rotation with f32 digits on a node scaled 100 times: rounding moves the diagonal from
-    // about 3.4e-6 to 0, which is rounding at that scale, not an edit
+/// Node 1 of [`animated`] kept in parts with an `f32`-digit quarter turn about z, the given
+/// scale and translation, and the transform those parts give at `rotation`.
+fn placed_at(s: &mut Scene, scale: f64, translation: [f64; 3], rotation: [f64; 4]) {
     let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
-    let big = |s: &mut Scene, rotation: [f64; 4]| {
-        let trs = crate::Trs { rotation: [0.0, 0.0, h, h], scale: [100.0; 3], ..s.nodes[1].trs.unwrap() };
-        let placed = crate::Trs { rotation, ..trs };
-        (s.nodes[1].transform, s.nodes[1].trs) = (placed.matrix(), Some(trs));
-    };
-    let mut s = animated();
-    big(&mut s, [0.0, 0.0, h, h]);
-    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
-    assert!(j["nodes"][1].get("matrix").is_none(), "an animated node keeps its parts");
-    assert_eq!(j["nodes"][1]["scale"], json!([100.0, 100.0, 100.0]));
-    // turned a thousandth of a radian apart from its parts: refused when animated
+    let trs = crate::Trs { translation, rotation: [0.0, 0.0, h, h], scale: [scale; 3] };
+    let placed = crate::Trs { rotation, ..trs };
+    (s.nodes[1].transform, s.nodes[1].trs) = (placed.matrix(), Some(trs));
+}
+
+/// Whether the scene is refused as malformed.
+fn refused(s: &Scene) -> bool {
+    matches!(write_glb(s, &Limits::default()), Err(Error::Malformed(_)))
+}
+
+#[test]
+fn a_rounded_rotation_matches_its_placement_at_any_scale_but_an_edit_does_not() {
+    let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
+    let quarter = [0.0, 0.0, h, h];
+    // turned a thousandth of a radian further
     let (sin, cos) = (0.0005_f64.sin(), 0.0005_f64.cos());
     let turned = [0.0, 0.0, h * cos + h * sin, h * cos - h * sin];
+    // a quarter turn the other way: half a turn apart
+    let back = [0.0, 0.0, -h, h];
+    for scale in [1.0, 100.0, 1e-6, 1e-8] {
+        // f32 digits: rounding moves the diagonal from about 3.4e-8 times the scale to 0,
+        // which is rounding at any scale, not an edit
+        let mut s = animated();
+        placed_at(&mut s, scale, [1.0, 0.0, 0.0], quarter);
+        let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+        assert!(j["nodes"][1].get("matrix").is_none(), "scale {scale}: an animated node keeps its parts");
+        assert!(j["nodes"][1].get("scale").is_some(), "scale {scale}: written in parts");
+        for edit in [turned, back] {
+            // a turn apart from the parts is refused when animated, however small the scale
+            let mut s = animated();
+            placed_at(&mut s, scale, [1.0, 0.0, 0.0], edit);
+            assert!(refused(&s), "scale {scale}: an animated node turned apart from its parts");
+            // and written as its transform when nothing animates it
+            s.animations.clear();
+            let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+            assert!(j["nodes"][1].get("rotation").is_none() && j["nodes"][1].get("matrix").is_some(), "scale {scale}");
+        }
+    }
+}
+
+#[test]
+fn a_translation_edit_is_caught_whatever_the_axes_and_the_other_coordinates() {
+    let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
+    let quarter = [0.0, 0.0, h, h];
+    // a large X does not hide an edit to Y
     let mut s = animated();
-    big(&mut s, turned);
-    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
-    // and written as its transform when nothing animates it
+    placed_at(&mut s, 1.0, [1_000_000.0, 0.0, 0.0], quarter);
+    assert!(!refused(&s), "unchanged");
+    s.nodes[1].transform[13] = 0.5;
+    assert!(refused(&s), "Y moved beside a large X");
     s.animations.clear();
     let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
-    assert!(j["nodes"][1].get("rotation").is_none());
-    assert!(j["nodes"][1].get("matrix").is_some());
-    // a moved node at that scale is refused too
-    let mut s = animated();
-    big(&mut s, [0.0, 0.0, h, h]);
-    s.nodes[1].transform[12] += 0.01;
-    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
+    assert_eq!(j["nodes"][1]["matrix"][13], json!(0.5), "the move is kept");
+    // large or small axes do not loosen or tighten the translation
+    for scale in [1e6, 1.0, 1e-6] {
+        let mut s = animated();
+        placed_at(&mut s, scale, [1.0, 0.0, 0.0], quarter);
+        assert!(!refused(&s), "scale {scale}: unchanged");
+        s.nodes[1].transform[12] += 0.001;
+        assert!(refused(&s), "scale {scale}: X moved by a thousandth");
+    }
 }

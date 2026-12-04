@@ -1423,16 +1423,22 @@ fn normalized(q: [f64; 4]) -> [f64; 4] {
     q.map(|x| x / length)
 }
 
-/// Whether two placements are the same, give or take rounding. Each column is compared to the
-/// size of its largest value: an axis column is a rotation times that axis's scale, so rounding
-/// in the rotation moves all of it by about that much times the scale, small values included.
-/// The tolerance lets a rotation written with `f32` digits (unit length to about 1e-7) match
-/// its placement once normalized, at any scale.
+/// Whether two placements are the same, give or take rounding. An axis column is a rotation
+/// times that axis's scale, so rounding in the rotation moves all of it by about that much
+/// times the scale: each axis column is compared relative to its largest value, with no floor,
+/// so a node scaled very small or very large tells a turn from rounding equally well. The
+/// translation does not go through the rotation, so each of its values is compared on its own,
+/// relative to its own size: a large X cannot hide an edit to Y. The tolerance lets a rotation
+/// written with `f32` digits (unit length to about 1e-7) match its placement once normalized.
 fn same_placement(a: &[f64; 16], b: &[f64; 16]) -> bool {
-    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).all(|(x, y)| {
+    const TOLERANCE: f64 = 1e-6;
+    let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+    let axes = a.iter().zip(b).take(3).all(|(x, y)| {
         let size = x.iter().chain(y).fold(0.0_f64, |m, v| m.max(v.abs()));
-        x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-6 * (1.0 + size))
-    })
+        x.iter().zip(y).all(|(x, y)| (x - y).abs() <= TOLERANCE * size)
+    });
+    let mut translation = a.iter().zip(b).skip(3).flat_map(|(x, y)| x.iter().zip(y));
+    axes && translation.all(|(x, y)| (x - y).abs() <= TOLERANCE * x.abs().max(y.abs()))
 }
 
 /// A node as written. `mesh` is its mesh's written index and the mesh, when the mesh is
