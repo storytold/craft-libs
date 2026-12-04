@@ -75,7 +75,7 @@ impl Rig {
             }
             shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
         });
-        fixture.ctx().set_pixels_per_point(ppp);
+        fixture.pixels_per_point(ppp);
         fixture.settle();
         Rig { fixture, view, pans, readout }
     }

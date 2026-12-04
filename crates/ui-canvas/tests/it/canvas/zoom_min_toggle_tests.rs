@@ -27,6 +27,8 @@ fn an_opted_in_zoom_out_click_alternates_at_the_floor_about_the_pointer() {
             let mut tool = ZoomTool::new(nav);
             tool.out = !alt;
             let mut rig = Rig::scaled_document(tool, ppp, nav, document, start);
+            assert!((rig.ppp() - ppp).abs() < f32::EPSILON, "the viewport uses the requested scale");
+            assert!((rig.device() / minimum - 1.0).abs() <= f64::from(f32::EPSILON), "{document:?}: starts at the document minimum");
             if alt {
                 rig.fixture.hold(Modifiers::ALT);
             }
