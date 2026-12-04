@@ -9,7 +9,7 @@
 //! }
 //! ```
 
-use craft_behavior::{Mixed, Selection, SelectionChange, keyed};
+use craft_behavior::{CursorIcon, Mixed, Selection, SelectionChange, keyed};
 use craft_cms::convert::CmykConverter;
 use craft_host::Host;
 use craft_host::target::Caps;
@@ -21,7 +21,7 @@ use craft_ui::contract::{
     Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::dialog::{
-    ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field,
+    BlockingOverlay, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
 use craft_ui::display::Text;
 use craft_ui::layout::{CellAlign, GridFit};
@@ -314,6 +314,8 @@ pub struct ColorPickerDialog {
     /// The request asked to open on the Color Swatches view ([`ColorRequest::on_swatches`]); it wins over the
     /// remembered view, once.
     on_swatches: bool,
+    /// [`external`](Self::external).
+    external: bool,
 }
 
 /// What the tabbed body shows besides the memory and the colour it edits.
@@ -478,6 +480,7 @@ impl ColorPickerDialog {
             picked_swatch: None,
             eyedropper: true,
             canvas_samples: true,
+            external: false,
             canvas: None,
             screen_busy: false,
             memory: ColorPickerMemory::default(),
@@ -643,6 +646,27 @@ impl ColorPickerDialog {
     pub fn canvas_samples(mut self, on: bool) -> ColorPickerDialog {
         self.canvas_samples = on;
         self
+    }
+
+    /// Another dialog stands in for this one, such as the operating system's colour dialog: the picker draws only a
+    /// modal layer with no look that takes the window's input, and answers when the app calls [`set_color`](Self::set_color)
+    /// and confirms it on the host (`DialogHost::confirm_by_id`), or cancels it. Escape does not close it; the stand-in
+    /// owns the keys. Off by default; [`set_external`](Self::set_external) turns it off when the stand-in cannot open.
+    #[must_use]
+    pub fn external(mut self, on: bool) -> ColorPickerDialog {
+        self.external = on;
+        self
+    }
+
+    /// Turns [`external`](Self::external) on or off while the dialog is open: off shows the picker itself from the
+    /// next pass.
+    pub fn set_external(&mut self, on: bool) {
+        self.external = on;
+    }
+
+    /// Whether another dialog stands in for this one ([`external`](Self::external)).
+    pub fn is_external(&self) -> bool {
+        self.external
     }
 
     /// The canvas whose presses pass through the dialog's modal layer while the dropper is armed
@@ -842,6 +866,26 @@ impl ColorPickerDialog {
     }
 }
 
+impl ColorPickerDialog {
+    /// The title the dialog shows, in the view's language with its arguments filled in.
+    fn title_label(&self, env: &Env, words: &ColorPickerDialogWords) -> Label {
+        match &self.title {
+            Title::Default => words.title.clone(),
+            Title::Foreground => words.foreground_title.clone(),
+            Title::Background => words.background_title.clone(),
+            Title::Given(label) => {
+                let resolved = env.view().resolve(label);
+                if self.title_args.is_empty() {
+                    resolved
+                } else {
+                    let args: Vec<(&str, &str)> = self.title_args.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+                    Label::from(craft_i18n::fmt(resolved.as_str(), &args))
+                }
+            }
+        }
+    }
+}
+
 impl StackDialog for ColorPickerDialog {
     type Result = ColorPickerResult;
 
@@ -918,6 +962,11 @@ impl StackDialog for ColorPickerDialog {
     fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<ColorPickerResult>> {
         let env = Env::of(ui);
         let words = env.words::<ColorPickerDialogWords>();
+        if self.external {
+            // The stand-in shows the colour; the window stays blocked until the app answers for it.
+            BlockingOverlay::new(self.title_label(&env, &words)).cursor(CursorIcon::Default).show(ui, |_, _| {});
+            return None;
+        }
         let common = env.words::<CommonWords>();
         if !self.started {
             self.start(env.view().host());
@@ -929,20 +978,7 @@ impl StackDialog for ColorPickerDialog {
         });
         self.sample = answered.or(self.sample.take());
 
-        let title = match &self.title {
-            Title::Default => words.title.clone(),
-            Title::Foreground => words.foreground_title.clone(),
-            Title::Background => words.background_title.clone(),
-            Title::Given(label) => {
-                let resolved = env.view().resolve(label);
-                if self.title_args.is_empty() {
-                    resolved
-                } else {
-                    let args: Vec<(&str, &str)> = self.title_args.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
-                    Label::from(craft_i18n::fmt(resolved.as_str(), &args))
-                }
-            }
-        };
+        let title = self.title_label(&env, &words);
         let cmyk = CmykModel::new(self.cmyk.clone().unwrap_or_else(|| CmykConverter::coated().clone()));
         let fallback;
         let gamut = match &self.gamut {

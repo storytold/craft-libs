@@ -1304,3 +1304,42 @@ fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Saturation"), "67");
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
 }
+
+/// A picker another dialog stands in for draws no dialog of its own and blocks the window beneath, Escape included;
+/// it answers the colour the app sets when the app confirms it, and shows itself once the stand-in is turned off.
+#[trial]
+fn an_external_color_picker_blocks_the_window_and_answers_the_colour_the_app_sets() {
+    let red = Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let (shown, clicks, beneath) = (Rc::clone(&dialogs), Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(Rect::NOTHING)));
+    let (counted, placed) = (Rc::clone(&clicks), Rc::clone(&beneath));
+    let mut fixture = Fixture::new(move |ui| {
+        let button = ui.button("Beneath");
+        placed.set(button.rect);
+        if button.clicked() {
+            counted.set(counted.get() + 1);
+        }
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(vec2(900.0, 700.0));
+    let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red).external(true));
+    fixture.idle(4);
+    assert!(fixture.by_label("OK").is_none(), "the picker draws no dialog while another stands in for it");
+    fixture.click_at(beneath.get().center()).idle(2);
+    assert_eq!(clicks.get(), 0, "the window beneath takes no click");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(dialogs.borrow().get_by_id::<ColorPickerDialog>(id).is_some(), "Escape belongs to the stand-in");
+
+    let green = Srgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 };
+    dialogs.borrow_mut().get_mut_by_id::<ColorPickerDialog>(id).expect("open").set_color(PickedColor::rgb(green));
+    let ctx = fixture.ctx().clone();
+    assert!(dialogs.borrow_mut().confirm_by_id(&ctx, id));
+    let answer = dialogs.borrow_mut().take_by_id::<ColorPickerDialog>(id).and_then(DialogResult::ok).map(|r| r.picked.color);
+    assert_eq!(answer, Some(green), "OK answers the colour the stand-in picked");
+
+    let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red).external(true));
+    fixture.idle(2);
+    dialogs.borrow_mut().get_mut_by_id::<ColorPickerDialog>(id).expect("open").set_external(false);
+    fixture.idle(4);
+    assert!(fixture.by_label("OK").is_some(), "with the stand-in off the picker shows itself");
+}
