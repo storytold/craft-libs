@@ -600,7 +600,7 @@ impl ListRow<'_> {
         let marker = match () {
             _ if !self.clipped => 0.0,
             // A fitted thumbnail moves right by half its box, its frame included, and the clip arrow stands in that room.
-            _ if self.fit.is_some() => ((sizes.fit_side(self.thumb) + 2.0 * sizes.thumb_frame) / 2.0).round().max(sizes.icon),
+            _ if self.fit.is_some() => ((sizes.fit_side(self.thumb) + 2.0 * sizes.thumb_frame) / 2.0).floor().max(sizes.icon),
             _ => sizes.icon,
         };
         let check = if self.check.is_some() { sizes.icon + sizes.gap } else { 0.0 };
@@ -661,7 +661,8 @@ impl ListRow<'_> {
         match leading {
             Some(_) if self.shows_thumbs(sizes) => {
                 let slots = self.thumb_sizes(sizes);
-                let place = |x: f32, size: Vec2| Rect::from_center_size(inner.span(x, size.x).center(), size);
+                // Centred in the row on whole points, so an odd-sized picture doesn't straddle a pixel.
+                let place = |x: f32, size: Vec2| Rect::from_min_size((inner.span(x, size.x).center() - size / 2.0).round(), size);
                 first = Some(place(at, slots[0]));
                 at += slots[0].x;
                 for (extra, size) in self.extras.iter().zip(&slots[1..]) {
