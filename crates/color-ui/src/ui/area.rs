@@ -82,6 +82,10 @@ pub struct ColorArea<'a> {
     /// Hide the point marker while this color area owns a held primary press.
     #[prop]
     hide_marker_while_pressed: bool,
+    /// With [`quantize`](ColorArea::quantize), marks the click or release point rather than the snapped colour's cell,
+    /// until the colour changes otherwise (the Color Picker dialog's Only Web Colors field).
+    #[prop]
+    mark_at_pointer: bool,
 }
 
 /// The size of a [`ColorArea`] that does not fill its room.
@@ -113,6 +117,7 @@ impl<'a> ColorArea<'a> {
             shape: AreaShape::Plot,
             gamut: None,
             hide_marker_while_pressed: false,
+            mark_at_pointer: false,
         }
         .label(label)
         .ltr_axis()
@@ -204,7 +209,7 @@ impl<'a> ColorArea<'a> {
                 values.values[down] = settled(model, down, point[1] as f32);
                 quantized(model, &values, levels)
             };
-            picker = picker.same(move |from, to| color(from) == color(to));
+            picker = picker.same(move |from, to| color(from) == color(to)).mark_at_pointer(self.mark_at_pointer);
         }
         if field {
             picker
@@ -382,3 +387,7 @@ fn flat_cells(mesh: &mut Mesh, plot: Rect, at: &dyn Fn(f32, f32) -> Srgba, level
 #[cfg(all(test, feature = "screen-testing"))]
 #[path = "area_marker_drag_tests.rs"]
 pub(crate) mod area_marker_drag_tests;
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_web_marker_tests.rs"]
+pub(crate) mod area_web_marker_tests;

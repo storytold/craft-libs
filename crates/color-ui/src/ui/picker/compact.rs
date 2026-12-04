@@ -103,7 +103,8 @@ impl<'a> Body<'a> {
                 .keep_primary_drag_on_escape(self.layout == ColorPickerLayout::Full)
                 .names([channel_name(model, across, visible), channel_name(model, down, visible)])
                 .shape(shape)
-                .hide_marker_while_pressed(self.layout == ColorPickerLayout::Full);
+                .hide_marker_while_pressed(self.layout == ColorPickerLayout::Full)
+                .mark_at_pointer(self.layout == ColorPickerLayout::Full);
             let mut strip = ColorStrip::new(channel_name(model, mode.strip(), visible), mode, Bind::given(values));
             if let Some(levels) = levels {
                 area = area.quantize(levels);

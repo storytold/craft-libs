@@ -5,7 +5,7 @@
 
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx,
-    Pointer as _, Props as _, Role, WordSetCx as _,
+    Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
 use crate::primitives::{ContentPainterCx, Marker, PaintShape};
 use crate::runtime::access::Name;
@@ -144,6 +144,25 @@ pub struct PointPicker<'a> {
     /// Whether wheel notches step the two axes. Enabled by default.
     #[prop]
     wheel_steps: bool,
+    /// Marks the point the pointer last picked rather than the value, as long as the value stays the one the host gave
+    /// back for that pick (a quantised colour field marks the click, not the centre of the snapped colour's cell). Any
+    /// other value (a key step, a typed value) and a picker shown again are marked where the value is.
+    #[prop]
+    mark_at_pointer: bool,
+}
+
+/// The point the pointer last picked and the value the host gave back for it, for `mark_at_pointer`.
+#[derive(Clone, Copy, Debug, Default)]
+struct PointerMark {
+    point: Option<[f64; 2]>,
+    value: Option<[Mixed<f64>; 2]>,
+}
+
+impl PointerMark {
+    /// The point to mark for `value`.
+    fn point_for(&self, value: &[Mixed<f64>; 2]) -> Option<[f64; 2]> {
+        self.point.filter(|_| self.value.as_ref() == Some(value))
+    }
 }
 
 impl<'a> PointPicker<'a> {
@@ -186,6 +205,7 @@ impl<'a> PointPicker<'a> {
             same: None,
             mark: PointMark::Cross,
             wheel_steps: true,
+            mark_at_pointer: false,
         }
         .ltr_axis()
     }
@@ -404,8 +424,30 @@ impl Component for PointPicker<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let rect = cx.rect;
+        let mut picked = None;
         for key in [THUMB, Self::WELL] {
-            cx.follow_press(key, |pos| self.value_at(rect, pos).map(Mixed::each));
+            cx.follow_press(key, |pos| {
+                let point = self.value_at(rect, pos);
+                picked = point.or(picked);
+                point.map(Mixed::each)
+            });
+        }
+        if self.mark_at_pointer {
+            let (value, running, appeared) = (cx.value().copied(), cx.gesture().is_some(), cx.appeared());
+            let mark = cx.memory::<PointerMark>();
+            if appeared {
+                *mark = PointerMark::default();
+            }
+            if picked.is_some() {
+                *mark = PointerMark { point: picked, value: None };
+            } else if mark.point.is_some() {
+                // The first value after the pick is the host's answer to it; any later change forgets the point.
+                match mark.value {
+                    None if !running => mark.value = value,
+                    Some(kept) if Some(kept) != value => *mark = PointerMark::default(),
+                    _ => {}
+                }
+            }
         }
         let phase = cx.gesture();
         let running = phase.is_some();
@@ -492,7 +534,8 @@ impl Component for PointPicker<'_> {
                 phase.button_down() && phase.start().is_some_and(|press| press.button == PointerButton::Primary)
             });
         if let Some(value) = cx.value().filter(|_| !hide_marker) {
-            let (center, arm) = (self.position(self.placed(value), plot), cx.style.thumb / 2.0);
+            let pointer = cx.recall::<PointerMark>().point_for(value).filter(|_| self.mark_at_pointer);
+            let (center, arm) = (self.position(pointer.unwrap_or_else(|| self.placed(value)), plot), cx.style.thumb / 2.0);
             match self.mark {
                 PointMark::Cross => {
                     for (from, to) in [(Vec2::new(arm, 0.0), Vec2::new(-arm, 0.0)), (Vec2::new(0.0, arm), Vec2::new(0.0, -arm))] {
