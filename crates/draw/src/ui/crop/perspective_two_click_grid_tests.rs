@@ -20,7 +20,7 @@ fn the_two_click_grid_converges_on_the_moving_pointer() {
         assert!(!lines.is_empty());
         let steps = grid_steps(a.distance(b).max(b.distance(tip)).max(tip.distance(a)), step);
         assert_eq!(lines.len(), 2 * (steps - 1));
-        for (i, lines) in lines.chunks_exact(2).enumerate() {
+        for (i, lines) in lines.as_chunks::<2>().0.iter().enumerate() {
             let t = (i + 1) as f32 / steps as f32;
             assert!(lines[0][0].distance(a + (b - a) * t) < 0.001);
             assert_eq!(lines[0][1], tip);
