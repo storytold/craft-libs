@@ -5,6 +5,7 @@
 use super::*;
 
 mod hostile;
+mod opus_av1_mpeg4;
 
 fn ts_bytes(prefix: u8, v: i64) -> [u8; 5] {
     let v = v & ((1 << 33) - 1);
@@ -251,6 +252,95 @@ fn program_stream_units_round_trip() {
 
 fn a_count(ps: &[u8]) -> usize {
     ps.windows(4).filter(|w| *w == [0, 0, 1, 0xBD]).count()
+}
+
+/// Original synthetic program, using the existing pack, PES, video and audio fixture builders.
+fn program_end_seed() -> Vec<u8> {
+    let mut data = ps_pack().to_vec();
+    data.extend(pes(0xE0, Some(90_000), Some(86_400), &mpeg2_frame(1, 0, false, 20), true));
+    data.extend(pes(0xC0, Some(90_000), None, &mp2_frame(1), true));
+    data.extend(pes(0xBD, Some(90_000), None, &[0xA0, 1, 0, 4, 0, 0x01, 0x81, 1, 2, 3, 4, 5, 6, 7, 8], true));
+    data
+}
+
+fn same_program_metadata(a: &File, b: &File) {
+    assert_eq!(a.format, b.format);
+    assert_eq!(a.program, b.program);
+    assert_eq!(a.pcr_range, b.pcr_range);
+    assert_eq!(a.streams.len(), b.streams.len());
+    for (a, b) in a.streams.iter().zip(&b.streams) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.stream_type, b.stream_type);
+        assert_eq!(a.codec, b.codec);
+        assert_eq!(a.language, b.language);
+        assert_eq!(a.units, b.units);
+        assert_eq!(a.lpcm, b.lpcm);
+        assert_eq!(a.opus, b.opus);
+        assert_eq!(a.av1c, b.av1c);
+        assert_eq!(a.pes_packets, b.pes_packets);
+        assert_eq!(a.skipped_bytes, b.skipped_bytes);
+    }
+}
+
+#[test]
+fn program_end_at_exact_eof_does_not_resynchronise_or_change_media() {
+    let seed = program_end_seed();
+    let base = open(&seed).unwrap();
+    assert!(base.warnings.is_empty());
+    assert!(base.streams.iter().all(|s| !s.units.is_empty() && s.units[0].pts.is_some()));
+    assert!(base.streams.iter().any(|s| s.lpcm.is_some()));
+    let mut ended = seed.clone();
+    ended.extend([0, 0, 1, 0xB9]);
+    let f = open(&ended).unwrap();
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+    same_program_metadata(&f, &base);
+    for (s, st) in base.streams.iter().enumerate() {
+        for i in 0..st.units.len() {
+            assert_eq!(f.read_unit(&ended, s, i).unwrap(), base.read_unit(&seed, s, i).unwrap());
+        }
+    }
+}
+
+#[test]
+fn program_end_keeps_the_existing_concatenated_packet_policy() {
+    let mut data = program_end_seed();
+    data.extend([0, 0, 1, 0xB9]);
+    data.extend(ps_pack());
+    data.extend(pes(0xC0, Some(180_000), None, &mp2_frame(2), true));
+    let f = open(&data).unwrap();
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+    let a = f.find(Kind::Audio, |c| *c == Codec::MpegAudio).unwrap();
+    assert_eq!(f.streams[a].units.len(), 2);
+    assert_eq!(f.streams[a].units[1].pts, Some(180_000));
+    assert_eq!(f.read_unit(&data, a, 1).unwrap(), mp2_frame(2));
+}
+
+#[test]
+fn program_end_fix_preserves_truncated_headers_and_garbage_recovery() {
+    let seed = program_end_seed();
+    let base = open(&seed).unwrap();
+    let mut tails = vec![vec![0xAA; 4]];
+    tails.extend((4..ps_pack().len()).map(|n| ps_pack()[..n].to_vec()));
+    for id in [0xBB, 0xBC, 0xBD, 0xC0, 0xE0] {
+        tails.push(vec![0, 0, 1, id]);
+        tails.push(vec![0, 0, 1, id, 0]);
+    }
+    for tail in tails {
+        let mut data = seed.clone();
+        data.extend(&tail);
+        let f = open(&data).unwrap();
+        assert_eq!(f.warnings, ["resynchronised 1 time(s)"], "tail {tail:?}");
+        same_program_metadata(&f, &base);
+    }
+    // Existing policy: fewer than four trailing bytes are ignored; a length-delimited PES
+    // cut inside its body stops the scan without a resync warning.
+    for tail in [vec![0, 0, 1], vec![0, 0, 1, 0xE0, 0, 20, 0x80]] {
+        let mut data = seed.clone();
+        data.extend(tail);
+        let f = open(&data).unwrap();
+        assert!(f.warnings.is_empty());
+        same_program_metadata(&f, &base);
+    }
 }
 
 #[test]
@@ -1035,6 +1125,8 @@ fn oversized_unit_is_refused_without_reserving_it() {
             language: None,
             units: vec![Unit { pts: None, dts: None, key: true, disposable: false, size: u32::MAX, pos: 0, offset: 0, picture: None }],
             lpcm: None,
+            opus: None,
+            av1c: None,
             pes_packets: 0,
             skipped_bytes: 0,
         }],
