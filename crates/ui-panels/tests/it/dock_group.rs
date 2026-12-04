@@ -83,7 +83,7 @@ fn the_panel_menu_button_stands_level_with_pill_and_block_tabs() {
         (tab.rect.center().y, menu.rect)
     };
     let (_, plain) = middles(PanelTabLook::Plain);
-    for look in [PanelTabLook::Pill, PanelTabLook::Block] {
+    for look in [PanelTabLook::Pill, PanelTabLook::PillCaption, PanelTabLook::Block] {
         let (tab, menu) = middles(look);
         assert!((menu.center().y - tab).abs() <= 0.5, "beside {look:?} tabs the menu button {menu:?} is level with the tab's middle {tab}");
         assert!(menu.top() > plain.top() + 0.5, "beside plain tabs the button {plain:?} keeps to the strip's top, above {menu:?}");
@@ -110,7 +110,12 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
         }
     });
     fixture.settle();
-    assert!(fixture.by_label("Accessibility Checker").is_some(), "the title shows whole");
+    let title = fixture
+        .by_role(craft_ui::contract::Role::LABEL)
+        .into_iter()
+        .find(|node| fixture.tree().name_of(node.node) == Some("Accessibility Checker"))
+        .expect("the title shows whole");
+    assert!(title.rect.left() > 10.0, "the title clears the panel edge");
     assert!(fixture.by_label("Pages").is_none(), "no tab for the other panel");
     let Some(close) = fixture.by_label("Close Accessibility Checker") else { panic!("a close button shows") };
     fixture.click(&close).settle();

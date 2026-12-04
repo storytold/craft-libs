@@ -299,7 +299,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     let Decided { placed, leaf, .. } = decided;
     let Some(DecidedLeaf { leaf, mut kids, installed, reset }) = leaf else {
         scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(field_label(env, input, label_id, Rect::NOTHING).shown(false)));
-        scope::place_controls(&ctx, input.scope, placed.control.top());
+        scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
         return placed;
     };
     let slot = if reset.is_some() && input.side.reset_dot { env.tokens.size.handle.sm } else { 0.0 };
@@ -326,7 +326,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
         .activated(shown.activated && !linked)
         .linked(shown.activated && linked);
     scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(label));
-    scope::place_controls(&ctx, input.scope, placed.control.top());
+    scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
     if input.claims {
         scope::offer_claim(&ctx, unslotted.rect());
     }
@@ -508,13 +508,22 @@ fn wrap_before(ui: &mut Ui, env: &Env, (label, side): (&Label, &SideLabel), cont
     }
 }
 
+/// Whether a leaf placed under `env` sits directly in the body of `container`, the container of the innermost label
+/// scope, or in no body's flow at all: that scope's label then names the leaf. A leaf in a row, a grid or any other
+/// container inside the labeled one is one of the controls the label groups.
+fn named_directly(env: &Env, container: Id) -> bool {
+    env.flow_body.is_none_or(|flow| flow == sub(container, "layout"))
+}
+
 /// Shows `child` in the flow of `ui`. A component whose `LABELLED_AFTER` is set and that carries a label shows it
 /// through the label step, after the control, unless a label scope already names the control (a `Field`, `labelled`;
 /// a member of a group, a radio, is named by the group and keeps its own text):
-/// that scope's label is the visible text, so the control's own is not shown twice. Every other leaf shows as it is.
+/// that scope's label is the visible text, so the control's own is not shown twice. A control in a row or grid inside
+/// the scope is part of the field's arrangement, as the accessibility tree has it (`ScopeNode::arranged`): the label
+/// names the group, and the control shows its own label. Every other leaf shows as it is.
 pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output {
     let env = Env::of(ui);
-    let named_by_scope = env.arena.is_none() && scope::in_label(ui.ctx());
+    let named_by_scope = env.arena.is_none() && scope::label_container(ui.ctx()).is_some_and(|container| named_directly(&env, container));
     let shows = C::LABELLED_AFTER && child.shows_label() && child.common(crate::contract::Internal::new()).label != Label::Empty && !named_by_scope;
     if !shows {
         return crate::contract::run::show_leaf(&mut Some(child), ui, (crate::contract::run::ShowAt::Flow, env), None);

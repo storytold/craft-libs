@@ -30,8 +30,8 @@ use std::sync::Arc;
 mod typed;
 
 pub(crate) use typed::{
-    MemberNode, MemberPrep, MemberShown, measure_container, measure_face, measure_under, measured_extent, member_prepare, member_show, paint_face,
-    show_container, show_container_taking, show_items, show_leaf,
+    MemberNode, MemberPrep, MemberShown, measure_container, measure_face, measure_under, measured_extent, member_prepare, member_show, next_id,
+    paint_face, show_container, show_container_taking, show_items, show_leaf,
 };
 
 /// Where a component is placed.
@@ -180,6 +180,11 @@ pub(crate) trait ShapeHooks<C: Component> {
     /// What the focused stop is, as far as the key table's rows differ.
     fn key_role(&self, _comp: &C) -> KeyRole {
         KeyRole::new()
+    }
+
+    /// The keys the root keeps, from the component's own `own`.
+    fn keys(&self, _comp: &C, own: focus::KeyUse) -> focus::KeyUse {
+        own
     }
 
     /// The roving rules of the body's members, when the shape's body forms one group.
@@ -338,13 +343,15 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
         // A leaf is given an axis its enclosing body does not size from its content: there it fills, elsewhere it keeps
         // its measured size, so it never sets that size.
         let content = place.content;
+        let common = comp.common(super::Internal::new());
+        let weight = crate::layout::body::weight_of(common);
         let fill = |measured: f32, offered: f32, along: Axis| {
             let given = if along == Axis::X { !content.0 } else { !content.1 };
-            crate::layout::fill_size(ui, place, id, along, measured, offered, given)
+            crate::layout::fill_size(ui, place, id, along, measured, offered, given, weight)
         };
         // The control beside an inspector's label fills the cell the label leaves, unless its caller sized it to its
         // content.
-        let sizing = comp.common(super::Internal::new()).sizing;
+        let sizing = common.sizing;
         if sizing == Some(super::Sizing::Fill) {
             return Vec2::new(fill(size.x, room.x, Axis::X), fill(size.y, room.y, Axis::Y));
         }
@@ -409,6 +416,7 @@ fn blank_core<'a>(
         member_tip: None,
         header_stops: Vec::new(),
         roving_member: false,
+        focus_request: None,
         press_cancel: None,
         scroll_moves: Vec::new(),
         value_parts: Default::default(),
@@ -437,6 +445,7 @@ fn blank_core<'a>(
         text_unparsed: None,
         text_takes_pointer: false,
         grid: crate::runtime::access::GridPlace::default(),
+        body_document: false,
         escape_to_list: false,
         text_access: std::cell::RefCell::new(None),
         value_text: std::cell::RefCell::new(None),
@@ -507,6 +516,7 @@ pub(crate) trait Erased {
     /// The variant asked for (or the type's default in `env`, or the style's first) and the variant the type accepts
     /// for it.
     fn variants(&self, asked: Option<Variant>, env: &Env) -> (Variant, Variant);
+    fn command_enabled(&self, command: &ResolvedCommand) -> bool;
     /// Step 2.
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView>;
     /// Step 4: keeps the shown value, and outside a sizing pass the cancels it read. Returns whether the binding is mixed.
@@ -791,7 +801,7 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
         row: env.row,
         item: env.item == Some(id),
         default_stop: resolved.default_stop,
-        focus_request: resolved.focus_request,
+        focus_request: resolved.focus_request.or(e.core_ref().focus_request),
         doc_key: resolved.doc_key,
     });
 }
@@ -802,7 +812,10 @@ fn declared_with(parts: &PartsStep, has: impl Fn(&super::cx::PartExtras) -> bool
 }
 
 /// The activation this pass: none for a component that takes none; a key or AccessKit activation of a member
-/// (`keyed`); else the click, or the release of a press that opened a popup and ended over this row.
+/// (`keyed`); else the click, or the release of a press that opened a popup and ended over this row. A pointer
+/// activation carries the modifiers of the release that ended the primary press (`PointerFrame::click_mods`), not the
+/// ones still held when the pass runs: an Alt-click whose Alt goes up in the same frame is an Alt-click, and another
+/// button's release later in that pass does not take its modifiers.
 fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, keyed: bool, root_sense: Sense, clicked: bool) -> Option<Activation> {
     if !steps::takes_activation(resolved) {
         return None;
@@ -818,7 +831,7 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
         );
     (clicked || released).then(|| Activation {
         by_key: false,
-        mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.mods)),
+        mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.click_mods)),
     })
 }
 
@@ -872,7 +885,9 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         if rtl { Rect::from_min_size(Pos2::new(flowed.max.x - across.x, flowed.min.y), across) } else { Rect::from_min_size(flowed.min, across) }
     } else {
         let fill = p.p.fills_width() && !p.p.fills_width_only();
-        let size = if inert { Vec2::ZERO } else { size };
+        // An inert leaf that measured zero on one side still takes its other side, so the body it sits in counts it
+        // as well as the gap before it. A size the guard rejects for any shape takes no room.
+        let size = if inert && !steps::guard(size, ShapeKind::Body) { Vec2::ZERO } else { size };
         let placed = steps::place(ui, place, at, size, InFlow { fill, first: first(size.y), line: p.p.first_is_row_line() });
         // A picture its measure held (`MeasureCx::picture_size`) reports its placed width, padding included.
         if let Some(ColumnSweep::Count(column)) = env.column
@@ -909,6 +924,7 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
+        sensing::open_host(ui);
         update_steps(p, env, &h);
         overlay_step(p, ui, env, &h);
         state_steps(p, ui, env, &h);
@@ -1044,7 +1060,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     };
     if !inert && registers {
         let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
-        steps::register_wheel(&ctx, id, rect, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
+        steps::register_wheel(&ctx, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
     }
     // 8 sense
     p.trace.mark(Step::Sense);
@@ -1077,6 +1093,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         access::hide(&ctx, id);
     }
     let session = member.filter(|_| e.keys().session);
+    let outset = e.paint_outset(&env.tokens);
     let core = e.core();
     core.node = node;
     // A hovered part's declared cursor, else the role's over the root's own shape.
@@ -1086,7 +1103,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.rect = rect;
     core.content_rect = content_rect;
     core.flow = flow;
-    core.visible = rect.intersect(ui.clip_rect());
+    // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
+    // halves.
+    core.visible = rect.expand(outset).intersect(ui.clip_rect());
     // A read-only component takes no activation: the response reports no click either.
     if !steps::takes_activation(resolved) {
         response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
@@ -1250,7 +1269,8 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     e.register_reset();
     // 12 state
     p.trace.mark(Step::State);
-    let open = facts.overlays && overlay::popup_shown(&h.ctx, h.id);
+    // A control shows open while one of its own popups shows, or while a container hung from it is open.
+    let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
     steps::state(e, style, open, expanded, env.ink);
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
@@ -1322,10 +1342,12 @@ fn content_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     }
 }
 
-/// `paint_over`, after the `over` parts are placed, so the children it shows stack above them (8.3).
+/// `paint_over`, after the `over` parts are placed, so the children it shows stack above them (8.3). An edge pane's
+/// `over` parts wait for the container that shows it (`sensing::close_host`).
 fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     ui.set_clip_rect(h.outer_clip);
-    sensing::place_over_widgets(ui, h.id, h.member, h.parts.decls.parts());
+    let decls = h.parts.decls.parts();
+    sensing::close_host(ui, h.id, h.member, decls, super::body::holds_pane_grip(decls));
     ui.set_clip_rect(h.inside);
     let e = &mut *p.p;
     let fade = steps::fade(ui, env, e.core());
@@ -1387,8 +1409,11 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     tooltip::run(e.core_ref(), tip_in);
     // Activations accumulate across the passes of a viewport mount; step 17 fires the bound command once, with the
     // injected source when there is one.
-    let natural = e.activated() && resolved.enabled;
-    let injected = e.core().injected.take().filter(|_| resolved.enabled);
+    // A component that stays enabled for an action of its own (`Component::command_enabled`) never fires a disabled
+    // bound command.
+    let fires = resolved.enabled && resolved.command_enabled();
+    let natural = e.activated() && fires;
+    let injected = e.core().injected.take().filter(|_| fires);
     if (natural || injected.is_some()) && !e.core_ref().keep_open {
         crate::runtime::overlay::note_activated(ctx, id);
     }
@@ -1581,7 +1606,7 @@ fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     // scope, and everything it shows inherits it.
     let env = scoped_env(&ctx, place.clone(), t.theme_scope());
     let common: Common = t.take_common();
-    let step1 = steps::env(&ctx, &env, &common, t.variants(common.variant, &env));
+    let step1 = steps::env(&ctx, &env, &common, t.variants(common.variant, &env), |command| t.command_enabled(command));
     // 2 style
     let style = t.style(&ctx, &steps::style_cx(&ctx, &env, &step1));
     // 3 id
@@ -1961,7 +1986,7 @@ pub(super) fn measure_shape(
     let env = scoped_env(ui.ctx(), env, t.theme_scope());
     let id = id.unwrap_or_else(|| steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
     let common = t.common().clone();
-    let step1 = steps::env(ui.ctx(), &env, &common, t.variants(common.variant, &env));
+    let step1 = steps::env(ui.ctx(), &env, &common, t.variants(common.variant, &env), |command| t.command_enabled(command));
     let mixed = t.peek_value(ui.ctx(), id, step1.command.as_deref());
     let scx = steps::style_cx(ui.ctx(), &env, &step1);
     let style = t.style(ui.ctx(), &scx);
