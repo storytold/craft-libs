@@ -27,6 +27,7 @@ pub mod pass;
 pub mod plugin;
 pub mod repaint;
 pub mod response;
+pub(crate) mod root;
 pub mod scale;
 pub mod sizing;
 pub mod stack;
