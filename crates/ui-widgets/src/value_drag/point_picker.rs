@@ -149,19 +149,24 @@ pub struct PointPicker<'a> {
     /// other value (a key step, a typed value) and a picker shown again are marked where the value is.
     #[prop]
     mark_at_pointer: bool,
+    /// What else the host's value depends on besides the point (a colour area's other channels, hashed): a change of
+    /// it after the pick also forgets the marked point, as a change of the point's value does.
+    #[prop]
+    mark_context: u64,
 }
 
 /// The point the pointer last picked and the value the host gave back for it, for `mark_at_pointer`.
 #[derive(Clone, Copy, Debug, Default)]
 struct PointerMark {
     point: Option<[f64; 2]>,
-    value: Option<[Mixed<f64>; 2]>,
+    /// The value and context the host gave back for the pick.
+    value: Option<([Mixed<f64>; 2], u64)>,
 }
 
 impl PointerMark {
-    /// The point to mark for `value`.
-    fn point_for(&self, value: &[Mixed<f64>; 2]) -> Option<[f64; 2]> {
-        self.point.filter(|_| self.value.as_ref() == Some(value))
+    /// The point to mark for `value` in `context`.
+    fn point_for(&self, value: &[Mixed<f64>; 2], context: u64) -> Option<[f64; 2]> {
+        self.point.filter(|_| self.value == Some((*value, context)))
     }
 }
 
@@ -170,13 +175,18 @@ impl<'a> PointPicker<'a> {
     /// function, which the drag calls, so the picker and a host that maps its own pointer (the colour HUD) share one
     /// mapping. Modifiers change nothing: the point is where the pointer is. `None` when the picker has no area.
     pub fn value_at(&self, rect: Rect, pos: Pos2) -> Option<[f64; 2]> {
+        let point = self.point_at(rect, pos)?;
+        Some([0, 1].map(|axis| self.settle(axis, point[axis], self.grid(axis, false))))
+    }
+
+    /// The point at `pos` in `rect`, kept in the ranges but not put on the step grid: where `mark_at_pointer` marks.
+    fn point_at(&self, rect: Rect, pos: Pos2) -> Option<[f64; 2]> {
         let plot = self.plot(rect);
         let drags = [
             ValueDrag::absolute(plot.left()..plot.right(), self.along(0)),
             ValueDrag::absolute(plot.top()..plot.bottom(), self.along(1)).axis(Axis::Y),
         ];
-        let axis = |axis: usize| drags[axis].at(pos, false).map(|value| self.settle(axis, value, self.grid(axis, false)));
-        Some([axis(0)?, axis(1)?])
+        Some([drags[0].at(pos, false)?, drags[1].at(pos, false)?])
     }
 
     /// The well: a press on it moves the point there, and a drag from it follows the pointer.
@@ -206,6 +216,7 @@ impl<'a> PointPicker<'a> {
             mark: PointMark::Cross,
             wheel_steps: true,
             mark_at_pointer: false,
+            mark_context: 0,
         }
         .ltr_axis()
     }
@@ -427,13 +438,12 @@ impl Component for PointPicker<'_> {
         let mut picked = None;
         for key in [THUMB, Self::WELL] {
             cx.follow_press(key, |pos| {
-                let point = self.value_at(rect, pos);
-                picked = point.or(picked);
-                point.map(Mixed::each)
+                picked = self.point_at(rect, pos).or(picked);
+                self.value_at(rect, pos).map(Mixed::each)
             });
         }
         if self.mark_at_pointer {
-            let (value, running, appeared) = (cx.value().copied(), cx.gesture().is_some(), cx.appeared());
+            let (value, running, appeared) = (cx.value().map(|value| (*value, self.mark_context)), cx.gesture().is_some(), cx.appeared());
             let mark = cx.memory::<PointerMark>();
             if appeared {
                 *mark = PointerMark::default();
@@ -534,7 +544,7 @@ impl Component for PointPicker<'_> {
                 phase.button_down() && phase.start().is_some_and(|press| press.button == PointerButton::Primary)
             });
         if let Some(value) = cx.value().filter(|_| !hide_marker) {
-            let pointer = cx.recall::<PointerMark>().point_for(value).filter(|_| self.mark_at_pointer);
+            let pointer = cx.recall::<PointerMark>().point_for(value, self.mark_context).filter(|_| self.mark_at_pointer);
             let (center, arm) = (self.position(pointer.unwrap_or_else(|| self.placed(value)), plot), cx.style.thumb / 2.0);
             match self.mark {
                 PointMark::Cross => {

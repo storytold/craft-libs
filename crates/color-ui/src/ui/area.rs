@@ -209,7 +209,7 @@ impl<'a> ColorArea<'a> {
                 values.values[down] = settled(model, down, point[1] as f32);
                 quantized(model, &values, levels)
             };
-            picker = picker.same(move |from, to| color(from) == color(to)).mark_at_pointer(self.mark_at_pointer);
+            picker = picker.same(move |from, to| color(from) == color(to)).mark_at_pointer(self.mark_at_pointer).mark_context(context(&base));
         }
         if field {
             picker
@@ -293,6 +293,14 @@ struct Shading {
     scrim: Color32,
     dark: Stroke,
     light: Stroke,
+}
+
+/// A hash of all of `values`, the area's channels and the others: the context its pointer mark is kept in.
+fn context(values: &ModelValues) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    values.values.iter().for_each(|value| value.to_bits().hash(&mut hasher));
+    hasher.finish()
 }
 
 /// The colour at (`fx`, `fy`) of the field around `base`: across grows right and down grows from the top.
