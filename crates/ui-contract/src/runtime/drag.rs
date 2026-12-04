@@ -536,10 +536,7 @@ pub(crate) fn delivering(ctx: &Context) -> bool {
 pub(crate) fn awaiting_delivery(ctx: &Context) -> bool {
     let release = pointer::frame_raw(ctx).release;
     board(ctx, |board| {
-        board
-            .session
-            .as_ref()
-            .is_some_and(|session| !session.os && !session.taken && (session.released.is_some() || release == Some(session.button)))
+        board.session.as_ref().is_some_and(|session| !session.os && !session.taken && (session.released.is_some() || release == Some(session.button)))
     })
 }
 
