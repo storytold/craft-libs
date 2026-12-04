@@ -683,7 +683,13 @@ enum CloseCommit {
     Deferred(Vec<ViewportId>),
     /// The close was asked again with the draft committed: the OS close an app's `Close` sends asks without a delay.
     Asked,
+    /// The app let the close asked again go, and [`let_close`] asked the window to close in the root frame with this
+    /// number: the OS close that follows has been decided already, so the app's close decision does not run again.
+    Let(u64),
 }
+
+/// The root frames after [`let_close`] within which the OS close it asks for counts as the one the app let go.
+const LET_FRAMES: u64 = 2;
 
 /// Whether the root window was asked to close and nothing has cancelled it yet. Valid in the app's `logic`, which
 /// eframe runs while the window is minimized or hidden too. A close that finds a text field in focus is put off by one
@@ -706,6 +712,11 @@ pub fn root_close_requested(ctx: &Context) -> bool {
             shared(ctx, |shared| shared.close_commit = CloseCommit::None);
             true
         }
+        // The close `let_close` asked for: the app already decided on it, so it goes on without a second decision.
+        CloseCommit::Let(at) if asked && ctx.cumulative_frame_nr() <= at + LET_FRAMES => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::None);
+            false
+        }
         _ if asked && !draft_holders(ctx).is_empty() => {
             let holders = draft_holders(ctx);
             for &holder in &holders {
@@ -714,7 +725,18 @@ pub fn root_close_requested(ctx: &Context) -> bool {
             viewports::cancel_close(ctx);
             // A hidden or minimized window runs no pass to commit the draft in: it is shown for one. A windowless root
             // never shows: each document window that holds a draft runs the pass.
-            if root::windowless(ctx) || viewports::current(ctx).visible {
+            if root::windowless(ctx) {
+                // A minimized or hidden document window runs no pass either: it is shown for one.
+                let reported = viewports::reported(ctx);
+                for &holder in &holders {
+                    let hidden = reported.iter().any(|(viewport, facts)| *viewport == holder && (facts.minimized || !facts.visible));
+                    if hidden {
+                        viewports::raise(ctx, holder);
+                    } else {
+                        repaint::request_of(ctx, holder);
+                    }
+                }
+            } else if viewports::current(ctx).visible {
                 for &holder in &holders {
                     repaint::request_of(ctx, holder);
                 }
@@ -747,6 +769,8 @@ fn draft_holders(ctx: &Context) -> Vec<ViewportId> {
 #[doc(hidden)]
 pub fn let_close(ctx: &Context) {
     if !root_close_asked(ctx) && shared(ctx, |shared| shared.close_commit == CloseCommit::Asked) {
+        let frame = ctx.cumulative_frame_nr();
+        shared(ctx, |shared| shared.close_commit = CloseCommit::Let(frame));
         viewports::close(ctx, ViewportId::ROOT);
     }
 }
