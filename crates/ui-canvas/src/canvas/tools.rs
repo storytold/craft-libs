@@ -53,9 +53,12 @@ pub enum ViewFit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollBounds {
-    /// Up to the document's edges, as Photoshop's.
+    /// Up to the document's edges.
     #[default]
     Document,
+    /// Image pasteboard bounds: an upright image larger on both axes may move until 100 screen points remain visible.
+    /// Fitting and single-axis images retain document-edge bounds. Select the same policy on the scroll bars.
+    Image,
     /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
     /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
     /// [`ViewFit::EdgeToEdge`] leaves no room.

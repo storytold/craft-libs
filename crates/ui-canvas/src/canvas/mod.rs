@@ -679,7 +679,8 @@ impl<'a> Canvas<'a> {
                 _ => {}
             }
         }
-        let target = clamped(view, self.scroll_bounds(cx), &self.navigation);
+        let bounds = self.scroll_bounds(cx);
+        let target = clamped(view, bounds, &self.navigation);
         let navigated = navigated && target != at_start;
         if glide != Vec2::ZERO {
             motion.glide.moved(target != before_glide);
@@ -705,6 +706,11 @@ impl<'a> Canvas<'a> {
             None => {}
         }
         let shown = motion.animation.shown(&target, progress);
+        // Zoom and centre interpolate independently: valid endpoints can still lose the image strip in between.
+        // Constrain only the displayed image view; the requested target and other bounds policies stay as settled.
+        let image_bounds = bounds.filter(|target| target.scroll == ScrollBounds::Image);
+        let shown = clamped(shown, image_bounds, &self.navigation);
+        motion.animation.record_shown(image_bounds.map(|_| shown));
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
@@ -1427,8 +1433,13 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
+        let document = DocRect::from_origin_size(Point::ZERO, target.document);
+        if target.scroll == ScrollBounds::Image {
+            CanvasScrollbars::clamp_image(&mut view, document);
+        } else {
+            let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
+        }
     }
     view
 }
