@@ -40,8 +40,19 @@ mod device {
     }
 
     fn clips_of(content: &str) -> ClipDevice {
+        clips_with_appearance(content, None)
+    }
+
+    fn clips_with_appearance(content: &str, appearance: Option<&str>) -> ClipDevice {
+        let annots = if appearance.is_some() { "/Annots [6 0 R]" } else { "" };
+        let appearance = appearance.map_or_else(String::new, |ops| {
+            format!(
+                "6 0 obj << /Type /Annot /Subtype /Square /Rect [0 0 30 15] /AP << /N 7 0 R >> >> endobj\n7 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 30 15] /Length {} >> stream\n{ops}\nendstream endobj\n",
+                ops.len()
+            )
+        });
         let bytes = format!(
-            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Square 6 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 14 >> stream\n0 0 10 10 re f\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Square 8 0 R >> >> {annots} >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n{appearance}8 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 14 >> stream\n0 0 10 10 re f\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
             content.len()
         );
         let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
@@ -67,21 +78,18 @@ mod device {
         assert_eq!(after_hidden.paths, visible.paths);
     }
 
-    /// A glyph shown in a clipping render mode adds its outline to the clipping path, and that
-    /// clip applies to everything painted after `ET`. When the glyphs shown have no outline -- a
-    /// space, say -- the clip is empty and nothing paints through it. The interpreter applied a
-    /// clip only once a glyph had contributed an outline, so such a text object clipped nothing
-    /// and what followed painted unmasked.
-    ///
-    /// A text object that shows no glyph at all is a different case: there the clipping path is
-    /// unchanged, as readers leave it.
+    /// A text object's glyph outlines are accumulated into a clip at `ET`. When no glyph is
+    /// shown, or all shown glyphs have no outline (such as a space), no clipping occurs
+    /// (ISO 32000-1:2008, 9.3.6).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn a_glyph_shown_in_a_clipping_mode_clips_even_with_no_outline() {
-        // `7 Tr` is clip-only, and the glyph shown has no outline: the clip is empty.
-        let empty = clips_of("q BT 7 Tr /F1 12 Tf 4 4 Td ( ) Tj ET 1 0 0 rg 0 0 40 20 re f Q");
-        assert_eq!(empty.clips.len(), 1, "the empty clip is applied");
-        assert!(empty.clips[0].is_empty(), "and it clips everything away: {:?}", empty.clips[0]);
+    fn outline_less_glyphs_leave_the_clip_unchanged() {
+        // A space contributes no glyph outline, so it leaves the clip unchanged in every clipping mode.
+        for mode in 4..=7 {
+            let empty = clips_of(&format!("q BT {mode} Tr /F1 12 Tf 4 4 Td ( ) Tj ET 1 0 0 rg 0 0 40 20 re f Q"));
+            assert!(empty.clips.is_empty(), "mode {mode}: an outline-less glyph does not clip");
+            assert_eq!(empty.paths, 1);
+        }
 
         // Visible glyphs in the same mode clip to their outlines, as they always did: one clip, not
         // empty, and the fill still painted beneath it (noted in review).
@@ -104,6 +112,42 @@ mod device {
         let painting = clips_of("q BT 0 Tr /F1 12 Tf 4 4 Td ( ) Tj ET 1 0 0 rg 0 0 40 20 re f Q");
         assert!(painting.clips.is_empty(), "a painting text mode never clips");
         assert_eq!(painting.paths, 1);
+    }
+
+    /// A text object's clip uses every glyph's transform at the show, across inner `q/Q`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn pending_text_clip_survives_q_and_uses_each_glyph_transform() {
+        let begin = "BT 7 Tr /F1 12 Tf 4 4 Td";
+        let expected = clips_of(&format!("{begin} (H) Tj 16 0 Td (H) Tj ET"));
+        assert_eq!(expected.clips.len(), 1);
+        let nested = clips_of(&format!("{begin} (H) Tj q 1 0 0 1 16 0 cm 0 0 Td (H) Tj Q ET"));
+        assert_eq!(nested.clips, expected.clips);
+        let empty = clips_of(&format!("{begin} q ( ) Tj Q ET"));
+        assert!(empty.clips.is_empty(), "an outline-less glyph inside q/Q does not clip");
+        let mixed = clips_of(&format!("{begin} (H) Tj q ( ) Tj Q ET"));
+        let one = clips_of(&format!("{begin} (H) Tj ET"));
+        assert_eq!(mixed.clips, one.clips, "a space does not change a real glyph clip");
+    }
+
+    /// Once `ET` consumes a text clip, a saved graphics state cannot bring it back.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn consumed_text_clip_is_not_restored_at_q() {
+        let clips = clips_of("BT 7 Tr /F1 12 Tf 4 4 Td (H) Tj q ET Q ET");
+        assert_eq!(clips.clips.len(), 1);
+    }
+
+    /// An unterminated text object on the page does not affect appearance drawing.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn unfinished_page_text_clip_stays_out_of_annotation_appearance() {
+        let appearance = Some("ET 1 0 0 rg 0 0 30 15 re f");
+        let clean = clips_with_appearance("", appearance);
+        assert_eq!(clean.paths, 1, "the appearance paints");
+        let malformed = clips_with_appearance("Q BT 7 Tr /F1 12 Tf 4 4 Td (H) Tj q", appearance);
+        assert_eq!(malformed.paths, clean.paths);
+        assert_eq!(malformed.clips, clean.clips);
     }
 }
 
@@ -129,9 +173,9 @@ mod rendered {
     }
 
     #[test]
-    fn an_empty_text_clip_hides_what_follows_and_a_visible_one_shows_its_glyphs() {
+    fn outline_less_text_leaves_paint_visible_and_a_real_outline_clips_it() {
         assert!(red_share("") > 0.99, "no text object: the fill covers the page");
-        assert_eq!(red_share("BT 7 Tr /F1 12 Tf 4 4 Td ( ) Tj ET"), 0.0, "an outline-less glyph in 7 Tr: nothing paints");
+        assert!(red_share("BT 7 Tr /F1 12 Tf 4 4 Td ( ) Tj ET") > 0.99, "outline-less text leaves the fill visible");
         let through = red_share("BT 7 Tr /F1 12 Tf 4 4 Td (H) Tj ET");
         assert!(through > 0.02 && through < 0.5, "visible glyphs in 7 Tr: the fill shows through the H only ({through})");
         assert!(red_share("BT 7 Tr /F1 12 Tf 4 4 Td ET") > 0.99, "no glyph shown: the clip is unchanged");
