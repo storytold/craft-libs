@@ -487,3 +487,23 @@ fn a_release_outside_the_window_picks_the_colour_under_the_pointer_on_any_monito
     assert_eq!(color, under(&monitors[1]), "the pixel under the pointer on the monitor it is over");
     assert_ne!(color, under(&monitors[0]), "not the same coordinates on the first monitor");
 }
+
+#[trial]
+fn the_eyedropper_sample_menu_lists_the_sources_in_menu_order_with_lower_case_no() {
+    use craft_color_ui::ui::{EyedropperWords, SampleSource};
+
+    let words = EyedropperWords::default();
+    let menu: Vec<(&str, String)> = SampleSource::ALL.into_iter().map(|source| (source.id(), source.label(&words).as_str().to_owned())).collect();
+    assert_eq!(
+        menu,
+        [
+            ("current", "Current Layer"),
+            ("currentAndBelow", "Current & Below"),
+            ("all", "All Layers"),
+            ("allNoAdjustments", "All Layers no Adjustments"),
+            ("currentAndBelowNoAdjustments", "Current & Below no Adjustments"),
+        ]
+        .map(|(id, label)| (id, label.to_owned())),
+        "the reference application's Sample list: same ids and order, \"no\" in lower case"
+    );
+}
