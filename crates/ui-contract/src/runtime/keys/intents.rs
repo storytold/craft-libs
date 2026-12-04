@@ -272,6 +272,11 @@ impl Intents {
         editor_input_of(&self.items[at].0, source.is_some_and(|source| source.shift)).map(|input| (input, source.map(|source| source.place)))
     }
 
+    /// Whether an `Intent::Access` request with a target part is waiting to be taken.
+    pub(crate) fn has_targeted_access(&self) -> bool {
+        self.items.iter().any(|(item, taken)| !taken && matches!(item, Intent::Access(request) if request.target.is_some()))
+    }
+
     /// Takes the next `Intent::Access` request that `wanted` accepts.
     #[doc(hidden)]
     pub fn take_access_where(&mut self, wanted: impl Fn(&AccessRequest) -> bool) -> Option<AccessRequest> {
