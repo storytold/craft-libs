@@ -705,6 +705,19 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             break;
         }
         ctx.budget.set(ctx.budget.get() - 1);
+        // A note whose reference mark the author typed (`*`, a dagger) has that character at its CP
+        // instead of 0x02 ([MS-DOC] `FRD.nAuto` 0): the character is the reference, and its own mark.
+        let at = ctx.notes.partition_point(|(n, _, _)| *n < cp);
+        if c != '\u{2}'
+            && !c.is_control()
+            && let Some((_, kind, id)) = ctx.notes.get(at).filter(|(n, _, _)| *n == cp)
+        {
+            pb.push('\u{FFFC}', anchor_props(ctx, cp));
+            let mark = typed_mark(ctx, cp, c);
+            pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: mark.to_string() });
+            cp = cp.saturating_add(units);
+            continue;
+        }
         // A section mark (0x0C) at a section's end is that section's last paragraph mark.
         let section_mark = c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
         match c {
@@ -1003,6 +1016,16 @@ fn num_of(ilfo: i32) -> Option<u32> {
         0x0001..=0x07FE | -0x07FE..=-1 => Some(ilfo.unsigned_abs()),
         _ => None,
     }
+}
+
+/// A note's typed reference mark `c` at `cp`: the placeholder `(` plus `sprmCSymbol` stands for a symbol, as in
+/// `push_formatted`; other marks are the character itself.
+fn typed_mark(ctx: &WalkCtx<'_>, cp: u32, c: char) -> char {
+    if c != '(' {
+        return c;
+    }
+    let fc = ctx.pieces.span(cp).and_then(|s| s.fc_at(cp)).unwrap_or(0);
+    symbol_operand(ctx.chpx_bins.chpx_run(ctx.word, fc).grpprl).and_then(|(_, x)| char::from_u32(u32::from(x))).unwrap_or(c)
 }
 
 /// Resolve the character properties for the character at `cp`: the CHPX grpprl of its FC,
