@@ -4,6 +4,9 @@
 //! list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
 
 pub(crate) mod banner;
+#[cfg(feature = "suite")]
+#[path = "picker/empty_text_tests.rs"]
+pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
 mod rows;
 #[cfg(feature = "suite")]
@@ -57,7 +60,7 @@ craft_ui::words! {
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
-        no_match: "fontPicker.noMatch" = "No fonts match";
+        no_match: "fontPicker.noMatch" = "No matches found.";
         /// The name of a row's star, with `{row}` for the row's label.
         favorite: template "fontPicker.favorite" = "Favorite {row}";
         list: "fontPicker.list" = "Fonts";
@@ -65,7 +68,7 @@ craft_ui::words! {
         show_classes: "fontPicker.showClasses" = "Show Font Classes";
         no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
-        no_match_filters: "fontPicker.noMatchFilters" = "No fonts match these filters.";
+        no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
         serif: "fontPicker.classSerif" = "Serif";
         slab_serif: "fontPicker.classSlabSerif" = "Slab Serif";
         sans_serif: "fontPicker.classSansSerif" = "Sans Serif";
