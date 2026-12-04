@@ -30,6 +30,14 @@ pub enum Trigger {
     Manual,
 }
 
+/// Declares that a context request on the component `id` opens a menu in this pass, so its access node offers the
+/// context menu action, as a `Trigger::Context` opener's does. For a host that answers its controls' requests itself
+/// (a ribbon or a toolbar hangs one menu for every control it records) rather than through an opener on each control.
+/// Call it in each pass that shows the component, after it or before it.
+pub fn offer_context_menu(ctx: &Context, id: Id) {
+    crate::runtime::egui::access::offer_context_menu(ctx, id);
+}
+
 /// A component that opens a free-standing popup, and how. A layer with several openers keeps the first as its
 /// `Overlay.opener`, which keys the layer's open state, and the others in `others`.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,7 +86,10 @@ impl Opener {
                 .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
             let by_pointer = inside
                 && frame.release == Some(PointerButton::Secondary)
-                && frame.pos.is_some_and(|pos| areas::layer_at(&anchor.ctx, pos) == Some(anchor.layer_id));
+                && frame
+                    .pos
+                    .and_then(|pos| areas::layer_at(&anchor.ctx, pos))
+                    .is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id));
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
             // then held; a `Click` opener's release completes the click that press began.
             let primary = pressed_on && frame.press.is_some_and(|press| press.button == PointerButton::Primary);

@@ -18,7 +18,7 @@ use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{CommandScope, Commands as _};
 use craft_ui::runtime::env::{PageBandRoom, RevealEdge, WindowKey};
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
-use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, Slot, SlotSize, Title, TitleBar, slots};
+use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, PageKind, Slot, SlotSize, Title, TitleBar, slots};
 use craft_ui::testing::in_audit_run;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::NoWindows;
@@ -823,6 +823,67 @@ enum PageKeys {
 
 const PAGE: CommandScope = <PageKeys as CommandSet>::SCOPE;
 
+/// The title owns its edge before a BelowTitle page runs, and the page shares exactly the remaining body room.
+#[trial]
+fn a_page_below_the_title_keeps_the_title_slot_above_it() {
+    for kind in [PageKind::Window, PageKind::BelowTitle] {
+        let windows = framed(Frame::Inset(MacInset::default()));
+        let title = Cell::new(None);
+        let mut page = None;
+        let mut band = None;
+        let mut body = Rect::NOTHING;
+        let mut title_ran_first = false;
+        for _ in 0..3 {
+            title.set(None);
+            windows.frame(vec![], vec![], |ui| {
+                let out = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| None,
+                        |ui, cx, _: &mut ()| {
+                            title.set(Some(cx.rect));
+                            Text::new("Title").show(ui);
+                        },
+                    )
+                    .start(
+                        Slot::new("tools"),
+                        |_| None,
+                        |ui, _, _| {
+                            Text::new("Tools").show(ui);
+                        },
+                    )
+                    .page(
+                        true,
+                        CommandScope::APP,
+                        |_| None,
+                        |ui, cx, _| {
+                            title_ran_first = title.get().is_some();
+                            page = Some(cx.rect);
+                            band = cx.shell().and_then(|shell| shell.page_band());
+                            Text::new("Page").show(ui);
+                        },
+                    )
+                    .page_kind(kind)
+                    .show(ui, &mut ());
+                body = out.regions.body;
+                if kind == PageKind::BelowTitle {
+                    assert_eq!(out.regions.slots.len(), 1, "only the title claims room");
+                }
+            });
+        }
+        let page = page.expect("the page runs");
+        assert_eq!(page, body, "the page fills the body's shared room");
+        if kind == PageKind::BelowTitle {
+            let title = title.get().expect("the title keeps its slot");
+            assert!(title_ran_first, "the page can read controls the title registered this pass");
+            assert!(title.bottom() <= page.top(), "the page lies below the title");
+            assert!(band.is_none(), "the title provides the move band");
+        } else {
+            assert!(title.get().is_none(), "a Window page covers the title");
+            assert!(band.is_some(), "a Window page provides its own band");
+        }
+    }
+}
+
 /// With nothing focused and a page shown, the page takes the window's keys as a modal's root does: Enter reaches the
 /// command scope on the page, once per press.
 #[trial]
@@ -930,6 +991,56 @@ fn popups_stop_above_the_bottom_slots_in_each_window() {
             assert!(popup.bottom() <= slot.top() + 0.5, "{opener:?}: the popup {popup:?} ends above the status slot {slot:?}");
         }
     }
+}
+
+/// A menu opened from the status bar opens right above its control, over the bottom slot inside the status bar, while
+/// a menu the body opens still ends above both bottom slots.
+#[trial]
+fn a_status_bar_menu_opens_over_the_bottom_slots_inside_it() {
+    let rects = Rc::new(RefCell::new((Rect::NOTHING, Rect::NOTHING)));
+    let seen = Rc::clone(&rects);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AppShell::new(WindowKey::main())
+            .status(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let opener = Button::new("Zoom").show(ui);
+                    Menu::new("Zoom levels").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                        for level in ["50%", "100%", "200%"] {
+                            MenuItem::new(level).show(ui);
+                        }
+                    });
+                },
+            )
+            .bottom(
+                Slot::new("helpBar"),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    Text::new("Hint").show(ui);
+                },
+            )
+            .body(|ui, _, _| button_menu(ui))
+            .show(ui, &mut ());
+        let rect_of = |name| shown.regions.slots.iter().find(|(key, _)| *key == name).map_or(Rect::NOTHING, |(_, rect)| *rect);
+        *seen.borrow_mut() = (rect_of(slots::STATUS), rect_of("helpBar"));
+    });
+    fixture.os(Os::Linux);
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+
+    let zoom = fixture.by_label("Zoom").expect("the status bar's control shows");
+    fixture.click(&zoom).settle();
+    let (status, help) = *rects.borrow();
+    assert!(help.height() > 0.0 && help.bottom() <= status.top() + 0.5, "the help slot {help:?} sits inside the status slot {status:?}");
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the status bar's menu opens");
+    assert!(menu.bottom() <= zoom.rect.top() + 0.5, "the menu {menu:?} opens above its control {:?}", zoom.rect);
+    assert!(menu.bottom() > help.top(), "the menu {menu:?} reaches over the help slot {help:?}, right above its control");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    let open = fixture.by_label("Open").expect("the body's opener shows");
+    fixture.click(&open).settle();
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the body's menu opens");
+    assert!(menu.bottom() <= help.top() + 0.5, "the body's menu {menu:?} ends above the help slot {help:?}");
 }
 
 thread_local! {

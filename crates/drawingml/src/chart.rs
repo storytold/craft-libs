@@ -374,8 +374,8 @@ pub struct Chart {
     pub legend: Option<String>,
     /// `c:legend/c:overlay`: the legend is drawn over the plot instead of shrinking it.
     pub legend_overlay: bool,
-    /// `c:legend/c:legendEntry`: entries whose text has its own size, weight or colour, over
-    /// the legend's.
+    /// `c:legend/c:legendEntry`: entries the legend leaves out, or whose text has its own size,
+    /// weight or colour, over the legend's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub legend_entries: Vec<LegendEntry>,
     /// Text size in points of the axis labels and legend (from their `c:txPr`, else the chart's);
@@ -408,11 +408,24 @@ pub struct Chart {
     pub y_log_base: Option<f64>,
     /// The value axis' number format (an Excel format code such as `#,##0` or `0.0%`).
     pub y_format: Option<String>,
-    /// The value axis is deleted (`c:delete`): no labels, though gridlines may stay.
+    /// The value axis shows no labels, though gridlines may stay: it is deleted (`c:delete`, see
+    /// [`Chart::y_deleted`]) or its labels are hidden (`c:tickLblPos val="none"`).
     pub y_hidden: bool,
+    /// The value axis is deleted (`c:delete`), not only its labels hidden; implies `y_hidden`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub y_deleted: bool,
     /// The category axis runs backwards (`c:orientation val="maxMin"`): right to left, or on a
     /// horizontal bar chart top to bottom (the default puts the first category at the bottom).
     pub cat_reversed: bool,
+    /// The category axis shows no labels, as [`Chart::y_hidden`] for the value axis: deleted
+    /// (`c:delete`, see [`Chart::cat_deleted`]) or with its labels hidden (`c:tickLblPos
+    /// val="none"`). For a scatter or bubble chart, the X value axis.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cat_hidden: bool,
+    /// The category axis is deleted (`c:delete`), not only its labels hidden; implies
+    /// `cat_hidden`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cat_deleted: bool,
     /// A combo chart's secondary value axis: bounds, major unit and number format.
     pub y2_min: Option<f64>,
     pub y2_max: Option<f64>,
@@ -474,12 +487,16 @@ pub struct Chart {
     pub kept: ChartKept,
 }
 
-/// One legend entry's own text (`c:legendEntry/c:txPr`): what it sets wins over the legend's.
+/// One legend entry's own settings (`c:legendEntry`): left out of the legend (`c:delete`), or
+/// its own text (`c:txPr`), which wins over the legend's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LegendEntry {
     /// The entry's place in the legend, from 0 (`c:idx`).
     pub idx: u32,
+    /// The legend leaves this entry out (`c:delete`); its text settings then don't apply.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     /// Text size in points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
@@ -563,7 +580,10 @@ impl Default for Chart {
             y_log_base: None,
             y_format: None,
             y_hidden: false,
+            y_deleted: false,
             cat_reversed: false,
+            cat_hidden: false,
+            cat_deleted: false,
             y2_min: None,
             y2_max: None,
             y2_major: None,

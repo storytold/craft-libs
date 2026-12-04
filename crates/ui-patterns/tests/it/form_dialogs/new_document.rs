@@ -1,9 +1,9 @@
-//! New Document: saved presets, the Save Document Preset pane, Bitmap's depth, the Web and Mobile cards' Artboards and
-//! the pixel aspect ratio.
+//! New Document: saved presets, the Save Document Preset pane, Bitmap's depth, the Web and Mobile cards' Artboards, the
+//! pixel aspect ratio, the card layout and the tabs a `Presets` dialog shows.
 
 use craft_behavior::MotionMode;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, SaveKey, Show as _, clicked};
+use craft_ui::contract::{Bind, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
@@ -430,6 +430,101 @@ fn preset_cards_in_the_page_look_paint_paper_and_no_outline() {
     assert!(!rects.iter().any(|rect| rect.stroke.width > 0.0 && above_title(&rect.rect)), "no page outline");
 }
 
+/// An app that sets `PresetCardLook::PageTile` gets each preset card on a resting tile, a veil of the scrim that
+/// darkens the dialog under it, with the page's paper on it; the selected card takes the hover fill.
+#[trial]
+fn preset_cards_in_the_page_tile_look_rest_on_a_tile() {
+    use craft_behavior::PixelSize;
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::testing::Frames;
+    use std::cell::Cell;
+
+    let to_color = |[r, g, b, a]: [u8; 4]| egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    let colors = Cell::new((egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT));
+    let mut frames = Frames::new();
+    frames.screen(Vec2::new(1440.0, 900.0));
+    let mut options = DocumentOptions::default();
+    let mut show = |ui: &mut egui::Ui| {
+        {
+            let env = Env::of(ui);
+            let tokens = &env.tokens.tokens().color;
+            colors.set((to_color(tokens.surface.scrim.0), to_color(tokens.state.hover.0)));
+        }
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(PresetCardLook::PageTile);
+            },
+            |ui| drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(PixelSize::new(1200, 900)).show(ui)),
+        );
+    };
+    for _ in 0..30 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    let tree = frames.tree();
+    let cards: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().filter(|key| tree.name_of(*key).is_some_and(|label| !label.is_empty())).collect();
+    let card_of = |selected: bool| {
+        cards.iter().find(|key| tree.selected_of(**key) == Some(selected)).and_then(|key| tree.bounds_of(*key)).expect("a visible preset card")
+    };
+    let (card, chosen) = (card_of(false), card_of(true));
+    let shapes = frames.frame_shapes(&mut show);
+    let (scrim, hover) = colors.get();
+    let rects: Vec<_> = shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+    let covers = |card: egui::Rect, fill: &dyn Fn(egui::Color32) -> bool| {
+        rects.iter().any(|rect| fill(rect.fill) && rect.rect.contains_rect(card.shrink(1.0)) && card.expand(1.0).contains_rect(rect.rect))
+    };
+    let veil = |fill: egui::Color32| fill.a() > 0 && fill.a() < scrim.a() && fill.to_opaque() == scrim.to_opaque();
+    assert!(
+        covers(card, &veil),
+        "a veil of the scrim {scrim:?} covers the card {card:?}: {:?}",
+        rects.iter().filter(|rect| card.expand(1.0).contains_rect(rect.rect)).map(|rect| (rect.rect, rect.fill)).collect::<Vec<_>>()
+    );
+    assert!(covers(chosen, &|fill| fill == hover), "the selected card {chosen:?} takes the hover fill {hover:?}");
+    assert!(rects.iter().any(|rect| rect.fill == egui::Color32::WHITE && card.contains_rect(rect.rect)), "the paper is on the tile");
+}
+
+/// Strong preset names belong to the look an app picks: an app that sets no look keeps the outline look's body-type
+/// name, and `PresetCardLook::OutlineStrong` sets the names in the strong body type.
+#[trial]
+fn preset_names_are_strong_only_in_the_strong_look() {
+    use craft_behavior::PixelSize;
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::testing::Frames;
+
+    let wide = PixelSize::new(1200, 900);
+    // The width of the Clipboard preset's name in the look `look` asks for; `None` sets no look, as an app that picks
+    // none does.
+    let name_width = |look: Option<PresetCardLook>| {
+        let mut frames = Frames::new();
+        frames.screen(Vec2::new(1440.0, 900.0));
+        // A fixture's context has the suite's fonts without the facts text layout reads of them, so a semibold role
+        // paints in the regular face there and both looks measure alike. Loading them as an app does (`fonts::load`)
+        // records that the semibold family exists, so the strong look's name is wider than the outline look's.
+        craft_ui::fonts::load(&frames.ctx, craft_ui::fonts::deflated_default_definitions());
+        let mut options = DocumentOptions::default();
+        let mut show = |ui: &mut Ui| match look {
+            Some(look) => with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(wide).show(ui)),
+            ),
+            None => drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(wide).show(ui)),
+        };
+        for _ in 0..30 {
+            frames.frame(Vec::new(), &mut show);
+        }
+        frames.texts().iter().find(|line| line.text == "Clipboard").expect("the preset title is painted").rect.width()
+    };
+    let (unset, outline, strong) = (name_width(None), name_width(Some(PresetCardLook::Outline)), name_width(Some(PresetCardLook::OutlineStrong)));
+    assert!((unset - outline).abs() < 0.5, "an app that picks no look keeps the outline look's name: {unset} against {outline}");
+    assert!(strong > outline, "the strong look sets the preset's name more strongly than the outline look: {strong} against {outline}");
+}
+
 /// A Web card turns Artboards on and a Photo card turns it off again; Artboards the user ticked stays on.
 #[trial]
 fn web_cards_turn_artboards_on_and_only_take_back_their_own() {
@@ -510,10 +605,10 @@ fn recent_items_heads_recent_and_lays_four_cards_to_a_row() {
             assert!(!shows(&fixture, "HDTV 1080p"), "no default card next to recent documents");
         } else {
             assert!(shows(&fixture, "BLANK DOCUMENT PRESETS (8)"), "six recent documents and the two defaults");
-            assert_eq!(first_row, 3, "three cards to a row without the option");
+            assert!(first_row >= 3, "the preset cards fill the row without the option: {rects:?}");
         }
     }
-    // The four cards take about the room of three, so the dialog keeps its width from tab to tab.
+    // Either way the cards fill the same pane, so the rows span about the same width from tab to tab.
     assert!((spans[1] - spans[0]).abs() <= spans[0] * 0.15, "row spans {spans:?}");
 }
 
@@ -551,6 +646,37 @@ fn the_new_document_layout_places_presets_and_details_below_the_tabs() {
     assert!((mode.top() - depth.top()).abs() < 1.0, "color mode and depth share a row");
     assert!(mode.right() <= depth.left(), "depth follows color mode");
     assert!(save.bottom() <= create.top(), "Save Preset is above the footer");
+}
+
+/// The details column: compact value fields with their unit lists after them, Height, Orientation and Artboards on one
+/// row, a name field with no caption over it, and Create and Close side by side under the column.
+#[trial]
+fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rect = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
+    let (width, unit) = (rect(&fixture, "Width"), rect(&fixture, "Width Unit"));
+    assert!(width.width() < unit.width(), "the width's number is narrower than its unit list: {width:?} {unit:?}");
+    assert!(width.right() <= unit.left(), "the unit list follows the number: {width:?} {unit:?}");
+    let (height, artboards) = (rect(&fixture, "Height"), rect(&fixture, "Artboards"));
+    assert!((height.top() - artboards.top()).abs() < 1.0, "Artboards shares the Height row");
+    assert!(height.right() <= artboards.left(), "Artboards follows Height");
+    assert!(!shows(&fixture, "Name"), "the name field has no caption");
+    assert!(fixture.by_label("Name").is_some(), "the name field keeps its name");
+
+    let details = rect(&fixture, "Preset Details");
+    // The painted words: the title band's close box carries no text.
+    let word = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|t| t.text == text).unwrap_or_else(|| panic!("{text} is painted")).rect;
+    let (create, close) = (word(&fixture, "Create"), word(&fixture, "Close"));
+    let presets = fixture.texts().iter().find(|t| t.text.starts_with("BLANK DOCUMENT PRESETS")).expect("the presets caption").rect;
+    assert!(presets.right() <= details.left(), "the presets stand left of the details");
+    assert!((create.top() - close.top()).abs() < 1.0, "Create and Close share a row: {create:?} {close:?}");
+    assert!(create.left() >= details.left() && close.left() >= details.left(), "the buttons stand under the details column");
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
+    assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }
 
 /// The fields run Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect Ratio; the
@@ -640,6 +766,46 @@ fn without_unmanaged_profile_there_is_no_dont_color_manage() {
     fixture.click(&row).idle(10);
     assert!(shows(&fixture, "display-p3"), "the list is open");
     assert!(!shows(&fixture, "Don't Color Manage"));
+}
+
+/// Advanced Options starts open under Background Contents; folding it hides Color Profile and Pixel Aspect Ratio and keeps
+/// the profile picked under it, and unfolding shows them again.
+#[trial]
+fn advanced_options_folds_color_profile_and_pixel_aspect_and_keeps_the_profile() {
+    let mut picked = DocumentOptions::default();
+    picked.profile = Some("display-p3".to_owned());
+    let held = Rc::new(RefCell::new(picked));
+    let shared = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shared.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).show(ui);
+        *shared.borrow_mut() = options;
+    });
+    // Without motion the fold finishes at once, rather than mid-animation when the assertions run.
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let background = fixture.by_label("Background Contents").expect("the Background Contents field").rect;
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    assert_eq!(tree.expanded_of(advanced.node), Some(true), "Advanced Options starts open");
+    assert!(background.bottom() <= advanced.rect.top(), "Advanced Options follows Background Contents");
+    assert!(fixture.by_label("Color Profile").is_some() && fixture.by_label("Pixel Aspect Ratio").is_some(), "open, it shows its fields");
+
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(false), "a click folds it");
+    assert!(fixture.by_label("Color Profile").is_none() && fixture.by_label("Pixel Aspect Ratio").is_none(), "folded, its fields are hidden");
+    assert_eq!(held.borrow().profile.as_deref(), Some("display-p3"), "folding keeps the profile");
+
+    // Past the double-click time, so the second click is a click of its own; the header is found again in case the fold
+    // moved it.
+    fixture.advance(1.0).frame(Vec::new());
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(true), "a second click unfolds it");
+    assert!(fixture.by_label("Color Profile").is_some(), "unfolded, Color Profile shows again");
+    assert!(shows(&fixture, "display-p3"), "with the profile still picked");
 }
 
 /// The names of the standard category `id`, in card order.
@@ -732,7 +898,92 @@ fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
     assert!(shows(&fixture, "4 × 6 in @ 300 ppi"), "the postcard's card is in inches");
 }
 
-/// The preset cards fill the left column's width, and each card's title and size line are painted whole and centred
+/// The tab titles left to right, as painted.
+fn tab_order(fixture: &Fixture) -> Vec<String> {
+    let names = ["Recent", "Saved", "Photo", "Print", "Art & Illustration", "Web", "Mobile", "Film & Video"];
+    let mut tabs: Vec<_> = fixture.texts().iter().filter(|painted| names.contains(&painted.text.as_str())).collect();
+    tabs.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+    tabs.dedup_by(|a, b| a.text == b.text);
+    tabs.into_iter().map(|painted| painted.text.clone()).collect()
+}
+
+#[trial]
+fn saved_after_recent_lists_saved_second() {
+    // The strip shows the first tabs; the rest wait behind its overflow button.
+    for (after_recent, expected) in [(false, ["Recent", "Photo", "Print"]), (true, ["Recent", "Saved", "Photo"])] {
+        let mut options = DocumentOptions::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = NewDocumentDialog::new(Bind::bound(&mut options)).saved_after_recent(after_recent).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        assert_eq!(tab_order(&fixture)[..3], expected, "saved_after_recent({after_recent})");
+    }
+}
+
+#[trial]
+fn grey_create_on_empty_saved_greys_create_only_there() {
+    for grey in [false, true] {
+        let mut options = DocumentOptions::default();
+        let created = Rc::new(RefCell::new(0));
+        let count = created.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            // Saved after Recent, so its tab is in the strip to click.
+            let shown = NewDocumentDialog::new(Bind::bound(&mut options)).saved_after_recent(true).grey_create_on_empty_saved(grey).show(ui);
+            *count.borrow_mut() += usize::from(shown.result.is_some());
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let create_disabled = |fixture: &Fixture| fixture.tree().is_disabled_key(fixture.by_label("Create").expect("Create").node);
+        assert!(!create_disabled(&fixture), "Recent keeps Create on");
+        let saved = fixture.by_label("Saved").expect("the Saved tab");
+        fixture.click(&saved).idle(10);
+        assert!(shows(&fixture, "No saved presets yet."), "the Saved tab is empty");
+        assert_eq!(create_disabled(&fixture), grey, "Create on an empty Saved tab, grey_create_on_empty_saved({grey})");
+        if grey {
+            let create = fixture.by_label("Create").expect("Create");
+            fixture.click(&create).idle(10);
+            assert_eq!(*created.borrow(), 0, "a greyed Create creates nothing");
+            // A saved preset gives the tab something to create from.
+            save_preset(&mut fixture, "Poster");
+            assert!(!create_disabled(&fixture), "a saved preset turns Create back on");
+        } else {
+            let create = fixture.by_label("Create").expect("Create");
+            fixture.click(&create).idle(10);
+            assert_eq!(*created.borrow(), 1, "without the option Create creates from the details");
+        }
+    }
+}
+
+/// The dialog's Enter shortcut cannot create or close while its Create action is disabled.
+#[trial]
+fn enter_respects_create_disabled_on_empty_saved() {
+    use std::cell::Cell;
+
+    for grey in [false, true] {
+        let mut options = DocumentOptions::default();
+        let entered = Rc::new(Cell::new((false, false)));
+        let events = Rc::clone(&entered);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = NewDocumentDialog::new(Bind::bound(&mut options)).saved_after_recent(true).grey_create_on_empty_saved(grey).show(ui);
+            let (closed, created) = events.get();
+            events.set((closed || shown.closed.is_some(), created || shown.result.is_some()));
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let saved = fixture.by_label("Saved").expect("the Saved tab");
+        fixture.click(&saved).idle(10);
+        assert!(shows(&fixture, "No saved presets yet."), "the Saved tab is empty");
+
+        // Test the dialog shortcut, not Enter on a focused tab or field.
+        fixture.ctx().memory_mut(|memory| {
+            if let Some(focus) = memory.focused() {
+                memory.surrender_focus(focus);
+            }
+        });
+        fixture.key(Key::Enter, Modifiers::NONE).idle(10);
+        assert_eq!(entered.get(), (!grey, !grey), "Enter closes and creates only when Create is enabled");
+    }
+}
+
+/// The preset cards fill the left pane's width, and each card's title and size line are painted whole and centred
 /// under the page outline.
 #[trial]
 fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
@@ -744,7 +995,7 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
     let column_gap = Rc::new(Cell::new(0.0f32));
     let shared = Rc::clone(&column_gap);
     let mut fixture = Fixture::new(move |ui| {
-        shared.set(Gap::Row.points(ui));
+        shared.set(Gap::Section.points(ui));
         let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
@@ -757,7 +1008,9 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
     let details = fixture.by_label("Preset Details").expect("the details column").rect;
     let column_end = details.left() - column_gap.get();
     let last = first_row.last().expect("a row has cards").rect;
-    assert!((column_end - last.right()).abs() <= 1.0, "the row's last card ends at the left column's end ({column_end}): {last:?}");
+    // The cards stand in the sunken pane's padding, so the row ends a pad short of the column, far less than a card.
+    let slack = column_end - last.right();
+    assert!(slack >= 0.0 && slack < last.width() / 4.0, "the row's last card ends near the left column's end ({column_end}): {last:?}");
     for card in &first_row {
         let lines: Vec<_> = fixture.texts().iter().filter(|text| card.rect.contains_rect(text.rect)).collect();
         assert!(lines.iter().any(|text| text.text.contains('\u{d7}')), "the card shows its size line: {:?}", card.rect);
@@ -766,4 +1019,134 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
             assert!((line.rect.center().x - card.rect.center().x).abs() <= 1.0, "{:?} is centred in its card", line.text);
         }
     }
+}
+
+/// A `Presets` dialog lists the category tabs alone and opens on the first, refusing a bound `recent`, and offers no Save
+/// Document Preset; with no categories it lists one tab.
+#[trial]
+fn presets_only_tabs_drop_recent_saved_and_the_save_pane_and_an_empty_list_shows_one_tab() {
+    use craft_ui::patterns::form_dialogs::{DocumentTabs, PresetCategory};
+    use craft_ui::runtime::access::Role;
+
+    let tab_names = |fixture: &Fixture| -> Vec<String> {
+        let tree = fixture.tree();
+        tree.with_role(Role::TAB).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+    };
+
+    let tab = Rc::new(RefCell::new("recent".to_owned()));
+    let held = Rc::clone(&tab);
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut bound = held.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).tabs(DocumentTabs::Presets).tab(Bind::bound(&mut bound)).show(ui);
+        *held.borrow_mut() = bound;
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let names = tab_names(&fixture);
+    let categories = PresetCategory::standard();
+    assert_eq!(names.len(), categories.len(), "one tab per category and no others: {names:?}");
+    assert!(names.iter().any(|name| name.starts_with("Photo")), "the strip names the categories: {names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("Recent") || name.starts_with("Saved")), "no Recent or Saved tab: {names:?}");
+    assert_eq!(*tab.borrow(), categories[0].id, "the dialog opens on the first category and refuses the bound Recent");
+    assert!(fixture.by_label("Save Document Preset").is_none(), "no Save Document Preset without a Saved tab");
+
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).categories(Vec::new()).tabs(DocumentTabs::Presets).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let names = tab_names(&fixture);
+    assert_eq!(names.len(), 1, "one tab without categories: {names:?}");
+}
+
+/// Settings made from a picture template: the template id, which also names its picture.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Templated {
+    name: String,
+    template: String,
+}
+
+impl DocumentSettings for Templated {
+    type Preset = (&'static str, &'static str);
+    type Setup = ();
+    type Memory = ();
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn page(&self) -> (f64, f64) {
+        (1.0, 1.0)
+    }
+
+    fn same_document(&self, other: &Self) -> bool {
+        self.template == other.template
+    }
+
+    fn fits(&self) -> bool {
+        true
+    }
+
+    fn open(&mut self, _setup: &(), untitled: &str) {
+        if self.name.is_empty() {
+            untitled.clone_into(&mut self.name);
+        }
+    }
+
+    fn preset_card(&(id, name): &(&'static str, &'static str), _cx: &CardCx<'_, Self>) -> DocumentCard<Self> {
+        DocumentCard::new(name.to_owned(), String::new(), Templated { name: String::new(), template: id.to_owned() }, CardSource::preset(None))
+            .picture(id)
+    }
+
+    fn shows_card(&self, card: &Self) -> bool {
+        self.template == card.template
+    }
+
+    fn recent_cards(_cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>> {
+        Vec::new()
+    }
+
+    fn saved_card(name: &str, saved: &Self, _cx: &CardCx<'_, Self>) -> DocumentCard<Self> {
+        DocumentCard::new(name.to_owned(), String::new(), saved.clone(), CardSource::Recent)
+    }
+
+    fn apply_card(&mut self, card: &DocumentCard<Self>, _setup: &(), _memory: &mut ()) {
+        self.template.clone_from(&card.settings.template);
+    }
+
+    fn details(_ui: &mut Ui, _values: &mut Self, _cx: &mut DetailsCx<'_, Self>) {}
+}
+
+/// A presets dialog opens with the card of the current template selected (`DocumentSettings::shows_card`), and picture
+/// cards are square, as their pictures are.
+#[trial]
+fn the_current_template_card_is_selected_and_picture_cards_are_square() {
+    use craft_ui::patterns::form_dialogs::{DocumentTabs, PresetCategory};
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    use craft_ui::runtime::access::Role;
+
+    let mut settings = Templated { name: String::new(), template: "wood".to_owned() };
+    let source = FakeThumbSource::<String>::new().opaque(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbnails = Thumbnails::<String>::in_context(ui.ctx(), "shows-card-trial", ThumbnailOptions::new());
+        let categories = vec![PresetCategory::new("all", "All", vec![("brick", "Brick wall"), ("wood", "Wood planks"), ("stone", "Stone")])];
+        let _ = NewDocumentDialog::over(Bind::bound(&mut settings))
+            .categories(categories)
+            .tabs(DocumentTabs::Presets)
+            .thumbnails(&thumbnails, &source, |id: &str| id.to_owned())
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let tree = fixture.tree();
+    let cards: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().filter(|key| tree.name_of(*key).is_some_and(|name| !name.is_empty())).collect();
+    assert_eq!(cards.len(), 3, "the tab lists the three templates");
+    let selected: Vec<_> = cards.iter().filter(|key| tree.selected_of(**key) == Some(true)).filter_map(|key| tree.name_of(*key)).collect();
+    assert_eq!(selected.len(), 1, "one card is selected: {selected:?}");
+    assert!(selected[0].starts_with("Wood planks"), "the current template's card is the selected one: {selected:?}");
+    let card = cards.first().and_then(|key| tree.bounds_of(*key)).expect("a card's bounds");
+    assert!(card.height() > card.width() * 0.8, "a picture card is about square, not a wide page card: {card:?}");
 }

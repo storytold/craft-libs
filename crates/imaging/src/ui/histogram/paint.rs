@@ -17,10 +17,10 @@ use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, p
 pub struct HistogramInks {
     /// The tone look's colour per [`ChannelColor`], in [`ChannelColor::ALL`] order: the data tokens, `text.muted` for
     /// neutral.
-    tones: [Color32; 7],
+    tones: [Color32; ChannelColor::ALL.len()],
     /// The colour of each [`ChannelColor`] on the scope, in [`ChannelColor::ALL`] order: its data token, `data.luma`
     /// for neutral.
-    inks: [Color32; 7],
+    inks: [Color32; ChannelColor::ALL.len()],
     /// The plot behind ribbons: `data.scope`, dark in every theme.
     scope: Color32,
     /// The tone look's outline in the neutral channel: `text.normal`, so it stands out from the `text.muted` neutral
@@ -102,6 +102,11 @@ impl PlotFrame {
     pub fn on(mut self, fill: Color32) -> Self {
         self.fill = fill;
         self
+    }
+
+    /// The ink of the edge, which also hatches the levels the data does not reach.
+    pub(super) fn edge(&self) -> Color32 {
+        self.edge
     }
 }
 
@@ -222,6 +227,59 @@ pub fn selection_band(rect: Rect, bins: usize, range: LevelRange) -> Option<Rect
     Some(Rect::from_min_max(pos2(slot(range.start), rect.top()), pos2(slot(range.end + 1.0), rect.bottom())))
 }
 
+/// How the bin slots outside a range are covered.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum OutsideFill {
+    /// One flat colour: the levels a levels adjustment clips.
+    Scrim(Color32),
+    /// 1 px diagonals in `ink`, `pitch` apart: the levels the data does not reach.
+    Hatch { ink: Color32, pitch: f32 },
+}
+
+/// Covers the bin slots of `rect` before `range.start` and after `range.end` with `fill`, the slots placed as
+/// [`selection_band`] places them. A hatch is clipped to each side's rect.
+pub(super) fn paint_outside(painter: &ContentPainterCx<'_>, rect: Rect, bins: usize, range: LevelRange, fill: OutsideFill) {
+    let Some(band) = selection_band(rect, bins, range) else { return };
+    let sides = [Rect::from_min_max(rect.min, pos2(band.left(), rect.bottom())), Rect::from_min_max(pos2(band.right(), rect.top()), rect.max)];
+    for side in sides.into_iter().filter(|side| side.is_positive()) {
+        match fill {
+            OutsideFill::Scrim(color) => {
+                painter.painter.rect_filled(side, CornerRadius::ZERO, color);
+            }
+            // A pitch that is not positive would never reach the right edge.
+            OutsideFill::Hatch { pitch, .. } if pitch.is_nan() || pitch <= 0.0 => {}
+            OutsideFill::Hatch { ink, pitch } => {
+                let stroke = Stroke::new(StrokeStep::W1.width(painter.pixels_per_point()), ink);
+                let clipped = painter.painter.with_clip_rect(side.intersect(painter.painter.clip_rect()));
+                let rise = side.height();
+                let mut x = side.left() - rise;
+                while x < side.right() {
+                    clipped.line_segment([pos2(x, side.bottom()), pos2(x + rise, side.top())], stroke);
+                    x += pitch;
+                }
+            }
+        }
+    }
+}
+
+/// The line through `heights` (`0..=1` of `rect`, a value that is not finite at the bottom), evenly spaced from the
+/// left edge of `rect` to its right edge.
+pub(super) fn transfer_shapes(rect: Rect, heights: &[f32], width: f32, color: Color32) -> Vec<Shape> {
+    if !usable(rect) || heights.len() < 2 {
+        return Vec::new();
+    }
+    let last = (heights.len() - 1) as f32;
+    let points = heights
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| {
+            let h = if h.is_finite() { h.clamp(0.0, 1.0) } else { 0.0 };
+            pos2(rect.left() + i as f32 / last * rect.width(), rect.bottom() - h * rect.height())
+        })
+        .collect();
+    vec![Shape::line(points, Stroke::new(width, color))]
+}
+
 /// The two edge bands of `band`, each `width` wide inside it and snapped to whole points (a band narrower than two
 /// edges is split between them).
 pub fn selection_edges(band: Rect, width: f32) -> [Rect; 2] {
@@ -249,7 +307,7 @@ pub fn outline_shapes(rect: Rect, data: &HistogramData, bins: &[f32], channel: C
     }
     let (heights, color) = match &data.plot {
         Plot::Tone { bins: current, .. } => (
-            normalized(bins, tone_top(current, data.scale)),
+            normalized(bins, tone_top(current, data.scale), data.scale),
             if channel == ChannelColor::Neutral { inks.outline_neutral } else { inks.tone(channel) },
         ),
         Plot::Channels { .. } => (tone_heights(bins, data.scale), inks.ink(channel)),
@@ -257,9 +315,15 @@ pub fn outline_shapes(rect: Rect, data: &HistogramData, bins: &[f32], channel: C
     vec![Shape::line(outline(rect, &heights), Stroke::new(inks.line, color))]
 }
 
-/// `v / scale` clamped to 1 for every bin.
-fn normalized(bins: &[f32], scale: f32) -> Vec<f32> {
-    bins.iter().map(|&v| (v / scale).min(1.0)).collect()
+/// `v / top` clamped to 1 for every bin, its square root in [`HistogramScale::Sqrt`].
+fn normalized(bins: &[f32], top: f32, scale: HistogramScale) -> Vec<f32> {
+    let sqrt = scale == HistogramScale::Sqrt;
+    bins.iter()
+        .map(|&v| {
+            let height = (v / top).min(1.0);
+            if sqrt { height.max(0.0).sqrt() } else { height }
+        })
+        .collect()
 }
 
 /// The 95th-percentile column of the interior columns (every bin but the two edges), whose 1.5 times is the height of
@@ -276,7 +340,7 @@ fn interior(bins: &[f32]) -> &[f32] {
 
 /// Heights in `0..=1` of one channel's bins.
 pub fn tone_heights(bins: &[f32], scale: HistogramScale) -> Vec<f32> {
-    normalized(bins, tone_top(bins, scale))
+    normalized(bins, tone_top(bins, scale), scale)
 }
 
 /// The count at the top of the plot for one channel's bins.
@@ -326,7 +390,7 @@ pub fn rgb_heights(channels: &[Vec<f32>], scale: HistogramScale) -> Vec<Vec<f32>
             top = top.min(typical);
         }
     }
-    curves.iter().map(|c| normalized(c, top)).collect()
+    curves.iter().map(|c| normalized(c, top, scale)).collect()
 }
 
 /// The top edge of a plot: flat from the left to the first bin's centre, straight between centres, flat from the last
