@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use glam::{DVec2, Vec2, Vec3, Vec4};
+use glam::{DVec2, DVec3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
 use crate::{GeomError, Mesh, Result};
@@ -54,6 +54,63 @@ pub struct Surface {
     pub tri: u32,
 }
 
+/// The edge function of `a → b` at `p`, `(b - a) × (p - a)`, from the exact value of its six
+/// products. Each product is split into its rounded value and its rounding error, and the
+/// twelve parts are summed exactly into a nonoverlapping expansion (Shewchuk's Grow-Expansion),
+/// so corners far from `p` do not cancel the digits that place `p` against the edge. The result
+/// has the sign of the exact value and is zero only when the exact value is zero.
+///
+/// The plain `f64` value is returned first when the error bound of Shewchuk's orient2d filter
+/// (under `4 · 2^-52` of the two products) is at most 1e-9 of it, so the expansion runs only
+/// when cancellation could change the sign or the leading digits of the result.
+fn edge(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    edge_bounded(a, b, p).0
+}
+
+/// [`edge`] with a bound on its absolute error: the filter's bound for the plain value, zero for
+/// the exact one.
+fn edge_bounded(a: DVec2, b: DVec2, p: DVec2) -> (f64, f64) {
+    let (l, r) = ((b.x - a.x) * (p.y - a.y), (b.y - a.y) * (p.x - a.x));
+    let det = l - r;
+    let magnitude = l.abs() + r.abs();
+    let bound = 4.0 * f64::EPSILON * magnitude;
+    // The filter's bound does not hold once a difference overflows or a product underflows.
+    if det.is_finite() && magnitude > 1e-250 && 1e-9 * det.abs() >= bound {
+        return (det, bound);
+    }
+    (edge_exact(a, b, p), 0.0)
+}
+
+fn edge_exact(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    let products = [(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)];
+    let mut expansion = [0.0f64; 12];
+    let mut len = 0;
+    for (x, y) in products {
+        let high = x * y;
+        for part in [high, x.mul_add(y, -high)] {
+            let (mut q, mut kept) = (part, 0);
+            for i in 0..len {
+                let e = expansion[i];
+                let s = q + e;
+                let v = s - q;
+                let error = (q - (s - v)) + (e - v);
+                if error != 0.0 {
+                    expansion[kept] = error;
+                    kept += 1;
+                }
+                q = s;
+            }
+            if q != 0.0 {
+                expansion[kept] = q;
+                kept += 1;
+            }
+            len = kept;
+        }
+    }
+    // The components grow in magnitude, so adding them in order keeps the sign of their sum.
+    expansion[..len].iter().fold(0.0, |sum, &c| sum + c)
+}
+
 /// Checks a requested G-buffer size against [`MAX_SIDE`] and [`MAX_TEXELS`] and returns its
 /// texel count.
 fn checked_texels(width: u32, height: u32) -> Result<usize> {
@@ -87,7 +144,7 @@ enum Contact {
     /// tolerance, outside them in `f64`.
     Outside,
     /// Every triangle holds the center on its boundary; their wedges are in the band's list,
-    /// which [`wedges_meet`] checks once the band's triangles are written.
+    /// which [`wedges_meet_with`] checks once the band's triangles are written.
     Boundary,
     /// The texel already counts as an overlap.
     Counted,
@@ -95,13 +152,18 @@ enum Contact {
 
 #[cfg(test)]
 thread_local! {
-    /// Wedge pairs [`wedges_meet`] has compared, for tests that bound the work.
+    /// Wedge pairs [`wedges_meet_with`] has compared, for tests that bound the work.
     static WEDGE_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Returns true when no two of `wedges` overlap (see [`wedges_overlap`]), and false when two do.
+#[cfg(test)]
+fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool> {
+    wedges_meet_with(wedges, &[], scratch, &|_| None, &|_| None)
+}
+
+/// Returns true when no two of `wedges` overlap, and false when two do.
 ///
-/// Two wedges are compared once directly. Otherwise, the wedges are sorted by start angle in
+/// Two wedges are compared once directly. Otherwise, ordinary wedges are sorted by start angle in
 /// `-PI..PI`, then sweep, then the start as given, then position. The scan repeats that order
 /// one turn later without adding a turn to the sort keys.
 /// Starts in `-PI..PI` are used as given, and ends are compared as exact sums of start, turn
@@ -109,22 +171,31 @@ thread_local! {
 /// reaches furthest if it differs from the previous wedge, at most four overlap checks per
 /// input wedge across both turns. The answer does not depend on input order, and N wedges take
 /// O(N log N) work. Wedges without a sweep overlap no other wedge and are left out of the scan.
+/// Collapsed corners sharing a rounded start are ordered by their exact starting and ending
+/// rays. Their endpoints are compared by orientation when testing overlap and updating reach.
 ///
 /// Returns an error when `scratch` cannot grow.
-fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool> {
+fn wedges_meet_with(
+    wedges: &[Wedge],
+    keys: &[u64],
+    scratch: &mut Vec<(f64, usize)>,
+    corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>,
+    lines: &impl Fn(u64) -> Option<[DVec2; 4]>,
+) -> Result<bool> {
     let tau = std::f64::consts::TAU;
     scratch.clear();
     if wedges.len() < 2 {
         return Ok(true);
     }
+    let keyed = |k: usize, w: Wedge| (w, keys.get(k).copied().unwrap_or(0));
     if let [a, b] = wedges {
         #[cfg(test)]
         WEDGE_VISITS.with(|c| c.set(c.get() + 1));
-        return Ok(!wedges_overlap(*a, *b));
+        return Ok(!wedges_overlap_with(keyed(0, *a), keyed(1, *b), corner, lines));
     }
     scratch.try_reserve(wedges.len()).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
     for (k, w) in wedges.iter().enumerate() {
-        if w.1 > 0.0 {
+        if wedge_sweep(*w) > 0.0 {
             scratch.push((wedge_start(w.0), k));
         }
     }
@@ -132,7 +203,11 @@ fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool
     let raw = |k: usize| wedges.get(k).copied().unwrap_or((0.0, 0.0));
     scratch.sort_unstable_by(|a, b| {
         let (wa, wb) = (raw(a.1), raw(b.1));
-        a.0.total_cmp(&b.0).then(wa.1.total_cmp(&wb.1)).then(wa.0.total_cmp(&wb.0)).then(a.1.cmp(&b.1))
+        a.0.total_cmp(&b.0)
+            .then_with(|| collapsed_cmp(wa, wb, false, corner).unwrap_or_else(|| wedge_sweep(wa).total_cmp(&wedge_sweep(wb))))
+            .then_with(|| collapsed_cmp(wa, wb, true, corner).unwrap_or(std::cmp::Ordering::Equal))
+            .then(wa.0.total_cmp(&wb.0))
+            .then(a.1.cmp(&b.1))
     });
     let mut prev: Option<usize> = None;
     let mut reach: Option<([f64; 3], usize)> = None;
@@ -145,13 +220,16 @@ fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool
                 }
                 #[cfg(test)]
                 WEDGE_VISITS.with(|c| c.set(c.get() + 1));
-                if wedges.get(other).is_some_and(|&o| wedges_overlap(o, w)) {
+                if wedges.get(other).is_some_and(|&o| wedges_overlap_with(keyed(other, o), keyed(k, w), corner, lines)) {
                     return Ok(false);
                 }
             }
             prev = Some(k);
-            let end = [start, turn, w.1];
-            if reach.is_none_or(|r| wedge_angle_cmp(end, r.0).is_gt()) {
+            let end = [start, turn, wedge_sweep(w)];
+            if reach.is_none_or(|r| {
+                let exact = if start == r.0[0] && turn == r.0[1] { collapsed_cmp(w, raw(r.1), true, corner) } else { None };
+                exact.unwrap_or_else(|| wedge_angle_cmp(end, r.0)).is_gt()
+            }) {
                 reach = Some((end, k));
             }
         }
@@ -235,42 +313,56 @@ fn wedge_angle_sign_exact<const N: usize>(terms: [f64; N]) -> std::cmp::Ordering
 
 /// Adds the wedge of a boundary hit on texel `i` to a band's list. A wedge without a sweep
 /// overlaps no other wedge, so it is left out.
-fn push_wedge(wedges: &mut Vec<(usize, Wedge)>, i: usize, wedge: Wedge) -> Result<()> {
-    if wedge.1 <= 0.0 {
+fn push_wedge(wedges: &mut Vec<(usize, Wedge, u64)>, i: usize, wedge: Wedge, key: u64) -> Result<()> {
+    if wedge_sweep(wedge) <= 0.0 {
         return Ok(());
     }
     wedges.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
-    wedges.push((i, wedge));
+    wedges.push((i, wedge, key));
     Ok(())
 }
 
-/// Checks the wedges of each texel in the Boundary state with [`wedges_meet`], marks each texel
-/// whose wedges overlap as counted, and returns how many it marked. Afterwards `wedges` holds
-/// only the wedges of texels still in the Boundary state. `group` and `scratch` are working
-/// space.
-fn settle(wedges: &mut Vec<(usize, Wedge)>, contact: &mut [Contact], group: &mut Vec<Wedge>, scratch: &mut Vec<(f64, usize)>) -> Result<u32> {
-    wedges.sort_unstable_by_key(|&(i, _)| i);
+#[cfg(test)]
+fn settle(wedges: &mut Vec<(usize, Wedge, u64)>, contact: &mut [Contact], group: &mut Vec<Wedge>, scratch: &mut Vec<(f64, usize)>) -> Result<u32> {
+    settle_with(wedges, contact, group, &mut Vec::new(), scratch, &|_| None, &|_| None)
+}
+
+/// Checks each boundary texel's wedges, marks overlaps as counted, and returns their count.
+/// Afterwards `wedges` holds only texels still in the Boundary state.
+fn settle_with(
+    wedges: &mut Vec<(usize, Wedge, u64)>,
+    contact: &mut [Contact],
+    group: &mut Vec<Wedge>,
+    keys: &mut Vec<u64>,
+    scratch: &mut Vec<(f64, usize)>,
+    corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>,
+    lines: &impl Fn(u64) -> Option<[DVec2; 4]>,
+) -> Result<u32> {
+    wedges.sort_unstable_by_key(|&(i, _, _)| i);
     let mut overlaps = 0;
     for run in wedges.chunk_by(|a, b| a.0 == b.0) {
-        let Some(&(i, _)) = run.first() else { continue };
+        let Some(&(i, _, _)) = run.first() else { continue };
         let Some(seen) = contact.get_mut(i) else { continue };
         if run.len() < 2 || *seen != Contact::Boundary {
             continue;
         }
-        let meet = if let [(_, a), (_, b)] = run {
-            wedges_meet(&[*a, *b], scratch)?
+        let meet = if let [(_, a, ka), (_, b, kb)] = run {
+            wedges_meet_with(&[*a, *b], &[*ka, *kb], scratch, corner, lines)?
         } else {
             group.clear();
+            keys.clear();
             group.try_reserve(run.len()).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
-            group.extend(run.iter().map(|&(_, w)| w));
-            wedges_meet(group, scratch)?
+            keys.try_reserve(run.len()).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
+            group.extend(run.iter().map(|&(_, w, _)| w));
+            keys.extend(run.iter().map(|&(_, _, k)| k));
+            wedges_meet_with(group, keys, scratch, corner, lines)?
         };
         if !meet {
             overlaps += 1;
             *seen = Contact::Counted;
         }
     }
-    wedges.retain(|&(i, _)| contact.get(i) == Some(&Contact::Boundary));
+    wedges.retain(|&(i, _, _)| contact.get(i) == Some(&Contact::Boundary));
     Ok(overlaps)
 }
 
@@ -324,9 +416,113 @@ pub(crate) fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
     expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
+/// Returns `(c - a).dot(b - a)` from the original coordinates. When the plain dot product is
+/// within its rounding bound of zero, the products are summed exactly and the sum is rounded
+/// once. Products must neither overflow nor underflow `f64`.
+fn endpoint_dot(c: DVec2, a: DVec2, b: DVec2) -> f64 {
+    let fast = (c - a).dot(b - a);
+    let bound = 8.0 * f64::EPSILON * ((c.abs() + a.abs()).dot(b.abs() + a.abs()));
+    if fast.abs() > bound {
+        return fast;
+    }
+    let products = [(c.x, b.x), (-c.x, a.x), (-a.x, b.x), (a.x, a.x), (c.y, b.y), (-c.y, a.y), (-a.y, b.y), (a.y, a.y)];
+    let mut expansion = [0.0f64; 16];
+    let mut len = 0;
+    for term in products.iter().flat_map(|&(x, y)| {
+        let product = x * y;
+        [x.mul_add(y, -product), product]
+    }) {
+        let mut q = term;
+        let mut kept = 0;
+        for k in 0..len {
+            let e = expansion[k];
+            let sum = q + e;
+            let virtual_e = sum - q;
+            let h = (q - (sum - virtual_e)) + (e - virtual_e);
+            if h != 0.0 {
+                expansion[kept] = h;
+                kept += 1;
+            }
+            q = sum;
+        }
+        if q != 0.0 && kept < expansion.len() {
+            expansion[kept] = q;
+            kept += 1;
+        }
+        len = kept;
+    }
+    expansion[..len].iter().sum()
+}
+
 /// The angular wedge (start angle, counterclockwise sweep, radians) a triangle covers around a
-/// texel center on its boundary: a half-plane on an edge, the corner's angle on a corner.
+/// texel center on its boundary. A negative sweep encodes a collapsed corner as
+/// `-(3 * triangle + corner + 1)`; its endpoints are read from the mesh.
 type Wedge = (f64, f64);
+
+fn wedge_sweep(w: Wedge) -> f64 {
+    if w.1 < 0.0 { f64::MIN_POSITIVE } else { w.1 }
+}
+
+fn collapsed_corner(wedge: Wedge, mesh: &Mesh, size: DVec2) -> Option<[DVec2; 3]> {
+    if wedge.1 >= 0.0 {
+        return None;
+    }
+    let key = (-wedge.1 - 1.0) as usize;
+    let vertices = mesh.tri(key / 3)?;
+    let k = key % 3;
+    Some([
+        mesh.uvs.get(vertices[k])?.as_dvec2() * size,
+        mesh.uvs.get(vertices[(k + 1) % 3])?.as_dvec2() * size,
+        mesh.uvs.get(vertices[(k + 2) % 3])?.as_dvec2() * size,
+    ])
+}
+
+/// Orders the exact starting or ending rays of two collapsed corners in one angle cell.
+fn collapsed_cmp(a: Wedge, b: Wedge, end: bool, corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>) -> Option<std::cmp::Ordering> {
+    if a.1 >= 0.0 || b.1 >= 0.0 || wedge_start(a.0) != wedge_start(b.0) {
+        return None;
+    }
+    let ([v, aq, ar], [_, bq, br]) = (corner(a)?, corner(b)?);
+    let endpoint = |q, r| if (orientation(v, q, r) > 0.0) == end { r } else { q };
+    Some(orientation(v, endpoint(aq, ar), endpoint(bq, br)).partial_cmp(&0.0)?.reverse())
+}
+
+/// Tests collapsed corners with exact orientations and other wedges with angular tolerance.
+/// A collapsed corner within the tolerance of a keyed wedge's boundary ray is compared with
+/// that ray's exact line.
+fn wedges_overlap_with(
+    (a, ka): (Wedge, u64),
+    (b, kb): (Wedge, u64),
+    corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>,
+    lines: &impl Fn(u64) -> Option<[DVec2; 4]>,
+) -> bool {
+    let ordered = |v, q, r| if orientation(v, q, r) > 0.0 { (q, r) } else { (r, q) };
+    if a.1 < 0.0
+        && b.1 < 0.0
+        && wedge_start(a.0) == wedge_start(b.0)
+        && let (Some([v, aq, ar]), Some([_, bq, br])) = (corner(a), corner(b))
+    {
+        let ((a0, a1), (b0, b1)) = (ordered(v, aq, ar), ordered(v, bq, br));
+        return orientation(v, a0, b1) > 0.0 && orientation(v, b0, a1) > 0.0;
+    }
+    let (collapsed, other, key) = if a.1 < 0.0 { (a, b, kb) } else { (b, a, ka) };
+    if collapsed.1 < 0.0
+        && other.1 > 0.0
+        && let (Some([v, q, r]), Some([s0, s1, e0, e1])) = (corner(collapsed), lines(key))
+    {
+        let tau = std::f64::consts::TAU;
+        let near = |to: f64| {
+            let d = (wedge_start(collapsed.0) - wedge_start(to)).rem_euclid(tau);
+            d.min(tau - d) <= WEDGE_TOLERANCE
+        };
+        let (near_start, near_end) = (near(other.0), near(other.0 + other.1));
+        if near_start || near_end {
+            let (c0, c1) = ordered(v, q, r);
+            return (!near_start || orientation(s0, s1, c1) > 0.0) && (!near_end || orientation(e0, e1, c0) < 0.0);
+        }
+    }
+    wedges_overlap((a.0, wedge_sweep(a)), (b.0, wedge_sweep(b)))
+}
 
 fn angle(v: DVec2) -> f64 {
     v.y.atan2(v.x)
@@ -345,8 +541,41 @@ fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> Wedge {
     // gives the same wedge.
     let (a, b) = (angle(q - v), angle(r - v));
     let (from_a, from_b) = ((b - a).rem_euclid(std::f64::consts::TAU), (a - b).rem_euclid(std::f64::consts::TAU));
-    let pick_a = if from_a == from_b { orientation(v, q, r) >= 0.0 } else { from_a < from_b };
-    if pick_a { (a, from_a) } else { (b, from_b) }
+    let (start, sweep) = if corner_starts_at_q(v, q, r) { (a, from_a) } else { (b, from_b) };
+    // A nonzero corner whose directions round to one angle gets a positive sweep marker.
+    // The rasterizer replaces the marker with a reference to the corner's exact endpoints.
+    if sweep == 0.0 && orientation(v, q, r) != 0.0 { (start, f64::MIN_POSITIVE) } else { (start, sweep) }
+}
+
+/// Returns whether [`corner_wedge`] starts the corner at `v` on its edge toward `q`.
+fn corner_starts_at_q(v: DVec2, q: DVec2, r: DVec2) -> bool {
+    let (a, b) = (angle(q - v), angle(r - v));
+    let (from_a, from_b) = ((b - a).rem_euclid(std::f64::consts::TAU), (a - b).rem_euclid(std::f64::consts::TAU));
+    if from_a == from_b { orientation(v, q, r) >= 0.0 } else { from_a < from_b }
+}
+
+/// The key of a boundary hit's wedge: `6 * triangle + part + 1`, where parts 0 to 2 are the
+/// corners in the order of [`collapsed_corner`] and parts 3 to 5 are the edges opposite them.
+/// Zero means no key.
+fn wedge_key(t: u32, part: u32) -> u64 {
+    6 * u64::from(t) + u64::from(part) + 1
+}
+
+/// The exact boundary rays of a keyed wedge as two lines through the texel center: a point
+/// lies counterclockwise of the starting ray when `orientation(l[0], l[1], p) > 0`, and
+/// clockwise of the ending ray when `orientation(l[2], l[3], p) < 0`.
+fn wedge_lines(key: u64, mesh: &Mesh, size: DVec2) -> Option<[DVec2; 4]> {
+    let key = key.checked_sub(1)?;
+    let vertices = mesh.tri(usize::try_from(key / 6).ok()?)?;
+    let part = (key % 6) as usize;
+    let p = |k: usize| Some(mesh.uvs.get(vertices[k % 3])?.as_dvec2() * size);
+    if part < 3 {
+        let (v, q, r) = (p(part)?, p(part + 1)?, p(part + 2)?);
+        let (s, e) = if corner_starts_at_q(v, q, r) { (q, r) } else { (r, q) };
+        return Some([v, s, v, e]);
+    }
+    let (c, e0, e1) = (p(part)?, p(part + 1)?, p(part + 2)?);
+    Some(if orientation(e0, e1, c) > 0.0 { [e0, e1, e1, e0] } else { [e1, e0, e0, e1] })
 }
 
 /// Returns whether wedges are equal with a sweep, share more than the tolerance, or one lies
@@ -416,10 +645,6 @@ fn last_listings(mesh: &Mesh, material: usize) -> Result<Vec<Range<usize>>> {
     Ok(out)
 }
 
-fn edge(a: Vec2, b: Vec2, p: Vec2) -> f32 {
-    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
-}
-
 impl UvGBuffer {
     /// Rasterize the triangles of material `material` at `width × height`.
     ///
@@ -429,14 +654,14 @@ impl UvGBuffer {
     pub fn new(mesh: &Mesh, material: usize, width: u32, height: u32) -> Result<UvGBuffer> {
         let n = checked_texels(width, height)?;
         let (w, h) = (width, height);
-        let size = Vec2::new(w as f32, h as f32);
-        let size_f64 = DVec2::new(f64::from(w), f64::from(h));
+        // UVs are scaled in `f64`, which holds the product of an `f32` and a side exactly.
+        let size = DVec2::new(f64::from(w), f64::from(h));
         let bands = h.div_ceil(BAND) as usize;
         let span = |t: usize| -> Option<(usize, usize)> {
             let [a, b, c] = mesh.tri(t)?;
             let (ua, ub, uc) = (mesh.uvs.get(a)?, mesh.uvs.get(b)?, mesh.uvs.get(c)?);
-            let y0 = (ua.y.min(ub.y).min(uc.y) * size.y).floor().max(0.0) as i64;
-            let y1 = (ua.y.max(ub.y).max(uc.y) * size.y).ceil().min(size.y) as i64;
+            let y0 = (f64::from(ua.y.min(ub.y).min(uc.y)) * size.y).floor().max(0.0) as i64;
+            let y1 = (f64::from(ua.y.max(ub.y).max(uc.y)) * size.y).ceil().min(size.y) as i64;
             if y1 <= y0 || !ua.is_finite() || !ub.is_finite() || !uc.is_finite() {
                 return None;
             }
@@ -478,16 +703,18 @@ impl UvGBuffer {
             .par_chunks_mut(band_len)
             .zip(bary.par_chunks_mut(band_len))
             .enumerate()
-            .map(|(bi, (tri, bary))| {
+            .map(|(bi, (tri, bary))| -> Result<u32> {
                 let mut overlaps = 0u32;
                 // Where the triangles that wrote each texel hold its center, within the inside
                 // test's tolerance.
                 let mut contact: Vec<Contact> = filled(tri.len(), Contact::Interior)?;
                 // The texel and wedge of each boundary hit on a texel in the Boundary state.
-                let mut wedges: Vec<(usize, Wedge)> = Vec::new();
-                let (mut group, mut scratch) = (Vec::new(), Vec::new());
+                let mut wedges: Vec<(usize, Wedge, u64)> = Vec::new();
+                let (mut group, mut keys, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
                 let mut settle_at = SETTLE_AT;
                 let row0 = bi as u32 * BAND;
+                let corner = |wedge| collapsed_corner(wedge, mesh, size);
+                let lines = |key| wedge_lines(key, mesh, size);
                 let rows = (tri.len() as u32) / w;
                 let band = match (start.get(bi), start.get(bi + 1)) {
                     (Some(&s), Some(&e)) => bins.get(s..e).unwrap_or(&[]),
@@ -496,32 +723,175 @@ impl UvGBuffer {
                 for &t in band {
                     let Some([a, b, c]) = mesh.tri(t as usize) else { continue };
                     let (Some(&ua), Some(&ub), Some(&uc)) = (mesh.uvs.get(a), mesh.uvs.get(b), mesh.uvs.get(c)) else { continue };
-                    let (pa, pb, pc) = (ua * size, ub * size, uc * size);
-                    let area = edge(pa, pb, pc);
+                    let (qa, qb, qc) = (ua.as_dvec2() * size, ub.as_dvec2() * size, uc.as_dvec2() * size);
+                    if !(qa.is_finite() && qb.is_finite() && qc.is_finite()) {
+                        continue;
+                    }
+                    let x0 = qa.x.min(qb.x).min(qc.x).floor().max(0.0) as u32;
+                    let x1 = (qa.x.max(qb.x).max(qc.x).ceil().min(size.x) as u32).min(w);
+                    let y0 = (qa.y.min(qb.y).min(qc.y).floor().max(f64::from(row0)) as u32).max(row0);
+                    let y1 = (qa.y.max(qb.y).max(qc.y).ceil() as u32).min(row0 + rows);
+                    if y0 >= y1 || x0 >= x1 {
+                        continue;
+                    }
+                    // The area sets the slack cutoff, so it is taken exactly.
+                    let area = edge_exact(qa, qb, qc);
                     if area.abs() < 1e-12 {
                         continue;
                     }
-                    // Each f32 UV has at most 24 significant bits. Multiplication by an
-                    // integer size up to MAX_SIDE needs at most 38 bits and is exact in f64.
-                    let (pa_f64, pb_f64, pc_f64) = (ua.as_dvec2() * size_f64, ub.as_dvec2() * size_f64, uc.as_dvec2() * size_f64);
-                    let sign = orientation(pa_f64, pb_f64, pc_f64);
-                    if sign == 0.0 {
-                        // Collinear in f64 although the f32 area passed the check above.
-                        continue;
-                    }
-                    let eps = -1e-6 * area.abs();
-                    let x0 = pa.x.min(pb.x).min(pc.x).floor().max(0.0) as u32;
-                    let x1 = (pa.x.max(pb.x).max(pc.x).ceil().min(w as f32) as u32).min(w);
-                    let y0 = (pa.y.min(pb.y).min(pc.y).floor().max(row0 as f32) as u32).max(row0);
-                    let y1 = (pa.y.max(pb.y).max(pc.y).ceil() as u32).min(row0 + rows);
+                    // Each edge function is taken in full at the first texel center of the box and
+                    // stepped from there along its gradient, so its rounding at the other centers
+                    // is a few `f64` steps of the box's size rather than of the corners'
+                    // coordinates. Each edge function is its distance times the edge's length. A
+                    // texel center within 1e-6 texel of an edge, plus that rounding, counts as
+                    // inside: both triangles that share the edge write it. The slack is at most
+                    // 1e-3 of the triangle's smallest height, so a thin triangle is not widened.
+                    let start = DVec2::new(f64::from(x0) + 0.5, f64::from(y0) + 0.5);
+                    let edges = [(qb, qc), (qc, qa), (qa, qb)];
+                    let seeds = edges.map(|(a, b)| edge_bounded(a, b, start));
+                    let base = seeds.map(|(e, _)| e * area.signum());
+                    // The plain seed's own error is carried into each stepped value's bound.
+                    let seed_error = seeds.map(|(_, e)| e);
+                    let step = edges.map(|(a, b)| DVec2::new(a.y - b.y, b.x - a.x) * area.signum());
+                    let lengths = edges.map(|(a, b)| (b - a).length());
+                    let lowest = area.abs() / lengths.iter().copied().fold(0.0, f64::max);
+                    let slack = (1e-6 + 8.0 * f64::EPSILON * size.max_element()).min(1e-3 * lowest);
+                    let eps = lengths.map(|length| -slack * length);
                     for y in y0..y1 {
                         for x in x0..x1 {
-                            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                            let (w0, w1, w2) = (edge(pb, pc, p) * area.signum(), edge(pc, pa, p) * area.signum(), edge(pa, pb, p) * area.signum());
-                            if w0 < eps || w1 < eps || w2 < eps {
+                            let d = DVec2::new(f64::from(x - x0), f64::from(y - y0));
+                            // A stepped value is within a few rounding steps of its largest term.
+                            // When that bound reaches the threshold, the edge is taken again at
+                            // this center, so cancellation cannot erase its signed distance.
+                            let center = start + d;
+                            let exact = |i: usize| {
+                                let (a, b) = edges[i];
+                                edge_exact(a, b, center) * area.signum()
+                            };
+                            let stepped = [0, 1, 2].map(|i| {
+                                let (sx, sy) = (step[i].x * d.x, step[i].y * d.y);
+                                let w = base[i] + (sx + sy);
+                                let bound = 4.0 * f64::EPSILON * (base[i].abs() + sx.abs() + sy.abs()) + seed_error[i];
+                                // From the threshold up to zero both the coverage and the sign
+                                // that picks the segment test below depend on it.
+                                if w >= eps[i] - bound && w <= bound { (exact(i), 0.0) } else { (w, bound) }
+                            });
+                            if (0..3).any(|i| stepped[i].0 < eps[i]) {
                                 continue;
                             }
+                            // A center on or outside an edge line counts only within the slack of
+                            // the triangle's edges as segments, so the slack does not reach along
+                            // an edge line past a thin tip.
+                            if (0..3).any(|i| stepped[i].0 <= 0.0) {
+                                // For a center that projects inside a segment, the distance is the
+                                // edge value over the edge's length. Otherwise the nearest point of
+                                // that segment is the closer corner.
+                                let near = (0..3).any(|i| {
+                                    let (a, b) = edges[i];
+                                    // Each end is tested from its own corner, so a long edge does
+                                    // not round away the side of the near corner.
+                                    let (past_a, past_b) = ((center - a).dot(b - a) < 0.0, (center - b).dot(a - b) < 0.0);
+                                    match (past_a, past_b) {
+                                        (false, false) => stepped[i].0.abs() <= -eps[i],
+                                        (true, _) => (center - a).length() <= slack,
+                                        (false, true) => (center - b).length() <= slack,
+                                    }
+                                });
+                                if !near {
+                                    continue;
+                                }
+                            }
+                            // A stored weight whose bound exceeds 1e-8 of the weight is taken again
+                            // too, so it is within one `f32` step of the exact weight.
+                            let [w1, w2] = [1, 2].map(|i| {
+                                let (w, bound) = stepped[i];
+                                if bound > 1e-8 * w.abs() { exact(i) } else { w }
+                            });
                             let i = (y - row0) as usize * w as usize + x as usize;
+                            // The stored weights. A strict hit, with the center inside or on every
+                            // edge, keeps its own weights; a hit that only the slack admits is
+                            // projected onto the triangle.
+                            let weights = |strict: bool| -> [f32; 2] {
+                                let inv = 1.0 / area.abs();
+                                let (mut b1, mut b2) = (w1 * inv, w2 * inv);
+                                // A strict hit exactly on the edge from vertex 1 to vertex 2 keeps
+                                // the weight of vertex 0 at zero, as a projected hit does.
+                                // A stepped value is exact when it is zero (see `stepped` above).
+                                let mut opposite_zero = strict && stepped[0].0 == 0.0;
+                                if !strict {
+                                    // Project the center onto the closest edge segment or corner
+                                    // among the edges whose line the center lies outside.
+                                    let mut nearest = f64::INFINITY;
+                                    for (i, &(a, b)) in edges.iter().enumerate() {
+                                        if exact(i) >= 0.0 {
+                                            continue;
+                                        }
+                                        let (from_a, from_b) = (center - a, center - b);
+                                        let (da, db) = (endpoint_dot(center, a, b), endpoint_dot(center, b, a));
+                                        let (wa, wb, distance) = if da <= 0.0 {
+                                            (1.0, 0.0, from_a.length_squared())
+                                        } else if db <= 0.0 {
+                                            (0.0, 1.0, from_b.length_squared())
+                                        } else {
+                                            // Compute the smaller distance along the segment from
+                                            // its nearer corner. Use the exact edge value for the
+                                            // normal distance.
+                                            let length_squared = (b - a).length_squared();
+                                            let (wa, wb) = if from_a.length_squared() <= from_b.length_squared() {
+                                                let t = (da / length_squared).clamp(0.0, 1.0);
+                                                (1.0 - t, t)
+                                            } else {
+                                                let t = (db / length_squared).clamp(0.0, 1.0);
+                                                (t, 1.0 - t)
+                                            };
+                                            let distance = exact(i) / lengths[i];
+                                            (wa, wb, distance * distance)
+                                        };
+                                        if distance < nearest {
+                                            nearest = distance;
+                                            opposite_zero = i == 0;
+                                            (b1, b2) = match i {
+                                                0 => (wa, wb),
+                                                1 => (0.0, wa),
+                                                _ => (wb, 0.0),
+                                            };
+                                        }
+                                    }
+                                }
+                                let (mut b1, mut b2) = (b1 as f32, b2 as f32);
+                                // A strict hit keeps the smaller weight as rounded when its
+                                // complement would move it by more than 2^-20 of itself, as near
+                                // vertex 1 or vertex 2 of a long edge; the loop below then keeps
+                                // the weight of vertex 0 nonnegative.
+                                let smaller = b1.min(b2);
+                                let keeps_small = !strict || ((1.0 - b1.max(b2)) - smaller).abs() <= smaller * 2.0_f32.powi(-20);
+                                if opposite_zero && keeps_small && 1.0 - b1 - b2 != 0.0 {
+                                    // On the edge from vertex 1 to vertex 2 the larger weight is
+                                    // rounded and the smaller one is its exact complement in
+                                    // `f32`, so the weight of vertex 0 is exactly zero.
+                                    if b1 >= b2 {
+                                        b2 = 1.0 - b1;
+                                    } else {
+                                        b1 = 1.0 - b2;
+                                    }
+                                }
+                                // The two weights round apart in `f32`. While the weight that
+                                // `surface_at` takes for vertex 0, `1 - b1 - b2`, is negative,
+                                // the larger weight steps down by one `f32` step, so a small
+                                // weight is kept. Each step moves the sum by at least half a
+                                // step of 1, so a few steps reach it.
+                                for _ in 0..8 {
+                                    if 1.0 - b1 - b2 >= 0.0 {
+                                        break;
+                                    }
+                                    if b1 >= b2 {
+                                        b1 = b1.next_down();
+                                    } else {
+                                        b2 = b2.next_down();
+                                    }
+                                }
+                                [b1, b2]
+                            };
                             // A center on a triangle's boundary gets the wedge of directions the
                             // triangle covers around it. Triangles whose wedges at a center do not
                             // overlap (two sides of a shared edge, a fan around a shared corner)
@@ -529,45 +899,47 @@ impl UvGBuffer {
                             // overlap, including stacked copies that touch only boundary centers
                             // and edges that merely cross. A texel counts once however many
                             // triangles write it. The inside test above takes centers within its
-                            // tolerance. Exact orientation classifies a center strictly inside the
+                            // tolerance. The exact edge signs classify a center strictly inside the
                             // triangle as an interior hit. A center outside it writes the texel only
                             // when no geometric hit has written it, and never counts as an overlap.
-                            // The half-integer center and scaled UVs are exact texel coordinates.
-                            let p_f64 = DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
-                            let exact = [orientation(pb_f64, pc_f64, p_f64), orientation(pc_f64, pa_f64, p_f64), orientation(pa_f64, pb_f64, p_f64)]
-                                .map(|v| v * sign);
-                            if exact.iter().any(|v| *v < 0.0) {
+                            // A stepped value whose error bound reaches zero was taken exactly
+                            // above, so the sign of each stepped value is the exact sign.
+                            let side = stepped.map(|(v, _)| v);
+                            if side.iter().any(|v| *v < 0.0) {
                                 if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i))
                                     && (*slot == NO_TRI || *seen == Contact::Outside)
                                 {
                                     *seen = Contact::Outside;
                                     *slot = t;
-                                    let inv = 1.0 / area.abs();
-                                    *bw = [w1 * inv, w2 * inv];
+                                    *bw = weights(false);
                                 }
                                 continue;
                             }
-                            let hit = match exact.map(|v| v <= 0.0) {
+                            let indexed_corner = |v, q, r, k: u32| {
+                                let wedge = corner_wedge(v, q, r);
+                                if wedge.1 == f64::MIN_POSITIVE { (wedge.0, -(3.0 * f64::from(t) + f64::from(k) + 1.0)) } else { wedge }
+                            };
+                            let hit = match side.map(|v| v <= 0.0) {
                                 [false, false, false] => None,
-                                [true, false, false] => Some(edge_wedge(pb_f64, pc_f64, pa_f64)),
-                                [false, true, false] => Some(edge_wedge(pc_f64, pa_f64, pb_f64)),
-                                [false, false, true] => Some(edge_wedge(pa_f64, pb_f64, pc_f64)),
-                                [true, true, false] => Some(corner_wedge(pc_f64, pa_f64, pb_f64)),
-                                [true, false, true] => Some(corner_wedge(pb_f64, pc_f64, pa_f64)),
-                                _ => Some(corner_wedge(pa_f64, pb_f64, pc_f64)),
+                                [true, false, false] => Some((edge_wedge(qb, qc, qa), wedge_key(t, 3))),
+                                [false, true, false] => Some((edge_wedge(qc, qa, qb), wedge_key(t, 4))),
+                                [false, false, true] => Some((edge_wedge(qa, qb, qc), wedge_key(t, 5))),
+                                [true, true, false] => Some((indexed_corner(qc, qa, qb, 2), wedge_key(t, 2))),
+                                [true, false, true] => Some((indexed_corner(qb, qc, qa, 1), wedge_key(t, 1))),
+                                _ => Some((indexed_corner(qa, qb, qc, 0), wedge_key(t, 0))),
                             };
                             if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i)) {
                                 if *slot == NO_TRI || *seen == Contact::Outside {
                                     *seen = match hit {
-                                        Some(wedge) => {
-                                            push_wedge(&mut wedges, i, wedge)?;
+                                        Some((wedge, key)) => {
+                                            push_wedge(&mut wedges, i, wedge, key)?;
                                             Contact::Boundary
                                         }
                                         None => Contact::Interior,
                                     };
                                 } else if *seen != Contact::Counted {
                                     match (*seen, hit) {
-                                        (Contact::Boundary, Some(wedge)) => push_wedge(&mut wedges, i, wedge)?,
+                                        (Contact::Boundary, Some((wedge, key))) => push_wedge(&mut wedges, i, wedge, key)?,
                                         _ => {
                                             overlaps += 1;
                                             *seen = Contact::Counted;
@@ -575,22 +947,21 @@ impl UvGBuffer {
                                     }
                                 }
                                 *slot = t;
-                                let inv = 1.0 / area.abs();
-                                *bw = [w1 * inv, w2 * inv];
+                                *bw = weights(true);
                             }
                         }
                     }
                     if wedges.len() >= settle_at {
                         // Texels whose wedges already overlap drop them, so stacked copies do
                         // not keep a wedge per copy.
-                        overlaps += settle(&mut wedges, &mut contact, &mut group, &mut scratch)?;
+                        overlaps += settle_with(&mut wedges, &mut contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
                         settle_at = wedges.len().saturating_mul(2).max(SETTLE_AT);
                     }
                 }
                 // Each texel still in the Boundary state counts once when two of its wedges
                 // overlap. Each texel's wedges are checked in one sorted order, so the count is
                 // exact and does not depend on the triangle order.
-                overlaps += settle(&mut wedges, &mut contact, &mut group, &mut scratch)?;
+                overlaps += settle_with(&mut wedges, &mut contact, &mut group, &mut keys, &mut scratch, &corner, &lines)?;
                 Ok(overlaps)
             })
             .try_reduce(|| 0, |a, b| Ok(a + b))?;
@@ -620,18 +991,80 @@ impl UvGBuffer {
     }
 }
 
+/// `x + y + z` per component with the TwoSum errors of both additions added back.
+fn compensated_sum(x: DVec3, y: DVec3, z: DVec3) -> DVec3 {
+    let two_sum = |a: DVec3, b: DVec3| {
+        let s = a + b;
+        let v = s - a;
+        (s, (a - (s - v)) + (b - v))
+    };
+    let (s1, e1) = two_sum(x, y);
+    let (s2, e2) = two_sum(s1, z);
+    s2 + (e1 + e2)
+}
+
 /// Interpolate triangle `t` at barycentrics (weights of vertices 1 and 2).
 pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     let [a, b, c] = mesh.tri(t as usize)?;
     let b0 = 1.0 - b1 - b2;
-    let p = |v: &[Vec3]| -> Option<Vec3> { Some(*v.get(a)? * b0 + *v.get(b)? * b1 + *v.get(c)? * b2) };
-    let pos = p(&mesh.positions)?;
-    let nrm = p(&mesh.normals)?.try_normalize().unwrap_or(Vec3::Y);
-    let (pa, pb, pc) = (*mesh.positions.get(a)?, *mesh.positions.get(b)?, *mesh.positions.get(c)?);
-    let geo_nrm = (pb - pa).cross(pc - pa).try_normalize().unwrap_or(nrm);
+    // Positions are interpolated in `f64` with the same three `f32` weights, and the weighted sum
+    // is divided by the weights' sum, which rounding in `f32` can move off one. A weight the
+    // rasterizer took as zero stays zero and each product is exact, so finite corners and
+    // nonnegative weights give a finite position.
+    // The three products are exact in `f64` and are added with TwoSum compensation, so a small
+    // contribution between two that cancel is kept in any vertex order.
+    let w = DVec3::new(f64::from(b0), f64::from(b1), f64::from(b2));
+    let weighted =
+        compensated_sum(mesh.positions.get(a)?.as_dvec3() * w.x, mesh.positions.get(b)?.as_dvec3() * w.y, mesh.positions.get(c)?.as_dvec3() * w.z);
+    let sum = w.element_sum();
+    let pos = if sum != 0.0 { weighted / sum } else { weighted }.as_vec3();
+    // The shading normal is summed and normalized in `f64`, so a large finite normal whose `f32`
+    // squared length overflows is still normalized. Normals that cancel fall back to +Y.
+    let raw64 = mesh.normals.get(a)?.as_dvec3() * w.x + mesh.normals.get(b)?.as_dvec3() * w.y + mesh.normals.get(c)?.as_dvec3() * w.z;
+    let (nrm, raw_nrm) = raw64.try_normalize().map_or((Vec3::Y, DVec3::Y), |n| (n.as_vec3(), raw64));
+    // In `f64` the edges between any two finite `f32` positions and their cross product neither
+    // overflow nor round to zero.
+    let (pa, pb, pc) = (mesh.positions.get(a)?.as_dvec3(), mesh.positions.get(b)?.as_dvec3(), mesh.positions.get(c)?.as_dvec3());
+    // Each component of (pb - pa) × (pc - pa) is an edge function of one coordinate plane. When
+    // the edge vectors are exact in `f64`, the plain component is kept if it exceeds 1e-7 of its
+    // two products, so its relative error stays under 1e-8. Otherwise `edge` takes it exactly, so
+    // nearly cancelling products neither flip the face nor tilt it.
+    let (d1, d2) = (pb - pa, pc - pa);
+    // Knuth's TwoSum error of `q - pa`, zero exactly when the difference is exact.
+    let error = |q: DVec3, s: DVec3| {
+        let v = s - q;
+        (q - (s - v)) + (-pa - v)
+    };
+    let (e1, e2) = (error(pb, d1), error(pc, d2));
+    let plane = |i: usize, j: usize| {
+        let exact = e1[i] == 0.0 && e1[j] == 0.0 && e2[i] == 0.0 && e2[j] == 0.0;
+        let (t1, t2) = (d1[i] * d2[j], d1[j] * d2[i]);
+        let fast = t1 - t2;
+        // Two products of exact differences that are equal with equal rounding errors make an
+        // exactly zero component.
+        let zero = t1 == t2 && d1[i].mul_add(d2[j], -t1) == d1[j].mul_add(d2[i], -t2);
+        if exact && (fast.abs() > 1e-7 * (t1.abs() + t2.abs()) || zero) {
+            fast
+        } else {
+            edge(DVec2::new(pa[i], pa[j]), DVec2::new(pb[i], pb[j]), DVec2::new(pc[i], pc[j]))
+        }
+    };
+    let cross = DVec3::new(plane(1, 2), plane(2, 0), plane(0, 1));
+    let geo_nrm = cross.try_normalize().map_or(nrm, |n| n.as_vec3());
     let tan = *mesh.tangents.get(a)? * b0 + *mesh.tangents.get(b)? * b1 + *mesh.tangents.get(c)? * b2;
-    let uv = *mesh.uvs.get(a)? * b0 + *mesh.uvs.get(b)? * b1 + *mesh.uvs.get(c)? * b2;
-    let tdir = tan.truncate().try_normalize().unwrap_or_else(|| nrm.any_orthonormal_vector());
+    let uv3 = |v: Vec2| DVec3::new(f64::from(v.x), f64::from(v.y), 0.0);
+    let uv = compensated_sum(uv3(*mesh.uvs.get(a)?) * w.x, uv3(*mesh.uvs.get(b)?) * w.y, uv3(*mesh.uvs.get(c)?) * w.z);
+    let uv = if sum != 0.0 { uv / sum } else { uv };
+    let uv = Vec2::new(uv.x as f32, uv.y as f32);
+    // Take the tangent component perpendicular to the returned normal.
+    let tan3 = tan.truncate();
+    // n × (t × r) in f64, with r the interpolated normal before its `f32` normalization, is zero for
+    // a tangent parallel to r and keeps a small perpendicular part without the cancellation of
+    // t - n (n · t). The outer cross makes the result perpendicular to the returned normal n.
+    let t64 = tan3.as_dvec3();
+    let rej = nrm.as_dvec3().cross(t64.cross(raw_nrm));
+    let tdir = rej.try_normalize().map(|d| d.as_vec3());
+    let tdir = tdir.unwrap_or_else(|| nrm.any_orthonormal_vector());
     let w = mesh.tangents.get(a).map(|t| if t.w < 0.0 { -1.0 } else { 1.0 }).unwrap_or(1.0);
     Some(Surface { pos, nrm, geo_nrm, tangent: tdir.extend(w), uv, tri: t })
 }
@@ -662,6 +1095,207 @@ mod tests {
         assert_eq!(g.overlaps, 0);
     }
 
+    /// A one-triangle mesh whose UVs are set to `uvs` after it is built.
+    fn mesh_with_uvs(uvs: [[f32; 2]; 3]) -> Mesh {
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, vec![Vec2::ZERO, Vec2::X, Vec2::Y], vec![0, 1, 2], "m").unwrap();
+        m.uvs = uvs.map(Vec2::from).to_vec();
+        m
+    }
+
+    #[test]
+    fn edge_tolerance_is_a_texel_distance_for_far_corners() {
+        for m in [1_048_576.0_f32, 1e15, 1.25e17, 1e30] {
+            // Covers u + v <= 0: no texel center of an 8 x 8 buffer is inside it.
+            let g = UvGBuffer::new(&mesh_with_uvs([[-m, -m], [m, -m], [-m, m]]), 0, 8, 8).unwrap();
+            assert_eq!(g.covered_count(), 0, "{m}");
+            // The mirrored triangle covers u + v >= 0, which is every texel center.
+            let g = UvGBuffer::new(&mesh_with_uvs([[m, m], [-m, m], [m, -m]]), 0, 8, 8).unwrap();
+            assert_eq!(g.covered_count(), 64, "{m}");
+            assert!(g.bary.iter().all(|[b1, b2]| (0.0..=1.0).contains(b1) && (0.0..=1.0).contains(b2)), "{m}: {:?}", g.bary);
+        }
+        // A sliver 0.0125 texel high, 2e14 texels wide: rounding at those coordinates does not
+        // widen it to the texel centers at y = 0.5.
+        let g = UvGBuffer::new(&mesh_with_uvs([[-1e14, 0.0], [1e14, 0.0], [0.0, 0.0125]]), 0, 8, 8).unwrap();
+        assert_eq!(g.covered_count(), 0);
+    }
+
+    #[test]
+    fn stepped_edge_values_that_lose_the_distance_are_taken_again() {
+        // Stepping from the box's first center rounds the first-to-second edge value at texel
+        // (32, 32) to zero, although that center is far outside this sliver.
+        let (lo, hi) = (2.0_f32.powi(-70), 2.0_f32.powi(60));
+        let g = UvGBuffer::new(&mesh_with_uvs([[0.0, lo], [hi, hi], [0.0, 2.0 * lo]]), 0, 64, 64).unwrap();
+        assert!(!g.covered(32 * 64 + 32));
+        assert_eq!(g.covered_count(), 0);
+    }
+
+    #[test]
+    fn surface_face_normal_of_corners_whose_differences_overflow_f32() {
+        // pb - pa is 6e38, past f32::MAX: the face normal is still +Z, not the +X shading normal.
+        let m = Mesh {
+            positions: vec![Vec3::new(-3e38, 0.0, 0.0), Vec3::new(3e38, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+            normals: vec![Vec3::X; 3],
+            tangents: vec![Vec4::new(0.0, 1.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let surface = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((surface.geo_nrm - Vec3::Z).length() < 1e-6, "{}", surface.geo_nrm);
+        // A triangle a few subnormal steps wide keeps its face normal too.
+        let tiny = f32::from_bits(1);
+        let m = Mesh { positions: vec![Vec3::ZERO, Vec3::X * tiny, Vec3::Y * tiny], ..m };
+        let surface = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((surface.geo_nrm - Vec3::Z).length() < 1e-6, "{}", surface.geo_nrm);
+        // Nearly collinear corners whose cross products cancel to a few units keep the +Z winding.
+        let (b, c) = (2f32.powi(36), 2f32.powi(50));
+        let positions = vec![Vec3::new(1.0, 9.0 + 2f32.powi(-20), 0.0), Vec3::new(b, 9.0 * b, 0.0), Vec3::new(c, 9.0 * c, 0.0)];
+        let m = Mesh { positions, ..m };
+        let surface = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((surface.geo_nrm - Vec3::Z).length() < 1e-6, "{}", surface.geo_nrm);
+        // Cancelling products keep the magnitude of each component: the normal is (1, -1, 1) / √3.
+        let (big, d) = (2f32.powi(31), 401.0 * 2f32.powi(-23));
+        let m = Mesh { positions: vec![Vec3::new(big, big, 0.0), Vec3::new(2.0 * big, 2.0 * big, 0.0), Vec3::new(1.0, 1.0 + d, d)], ..m };
+        let surface = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((surface.geo_nrm - Vec3::new(1.0, -1.0, 1.0).normalize()).length() < 1e-6, "{}", surface.geo_nrm);
+    }
+
+    #[test]
+    fn surface_tangent_is_perpendicular_to_the_interpolated_normal() {
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z, Vec3::X, Vec3::X],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::new(0.0, 1.0, 0.0, 1.0), Vec4::new(0.0, 1.0, 0.0, 1.0)],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let s = surface_at(&m, 0, 0.5, 0.0).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        assert!((t.length() - 1.0).abs() < 1e-6, "{t}");
+        // A tangent parallel to the normal falls back to some perpendicular direction.
+        let m = Mesh { tangents: vec![Vec4::new(0.0, 0.0, 1.0, 1.0); 3], normals: vec![Vec3::Z; 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "{t}");
+        // Swapped corner frames interpolate to a tangent parallel to the normal with a rounding residual.
+        let m = Mesh {
+            normals: vec![Vec3::X, Vec3::Y, Vec3::Y],
+            tangents: vec![Vec4::new(0.0, 1.0, 0.0, 1.0), Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::new(1.0, 0.0, 0.0, 1.0)],
+            ..m
+        };
+        let s = surface_at(&m, 0, 0.5, 0.0).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        // A tangent nearly parallel to the normal keeps the direction of its small perpendicular part.
+        let m = Mesh { normals: vec![Vec3::Z; 3], tangents: vec![Vec4::new(1e-5, 0.0, 0.6, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((s.tangent.truncate() - Vec3::X).length() < 1e-6, "{}", s.tangent);
+        let m = Mesh { tangents: vec![Vec4::new(5e-7, 0.0, 1.0, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((s.tangent.truncate() - Vec3::X).length() < 1e-6, "{}", s.tangent);
+        let m = Mesh { normals: vec![Vec3::new(0.6, 0.8, 0.0); 3], tangents: vec![Vec4::new(0.6, 0.8, 2e-6, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        let m = Mesh { normals: vec![Vec3::new(1.0, 1e-7, 0.0); 3], tangents: vec![Vec4::new(1.0, 1e-7, 2e-12, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        assert!((t - Vec3::Z).length() < 1e-6, "{t}");
+        let m = Mesh { normals: vec![Vec3::new(0.4639038, 0.5336603, 0.0); 3], tangents: vec![Vec4::new(0.4639038, 0.5336603, 2e-12, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t - Vec3::Z).length() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        // Opposing normals cancel: the tangent is projected against the +Y fallback normal.
+        let m = Mesh { normals: vec![Vec3::X, Vec3::NEG_X, Vec3::NEG_X], tangents: vec![Vec4::new(0.0, 0.0, 1.0, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.5, 0.0).unwrap();
+        assert_eq!(s.nrm, Vec3::Y);
+        assert!((s.tangent.truncate() - Vec3::Z).length() < 1e-6, "{}", s.tangent);
+    }
+
+    #[test]
+    fn uvs_scaled_without_f32_rounding_keep_an_edge_texel() {
+        // The center of texel (63, 63) of a 127 × 127 buffer lies on the edge u + v = 1. Scaling the
+        // corners in `f32` moved that edge about 2.7e-6 texel inward, past the 1e-6 texel slack.
+        let q = 30_001.0 / 262_144.0;
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            uvs: vec![Vec2::ZERO, Vec2::new(q, 1.0 - q), Vec2::new(1.0 - q, q)],
+            indices: vec![0, 1, 2],
+            submeshes: vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: 3 }],
+            ..Mesh::default()
+        };
+        let g = UvGBuffer::new(&m, 0, 127, 127).unwrap();
+        assert!(g.covered(63 * 127 + 63));
+        // Collinear UVs far apart have an area of exactly zero and cover nothing.
+        let s = [-0.1f32, -1e15, 1e15];
+        let m = Mesh { uvs: s.iter().map(|&s| Vec2::splat(s)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 7, 7).unwrap();
+        assert_eq!(g.covered_count(), 0);
+        // A sliver far longer than the box keeps an exact weight at a center its edges step to.
+        let corners = [(16.5, 0.5 - 2f32.powi(-25)), (0.0, -(2f32.powi(23))), (16.5, 0.5 + 2f32.powi(-24))];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 64.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 64, 1).unwrap();
+        assert!(g.covered(16));
+        assert!((g.bary[16][1] - 1.0 / 3.0).abs() < 1e-5, "{:?}", g.bary[16]);
+        // A center a quarter texel past a thin tip, though within the slack of both edge lines,
+        // is not covered.
+        let corners = [(0.75, 0.5), (512.75, 0.5 + 1.0 / 2048.0), (512.75, 0.5 - 1.0 / 2048.0)];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 1024.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 1024, 1).unwrap();
+        assert!(!g.covered(0));
+        assert!(g.covered(1));
+        // The same with one edge along the row of centers, which lie exactly on its line.
+        let corners = [(0.75, 0.5), (512.75, 0.5), (512.75, 0.5 - 1.0 / 1024.0)];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 1024.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 1024, 1).unwrap();
+        assert!(!g.covered(0));
+        assert!(g.covered(1));
+        // A center on an edge whose corners lie far outside the buffer is covered.
+        let big = 2f32.powi(54);
+        let m = Mesh { uvs: vec![Vec2::new(-big, 0.25), Vec2::new(big, 0.25), Vec2::new(0.5, 0.75)], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 2).unwrap();
+        assert!(g.covered(0));
+        // A center a quarter texel past the tip of long edges is not covered.
+        let m = Mesh { uvs: vec![Vec2::new(0.25, 0.5), Vec2::new(-big, 0.75), Vec2::new(-big, 0.25)], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(!g.covered(0));
+        // The same where a stepped edge value rounds from just outside to inside.
+        let (b52, b49) = (2f32.powi(52), 2f32.powi(49));
+        let uvs = [(1.4375, 5.3125), (-b52, -3.0 * b52), (-b49, -3.0 * b49)];
+        let m = Mesh { uvs: uvs.iter().map(|&(x, y)| Vec2::new(x, y) / 128.0).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 128, 128).unwrap();
+        assert!(!g.covered(5 * 128 + 1));
+        // A later triangle 2^-23 texel away, within the slack, does not replace a strict hit.
+        let (lo, hi) = (0.5 + 2f32.powi(-23), 0.5 + 2f32.powi(-23) + 2f32.powi(-12));
+        let uvs = [(0.0, 0.0), (8.0, 0.0), (0.0, 1.0), (-1.0, lo), (5.0, lo), (2.0, hi)];
+        let m = Mesh {
+            uvs: uvs.iter().map(|&(x, y)| Vec2::new(x / 4.0, y)).collect(),
+            indices: vec![0, 1, 2, 3, 4, 5],
+            submeshes: vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: 6 }],
+            positions: vec![Vec3::ZERO; 6],
+            ..m
+        };
+        let g = UvGBuffer::new(&m, 0, 4, 1).unwrap();
+        assert_eq!(&g.tri[..], &[0, 0, 0, 0]);
+        let m = Mesh {
+            indices: vec![0, 1, 2],
+            submeshes: vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: 3 }],
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            ..m
+        };
+        // A center exactly on a long edge far outside the buffer keeps a zero weight.
+        let corners = [(-3e9, -3_000_005_632.0), (3e9, 2_999_994_368.0), (5632.0, 1.0 / 512.0)];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 8192.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 8192, 1).unwrap();
+        assert!(g.covered(5632));
+        assert!(g.bary[5632][1].abs() < 1e-7, "{:?}", g.bary[5632]);
+        let (a, b, p) = (DVec2::splat(f64::from(-0.1f32) * 7.0), DVec2::splat(f64::from(-1e15f32) * 7.0), DVec2::splat(f64::from(1e15f32) * 7.0));
+        assert_eq!(edge(a, b, p), 0.0);
+    }
+
     #[test]
     fn overlapping_and_degenerate_triangles() {
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(0.5, 0.5)];
@@ -680,6 +1314,13 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert_eq!(g.covered_count(), 64);
         assert_eq!(g.overlaps, 0);
+        // Each triangle on its own still takes the eight centers on the diagonal.
+        for indices in [vec![0, 1, 2], vec![0, 3, 1]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+            assert!((0..8).all(|k| g.covered(k * 8 + k)), "{:?}", g.tri);
+            assert_eq!(g.covered_count(), 36);
+        }
         // A third triangle whose interior holds part of the diagonal overlaps both.
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 3, 1, 2, 3, 0], "m").unwrap();
         assert!(UvGBuffer::new(&m, 0, 8, 8).unwrap().overlaps > 0);
@@ -719,6 +1360,16 @@ mod tests {
             let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
             assert_eq!((g.covered_count(), g.overlaps), (1, 1));
         }
+    }
+
+    #[test]
+    fn stacked_corners_whose_edge_angles_round_together_overlap() {
+        // The corner at the only center has a nonzero exact area, but its two edge directions
+        // round to the same angle.
+        let uv = vec![Vec2::splat(0.5), Vec2::new(2f32.powi(60), 2f32.powi(61)), Vec2::new(2f32.powi(61), 2f32.powi(62))];
+        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 1));
     }
 
     #[test]
@@ -912,12 +1563,12 @@ mod tests {
     #[test]
     fn settling_two_wedge_groups_does_not_allocate_working_space() {
         let pi = std::f64::consts::PI;
-        let mut wedges = vec![(0, (0.0, pi)), (0, (pi, pi)), (1, (0.0, pi)), (1, (0.0, pi))];
+        let mut wedges = vec![(0, (0.0, pi), 0), (0, (pi, pi), 0), (1, (0.0, pi), 0), (1, (0.0, pi), 0)];
         let mut contact = [Contact::Boundary; 2];
         let (mut group, mut scratch) = (Vec::new(), Vec::new());
         assert_eq!(settle(&mut wedges, &mut contact, &mut group, &mut scratch).unwrap(), 1);
         assert_eq!(contact, [Contact::Boundary, Contact::Counted]);
-        assert!(wedges.iter().all(|&(i, _)| i == 0));
+        assert!(wedges.iter().all(|&(i, _, _)| i == 0));
         assert_eq!((group.capacity(), scratch.capacity()), (0, 0));
     }
 
@@ -1163,6 +1814,84 @@ mod tests {
         assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
     }
 
+    fn collapsed_corner_mesh(indices: Vec<u32>, directions: u32) -> Mesh {
+        let mut uv = vec![Vec2::splat(0.5)];
+        uv.extend((0..directions).map(|k| {
+            let x = 2.0_f32.powi(60 + k as i32);
+            Vec2::new(x, 2.0 * x)
+        }));
+        Mesh::from_parts(vec![Vec3::ZERO; uv.len()], None, uv, indices, "m").unwrap()
+    }
+
+    #[test]
+    fn distinct_corners_with_one_rounded_angle_do_not_overlap() {
+        // The four rays have strictly decreasing exact angles and one rounded angle.
+        let m = collapsed_corner_mesh(vec![0, 1, 2, 0, 3, 4], 4);
+        let v = m.uvs[0].as_dvec2();
+        for pair in m.uvs[1..].windows(2) {
+            let (q, r) = (pair[0].as_dvec2(), pair[1].as_dvec2());
+            assert!(orientation(v, q, r) < 0.0);
+            assert_eq!(angle(q - v), angle(r - v));
+        }
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+    }
+
+    #[test]
+    fn identical_stacked_corners_with_one_rounded_angle_overlap() {
+        for indices in [vec![0, 1, 2, 0, 1, 2], vec![0, 1, 2, 0, 2, 1]] {
+            let m = collapsed_corner_mesh(indices, 2);
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+        }
+    }
+
+    #[test]
+    fn intersecting_corners_with_one_rounded_angle_overlap() {
+        let m = collapsed_corner_mesh(vec![0, 1, 3, 0, 2, 4], 4);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+    }
+
+    #[test]
+    fn collapsed_corner_inside_an_ordinary_corner_overlaps_it() {
+        // The corner V, Q, R has a nonzero area, but its edge directions round to one angle,
+        // the start of the ordinary corner V, R, S.
+        let m = 2f32.powi(60);
+        let mesh = |s: Vec2| {
+            let uv = vec![Vec2::splat(0.5), Vec2::new(m, 2.0 * m), Vec2::new(2.0 * m, 4.0 * m), s];
+            Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 2, 3], "m").unwrap()
+        };
+        for (s, overlaps) in [(Vec2::new(0.5, 1.5), 1), (Vec2::new(1.5, 0.5), 0)] {
+            let g = UvGBuffer::new(&mesh(s), 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, overlaps), "{s}");
+        }
+    }
+
+    #[test]
+    fn collapsed_corner_scanning_keeps_exact_order_and_bounded_work() {
+        let mut indices: Vec<_> = (0..16).rev().flat_map(|k| [0, 2 * k + 1, 2 * k + 2]).collect();
+        let m = collapsed_corner_mesh(indices.clone(), 32);
+        let corner = |wedge| collapsed_corner(wedge, &m, DVec2::ONE);
+        let mut wedges: Vec<_> = (0..16).map(|t| (angle(m.uvs[1].as_dvec2()), -(3.0 * f64::from(t) + 1.0))).collect();
+        for _ in 0..wedges.len() {
+            WEDGE_VISITS.with(|c| c.set(0));
+            assert!(wedges_meet_with(&wedges, &[], &mut Vec::new(), &corner, &|_| None).unwrap());
+            assert!(WEDGE_VISITS.with(|c| c.get()) <= 4 * wedges.len() as u64);
+            wedges.rotate_left(1);
+        }
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+        // A wider corner intersects two of the disjoint corners.
+        indices.extend([0, 10, 13]);
+        let m = collapsed_corner_mesh(indices, 32);
+        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
+        assert_eq!(std::mem::size_of::<Wedge>(), 16);
+        // The index is padded up to the wedge's alignment (4 bytes on wasm32).
+        let index = std::mem::size_of::<usize>().next_multiple_of(std::mem::align_of::<Wedge>());
+        assert_eq!(std::mem::size_of::<(usize, Wedge, u64)>(), index + 24);
+    }
+
     #[test]
     fn a_triangle_listed_by_two_submeshes_is_rasterized_once() {
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
@@ -1266,5 +1995,201 @@ mod tests {
             assert!((s.pos.length() - 2.0).abs() < 0.02);
             assert!(s.nrm.dot(s.pos.normalize()) > 0.99);
         }
+    }
+
+    #[test]
+    fn strict_hit_near_a_corner_keeps_its_small_weight() {
+        // The center lies on the edge from vertex 1 to vertex 2, so close to vertex 1 that its
+        // weight for vertex 1 rounds to 1 in `f32`; vertex 2 keeps its weight of about 2^-26.
+        let m = mesh_with_uvs([[0.0, 0.0], [0.5, 0.5 - 2.0_f32.powi(-25)], [0.5, 2.5]]);
+        let m = Mesh { positions: vec![Vec3::ZERO, Vec3::Y, Vec3::new(2.0_f32.powi(26), 0.0, 0.0)], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        let [b1, b2] = g.bary[0];
+        assert!(b2 > 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!(s.pos.x > 0.5, "{:?}", s.pos);
+    }
+
+    #[test]
+    fn slack_only_projection_keeps_the_exact_endpoint_dot_product() {
+        // The center projects onto the edge from vertex 0 to vertex 1 just past vertex 0. Rounding
+        // vertex 1 minus vertex 0 to (M, M - 1) would turn the dot product 2d^2 into d.
+        let (d, far) = (2.0_f32.powi(-24), 2.0_f32.powi(53));
+        let m = mesh_with_uvs([[0.5 - d, 0.5 + d], [far, far], [0.0, 1.0]]);
+        let m = Mesh { positions: vec![Vec3::ZERO, Vec3::new(f32::MAX, 0.0, 0.0), Vec3::ZERO], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let s = g.surface(&m, 0).unwrap();
+        assert_eq!(s.pos.x, 0.0, "{:?} {:?}", s.pos, g.bary[0]);
+    }
+
+    #[test]
+    fn slack_only_hit_projects_onto_the_nearest_uv_segment() {
+        let y = 0.5 + 2.0_f32.powi(-23);
+        let far = 2.0_f32.powi(20);
+        let m = mesh_with_uvs([[far, y + 2.0_f32.powi(-12)], [-1.0, y], [far, y]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b1 >= 0.0 && b2 >= 0.0 && b1 + b2 <= 1.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!((s.uv.x - 0.5).abs() < 1e-5, "{:?}", s.uv);
+        assert_eq!(s.uv.y, y);
+    }
+
+    #[test]
+    fn exact_edge_at_the_slack_cutoff_covers_the_center() {
+        let y = 0.5 + 3.0 * 2.0_f32.powi(-24);
+        let m = mesh_with_uvs([[-3.0 * 2.0_f32.powi(-53), y], [1.003_f32, y], [0.5, y + 3000.0 * 2.0_f32.powi(-24)]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+    }
+
+    #[test]
+    fn slack_only_hit_stores_weights_on_the_triangle() {
+        // The center (0.5, 0.5) lies 2^-23 texel outside the edge from vertex 1 to vertex 2,
+        // within the slack of a triangle 2^-12 texel high, so vertex 0's exact weight is -2^-11.
+        let y = 0.5 + 2.0_f32.powi(-23);
+        let mut m = mesh_with_uvs([[0.5, y + 2.0_f32.powi(-12)], [-1.0, y], [2.0, y]]);
+        m.positions = vec![Vec3::ZERO, Vec3::new(f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0)];
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b1 >= 0.0 && b2 >= 0.0 && b1 + b2 <= 1.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!(s.pos.is_finite(), "{:?}", s.pos);
+        // With an asymmetric edge the two stored weights round apart in `f32`; the weight that
+        // `surface_at` takes for vertex 0 stays nonnegative.
+        let mut m = mesh_with_uvs([[0.5, y + 2.0_f32.powi(-12)], [-6.0, y], [6.0, y]]);
+        m.positions = vec![Vec3::new(-f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0)];
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b1 >= 0.0 && b2 >= 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!(s.pos.is_finite(), "{:?}", s.pos);
+    }
+
+    #[test]
+    fn shared_max_coordinate_stays_finite_when_f32_weights_sum_past_one() {
+        // `1.0 - 2^-25` rounds to 1.0 in `f32`, so the three `f32` weights sum past one and an
+        // `f32` interpolation of x = f32::MAX overflows.
+        let mut m = mesh_with_uvs([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        m.positions = vec![Vec3::new(f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0), Vec3::new(f32::MAX, 0.0, 1.0)];
+        let s = surface_at(&m, 0, 2.0_f32.powi(-25), 0.5).unwrap();
+        assert_eq!(s.pos.x, f32::MAX, "{:?}", s.pos);
+        // A hit projected onto the edge from vertex 1 to vertex 2 keeps vertex 0's weight zero.
+        m.positions = vec![Vec3::new(-f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0), Vec3::new(f32::MAX, 0.0, 1.0)];
+        let s = surface_at(&m, 0, 2.0_f32.powi(-25), 1.0).unwrap();
+        assert_eq!(s.pos.x, f32::MAX, "{:?}", s.pos);
+        // Large contributions that cancel leave the small third one.
+        let big = 2.0_f32.powi(60);
+        m.positions = vec![Vec3::new(-0.2 * big, 0.0, 0.0), Vec3::new(0.6 * big, 1.0, 0.0), Vec3::new(1.0, 0.0, 1.0)];
+        let s = surface_at(&m, 0, 0.2, 0.2).unwrap();
+        let expected = (-0.2_f32 * big) as f64 * f64::from(1.0_f32 - 0.2 - 0.2) + (0.6_f32 * big) as f64 * 0.2_f32 as f64 + 0.2_f32 as f64;
+        assert!(expected > 0.1 && (f64::from(s.pos.x) - expected).abs() < 1e-3, "{:?} {expected}", s.pos);
+    }
+
+    #[test]
+    fn strict_hit_on_the_far_edge_keeps_the_opposite_weight_zero() {
+        // The center lies exactly on the edge from vertex 1 to vertex 2, with weights (0, 0.6, 0.4).
+        let mut m = mesh_with_uvs([[0.5, 1.5], [-1.0, 0.5], [2.75, 0.5]]);
+        m.positions = vec![Vec3::new(2.0_f32.powi(100), 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert_eq!(1.0 - b1 - b2, 0.0, "{b1} {b2}");
+        assert!((b1 - 0.6).abs() < 1e-6 && (b2 - 0.4).abs() < 1e-6, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert_eq!(s.pos.x, 0.0, "{:?}", s.pos);
+    }
+
+    #[test]
+    fn small_contribution_between_cancelling_corners_is_kept() {
+        // Weights (0.5, 0.25, 0.25): vertices 0 and 2 contribute 2^59 and -2^59 to x and u, and
+        // vertex 1 contributes 0.5, in either vertex order.
+        let (a, b, c) = (2.0_f32.powi(60), 2.0_f32, -(2.0_f32.powi(61)));
+        for order in [[a, b, c], [a, c, b]] {
+            let m = Mesh {
+                positions: order.map(|x| Vec3::new(x, 0.0, 0.0)).to_vec(),
+                normals: vec![Vec3::Z; 3],
+                tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+                uvs: order.map(|x| Vec2::new(x, 0.0)).to_vec(),
+                indices: vec![0, 1, 2],
+                ..Mesh::default()
+            };
+            let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+            assert_eq!(s.pos.x, 0.5, "{order:?} {:?}", s.pos);
+            assert_eq!(s.uv.x, 0.5, "{order:?} {:?}", s.uv);
+        }
+        // Weights that sum past one in `f64` keep a constant f32::MAX coordinate finite.
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::new(f32::MAX, 0.0); 3],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let s = surface_at(&m, 0, 0.01, 0.03).unwrap();
+        assert_eq!(s.uv.x, f32::MAX, "{:?}", s.uv);
+    }
+
+    #[test]
+    fn strict_hit_near_the_end_of_a_long_edge_keeps_its_small_weight() {
+        // The center lies on the edge from vertex 1 to vertex 2, 0.625 from vertex 1 along an
+        // edge 2^24 long, so the weight of vertex 2 is about 3.7e-8 and u interpolates to 0.5.
+        let m = mesh_with_uvs([[-0.125, 1.5], [-0.125, 0.5], [2.0_f32.powi(24), 0.5]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b2 > 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!((s.uv.x - 0.5).abs() < 1e-3, "{:?}", s.uv);
+    }
+
+    #[test]
+    fn large_finite_shading_normals_are_normalized() {
+        // The interpolated normal is 2^80 * X: finite, but its `f32` squared length overflows.
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::X * 2.0_f32.powi(80); 3],
+            tangents: vec![Vec4::new(0.0, 1.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert_eq!(s.nrm, Vec3::X);
+        assert!((s.tangent.truncate() - Vec3::Y).length() < 1e-6, "{}", s.tangent);
+    }
+
+    #[test]
+    fn slack_only_hit_near_a_long_edge_corner_keeps_the_opposite_weight_zero() {
+        // The center projects onto the edge from vertex 1 to vertex 2 close to vertex 1, so the
+        // weight of vertex 0, opposite that edge, stays zero. The projected u is 0.5 to within one
+        // `f32` step of the weights along an edge 2^26 long.
+        let y = 0.5 + 2.0_f32.powi(-23);
+        let far = 2.0_f32.powi(26);
+        let m = mesh_with_uvs([[far, y + 2.0_f32.powi(-12)], [0.0, y], [far, y]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert_eq!(1.0 - b1 - b2, 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!((s.uv.x - 0.5).abs() <= 4.0, "{:?}", s.uv);
+        assert!(s.uv.y >= y && s.uv.y <= y + 2.0_f32.powi(-12), "{:?}", s.uv);
+    }
+
+    #[test]
+    fn slack_only_hit_projects_onto_an_edge_the_center_lies_outside() {
+        // The center lies outside the edge from vertex 0 to vertex 1 only, so the projection lands
+        // on that edge and vertex 2 keeps a zero weight.
+        let far = 2.0_f32.powi(64);
+        let m = mesh_with_uvs([[0.25, 0.5 + 2.0_f32.powi(-23)], [far, 0.5], [far, 0.5 + 2.0_f32.powi(-12)]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert_eq!(b2, 0.0, "{b1} {b2}");
     }
 }
