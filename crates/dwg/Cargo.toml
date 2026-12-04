@@ -10,8 +10,8 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# acadrust 0.6.6 comes from the storytold/acadrust fork, otherwise unmodified, and is used only on
-# targets supported by its 0.6.6 platform APIs.
+# acadrust is used unmodified. It is left out on wasm32, and on aarch64 FreeBSD, where 0.6.6 did not
+# compile (hakanaktt/acadrust#224, fixed in 0.6.8); building it there again is a change of its own.
 [target.'cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))'.dependencies]
 acadrust = { workspace = true }
 log = { workspace = true }
