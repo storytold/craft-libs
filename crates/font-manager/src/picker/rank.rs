@@ -394,7 +394,8 @@ pub(super) fn list(
         rows.retain(|r| r.class == Some(class));
     }
     if let Some(script) = filters.script {
-        rows.retain(|r| infos.scripts(catalog, &r.family).contains(&script));
+        // A served family has no local face to read coverage from: unknown coverage keeps it listed.
+        rows.retain(|r| !infos.families.contains_key(&r.family) || infos.scripts(catalog, &r.family).contains(&script));
     }
     let on = active(listing.sets, filters);
     for set in &on {

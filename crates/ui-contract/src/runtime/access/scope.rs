@@ -707,7 +707,7 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
                 crate::runtime::focus::request(ctx, only.inner_stop.unwrap_or(crate::runtime::focus::FocusTarget::Id(only.id)));
             }
             if let Some(baseline) = scope.baseline {
-                crate::layout::record_baseline(ctx, scope.container, scope.control_size, baseline - scope.control_top);
+                layout_memory::record_control_baseline(ctx, scope.container, scope.control_size, baseline - scope.control_top);
             }
             if let (None, Some(centre)) = (scope.baseline, scope.centre) {
                 layout_memory::record(ctx, sub(scope.container, "centre"), Vec2::new(0.0, centre - scope.control_top));
@@ -754,6 +754,12 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
 /// container's own node is not named by the label as well.
 pub(crate) fn carried_name(ctx: &Context, container: Id) -> Option<String> {
     store::peek_clone::<String>(ctx, carried_slot(container))
+}
+
+/// `container` shows controls of its own beside its label's one control (its end region's): its node keeps the label
+/// as its name too, so the group of them is named. Called after the label scope closed.
+pub(crate) fn name_the_container(ctx: &Context, container: Id) {
+    let _ = store::take::<String>(ctx, carried_slot(container));
 }
 
 /// The slot of a container's carried label name; it goes with the scope's owner.
