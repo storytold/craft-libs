@@ -21,7 +21,7 @@ use craft_ui::contract::{
     Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::dialog::{
-    ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field,
+    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
 use craft_ui::display::Text;
 use craft_ui::layout::{CellAlign, GridFit};
@@ -36,13 +36,16 @@ use craft_ui::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::text::TextWords;
 use egui::{Context, Id, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::picker::TWO_COLUMNS;
-use super::{ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, PickedColor, ScreenPickGesture, SwatchPalette};
+use super::{
+    ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, HeldInput, PickedColor, ScreenPickGesture, SwatchPalette,
+};
 use crate::{AreaMode, CmykModel, not_web_safe, web_safe};
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
@@ -264,7 +267,9 @@ enum Title {
 ///   its `ScreenPick` and answers with [`set_color`](Self::set_color).
 /// - **Buttons:** Enter is OK and Esc is Cancel (not while a popup is open or a gesture runs). Alt turns Cancel into
 ///   Reset: the colour from when the dialog opened, and the dialog stays open. Add to Swatches keeps the dialog open;
-///   the app takes the colour with [`take_add_to_swatches`](Self::take_add_to_swatches).
+///   the app takes the colour with [`take_add_to_swatches`](Self::take_add_to_swatches). An Enter or OK that commits a
+///   field's input held to its range does not confirm: the dialog stays open on the closest value and holds the
+///   alert for [`take_range_alert`](Self::take_range_alert); the next Enter or OK confirms.
 /// - **Preview:** [`current`](Self::current) follows every edit, so an app that previews reads it each pass through
 ///   `DialogHost::get_by_id` and shows it live; Cancel is the app's cue to put the old colour back.
 #[derive(craft_ui::contract::Pattern)]
@@ -300,6 +305,8 @@ pub struct ColorPickerDialog {
     memory: ColorPickerMemory,
     pending_swatch: Option<PickedColor>,
     pending_screen: Option<ScreenPickGesture>,
+    /// Input the picker held to its range in the last pass, with the title and scope that word its alert.
+    pending_alert: Option<(Label, HeldInput, Env)>,
     requests: HostRequests,
     sampling: bool,
     sample: Option<Srgba>,
@@ -483,6 +490,7 @@ impl ColorPickerDialog {
             memory: ColorPickerMemory::default(),
             pending_swatch: None,
             pending_screen: None,
+            pending_alert: None,
             requests: HostRequests::new(),
             sampling: false,
             sample: None,
@@ -744,6 +752,41 @@ impl ColorPickerDialog {
         self.pending_screen.take()
     }
 
+    /// The alert for input the picker held to its range and replaced with the closest value, once, titled like the
+    /// dialog: "A number between 000000 and ffffff is required. Closest value inserted." for the hex field, "An integer
+    /// between 0 and 255 is required. Closest value inserted." for a channel field (its range, without the unit). The
+    /// host opens it over the picker.
+    pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
+        let (title, message) = self.range_alert_words()?;
+        self.pending_alert = None;
+        Some(Alert::new(title, message))
+    }
+
+    /// The title and message of the range alert the dialog holds.
+    fn range_alert_words(&self) -> Option<(Label, Label)> {
+        let (title, held, env) = self.pending_alert.as_ref()?;
+        let words = env.words::<TextWords>();
+        let message = match held {
+            HeldInput::Hex => Label::from(words.range_number.fill(&[("low", "000000"), ("high", "ffffff")])),
+            HeldInput::Number(alert) => {
+                let units = env.units();
+                let low = units.number(*alert.range.start(), alert.decimals.clone());
+                let high = units.number(*alert.range.end(), alert.decimals.clone());
+                let sentence = if alert.whole { &words.range_integer } else { &words.range_number };
+                Label::from(sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]))
+            }
+        };
+        Some((title.clone(), message))
+    }
+
+    /// The held alert's title and message as text, taken once, for the tests.
+    #[cfg(test)]
+    pub(crate) fn take_alert_text(&mut self) -> Option<(String, String)> {
+        let (title, message) = self.range_alert_words()?;
+        self.pending_alert = None;
+        Some((title.as_str().to_owned(), message.as_str().to_owned()))
+    }
+
     /// What the dialog asks of the host (the canvas eyedropper) and the host's answers.
     pub fn requests(&mut self) -> &mut HostRequests {
         &mut self.requests
@@ -985,6 +1028,7 @@ impl StackDialog for ColorPickerDialog {
             screen_busy,
             sample,
             pending_screen,
+            pending_alert,
             open,
             layout,
             standard,
@@ -998,6 +1042,9 @@ impl StackDialog for ColorPickerDialog {
         let (sampled, busy, compare_with) = (sample.take(), *screen_busy, compare.then(|| opening.map_or(Mixed::Mixed, Mixed::Same)));
         let color = current.map(|current| current.color);
         let web_only = memory.web_colors;
+        // A field that held its input to the range in this pass raises the alert; the Enter that committed it then does
+        // not confirm, so the dialog stays on the host's stack for the host to take the alert. The next Enter confirms.
+        let held_now = std::cell::Cell::new(false);
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
@@ -1008,6 +1055,7 @@ impl StackDialog for ColorPickerDialog {
             .close_on_enter(true)
             .initial_focus(Initial::Keep)
             .roomy(true)
+            .close_guard(|button, _| button.role() != DialogRole::Accept || !held_now.get())
             .show(ui, |ui, cx| {
                 if let Some(canvas) = keep_open {
                     cx.keep_view_open(canvas);
@@ -1069,6 +1117,10 @@ impl StackDialog for ColorPickerDialog {
                 if let Some(gesture) = output.screen_pick {
                     *pending_screen = Some(gesture);
                 }
+                if let Some(held) = output.held {
+                    *pending_alert = Some((title.clone(), held, Env::of(ui)));
+                    held_now.set(true);
+                }
             });
         let after = held.same().copied();
         let constrained = after.and_then(|picked| self.constrain_color(picked));
@@ -1087,7 +1139,10 @@ impl StackDialog for ColorPickerDialog {
             self.memory.swatches = !self.memory.swatches;
             return None;
         }
-        let ok = (picked == Some(0) || closed == Some(CloseReason::Enter)) && self.current.is_some();
+        let ok = (picked == Some(0) || closed == Some(CloseReason::Enter)) && self.current.is_some() && !held_now.get();
+        if picked == Some(0) && held_now.get() {
+            return None;
+        }
         if !ok && picked == Some(1) && footer.resetting() {
             self.current = self.opening;
             self.picked_swatch = None;

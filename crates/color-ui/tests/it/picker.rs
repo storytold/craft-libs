@@ -1304,3 +1304,26 @@ fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Saturation"), "67");
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
 }
+
+/// A typed hex goes through the host's constraint once when it commits: a constraint that halves red gives f00 (a
+/// shorthand, which applies only on commit) a red of one half, not one quarter, in both layouts.
+#[trial]
+fn a_typed_hex_goes_through_the_hosts_constraint_once() {
+    for layout in [ColorPickerLayout::Compact, ColorPickerLayout::Full] {
+        let picked = Rc::new(RefCell::new(PickedColor::rgb(Srgba::rgb(0.0, 0.0, 0.0))));
+        let held = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut color = *held.borrow();
+            let _ = ColorPicker::new("Color", Bind::bound(&mut color))
+                .layout(layout)
+                .constrain(|color: Srgba| Srgba { r: color.r * 0.5, ..color })
+                .show(ui);
+            *held.borrow_mut() = color;
+        });
+        fixture.room(vec2(600.0, 700.0));
+        fixture.settle();
+        type_into(&mut fixture, "Hex color", "f00");
+        let red = picked.borrow().color.r;
+        assert!((red - 0.5).abs() < 0.01, "{layout:?}: f00 under a constraint that halves red: red {red}");
+    }
+}
