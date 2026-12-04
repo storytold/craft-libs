@@ -116,12 +116,18 @@ pub(crate) fn hlink(data: &[u8]) -> Option<Hyperlink> {
     Some(Hyperlink { range, target, location, tooltip: None })
 }
 
+/// Longest tooltip, in UTF-16 units with its null terminator ([MS-XLS] 2.4.141); the shortest is the terminator and one more unit.
+const TIP_UNITS: std::ops::RangeInclusive<usize> = 2..=256;
+
 /// An HLinkTooltip record ([MS-XLS] 2.4.141): rt (2 bytes), the cells, then the tip in UTF-16 up to a null. The cells
-/// say which hyperlink it belongs to.
+/// say which hyperlink it belongs to. `None` for a record that is cut short, whose text has no terminator or is not
+/// within the length the format allows.
 pub(crate) fn tip(data: &[u8]) -> Option<(Range, String)> {
     let mut b = Bytes(data);
     b.take(2)?;
     let (r0, r1, c0, c1) = (b.u16()?, b.u16()?, b.u16()?, b.u16()?);
     let range = Range::new(CellRef::new(u32::from(r0), u32::from(c0)), CellRef::new(u32::from(r1.max(r0)), u32::from(c1.max(c0))));
-    Some((range, utf16(b.0)))
+    let units = b.0.chunks_exact(2).take_while(|p| p != &[0, 0]).count();
+    let terminated = b.0.chunks_exact(2).nth(units).is_some();
+    (terminated && TIP_UNITS.contains(&(units + 1))).then(|| (range, utf16(b.0)))
 }

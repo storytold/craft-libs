@@ -141,3 +141,21 @@ fn a_file_link_keeps_every_level_up() {
     let (wb, _) = read(&[hlink([0, 0, 0, 0], HAS_MONIKER, &[&file_moniker(65, "a.dat", None)])]);
     assert_eq!(wb.sheets[0].hyperlinks[0].target, format!("{}a.dat", "../".repeat(65)));
 }
+
+#[test]
+fn a_tooltip_without_its_terminator_or_past_the_length_limit_is_dropped_with_a_warning() {
+    let link = || hlink([1, 1, 2, 3], HAS_MONIKER, &[&url_moniker("https://example.org/page")]);
+    let cells = u16s(&[0x0800, 1, 1, 2, 3]);
+    let units = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let unterminated = rec(0x0800, &cat(&[&cells, &units("cut sho")]));
+    let too_long = tip([1, 1, 2, 3], &"x".repeat(256));
+    for damaged in [unterminated, too_long] {
+        let (wb, warnings) = read(&[link(), damaged]);
+        assert_eq!(wb.sheets[0].hyperlinks[0].tooltip, None);
+        assert!(warnings.iter().any(|w| w.contains("hyperlinks")), "{warnings:?}");
+    }
+    let longest = "x".repeat(255);
+    let (wb, warnings) = read(&[link(), tip([1, 1, 2, 3], &longest)]);
+    assert_eq!(wb.sheets[0].hyperlinks[0].tooltip.as_deref(), Some(longest.as_str()));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
