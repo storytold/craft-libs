@@ -2188,3 +2188,27 @@ lucide = "keyboard"
 phosphor = "keyboard"
 carbon = "keyboard"
 tabler = "keyboard"
+
+[[icon]]
+name = "smartphone"
+directional = false
+lucide = "smartphone"
+phosphor = "device-mobile"
+
+[[icon]]
+name = "tablet"
+directional = false
+lucide = "tablet"
+phosphor = "device-tablet"
+
+[[icon]]
+name = "laptop"
+directional = false
+lucide = "laptop"
+phosphor = "laptop"
+
+[[icon]]
+name = "watch"
+directional = false
+lucide = "watch"
+phosphor = "watch"

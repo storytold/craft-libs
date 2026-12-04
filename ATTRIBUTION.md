@@ -6,6 +6,8 @@ author, source and license. Library code and original assets are under the repos
 
 | File | Author | Source | License |
 |---|---|---|---|
+| `crates/ui-contract/icons/lucide/{laptop,smartphone,tablet,watch}.svg` | Lucide Icons and Contributors; smartphone and tablet include Feather by Cole Bemis | [Lucide 1.63.0](https://github.com/lucide-icons/lucide/tree/2ca268e74888d3506b3319fb8f94aaaaf70ceca9/icons) | [ISC and Feather MIT](crates/ui-contract/icons/lucide/LICENSE) |
+| `crates/ui-contract/icons/phosphor/{device-mobile,device-tablet,laptop,watch}.svg` | Phosphor Icons | [Phosphor Core 2.0.8](https://github.com/phosphor-icons/core/tree/d42782b2abe747d904b971ccab48b182a1455f86/assets/regular) | [MIT](crates/ui-contract/icons/phosphor/LICENSE) |
 | `licenses/jpeg-encoder-0.6.1/`, `crates/image-codecs/NOTICE` | jpeg-encoder contributors and the IJG, libjpeg-turbo and SIMD authors named in the retained notices | [jpeg-encoder 0.6.1](https://crates.io/crates/jpeg-encoder/0.6.1), used unmodified; source checksums in `SOURCE.json` | (MIT OR Apache-2.0) AND IJG |
 | `crates/smime/testdata/` | MailCraft contributors; RFC 9216 example certificates | [MailCraft at 240d1d42](https://github.com/UCS-Care-Group/mailcraft/tree/240d1d42fe394cf3274402b180663ba9b43ca180/crates/smime/testdata), restored unmodified; provenance in the directory README | MIT OR Apache-2.0 (source repository) |
 | `licenses/dwg/acadrust-MPL-2.0.txt`, `licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md` | `acadrust` contributors; ACadSharp authors for the noted ported routines | [acadrust 0.6.6](https://github.com/hakanaktt/acadrust), used unmodified as `craft-dwg`'s optional native dependency | MPL-2.0; embedded ACadSharp notice is MIT; see both retained files |
