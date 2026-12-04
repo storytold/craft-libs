@@ -365,16 +365,18 @@ impl Default for NodeEditor {
 /// Where each node goes: its own position, or for one without, a column by the longest chain of
 /// links into it.
 pub fn layout(nodes: &[NodeInfo], links: &[Link]) -> HashMap<u64, [f32; 2]> {
-    let nodes = &nodes[..nodes.len().min(LAYOUT_CAP)];
-    let index: HashMap<u64, usize> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+    // Columns come from the links between the first `LAYOUT_CAP` nodes; any past them goes in the
+    // first column, and every node keeps its own position.
+    let capped = nodes.len().min(LAYOUT_CAP);
+    let index: HashMap<u64, usize> = nodes[..capped].iter().enumerate().map(|(i, n)| (n.id, i)).collect();
     // Relax the columns at most once per node, so a loop cannot run on.
     let mut column = vec![0usize; nodes.len()];
-    for _ in 0..nodes.len() {
+    for _ in 0..capped {
         let mut changed = false;
         for l in links {
             if let (Some(&f), Some(&t)) = (index.get(&l.from), index.get(&l.to))
                 && column[t] < column[f] + 1
-                && column[f] < nodes.len()
+                && column[f] < capped
             {
                 column[t] = column[f] + 1;
                 changed = true;
@@ -571,8 +573,8 @@ impl NodeEditor {
             self.pan = Vec2::ZERO;
         }
         let nodes = graph.nodes();
-        // A link being made from a node that has gone is dropped.
-        if self.pending.is_some_and(|(p, _)| !nodes.iter().any(|n| n.id == p)) {
+        // A link being made from a node or an output that has gone is dropped.
+        if self.pending.is_some_and(|(p, k)| !nodes.iter().any(|n| n.id == p && k < n.outputs.len())) {
             self.pending = None;
         }
         // So is a drag of one: its drag-stop would never come, and it would block panning.
@@ -597,7 +599,10 @@ impl NodeEditor {
         });
 
         let size = ui.available_size();
-        let (rect, canvas) = ui.allocate_exact_size(Vec2::new(size.x.max(200.0), (size.y - 24.0).max(140.0)), Sense::click_and_drag());
+        let want = Vec2::new(size.x.max(200.0), (size.y - 24.0).max(140.0));
+        let rect = ui.layout().align_size_within_rect(want, ui.allocate_space(want).1);
+        // The canvas answers to the id `part_id` gives it, so a host can focus it by that id.
+        let canvas = ui.interact(rect, id(Part::Canvas), Sense::click_and_drag());
         if open_browser {
             self.open_browser(rect);
         }
@@ -936,10 +941,6 @@ impl NodeEditor {
         let Frame { graph, node_count: count, limits, text, .. } = *frame;
         let Some(mut b) = self.browser.take() else { return };
         let catalog = graph.catalog();
-        let q = b.query.trim().to_lowercase();
-        let matches: Vec<&Entry> =
-            catalog.iter().filter(|e| q.is_empty() || e.title.to_lowercase().contains(&q) || e.category.to_lowercase().contains(&q)).collect();
-        b.cursor = b.cursor.min(matches.len().saturating_sub(1));
         let mut close = false;
         let mut add: Option<String> = None;
         let mut said: Option<String> = None;
@@ -959,6 +960,14 @@ impl NodeEditor {
                     });
                     let r = ui.add(egui::TextEdit::singleline(&mut b.query).id(search_id).hint_text(text.search_hint()).desired_width(230.0));
                     set_name(ui, &r, text.search_name());
+                    // Matched after the search has taken this frame's typing, so an Enter that
+                    // comes with it chooses from the new query.
+                    let q = b.query.trim().to_lowercase();
+                    let matches: Vec<&Entry> = catalog
+                        .iter()
+                        .filter(|e| q.is_empty() || e.title.to_lowercase().contains(&q) || e.category.to_lowercase().contains(&q))
+                        .collect();
+                    b.cursor = b.cursor.min(matches.len().saturating_sub(1));
                     if r.has_focus() {
                         ui.memory_mut(|m| {
                             m.set_focus_lock_filter(search_id, EventFilter { vertical_arrows: true, escape: true, ..Default::default() })

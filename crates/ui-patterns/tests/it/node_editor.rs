@@ -16,6 +16,8 @@ struct Toy {
     nodes: Vec<(u64, String, Option<[f32; 2]>)>,
     links: Vec<Link>,
     next: u64,
+    /// Nodes the host has taken the output from.
+    no_outputs: Vec<u64>,
 }
 
 impl Toy {
@@ -75,7 +77,7 @@ impl GraphSource for Toy {
                 title: title.clone(),
                 kind: "Toy".into(),
                 inputs: vec!["Left".into(), "Right".into()],
-                outputs: vec!["Out".into()],
+                outputs: if self.no_outputs.contains(id) { Vec::new() } else { vec!["Out".into()] },
                 pos: *pos,
             })
             .collect()
@@ -598,4 +600,62 @@ fn a_drag_of_a_node_that_goes_does_not_block_panning() {
     h.drop_at(empty - egui::vec2(60.0, 0.0));
     h.run();
     assert!(h.state().editor.pan.x > start.x, "panned: {:?} -> {:?}", start, h.state().editor.pan);
+}
+
+#[trial]
+fn the_layout_keeps_every_position_past_its_cap() {
+    use craft_ui::node_editor::layout;
+    let mut g = Toy::default();
+    for i in 0..4100 {
+        g.add(&format!("N{i}"));
+    }
+    let last = g.nodes.len() - 1;
+    g.nodes[last].2 = Some([1234.0, 5678.0]);
+    let p = layout(&g.nodes(), &g.links());
+    assert_eq!(p.len(), 4100, "every node is placed");
+    assert_eq!(p[&(last as u64)], [1234.0, 5678.0]);
+}
+
+#[trial]
+fn the_canvas_answers_to_its_part_id() {
+    let mut h = harness(two());
+    h.run();
+    let canvas = NodeEditor::part_id("toy", Part::Canvas);
+    h.ctx.memory_mut(|m| m.request_focus(canvas));
+    h.run();
+    h.run();
+    assert!(h.ctx.memory(|m| m.has_focus(canvas)));
+    let focused = h.query_all(egui_kittest::kittest::by()).find(|n| n.is_focused()).map(|n| n.accesskit_node().role());
+    assert_eq!(focused, Some(Role::Canvas));
+}
+
+#[trial]
+fn a_link_being_made_ends_when_its_output_goes() {
+    let mut h = harness(two());
+    h.run();
+    focus(&mut h, Part::Output(0, 0));
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().editor.pending, Some((0, 0)));
+    // the host takes the output away and keeps the node
+    h.state_mut().graph.no_outputs.push(0);
+    h.run();
+    assert_eq!(h.state().editor.pending, None);
+    focus(&mut h, Part::Input(1, 0));
+    press(&mut h, Key::Enter);
+    assert!(h.state().graph.links.is_empty(), "no link from the output that went");
+}
+
+#[trial]
+fn typing_and_enter_in_one_frame_add_from_the_new_query() {
+    let mut h = harness(two());
+    h.run();
+    focus(&mut h, Part::Canvas);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::A);
+    h.run();
+    h.run();
+    h.get_by_label("Search nodes").type_text("Clamp");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(h.state().graph.nodes.last().map(|n| n.1.clone()), Some("Clamp".into()));
 }
