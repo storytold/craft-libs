@@ -44,6 +44,7 @@ fn png() -> Vec<u8> {
 fn package(body: &str, header: &str) -> Vec<u8> {
     let root = relationships(&relationship("rId1", "officeDocument", "word/document.xml"));
     let doc_rels = relationships(&(relationship("rIdH", "header", "header1.xml") + &relationship("rIdPic", "image", "media/dot.png")));
+    let hdr_rels = relationships(&relationship("rIdPic", "image", "media/dot.png"));
     let section = el("w:sectPr", &[], &el("w:headerReference", &[("w:type", "default"), ("r:id", "rIdH")], ""));
     let doc = el("w:document", &NAMESPACES, &el("w:body", &[], &(body.to_string() + &section)));
     let hdr = el("w:hdr", &NAMESPACES, &paragraph(header));
@@ -53,6 +54,7 @@ fn package(body: &str, header: &str) -> Vec<u8> {
         ("word/document.xml", doc.into_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.into_bytes()),
         ("word/header1.xml", hdr.into_bytes()),
+        ("word/_rels/header1.xml.rels", hdr_rels.into_bytes()),
         ("word/media/dot.png", png()),
     ];
     for (name, bytes) in parts {
@@ -105,8 +107,12 @@ fn a_text_box_holding_a_picture_keeps_its_text() {
         &[],
         &el("w:pict", &[], &el("v:shape", &[("id", "box2"), ("style", style), ("filled", "f"), ("stroked", "f")], &el("v:textbox", &[], &content))),
     );
-    let saved = saved_header(&package(&paragraph(&text_run("Body")), &header));
+    let out = craft_docx::write(&craft_docx::read(&package(&paragraph(&text_run("Body")), &header)).unwrap()).unwrap();
+    let saved = part(&out, "word/header1.xml");
     assert!(saved.contains("Gamma words"), "{saved}");
+    assert!(saved.contains("<w:drawing") || saved.contains("<v:imagedata"), "the nested picture is kept: {saved}");
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(out.as_slice())).unwrap();
+    assert!(zip.file_names().any(|n| n.is_ok_and(|n| n.starts_with("word/media/"))), "its image is kept");
 }
 
 #[test]
