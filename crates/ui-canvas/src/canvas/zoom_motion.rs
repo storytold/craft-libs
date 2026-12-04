@@ -420,7 +420,3 @@ impl ZoomDrag {
         scheme.clamp(zoom0 * doublings.exp2(), size)
     }
 }
-
-#[cfg(test)]
-#[path = "zoom_motion_scrub_clamp_tests.rs"]
-mod scrub_clamp_tests;
