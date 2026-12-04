@@ -1214,7 +1214,8 @@ fn run_pass(
         let (thumbs, details) = page_stores(&ctx, cx.id, picture_options(&ctx));
         thumbs.hold(pointer_zoom);
         let ppp = ctx.pixels_per_point();
-        let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::for_cell(side, ppp), priority);
+        // At the page's exact size in pixels, so `PagePictures` can show the picture texel for texel.
+        let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::exact(side, ppp), priority);
         let pages: Vec<PlacedPage> = rows
             .iter()
             .map(|&page| {

@@ -157,6 +157,45 @@ fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
 }
 
 #[trial]
+fn a_page_picture_maps_texel_for_texel_onto_device_pixels() {
+    // A zoom whose page side is not a whole multiple of 16 pixels at any of these scales (storytold/pdfcraft#8820).
+    for ppp in [1.0, 1.25, 2.0] {
+        let pages = DemoPages::new(1);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.873;
+        });
+        let mut fixture = Fixture::new(move |ui| {
+            PageView::new("Pages", &pages, &mut state, PAPER).show(ui, |_, _| ());
+        });
+        fixture.pixels_per_point(ppp).room(vec2(907.0, 631.0)).idle(4);
+        let shapes = fixture.frame_shapes();
+        let textures = fixture.ctx().tex_manager();
+        let textures = textures.read();
+        // The page picture: the one textured mesh not drawn from the font atlas.
+        let (drawn, texels) = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    let size = textures.meta(mesh.texture_id)?.size;
+                    let span = |pick: fn(&egui::epaint::Vertex) -> egui::Pos2| {
+                        mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
+                    };
+                    let uv = span(|v| v.uv);
+                    Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+                }
+                _ => None,
+            })
+            .expect("the page picture is painted");
+        let pixels = drawn.size() * ppp;
+        assert!((pixels - texels).length() < 0.01, "at {ppp}x the picture's {texels:?} texels are drawn over {pixels:?} pixels");
+        for edge in [drawn.left(), drawn.top()] {
+            assert!((edge * ppp - (edge * ppp).round()).abs() < 0.01, "at {ppp}x the picture starts between pixels");
+        }
+    }
+}
+
+#[trial]
 fn gapless_raster_pages_meet_on_device_pixels() {
     for ppp in [1.0, 1.25, 1.5, 2.0] {
         let pages = DemoPages::new(3);
