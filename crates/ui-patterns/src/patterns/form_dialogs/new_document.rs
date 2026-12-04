@@ -31,7 +31,7 @@ use craft_behavior::{ColumnWidth, PixelSize};
 use crate::primitives::{ContentPainterCx, TextureKey, ThumbSource, Thumbnails};
 use craft_theme::Srgba;
 use egui::{Context, Rect, Response, Ui};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 pub use cards::PresetCardLook;
 use cards::{Left, TabId};
@@ -60,6 +60,7 @@ craft_ui::words! {
         cards: "newDocument.cards" = "Blank Document Presets";
         saved_list: "newDocument.savedList" = "Saved Presets";
         delete: "newDocument.delete" = "Delete";
+        clear_recent: "newDocument.clearRecent" = "Clear All";
         recent: "newDocument.recent" = "Recent";
         saved: "newDocument.saved" = "Saved";
         photo: "newDocument.photo" = "Photo";
@@ -155,6 +156,8 @@ struct Read<'a, S: DocumentSettings> {
     saved_after_recent: bool,
     categories: &'a [PresetCategory<S::Preset>],
     recents: &'a [S],
+    recent_source: &'a [S],
+    recent_menu: bool,
     library: &'a PresetLibrary<S>,
     recent_items: bool,
     words: &'a NewDocumentWords,
@@ -176,6 +179,7 @@ struct Bound<'a, S: DocumentSettings> {
     events: &'a RefCell<Vec<NamedPresetEvent<String>>>,
     /// The `request_action` ids of the frame.
     actions: &'a RefCell<Vec<String>>,
+    recent_action: &'a Cell<Option<RecentDocumentAction>>,
 }
 
 /// What the body reads besides its form: the setup, the categories, the recent documents, the words, the units, the
@@ -189,6 +193,7 @@ struct Shared<'a, S: DocumentSettings> {
     grey_create_on_empty_saved: bool,
     categories: &'a [PresetCategory<S::Preset>],
     recents: &'a [S],
+    recent_menu: bool,
     recent_items: bool,
     words: &'a NewDocumentWords,
     preset_words: &'a NewDocumentPresetWords,
@@ -206,6 +211,7 @@ struct Session<S: DocumentSettings> {
     tab: TabId,
     /// The card the user picked in the open tab (the saved row in Saved).
     card: Option<usize>,
+    recent_menu: Option<cards::RecentMenu<S>>,
     /// The orientation picked with the control; built-in cards turn with it.
     orientation: Option<Orientation>,
     /// The Save Document Preset pane's name, while the pane stands in for the details.
@@ -223,6 +229,7 @@ impl<S: DocumentSettings> Default for Session<S> {
         Session {
             tab: TabId::Recent,
             card: None,
+            recent_menu: None,
             orientation: None,
             naming: None,
             name_tried: false,
@@ -238,6 +245,7 @@ impl<S: DocumentSettings> Session<S> {
     /// and what the details rows remembered.
     fn reset(&mut self) {
         self.card = None;
+        self.recent_menu = None;
         self.orientation = None;
         self.naming = None;
         self.name_tried = false;
@@ -320,6 +328,16 @@ impl<S: DocumentSettings> NewDocumentResult<S> {
     }
 }
 
+/// An edit the host should apply to its Recent list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RecentDocumentAction {
+    /// Remove the entry at this position in the supplied Recent list, before filtering.
+    Remove(usize),
+    /// Remove every entry in the supplied Recent list.
+    Clear,
+}
+
 /// What the dialog reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -340,6 +358,8 @@ pub struct NewDocumentOutput<S = DocumentOptions> {
     pub presets: Vec<NamedPresetEvent<String>>,
     /// This pass's `request_action` ids of the details rows.
     pub actions: Vec<String>,
+    /// The edit requested from the Recent menu, for the host to apply.
+    pub recent_action: Option<RecentDocumentAction>,
 }
 
 impl<S: DocumentSettings> Outcome for NewDocumentOutput<S> {
@@ -386,7 +406,7 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         session.tab = tab;
         session.card = None;
     }
-    let recents: Vec<S> = shared.recents.iter().filter(|recent| recent.fits()).cloned().collect();
+    let recents: Vec<S> = cards::recent_items(shared.recents).map(|(_, recent)| recent.clone()).collect();
     let mut library = match bound.saved {
         Some(cell) => cell.borrow().clone(),
         None => form.saved::<PresetLibrary<S>>(&PRESETS_KEY).clone(),
@@ -400,6 +420,8 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         saved_after_recent: shared.saved_after_recent,
         categories: shared.categories,
         recents: &recents,
+        recent_source: shared.recents,
+        recent_menu: shared.recent_menu,
         library: &library,
         recent_items: shared.recent_items,
         words,
@@ -421,7 +443,7 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
         // The cards scroll in a sunken pane, so the part that scrolls reads apart from the details beside it.
         Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Roomy).show(ui, |ui, _| {
-            cards::show(ui, &session, values, &read, &mut left);
+            cards::show(ui, &mut session, values, &read, &mut left);
         });
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
             details::show(ui, &mut session, values, &read, &mut answers, &mut right);
@@ -438,6 +460,10 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         if picked.activated {
             form.request_close_as(CloseReason::Activated);
         }
+    }
+    if let Some(action) = left.recent_action {
+        session.card = None;
+        bound.recent_action.set(Some(action));
     }
     for request in right.requests {
         form.requests().request_color(request);
@@ -562,6 +588,9 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// only reads it: the app adds the created document itself.
     #[prop]
     recent: Option<Bind<'a, Vec<S>>>,
+    /// Reports Delete and Clear All edits for cards made with [`DocumentCard::recent`]. Off by default.
+    #[prop]
+    recent_menu: bool,
     /// Binds the shown tab's id (`recent`, `saved` or a category's id; `all` for the one tab of a
     /// [`DocumentTabs::Presets`] dialog without categories) to `tab`. An id the dialog does not show is ignored.
     #[prop]
@@ -620,6 +649,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             remember_recent: None,
             saved: None,
             recent: None,
+            recent_menu: false,
             tab: None,
             recent_items: false,
             memory: None,
@@ -715,6 +745,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             remember_recent,
             mut saved,
             recent: mut recent_bound,
+            recent_menu,
             mut tab,
             recent_items,
             memory,
@@ -741,6 +772,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         let memory_cell = memory.as_deref().map(|memory| RefCell::new(memory.clone()));
         let events = RefCell::new(Vec::new());
         let actions = RefCell::new(Vec::new());
+        let recent_action = Cell::new(None);
         let env = Env::of(ui);
         let words = env.words::<NewDocumentWords>();
         let preset_words = env.words::<NewDocumentPresetWords>();
@@ -748,7 +780,14 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         let units = env.units();
         let untitled = words.untitled.as_str().to_owned();
         let shared = Shared {
-            bound: Bound { saved: saved_cell.as_ref(), tab: tab_cell.as_ref(), memory: memory_cell.as_ref(), events: &events, actions: &actions },
+            bound: Bound {
+                saved: saved_cell.as_ref(),
+                tab: tab_cell.as_ref(),
+                memory: memory_cell.as_ref(),
+                events: &events,
+                actions: &actions,
+                recent_action: &recent_action,
+            },
             tabs,
             pictures: pictures.as_deref(),
             setup: &setup,
@@ -756,6 +795,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             grey_create_on_empty_saved,
             categories: &categories,
             recents: &recent,
+            recent_menu,
             recent_items,
             words: &words,
             preset_words: &preset_words,
@@ -823,6 +863,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             requests: shown.requests,
             presets: events,
             actions: actions.into_inner(),
+            recent_action: recent_action.get(),
         }
     }
 }
@@ -851,6 +892,7 @@ pub struct HostedNewDocument<S: DocumentSettings = DocumentOptions> {
     saved: PresetLibrary<S>,
     /// The recent documents the app gave; the app adds the created one itself.
     recent: Vec<S>,
+    recent_action: Option<RecentDocumentAction>,
     /// The shown tab's id.
     tab: String,
     /// The saved-preset edits the app has not taken yet.
@@ -933,6 +975,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
             open: true,
             saved: PresetLibrary::new(),
             recent: Vec::new(),
+            recent_action: None,
             tab,
             events: Vec::new(),
             hold: false,
@@ -981,8 +1024,26 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
     /// Opens with `list` as the recent documents.
     #[must_use]
     pub fn recent(mut self, list: Vec<S>) -> Self {
-        self.recent = list;
+        self.replace_recent(list);
         self
+    }
+
+    /// The Recent list supplied by the app, in the order a menu action indexes.
+    pub fn recent_documents(&self) -> &[S] {
+        &self.recent
+    }
+
+    /// Updates the open dialog's Recent list. A pending edit is discarded when the list changes.
+    pub fn replace_recent(&mut self, list: Vec<S>) {
+        if self.recent_action.is_some() && !same_recent_list(&self.recent, &list) {
+            self.recent_action = None;
+        }
+        self.recent = list;
+    }
+
+    /// Takes the latest Recent menu edit for the app to apply.
+    pub fn take_recent_action(&mut self) -> Option<RecentDocumentAction> {
+        self.recent_action.take()
     }
 
     /// The saved presets as the user left them.
@@ -999,6 +1060,387 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
     /// The picker was cancelled: the request is dropped and Background Contents stays as it was.
     pub fn cancel_color(&mut self) {
         self.requests.cancel_color();
+    }
+}
+
+/// Whether two Recent lists hold the same entries in the same order, keeping unchanged non-reflexive entries
+/// (such as rejected settings containing `f64::NAN`) without treating distinct entries as equal.
+pub(super) fn same_recent_list<S: DocumentSettings>(left: &[S], right: &[S]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same_recent_entry(a, b))
+}
+
+fn same_recent_entry<S: DocumentSettings>(a: &S, b: &S) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == a || b == b {
+        return false;
+    }
+    match (canonical_bytes(a), canonical_bytes(b)) {
+        (Some(left), Some(right)) => left == right && format!("{a:?}") == format!("{b:?}"),
+        _ => false,
+    }
+}
+
+fn canonical_bytes<S: serde::Serialize>(value: &S) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    value.serialize(CanonicalSerializer(&mut out)).ok()?;
+    Some(out)
+}
+
+#[derive(Debug)]
+struct CanonicalError;
+
+impl std::fmt::Display for CanonicalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("canonical serialization failed")
+    }
+}
+
+impl std::error::Error for CanonicalError {}
+
+impl serde::ser::Error for CanonicalError {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+struct CanonicalSerializer<'a>(&'a mut Vec<u8>);
+
+impl CanonicalSerializer<'_> {
+    fn tag(&mut self, tag: u8) {
+        self.0.push(tag);
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+impl<'a> serde::Serializer for CanonicalSerializer<'a> {
+    type Ok = ();
+    type Error = CanonicalError;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(mut self, v: bool) -> Result<(), Self::Error> {
+        self.tag(1);
+        self.0.push(u8::from(v));
+        Ok(())
+    }
+
+    fn serialize_i8(self, v: i8) -> Result<(), Self::Error> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i16(self, v: i16) -> Result<(), Self::Error> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i32(self, v: i32) -> Result<(), Self::Error> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i64(mut self, v: i64) -> Result<(), Self::Error> {
+        self.tag(2);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_i128(mut self, v: i128) -> Result<(), Self::Error> {
+        self.tag(3);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_u8(self, v: u8) -> Result<(), Self::Error> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u16(self, v: u16) -> Result<(), Self::Error> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u32(self, v: u32) -> Result<(), Self::Error> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u64(mut self, v: u64) -> Result<(), Self::Error> {
+        self.tag(4);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_u128(mut self, v: u128) -> Result<(), Self::Error> {
+        self.tag(5);
+        self.0.extend_from_slice(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_f32(mut self, v: f32) -> Result<(), Self::Error> {
+        let bits = if v.is_nan() {
+            f32::NAN.to_bits()
+        } else if v == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            v.to_bits()
+        };
+        self.tag(6);
+        self.0.extend_from_slice(&bits.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_f64(mut self, v: f64) -> Result<(), Self::Error> {
+        let bits = if v.is_nan() {
+            f64::NAN.to_bits()
+        } else if v == 0.0 {
+            0.0f64.to_bits()
+        } else {
+            v.to_bits()
+        };
+        self.tag(7);
+        self.0.extend_from_slice(&bits.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_char(mut self, v: char) -> Result<(), Self::Error> {
+        self.tag(8);
+        self.0.extend_from_slice(&u32::from(v).to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_str(mut self, v: &str) -> Result<(), Self::Error> {
+        self.tag(9);
+        self.bytes(v.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_bytes(mut self, v: &[u8]) -> Result<(), Self::Error> {
+        self.tag(10);
+        self.bytes(v);
+        Ok(())
+    }
+
+    fn serialize_none(mut self) -> Result<(), Self::Error> {
+        self.tag(11);
+        Ok(())
+    }
+
+    fn serialize_some<T: serde::Serialize + ?Sized>(mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(12);
+        value.serialize(self)
+    }
+
+    fn serialize_unit(mut self) -> Result<(), Self::Error> {
+        self.tag(13);
+        Ok(())
+    }
+
+    fn serialize_unit_struct(mut self, name: &'static str) -> Result<(), Self::Error> {
+        self.tag(14);
+        self.bytes(name.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_unit_variant(mut self, name: &'static str, index: u32, variant: &'static str) -> Result<(), Self::Error> {
+        self.tag(15);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: serde::Serialize + ?Sized>(mut self, name: &'static str, value: &T) -> Result<(), Self::Error> {
+        self.tag(16);
+        self.bytes(name.as_bytes());
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: serde::Serialize + ?Sized>(
+        mut self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.tag(17);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        value.serialize(self)
+    }
+
+    fn serialize_seq(mut self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        self.tag(18);
+        Ok(self)
+    }
+
+    fn serialize_tuple(mut self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        self.tag(19);
+        Ok(self)
+    }
+
+    fn serialize_tuple_struct(mut self, name: &'static str, _len: usize) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        self.tag(20);
+        self.bytes(name.as_bytes());
+        Ok(self)
+    }
+
+    fn serialize_tuple_variant(
+        mut self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        self.tag(21);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        Ok(self)
+    }
+
+    fn serialize_map(mut self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        self.tag(22);
+        Ok(self)
+    }
+
+    fn serialize_struct(mut self, name: &'static str, _len: usize) -> Result<Self::SerializeStruct, Self::Error> {
+        self.tag(23);
+        self.bytes(name.as_bytes());
+        Ok(self)
+    }
+
+    fn serialize_struct_variant(
+        mut self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        self.tag(24);
+        self.bytes(name.as_bytes());
+        self.0.extend_from_slice(&index.to_le_bytes());
+        self.bytes(variant.as_bytes());
+        Ok(self)
+    }
+}
+
+impl serde::ser::SerializeSeq for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_element<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTuple for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_element<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTupleStruct for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeTupleVariant for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeMap for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_key<T: serde::Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Self::Error> {
+        self.tag(0xFD);
+        key.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn serialize_value<T: serde::Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFE);
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeStruct for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFD);
+        self.bytes(key.as_bytes());
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeStructVariant for CanonicalSerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error> {
+        self.tag(0xFD);
+        self.bytes(key.as_bytes());
+        value.serialize(CanonicalSerializer(self.0))
+    }
+
+    fn end(mut self) -> Result<(), Self::Error> {
+        self.tag(0xFF);
+        Ok(())
     }
 }
 
@@ -1100,6 +1542,9 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
         self.requests.extend(shown.requests);
         self.events.extend(shown.presets);
         self.actions.extend(shown.actions);
+        if !measuring && let Some(action) = shown.recent_action {
+            self.recent_action = Some(action);
+        }
         match (shown.result, shown.closed) {
             // A held dialog files its answer and stays open until the host answers it.
             (Some(result), _) if self.hold => {
