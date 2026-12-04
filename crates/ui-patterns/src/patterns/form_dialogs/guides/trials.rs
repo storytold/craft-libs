@@ -1,10 +1,13 @@
 //! Trials of the guide dialogs.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
-use super::{GUIDE_LAYOUT_COLOR_KEY, GuideLayoutDialog, GuideLayoutValues, GuideRect, GuideUnits, NewGuideDialog, NewGuideValues};
+use super::{
+    GUIDE_LAYOUT_COLOR_KEY, GuideLayoutDialog, GuideLayoutValues, GuideOrientationChoice, GuideRect, GuideUnits, NewGuideDialog, NewGuideValues,
+    OrientationControl, OrientationOrder,
+};
 use crate::canvas_data::{Guide, GuideColor};
-use crate::contract::{Bind, SaveKey};
-use crate::runtime::env::UnitKind;
+use crate::contract::{Bind, Role, SaveKey};
+use crate::runtime::env::{UnitKind, with_env};
 use crate::runtime::requests::ColorRequest;
 use crate::testing::relations::{aligned_left, grows_with};
 use crate::testing::{Fixture, trial};
@@ -128,6 +131,44 @@ fn a_new_guide_remembers_its_confirmed_values_for_the_next_open() {
 
     reopen(&mut fixture);
     assert_eq!(*values.borrow(), NewGuideValues::new(Axis::Y, typed, GuideColor::Magenta), "Cancel stored nothing: the OK'd values come back");
+}
+
+/// The app's orientation choice decides the order New Guide offers the orientations in: Horizontal first by default,
+/// Vertical first for a video editor's radios; either way each choice is a radio button and a click on it picks it.
+#[trial]
+fn the_app_orientation_choice_orders_the_orientations() {
+    let choices = [
+        (GuideOrientationChoice::default(), ["Horizontal", "Vertical"]),
+        (GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst), ["Vertical", "Horizontal"]),
+    ];
+    for (choice, order) in choices {
+        let values = Rc::new(RefCell::new(NewGuideValues::new(Axis::X, 0.0, GuideColor::Cyan)));
+        let held = Rc::clone(&values);
+        let mut fixture = Fixture::new(move |ui| {
+            let units = GuideUnits::new(UnitKind::Pixels, 3000.0, 2000.0, 300.0);
+            let mut current = held.borrow_mut();
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(choice);
+                },
+                |ui| {
+                    let _ = NewGuideDialog::new(units, Bind::bound(&mut *current)).opened(Bind::given(true)).show(ui);
+                },
+            );
+        });
+        fixture.settle();
+        let [Some(first), Some(second)] = order.map(|label| fixture.by_label(label)) else { panic!("{choice:?} offers both orientations") };
+        assert!(first.rect.max.x <= second.rect.min.x, "{choice:?}: {} stands before {}", order[0], order[1]);
+        let radios = fixture.by_role(Role::RADIO_BUTTON);
+        assert!(
+            [first, second].iter().all(|choice| radios.iter().any(|radio| radio.node == choice.node)),
+            "{choice:?}: each orientation is a radio button"
+        );
+        let vertical = fixture.by_label("Vertical").expect("Vertical is offered");
+        fixture.click(&vertical).settle();
+        assert_eq!(values.borrow().along, Axis::Y, "{choice:?}: a click on Vertical picks it");
+    }
 }
 
 /// Position text that does not parse keeps OK from making a guide at the last good position: nothing is made and the
