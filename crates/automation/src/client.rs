@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use serde_json::{Value, json};
 
 use crate::protocol::REPLY_DEADLINE;
-use crate::security::{AUTH_METHOD, IO_TIMEOUT};
+use crate::security::{AUTH_METHOD, CHALLENGE_METHOD, IO_TIMEOUT, ProofRole, generate_nonce, handshake_proof, proof_matches};
 
 /// How long a call waits for its reply: the server's [`REPLY_DEADLINE`] plus a margin, so the
 /// server's own timeout error arrives before the client gives up.
@@ -24,7 +24,8 @@ pub const MAX_REPLY_BYTES: u64 = 256 << 20;
 pub enum ConnectError {
     /// A socket or read failure: the server was not reached.
     Transport(String),
-    /// The server answered the `auth` request with an error.
+    /// The server answered the sign-in with an error, or (with [`ControlClient::connect_challenged`]) did not prove it
+    /// holds the token.
     Refused(String),
 }
 
@@ -75,6 +76,17 @@ impl ControlClient {
         Self::over(stream).map_err(io)?.sign_in(token)
     }
 
+    /// [`Self::connect`] with the challenge handshake ([`crate::security::ServerHandshake`]): sends
+    /// `auth.challenge {clientNonce}`, checks that the answer's `serverProof` was made with `token`, and only then sends
+    /// `auth {proof}`. Neither the token nor anything derived from it reaches a listener that doesn't hold the token,
+    /// such as another program that took the port of an app that quit. A server that doesn't prove it holds the token
+    /// is `Refused`, and the connection is closed before the client's proof is sent.
+    pub fn connect_challenged(addr: SocketAddr, token: &str) -> Result<Self, ConnectError> {
+        let io = |e: std::io::Error| ConnectError::Transport(e.to_string());
+        let stream = std::net::TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(io)?;
+        Self::over(stream).map_err(io)?.sign_in_challenged(token)
+    }
+
     /// A client over a connected `stream`, not yet signed in.
     fn over(stream: std::net::TcpStream) -> std::io::Result<Self> {
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
@@ -93,6 +105,48 @@ impl ControlClient {
             self.read_reply(1, None).and_then(|_| Err(Failure::Io("reply before the sign-in".into())))
         };
         match auth {
+            Ok(_) => Ok(self),
+            Err(Failure::Reply(why)) => Err(ConnectError::Refused(why)),
+            Err(Failure::Io(why)) => {
+                self.close();
+                Err(ConnectError::Transport(why))
+            }
+        }
+    }
+
+    /// The challenge handshake of [`Self::connect_challenged`]: request 0 is the challenge, request 1 the proof.
+    fn sign_in_challenged(mut self, token: &str) -> Result<Self, ConnectError> {
+        let refused = |mut client: Self, why: &str| {
+            client.close();
+            Err(ConnectError::Refused(why.to_owned()))
+        };
+        let client_nonce = match generate_nonce() {
+            Ok(nonce) => nonce,
+            Err(e) => return refused(self, &e.to_string()),
+        };
+        let challenge = if self.is_usable() {
+            self.round_trip(0, CHALLENGE_METHOD, json!({"clientNonce": client_nonce}), None)
+        } else {
+            self.read_reply(0, None).and_then(|_| Err(Failure::Io("reply before the sign-in".into())))
+        };
+        let challenge = match challenge {
+            Ok(challenge) => challenge,
+            Err(Failure::Reply(why)) => return refused(self, &why),
+            Err(Failure::Io(why)) => {
+                self.close();
+                return Err(ConnectError::Transport(why));
+            }
+        };
+        let field = |name: &str| challenge.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let (server_nonce, server_proof) = (field("serverNonce"), field("serverProof"));
+        if !proof_matches(token, ProofRole::Server, &client_nonce, &server_nonce, &server_proof) {
+            return refused(self, "the server did not prove it holds the token");
+        }
+        let proof = match handshake_proof(token, ProofRole::Client, &client_nonce, &server_nonce) {
+            Ok(proof) => proof,
+            Err(e) => return refused(self, &e.to_string()),
+        };
+        match self.round_trip(1, AUTH_METHOD, json!({"proof": proof}), None) {
             Ok(_) => Ok(self),
             Err(Failure::Reply(why)) => Err(ConnectError::Refused(why)),
             Err(Failure::Io(why)) => {
