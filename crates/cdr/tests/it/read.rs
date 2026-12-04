@@ -1,7 +1,7 @@
 //! Reading synthetic drawings of every version the reader takes, plain and compressed, and
 //! hostile files.
 
-use craft_cdr::model::{Blend, Cap, Color, Flags, Geometry, Join, LayerKind, Matrix, Object, Segment};
+use craft_cdr::model::{Blend, Cap, Color, Flags, Geometry, Join, LayerKind, LeftOut, Matrix, Object, Segment};
 use craft_cdr::synth::{self, V, chunk, list};
 use craft_cdr::{Error, Limits, Warning, preview, read};
 use proptest::prelude::*;
@@ -187,6 +187,7 @@ fn version_3_object_types_count_from_0() {
     assert!(matches!(s[0].geometry, Geometry::Rect { .. }) && matches!(s[1].geometry, Geometry::Ellipse { .. }));
     assert!(matches!(&s[2].geometry, Geometry::Path(p) if p.subpaths.len() == 1));
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { text: 1, bitmaps: 1, ..LeftOut::default() });
 }
 
 #[test]
@@ -389,11 +390,18 @@ fn version_1_arcs_and_text_are_left_out_with_a_warning() {
     let whole = synth::wl_object(WlShape::Ellipse { w: 40.0, h: 40.0, angles: (900, 900) }, unit, None, None);
     let mut other = synth::wl_object(WlShape::Text, unit, None, None);
     other[60] = 9;
-    for (records, kept) in [(vec![arc], 0), (vec![whole], 1), (vec![synth::wl_object(WlShape::Text, unit, None, None)], 0), (vec![other], 0)] {
+    let (none, text, other_kind) = (LeftOut::default(), LeftOut { text: 1, ..LeftOut::default() }, LeftOut { other: 1, ..LeftOut::default() });
+    for (records, kept, left_out) in [
+        (vec![arc], 0, other_kind),
+        (vec![whole], 1, none),
+        (vec![synth::wl_object(WlShape::Text, unit, None, None)], 0, text),
+        (vec![other], 0, other_kind),
+    ] {
         let d = read(&synth::wl_file(b'e', (612.0, 792.0), &records), Limits::default()).unwrap();
         assert_eq!(wl_objects(&d).len(), kept);
         assert_eq!(d.warnings.contains(&Warning::UnsupportedObjects), kept == 0);
         assert!(!d.warnings.contains(&Warning::Damaged));
+        assert_eq!(d.left_out, left_out, "{kept}");
     }
 }
 
@@ -1341,12 +1349,69 @@ fn a_missing_or_repeating_clipped_group_keeps_the_container() {
     let d = read(&clip_drawing(1100, vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])], vec![missing]), Limits::default()).unwrap();
     assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
     assert_eq!(d.warnings, vec![Warning::Damaged]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
     let inner = clip_rect(v, 10.0, &[synth::container(0x77)], [0.0, 0.0]);
     let outer = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
     let d = read(&clip_drawing(1100, vec![(0x77, vec![inner])], vec![outer]), Limits::default()).unwrap();
     let [Object::Clip { objects: clipped, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{:?}", d.pages[0].layers[0].objects) };
     assert!(matches!(clipped.as_slice(), [Object::Shape(_)]), "{clipped:?}");
     assert_eq!(d.warnings, vec![Warning::TooDeep]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A container whose clipped group's objects were all left out reads as a plain shape and is
+/// counted, beside the objects by kind; one whose group holds no objects, or keeps one object it
+/// reads, is not counted.
+#[test]
+fn a_container_that_lost_what_it_clips_is_counted() {
+    let v = V(1100);
+    let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
+    let container = |id: u32| clip_rect(v, 40.0, &[synth::container(id)], [0.0, 0.0]);
+    let groups = vec![
+        (1, vec![raw(4), raw(5)]),
+        (2, vec![list(b"grp ", vec![])]),
+        (3, vec![raw(4), clip_rect(v, 10.0, &[], [0.0, 0.0])]),
+        // An object whose record is missing is damage, and is left out too.
+        (4, vec![list(b"obj ", vec![])]),
+    ];
+    let d = read(&clip_drawing(1100, groups, vec![container(1), container(2), container(3), container(4)]), Limits::default()).unwrap();
+    let objects = &d.pages[0].layers[0].objects;
+    assert!(matches!(objects.as_slice(), [Object::Shape(_), Object::Shape(_), Object::Clip { .. }, Object::Shape(_)]), "{objects:?}");
+    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 1, emptied_clips: 2, ..LeftOut::default() });
+}
+
+/// The objects of a clipped group cut off at the clipped chunk limit count with its container
+/// only, not by kind.
+#[test]
+fn a_group_cut_off_at_the_limit_counts_with_its_container() {
+    let v = V(1100);
+    let mut contents = vec![synth::object(v, 4, &[(30, vec![0; 8])], None)];
+    contents.extend((0..50).map(|_| list(b"grp ", vec![])));
+    let file = clip_drawing(1100, vec![(0x77, contents)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 1, emptied_clips: 1, ..LeftOut::default() });
+    let d = read(&file, Limits { clipped_chunks: 30, ..Limits::default() }).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
+    // The walk passed the text before it stopped among the empty groups.
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects, Warning::TooDeep]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A guideline is not artwork: a container whose clipped group holds only a guideline is not
+/// counted when the guideline is past the object limit, as it is not when the guideline is read.
+#[test]
+fn a_guideline_past_the_object_limit_does_not_empty_a_container() {
+    let v = V(1100);
+    let mut guide = vec![0; 12];
+    guide.extend(90_000_000i32.to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0)].concat());
+    let contents = vec![synth::object(v, 0x16, &[(16000, guide)], None)];
+    let file = clip_drawing(1100, vec![(0x77, contents)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    for limits in [Limits::default(), Limits { objects: 1, ..Limits::default() }] {
+        let d = read(&file, limits).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
+        assert_eq!(d.left_out, LeftOut::default(), "{limits:?}");
+    }
 }
 
 /// Each chunk of a clipped group counts toward the clipped chunk limit every time a container
@@ -1375,6 +1440,7 @@ fn containers_naming_one_group_stop_at_the_clipped_chunk_limit() {
     let layer = &d.pages[0].layers[0];
     assert_eq!((layer.objects.len(), count(&layer.objects), layer.guides.len()), (20, 5, 5));
     assert_eq!(d.warnings, vec![Warning::TooDeep]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 15, ..LeftOut::default() });
 }
 
 /// The chunks an object of a clipped group keeps for itself count toward the clipped chunk limit
@@ -1780,6 +1846,22 @@ fn linked_groups_are_left_out_with_a_warning() {
     let d = read(&file, Limits::default()).unwrap();
     assert!(d.pages[0].layers[0].objects.is_empty());
     assert!(d.warnings.contains(&Warning::UnsupportedObjects));
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+}
+
+/// The objects left out are counted by kind: text (type 4), bitmaps (type 5) and the types the
+/// reader does not know; the shapes read are not counted.
+#[test]
+fn objects_left_out_are_counted_by_kind() {
+    let v = V(1100);
+    let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
+    let rect = clip_rect(v, 10.0, &[], [0.0, 0.0]);
+    let objects = vec![raw(4), rect, raw(5), raw(4), raw(0x30), raw(5), raw(5), list(b"lnkg", vec![raw(1)])];
+    let d = read(&clip_drawing(1100, Vec::new(), objects), Limits::default()).unwrap();
+    assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
+    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 3, linked_groups: 1, other: 1, emptied_clips: 0 });
+    assert_eq!(d.left_out.objects(), 7);
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
 }
 
 #[test]

@@ -44,6 +44,7 @@ fn one_layer(objects: Vec<Object>) -> Drawing {
         master: Vec::new(),
         guides: Vec::new(),
         warnings: Vec::new(),
+        left_out: Default::default(),
     }
 }
 
@@ -119,6 +120,7 @@ fn everything() -> Drawing {
         master: vec![desktop],
         guides: vec![Guideline { at: pt(254_000, 0), angle: 90.0, hidden: false }],
         warnings: Vec::new(),
+        left_out: Default::default(),
     }
 }
 
