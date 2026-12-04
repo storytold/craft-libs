@@ -61,19 +61,75 @@ pub fn write_connection(dir: &Path, c: &Connection) -> std::io::Result<()> {
 
 /// Publishes `c` in `dir` (created if missing) only if the connection file is absent.
 /// Returns `true` when published and `false` when the destination already exists.
+/// The file is staged beside the destination and hard-linked into place. On a volume without hard
+/// links (exFAT, for example) it is created in place with create-new instead, which still never
+/// replaces an existing file.
 pub fn publish_connection_if_absent(dir: &Path, c: &Connection) -> std::io::Result<bool> {
+    publish_if_absent_with(dir, c, |from, to| std::fs::hard_link(from, to))
+}
+
+/// [`publish_connection_if_absent`] with `link` in place of [`std::fs::hard_link`].
+fn publish_if_absent_with(dir: &Path, c: &Connection, link: impl Fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<bool> {
     std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
     let path = dir.join(CONNECTION_FILE);
     let text = serde_json::to_string_pretty(c).map_err(|e| io_error(&path, e))?;
     let temp = dir.join(craft_atomic::temp_name(CONNECTION_FILE));
     craft_atomic::write_new(&temp, text.as_bytes()).map_err(|e| io_error(&temp, e))?;
-    let published = std::fs::hard_link(&temp, &path);
+    let published = link(&temp, &path);
     let _ = std::fs::remove_file(&temp);
+    let published = match published {
+        // Any entry at the path, a dangling link included, counts as a published file.
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&path).is_ok() => {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => craft_atomic::write_new(&path, text.as_bytes()),
+        other => other,
+    };
     match published {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(io_error(&path, e)),
     }
+}
+
+/// Replaces a connection file in `dir` that does not read as a connection (another version,
+/// damaged) with `c`. The file is first renamed aside, so a connection another instance publishes
+/// in the meantime is not overwritten: one found aside is put back, and `c` is published only if
+/// the destination is still absent. A connection found aside whose port no longer answers (its
+/// window closed meanwhile) is dropped. Returns whether `c` was published.
+pub fn replace_unreadable_connection(dir: &Path, c: &Connection) -> std::io::Result<bool> {
+    let path = dir.join(CONNECTION_FILE);
+    let aside = dir.join(craft_atomic::temp_name(CONNECTION_FILE));
+    match std::fs::rename(&path, &aside) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return publish_connection_if_absent(dir, c),
+        Err(e) => return Err(io_error(&path, e)),
+    }
+    if read_aside(&aside).is_some_and(|found| probe(found.port, PROBE_TIMEOUT)) {
+        // Another instance published between the check and the rename: its file goes back, and is
+        // kept aside on any error rather than deleted.
+        let restored = match std::fs::hard_link(&aside, &path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(_) if std::fs::symlink_metadata(&path).is_ok() => Ok(()),
+            Err(_) => std::fs::rename(&aside, &path),
+        };
+        restored.map_err(|e| io_error(&path, e))?;
+        let _ = std::fs::remove_file(&aside);
+        return Ok(false);
+    }
+    let _ = std::fs::remove_file(&aside);
+    publish_connection_if_absent(dir, c)
+}
+
+/// The connection in the renamed connection file at `path`, read as [`read_connection`] reads one.
+fn read_aside(path: &Path) -> Option<Connection> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_CONNECTION_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice::<Connection>(&bytes).ok().filter(|c| c.version == CONNECTION_VERSION && c.port != 0)
 }
 
 /// The connection published in `dir`, if any. A file of another version, with port 0, or one
@@ -129,4 +185,70 @@ pub fn remove_stale_connection(dir: &Path) {
 /// Whether something accepts connections on loopback `port` within `timeout`; port 0 never does.
 pub fn probe(port: u16, timeout: Duration) -> bool {
     port != 0 && TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), timeout).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_hard_links(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "hard links are not supported"))
+    }
+
+    /// On a volume without hard links the connection is still published when absent, an existing
+    /// one is kept, and no temporary file stays behind.
+    #[test]
+    fn publishing_if_absent_works_without_hard_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Connection::new(7878, dir.path().join(TOKEN_FILE), "first");
+        assert!(publish_if_absent_with(dir.path(), &first, no_hard_links).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(first.clone()));
+        let other = Connection::new(7979, dir.path().join(TOKEN_FILE), "other");
+        assert!(!publish_if_absent_with(dir.path(), &other, no_hard_links).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(first));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "temporary files are removed");
+    }
+
+    /// An unreadable file is replaced; a connection published in its place before the replacement
+    /// is kept; a missing file is published.
+    #[test]
+    fn replacing_an_unreadable_connection_keeps_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONNECTION_FILE);
+        let mine = Connection::new(7878, dir.path().join(TOKEN_FILE), "mine");
+        std::fs::write(&path, b"invalid connection").unwrap();
+        assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
+
+        let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let live_port = live.local_addr().unwrap().port();
+        let newer = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(live_port, dir.path().join(TOKEN_FILE), "newer") };
+        write_connection(dir.path(), &newer).unwrap();
+        assert!(!replace_unreadable_connection(dir.path(), &mine).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(newer.clone()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing stays aside");
+
+        // The newer window closed while its file was aside: the stale record is not put back.
+        drop(live);
+        assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(mine.clone()));
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(mine));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "temporary files are removed");
+    }
+
+    /// Without hard links, a dangling link at the connection path counts as a published file and
+    /// is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn publishing_without_hard_links_does_not_follow_a_dangling_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere.json");
+        std::os::unix::fs::symlink(&target, dir.path().join(CONNECTION_FILE)).unwrap();
+        let c = Connection::new(7878, dir.path().join(TOKEN_FILE), "c");
+        assert!(!publish_if_absent_with(dir.path(), &c, no_hard_links).unwrap());
+        assert!(!target.exists(), "the link target is not created");
+    }
 }

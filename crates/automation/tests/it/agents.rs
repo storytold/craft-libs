@@ -397,11 +397,32 @@ fn recovery_requires_the_listeners_token_and_keeps_the_problem_across_folder_cha
     assert_eq!(read_connection(dir.path()).unwrap(), None);
 
     std::fs::remove_dir(&token_file).unwrap();
+    // A file over the token file limit is refused even when it holds the token, as a client refuses it.
+    write_private(&token_file, format!("{}{}", original.trim(), " ".repeat(8192)).as_bytes());
+    first.sync(Some(&folders), &host);
+    assert!(matches!(first.status().problem, Some(LinkProblem::Publish(_))), "{:?}", first.status());
+    assert_eq!(read_connection(dir.path()).unwrap(), None);
+
     std::fs::write(&token_file, format!("  {}\n", original.trim().to_ascii_uppercase())).unwrap();
     let recovered = first.sync(Some(&folders), &host);
     assert!(recovered.changed && recovered.requests.is_none() && !recovered.stopped);
     assert_eq!(first.status().problem, None);
     assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, first_port);
+}
+
+/// Creates `path` holding `bytes`, readable by its owner only, as the app creates a token file.
+fn write_private(path: &std::path::Path, bytes: &[u8]) {
+    #[cfg(windows)]
+    {
+        use craft_platform::owner_only;
+        owner_only::create_private_file(path, &owner_only::current_user_sid().unwrap(), bytes).unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).unwrap().write_all(bytes).unwrap();
+    }
 }
 
 /// Allow Agent Control off, no settings folder and an unusable token file each keep agents out: no channel, no file,

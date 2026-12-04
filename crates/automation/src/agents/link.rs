@@ -10,7 +10,10 @@ use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde::{Serialize, Serializer};
 
-use super::{AgentSettings, Connection, TOKEN_FILE, publish_connection_if_absent, read_connection, remove_connection, write_connection};
+use super::{
+    AgentSettings, Connection, TOKEN_FILE, publish_connection_if_absent, read_connection, remove_connection, replace_unreadable_connection,
+    write_connection,
+};
 use crate::control::ControlRequest;
 use crate::security;
 use crate::server::{self, Listening};
@@ -303,16 +306,17 @@ impl AgentLink {
             Ok(Some(_)) => Ok(()),
             Ok(None) => {
                 let token_file = running.dir.join(TOKEN_FILE);
-                std::fs::read_to_string(&token_file).and_then(|token| {
-                    if token.trim().to_ascii_lowercase() != running.token {
+                // Read and checked as a client reads it: a regular file of at most 4 KiB holding a valid token.
+                crate::security::read_token_file(&token_file).map_err(|e| std::io::Error::other(e.to_string())).and_then(|token| {
+                    if token.to_ascii_lowercase() != running.token {
                         return Err(std::io::Error::other("the token file no longer matches the running server"));
                     }
                     let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
-                    if publish_connection_if_absent(&running.dir, &connection)? {
-                        log::info!("agent connection on {} published again", running.server.addr);
-                    } else if matches!(read_connection(&running.dir), Ok(None)) {
-                        // A file that does not read as a connection (another version, damaged) is replaced.
-                        write_connection(&running.dir, &connection)?;
+                    let published = publish_connection_if_absent(&running.dir, &connection)?
+                        // A file that does not read as a connection (another version, damaged) is replaced, and one
+                        // that vanished is published again, without overwriting a connection published since.
+                        || (matches!(read_connection(&running.dir), Ok(None)) && replace_unreadable_connection(&running.dir, &connection)?);
+                    if published {
                         log::info!("agent connection on {} published again", running.server.addr);
                     }
                     Ok(())
