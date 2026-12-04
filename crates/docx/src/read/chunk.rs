@@ -141,6 +141,9 @@ impl Reader<'_> {
         self.chunks.left = left;
         self.chunks.bytes = bytes;
         self.chunks.graphic = graphic;
+        // Its comments, and those its own chunks brought in, come along with their extensions.
+        let extensions: usize = doc.comments.values().filter_map(|c| c.extensions.as_ref()).map(String::len).sum();
+        self.chunks.extensions = self.chunks.extensions.saturating_sub(extensions);
         Some(doc)
     }
 }
@@ -158,6 +161,9 @@ pub(crate) struct ChunkState<'a> {
     /// XML elements left in the file's budget: nested packages share their container's
     /// ([`crate::xml::MAX_ELEMENTS_TOTAL`]), not one of their own.
     pub elements: usize,
+    /// Comment extension markup bytes left in the file's budget
+    /// ([`super::meta::MAX_COMMENT_EXTENSIONS`]): nested documents' count against it too.
+    pub extensions: usize,
     /// How deep in nested WordprocessingML chunks this reader is.
     pub nesting: u8,
     /// The XML depth its stories start at (a nested document's: that of the chunk naming it).
@@ -172,6 +178,7 @@ impl<'a> ChunkState<'a> {
             bytes: MAX_TOTAL,
             graphic: super::MAX_GRAPHIC_WORK,
             elements: crate::xml::MAX_ELEMENTS_TOTAL,
+            extensions: super::meta::MAX_COMMENT_EXTENSIONS,
             nesting: 0,
             depth: 0,
             import,
@@ -381,5 +388,53 @@ mod tests {
             assert_eq!(has(&doc, "sibling"), included, "budget {cap}");
             assert_eq!(pkg.elements_left(), remaining, "budget {cap}");
         }
+    }
+
+    /// A package with one comment whose extension list holds a reaction, and `body` beside its
+    /// mark; `chunk`, when given, is the nested package `rIdC` names.
+    fn commented(body: &str, chunk: Option<&[u8]>) -> Vec<u8> {
+        let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
+        let rel = |id: &str, ty: &str, target: &str| format!(r#"<Relationship Id="{id}" Type="{ty}" Target="{target}"/>"#);
+        let rels =
+            |inner: String| format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{inner}</Relationships>"#);
+        let doc_rels = [
+            rel("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments", "comments.xml"),
+            rel("rId2", "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds", "commentsIds.xml"),
+            rel("rId3", "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible", "commentsExtensible.xml"),
+            rel("rIdC", crate::package::rt::AF_CHUNK, "afchunk.docx"),
+        ];
+        let mut files: Vec<(&str, Vec<u8>)> = vec![
+            ("_rels/.rels", rels(rel("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument", "word/document.xml")).into_bytes()),
+            ("word/document.xml", format!(r#"<w:document {w}><w:body><w:p><w:commentRangeStart w:id="0"/><w:r><w:t>Text</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>{body}</w:body></w:document>"#).into_bytes()),
+            ("word/_rels/document.xml.rels", rels(doc_rels.concat()).into_bytes()),
+            ("word/comments.xml", format!(r#"<w:comments {w}><w:comment w:id="0" w:author="Ann"><w:p w14:paraId="11111111"><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#).into_bytes()),
+            ("word/commentsIds.xml", br#"<c:commentsIds xmlns:c="http://schemas.microsoft.com/office/word/2016/wordml/cid"><c:commentId c:paraId="11111111" c:durableId="5A1B2C3D"/></c:commentsIds>"#.to_vec()),
+            ("word/commentsExtensible.xml", br#"<x:commentsExtensible xmlns:x="http://schemas.microsoft.com/office/word/2018/wordml/cex" xmlns:cr="http://schemas.microsoft.com/office/comments/2020/reactions"><x:commentExtensible x:durableId="5A1B2C3D"><x:extLst><cr:reactions><cr:reaction reactionType="1"/></cr:reactions></x:extLst></x:commentExtensible></x:commentsExtensible>"#.to_vec()),
+        ];
+        if let Some(chunk) = chunk {
+            files.push(("word/afchunk.docx", chunk.to_vec()));
+        }
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            zw.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(&bytes).unwrap();
+        }
+        zw.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_nested_documents_comment_extensions_count_against_the_files_budget() {
+        let inner = commented("", None);
+        // The same document in twice, after the outer one's own comment.
+        let outer = commented(r#"<w:altChunk r:id="rIdC"/><w:altChunk r:id="rIdC"/>"#, Some(&inner));
+        let read = |bytes: &[u8], extensions| {
+            let (d, ..) = super::super::read_opened_in(&Package::open(bytes).unwrap(), ChunkState { extensions, ..ChunkState::new(None) }).unwrap();
+            d.comments.values().filter_map(|c| c.extensions.clone()).collect::<Vec<_>>()
+        };
+        let one = read(&inner, super::super::meta::MAX_COMMENT_EXTENSIONS).concat().len();
+        assert!(one > 0, "the nested document keeps its list on its own");
+        assert_eq!(read(&outer, super::super::meta::MAX_COMMENT_EXTENSIONS).len(), 3, "all three lists fit the whole budget");
+        // What the first nested document kept is spent for the second.
+        assert_eq!(read(&outer, 2 * one).len(), 2, "nested documents get no budget of their own");
     }
 }

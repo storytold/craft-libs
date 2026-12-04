@@ -74,8 +74,8 @@ mod zoom_motion;
 
 pub use momentary::{Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
 pub use navigate::{
-    Autoscroll, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis, WheelAction,
-    WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
+    Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis,
+    WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
 pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
@@ -201,7 +201,7 @@ pub struct Canvas<'a> {
     /// the canvas runs them in this pass, in order and before the ones fired to it, as it runs those. A
     /// [`ViewRequest::Command`] eases as a fired command does; a [`ViewRequest::Place`] that moves the view makes the
     /// pass's view jump. A measuring run runs none. The app asks for them until a pass that is not a measuring run
-    /// showed the canvas, then drops them.
+    /// showed the canvas, then drops them. A captured Hand overview ignores view commands until the gesture ends.
     #[prop]
     queued: &'a [ViewRequest],
     /// The user's navigation options: how the wheel and a pinch move the view ([`WheelNavigation`]), whether a zoom
@@ -337,6 +337,8 @@ struct Settled {
     easing: bool,
     /// This pass applied a wheel, pinch or command zoom, independently of fitting or placement.
     zoomed: bool,
+    /// Reset Rotation was requested, including when the view was already upright.
+    rotation_reset: bool,
     /// The keys the canvas leaves to its body.
     keys: BodyKeys,
     /// The wheel share the canvas took this pass, handed on to its body.
@@ -452,9 +454,9 @@ impl<'a> Canvas<'a> {
     }
 
     /// Publishes the view commands' state for this canvas and applies the ones the app queued, then the ones routed to
-    /// it, in order, to `view`: the view they ask for, how the pass moves to it, whether it zoomed, and whether a fired command (the
-    /// user's, by key or button) changed it.
-    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool, bool)> {
+    /// it, in order, to `view`: the view they ask for, how the pass moves to it, whether it zoomed,
+    /// whether a fired command changed it, and whether Reset Rotation was requested.
+    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool, bool, bool)> {
         self.props.command_scope?;
         let pixels_per_point = cx.env.scale().0;
         let scheme = cx.env.get::<ZoomScheme>();
@@ -465,9 +467,11 @@ impl<'a> Canvas<'a> {
         }
         let (view, document) = target?;
         let (mut next, mut zoomed, mut placed) = (view, false, false);
+        let mut rotation_reset = false;
         let queued = if measure::active(&cx.core.ctx) { &[][..] } else { self.queued };
         for request in queued {
             let command = request.command();
+            rotation_reset |= command == ViewCommands::ResetRotation;
             let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             match request {
                 ViewRequest::Command(_) => zoomed |= changed && command.zooms(),
@@ -476,6 +480,7 @@ impl<'a> Canvas<'a> {
         }
         let mut fired = false;
         while let Some((command, _)) = cx.take_command::<ViewCommands>() {
+            rotation_reset |= command == ViewCommands::ResetRotation;
             let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             fired |= changed;
             zoomed |= changed && command.zooms();
@@ -487,7 +492,7 @@ impl<'a> Canvas<'a> {
         } else {
             CommandMotion::Keep
         };
-        (next != view || zoomed).then_some((next, motion, zoomed, fired))
+        (next != view || zoomed || rotation_reset).then_some((next, motion, zoomed, fired, rotation_reset))
     }
 
     /// The target the app gave, fitted with the theme's margin (`space.inset.fit`).
@@ -508,6 +513,23 @@ impl<'a> Canvas<'a> {
     /// What bounds the view with Overscroll off: the document's size and how far past its edges it may scroll.
     fn scroll_bounds(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
         self.target(cx)
+    }
+
+    /// Page keys and wheel scrolling opt into the bars' Overscroll-on range at their input steps.
+    fn limit_scroll(&self, view: &mut CanvasView) {
+        if self.navigation.overscroll
+            && let Some(document) = self.document_size()
+        {
+            CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, document));
+        }
+    }
+
+    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size) -> bool {
+        let moved = key.apply(view, document);
+        if matches!(key, PageKey::Scroll(_)) {
+            self.limit_scroll(view);
+        }
+        moved
     }
 
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
@@ -545,15 +567,19 @@ impl<'a> Canvas<'a> {
         let mut zoom_anchor = None;
         let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
+        // A captured overview owns the transform until its gesture ends. Consume the share and
+        // cancel any motion still owed so it cannot change the fitted view after the gesture.
+        let freeze_wheel = ToolHost::freezes_wheel(&ctx, id);
+        halt |= freeze_wheel;
         // A share of a gesture the body claimed (`CanvasSpace::claim_wheel`) goes to the body alone: the view stays, and
         // the motion the eased wheel and the eased wheel zoom still owe is dropped.
-        if crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
+        if freeze_wheel || crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
             motion.glide.stop();
             cx.stop_wheel_ease();
             motion.wheel_zoom.stop_if(true);
             motion.wheel = WheelNavigation::default();
         }
-        if let Some(wheel) = wheel.as_ref().filter(|wheel| !wheel.claimed) {
+        if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
             jumped |= read.jumped;
@@ -573,6 +599,7 @@ impl<'a> Canvas<'a> {
             let step = cx.ease_wheel(line_pan);
             if step != Vec2::ZERO {
                 pan(&mut view, step);
+                self.limit_scroll(&mut view);
                 jumped = true;
             }
             if step != Vec2::ZERO || line_pan != Vec2::ZERO {
@@ -583,6 +610,7 @@ impl<'a> Canvas<'a> {
         let glide = if halt { Vec2::ZERO } else { motion.glide.step(now) };
         if glide != Vec2::ZERO {
             pan(&mut view, glide);
+            self.limit_scroll(&mut view);
             jumped = true;
         }
         if motion.glide.gliding() {
@@ -634,7 +662,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
-                let paged = key.apply(&mut view, document);
+                let paged = self.apply_page_key(&mut view, key, document);
                 jumped |= paged;
                 navigated |= paged;
             }
@@ -649,16 +677,23 @@ impl<'a> Canvas<'a> {
             steer = Some(Steer::Stop);
         }
         let before = view;
-        if let Some((next, motion, command_zoomed, fired)) = self.view_commands(cx, Some(view)) {
+        let mut rotation_reset = false;
+        // Publish view commands as disabled while the Hand overview owns this transform. Requests queued
+        // by the app and commands routed to the canvas must both leave the captured view alone.
+        let command_view = (!freeze_wheel).then_some(view);
+        if let Some((next, motion, command_zoomed, fired, reset)) = self.view_commands(cx, command_view) {
+            rotation_reset = reset;
             zoomed |= command_zoomed;
             navigated |= fired;
             // A view command's zoom keeps its own point (the centre), not the wheel's.
             if next.zoom != view.zoom {
                 zoom_anchor = None;
             }
+            // A reset at zero still notifies Rotate View, without stopping another tool's view motion.
+            let command_changed = next != view || command_zoomed;
             view = next;
-            halt = true;
-            stop_zoom_ease = true;
+            halt |= command_changed;
+            stop_zoom_ease |= command_changed;
             match motion {
                 CommandMotion::Ease if self.navigation.animated_zoom => {
                     // A zoom that keeps the centre eases about it; one that moves the centre (Fit on Screen) eases
@@ -670,7 +705,8 @@ impl<'a> Canvas<'a> {
                 _ => {}
             }
         }
-        let target = clamped(view, self.scroll_bounds(cx), &self.navigation);
+        let bounds = self.scroll_bounds(cx);
+        let target = clamped(view, bounds, &self.navigation);
         let navigated = navigated && target != at_start;
         if glide != Vec2::ZERO {
             motion.glide.moved(target != before_glide);
@@ -696,11 +732,16 @@ impl<'a> Canvas<'a> {
             None => {}
         }
         let shown = motion.animation.shown(&target, progress);
+        // Zoom and centre interpolate independently: valid endpoints can still lose the image strip in between.
+        // Constrain only the displayed image view; the requested target and other bounds policies stay as settled.
+        let image_bounds = bounds.filter(|target| target.scroll == ScrollBounds::Image);
+        let shown = clamped(shown, image_bounds, &self.navigation);
+        motion.animation.record_shown(image_bounds.map(|_| shown));
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
         let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
-        Settled { target, shown, easing, zoomed, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor, navigated }
+        Settled { target, shown, easing, zoomed, rotation_reset, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor, navigated }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -754,6 +795,9 @@ impl<'a> Canvas<'a> {
             view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(degrees, view.flip_x));
             read.jumped = true;
             read.zoomed = true;
+        }
+        if read.jumped && !read.zoomed {
+            self.limit_scroll(view);
         }
         motion.glide.read(wheel, now, !read.zoomed && self.navigation.touchpad_glide);
         read
@@ -870,6 +914,7 @@ impl<'a> Canvas<'a> {
         }
         let space = space
             .with_keys(keys)
+            .with_rotation_reset(self.settled.is_some_and(|settled| settled.rotation_reset))
             .with_document(self.document_size())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
             .with_pasteboard(self.pasteboard)
@@ -1417,8 +1462,13 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
+        let document = DocRect::from_origin_size(Point::ZERO, target.document);
+        if target.scroll == ScrollBounds::Image {
+            CanvasScrollbars::clamp_image(&mut view, document);
+        } else {
+            let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
+        }
     }
     view
 }
