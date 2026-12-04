@@ -405,6 +405,27 @@ fn only_indexed_colors_read_a_palette() {
     assert_eq!(images(&d)[0].raster.pixels, Pixels::Gray(vec![7]));
 }
 
+#[test]
+fn a_length_of_the_pixels_past_the_record_is_damage() {
+    // A 1 × 1 grayscale record stores one row of 4 bytes; a length of the pixels of 8 runs past
+    // the record's end.
+    let v = V(1300);
+    let gray = Bitmap { model: 5, bpp: 8, width: 1, height: 1, palette: vec![], rows: vec![vec![7]] };
+    let mut bytes = match synth::bmp(v, 1, &gray, None) {
+        synth::Node::Chunk(_, b) => b,
+        synth::Node::List(..) => panic!("list"),
+    };
+    let rec = 8 + 32;
+    bytes[rec + 42..rec + 46].copy_from_slice(&8u32.to_le_bytes());
+    let object = || synth::bitmap_object(v, 1, (0.0, 1.0), (1.0, 0.0), None);
+    let d = read(&drawing(1300, vec![chunk(b"bmp ", bytes)], vec![object()]), Limits::default()).unwrap();
+    assert!(images(&d).is_empty() && d.warnings == vec![Warning::Damaged], "{:?}", d.warnings);
+    // The length the record holds reads as before.
+    let d = read(&drawing(1300, vec![synth::bmp(v, 1, &gray, None)], vec![object()]), Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    assert_eq!(images(&d)[0].raster.pixels, Pixels::Gray(vec![7]));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 

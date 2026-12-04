@@ -720,7 +720,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::UnsupportedObjects);
         }
         // A 1-bit bitmap's black pixels take the outline's color and its white pixels the fill
-        // (R79); an object with neither, nor a style, shows them black and white.
+        // (R79). Black and white are the defaults only when the object carries no fill, no
+        // outline and no style; otherwise a paint it resolves to none of leaves those pixels clear.
         let mono = matches!(raster.pixels, Pixels::Mono(_)).then(|| {
             if [ARG_FILL, ARG_OUTLINE, ARG_STYLE].iter().any(|&a| loda.arg(a).is_some()) {
                 Mono { foreground: outline.as_ref().map(|o| o.color.clone()), background: fill.clone() }

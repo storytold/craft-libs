@@ -216,8 +216,9 @@ pub struct Image {
 
 /// The colors of a 1-bit bitmap's pixels (R79): the object's outline color for the black
 /// (foreground) pixels and its fill for the white (background) pixels. `None` leaves those pixels
-/// clear. An object that carries neither a fill nor an outline, nor a style that gives one, shows
-/// its pixels black and white.
+/// clear. Black and white are the defaults only for an object that carries no fill, no outline and
+/// no style; otherwise the colors are the fill and outline the object resolves to, and a color it
+/// resolves to none of is `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mono {
     pub foreground: Option<Color>,

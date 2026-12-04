@@ -109,7 +109,8 @@ struct Record<'a> {
 /// pixels from the tag, the color model, 4 bytes, the width and height, 4 bytes, bits a pixel, the
 /// length of a row and the length of the pixels, then 32 bytes, a palette when the offset leaves
 /// room for one (2 bytes, a u16 count and three bytes each), and the pixels (R78). The palette is
-/// read for indexed colors alone. A length of the pixels shorter than the rows is damage.
+/// read for indexed colors alone. A length of the pixels shorter than the rows, or one that runs
+/// past the record, is damage.
 fn record(b: &[u8], at: usize) -> Result<Record<'_>, Fault> {
     let mut r = Rd::at(b, at);
     if r.u16() != Some(RECORD) {
@@ -137,7 +138,10 @@ fn record(b: &[u8], at: usize) -> Result<Record<'_>, Fault> {
     if line < least {
         return Err(Fault::Damaged);
     }
-    // The record's length of the pixels covers every row.
+    // The record's length of the pixels covers every row, and lies within the record.
+    if pixels_at.checked_add(stored).is_none_or(|e| e > rec.len()) {
+        return Err(Fault::Damaged);
+    }
     let size = line.checked_mul(height as usize).filter(|&s| s <= stored).ok_or(Fault::Damaged)?;
     let rows = rec.get(pixels_at..pixels_at.checked_add(size).ok_or(Fault::Damaged)?).ok_or(Fault::Damaged)?;
     // Only indexed colors use a palette; any other model's is passed over.
@@ -193,9 +197,10 @@ impl Kind {
         }
     }
 
-    /// Bytes a bitmap of `width` by `height` pixels decodes to.
+    /// Bytes a bitmap of `width` by `height` pixels decodes to; `None` past what one allocation
+    /// may hold (`isize::MAX` bytes).
     fn size(self, width: u32, height: u32) -> Option<usize> {
-        self.row(width as usize)?.checked_mul(height as usize)
+        self.row(width as usize)?.checked_mul(height as usize).filter(|&s| s <= isize::MAX as usize)
     }
 }
 
@@ -249,4 +254,16 @@ fn decode(rec: &Record, kind: Kind) -> (Pixels, bool) {
         Kind::Lab => Pixels::Lab(out),
     };
     (pixels, missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kind;
+
+    #[test]
+    fn a_size_past_one_allocation_is_refused() {
+        // 3 × (2^32 - 1) × 2^30 bytes fit a 64-bit `usize` but pass `isize::MAX`.
+        assert_eq!(Kind::Bgr.size(u32::MAX, 1 << 30), None);
+        assert_eq!(Kind::Gray.size(3, 2), Some(6));
+    }
 }
