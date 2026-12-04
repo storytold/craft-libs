@@ -14,7 +14,7 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CanvasView, Metrics, Sense};
 use craft_theme::{Rgba, contrast_ratio};
 use egui::emath::GuiRounding as _;
-use egui::{Color32, CornerRadius, Pos2, Response, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Response, Shape, Stroke, Vec2};
 
 /// An alignment line of [`SmartGuides`], in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,13 +64,29 @@ pub struct Measure {
     pub b: Point,
     /// The app's text in place of the distance in the canvas's units.
     pub label: Option<String>,
+    start_arrowhead: bool,
+    end_arrowhead: bool,
 }
 
 impl Measure {
     /// The distance from `a` to `b`, labelled in the canvas's ruler units (`24 px`) along the axis it runs more
     /// along.
     pub fn new(a: Point, b: Point) -> Self {
-        Self { a, b, label: None }
+        Self { a, b, label: None, start_arrowhead: false, end_arrowhead: false }
+    }
+
+    /// Replace the tick at `a` with an open arrowhead pointing towards that end.
+    #[must_use]
+    pub fn with_start_arrowhead(mut self) -> Self {
+        self.start_arrowhead = true;
+        self
+    }
+
+    /// Replace the tick at `b` with an open arrowhead pointing towards that end.
+    #[must_use]
+    pub fn with_end_arrowhead(mut self) -> Self {
+        self.end_arrowhead = true;
+        self
     }
 
     /// The same distance labelled `label`.
@@ -164,8 +180,12 @@ impl<'a> SmartGuides<'a> {
                 painter.painter.extend(Rule::shapes(&line, a, b, ppp));
                 let along = (b - a).normalized();
                 let cap = Vec2::new(-along.y, along.x) * (style.cap / 2.0);
-                for end in [a, b] {
-                    painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
+                for (end, inward, arrowhead) in [(a, along, measure.start_arrowhead), (b, -along, measure.end_arrowhead)] {
+                    if arrowhead && along != Vec2::ZERO {
+                        painter.painter.add(arrowhead_at(end, inward, fill, ppp));
+                    } else {
+                        painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
+                    }
                 }
                 let text = measure.text(&rulers, &numbers);
                 let run = TextRun::new(text.as_str()).role(TypeRole::Caption).color(ink);
@@ -182,6 +202,15 @@ impl<'a> SmartGuides<'a> {
     pub fn new(lines: &'a [SmartLine], measures: &'a [Measure]) -> Self {
         SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None }
     }
+}
+
+/// One open stroke keeps both sides of the arrow joined at the exact projected end.
+fn arrowhead_at(tip: Pos2, inward: Vec2, color: Color32, pixels_per_point: f32) -> Shape {
+    let hairline = RuleWidth::Hairline.points(pixels_per_point);
+    let half_span = 4.0 * hairline;
+    let base = tip + inward * half_span;
+    let across = Vec2::new(-inward.y, inward.x) * half_span;
+    Shape::line(vec![base - across, tip, base + across], Stroke::new(hairline, color))
 }
 
 /// The line loop of [`SmartGuides`]'s paint: a rule per line, an extension dashed. The tool host paints the snapped
