@@ -287,7 +287,7 @@ impl Reader<'_> {
         {
             let mut root_scope = Vec::new();
             declare(&mut root_scope, &x);
-            let root_rules: HashSet<(&str, &str)> = process_rules(&x, &root_scope).into_iter().collect();
+            let root_rules = process_rules(&x, &root_scope);
             for e in x.elements().filter(|e| e.local() == "commentExtensible") {
                 let mut scope = root_scope.clone();
                 declare(&mut scope, e);
@@ -553,9 +553,9 @@ fn free_prefix(base: &str, uri: &str, scope: &[(&str, &str)], inner: &[(&str, &s
 }
 
 /// The names `e` lists in Markup Compatibility's `ProcessContent`, as namespace and local name
-/// by the declarations in `scope` (which include `e`'s own), in the order listed. A name whose
-/// prefix nothing declares is left out.
-fn process_rules<'a>(e: &'a craft_xml::El, scope: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+/// by the declarations in `scope` (which include `e`'s own), each name once. A name whose prefix
+/// nothing declares is left out.
+fn process_rules<'a>(e: &'a craft_xml::El, scope: &[(&'a str, &'a str)]) -> HashSet<(&'a str, &'a str)> {
     let names = e.attrs.iter().find(|(k, _)| is_mc_attr(k, "ProcessContent", scope)).map(|(_, v)| v.split_whitespace());
     names
         .into_iter()
