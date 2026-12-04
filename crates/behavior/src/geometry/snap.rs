@@ -258,6 +258,19 @@ fn line(target: &SnapTarget, a: f64, b: f64) -> SnapLine {
     SnapLine { along: target.along, position: target.position, kind: target.kind, span }
 }
 
+/// The line a moved box's centre at `a..b` along the line draws to `target`: from the centre of another layer
+/// ([`SnapKind::LayerCenter`]) to the box's centre, not across both, when the two lie apart along the line (Photoshop);
+/// any other target, or one the box overlaps, is [`line`].
+fn centre_line(target: &SnapTarget, a: f64, b: f64) -> SnapLine {
+    match target.span {
+        Some((lo, hi)) if target.kind == SnapKind::LayerCenter && (b <= lo || hi <= a) => {
+            let (from, to) = ((lo + hi) / 2.0, (a + b) / 2.0);
+            SnapLine { along: target.along, position: target.position, kind: target.kind, span: Some((from.min(to), from.max(to))) }
+        }
+        _ => line(target, a, b),
+    }
+}
+
 impl SnapTargets {
     /// No targets.
     pub fn new() -> Self {
@@ -455,7 +468,7 @@ impl SnapTargets {
                 Axis::Y => delta.x = d,
                 Axis::X => delta.y = d,
             }
-            for &anchor in anchors {
+            for (i, &anchor) in anchors.iter().enumerate() {
                 let moved = anchor + d;
                 let hit = self
                     .targets
@@ -465,7 +478,8 @@ impl SnapTargets {
                     })
                     .min_by_key(|t| u8::from(t.kind != SnapKind::Guide));
                 if let Some(t) = hit {
-                    lines.push(line(t, other.0, other.1));
+                    // The third anchor is the box's centre.
+                    lines.push(if i == 2 { centre_line(t, other.0, other.1) } else { line(t, other.0, other.1) });
                 }
             }
         }
