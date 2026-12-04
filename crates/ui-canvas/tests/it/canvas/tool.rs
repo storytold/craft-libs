@@ -390,7 +390,7 @@ fn pointer_autoscroll_samples_the_moved_view_and_steps_only_for_pointer_events()
     assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "both moves reached the tool");
     let sample = *tool.borrow().sampled.last().unwrap();
     let expected = moved.to_doc(outside + Vec2::X);
-    assert!((sample - expected).length() < 0.3, "sample {sample:?} follows the published view {expected:?}");
+    assert!((sample - expected).hypot() < 0.3, "sample {sample:?} follows the published view {expected:?}");
 
     fixture.idle(5);
     assert_eq!(view.get().unwrap().center, moved.center, "idle passes must not pan");
