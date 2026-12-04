@@ -377,7 +377,8 @@ fn marquee_corners_follow_constraint_and_modifiers() {
     assert!(square.width() > 0.0 && square.width() == square.height(), "{square:?}");
 
     marquee.tool_mut().tool().constraint(Constraint::Ratio(2.0, 1.0));
-    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 12.0), NONE, NONE);
+    // #18142: the largest 2 : 1 box inside the drag, bound here by its width.
+    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 40.0), NONE, NONE);
     assert_eq!(events, [commit((10.0, 10.0, 50.0, 30.0), SelectionOperation::New)]);
 
     marquee.tool_mut().tool().constraint(Constraint::Size(10.0, 10.0));
@@ -533,6 +534,42 @@ fn a_selection_drag_that_snaps_back_is_no_click_and_a_jittered_press_is() {
     }
 }
 
+// #18173: a Single Row or Single Column click with a selection operation (Shift adds, Alt subtracts, Shift+Alt
+// intersects) on the last selected line acts on that line: its far edge, a selection snap target next to the pointer,
+// does not pull the click onto the line beside it. A guide still pulls the line onto it.
+#[trial]
+fn a_single_line_operation_click_on_the_last_selected_line_keeps_that_line() {
+    let rig_on = |kind: MarqueeKind, line: Rect, edge: SnapTarget| {
+        let mut targets = SnapTargets::new();
+        targets.add(edge);
+        targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+        let snap = Snap::new(Arc::new(targets), SnapOptions::default());
+        let mut rig = ToolFixture::with_snap("Marquee", Owned::new(MarqueeTool::new(kind), Fake::selected(line)), same_points, snap, |_, _| {});
+        rig.fixture().os(Platform::Mac);
+        rig.fixture().frame(Vec::new());
+        rig
+    };
+    let cases = [
+        (MarqueeKind::SingleColumn, Rect::new(349.0, 0.0, 350.0, 300.0), SnapTarget::new(Axis::Y, 350.0, SnapKind::Selection), (349.6, 150.0)),
+        (MarqueeKind::SingleRow, Rect::new(0.0, 249.0, 400.0, 250.0), SnapTarget::new(Axis::X, 250.0, SnapKind::Selection), (200.0, 249.6)),
+    ];
+    for (kind, line, edge, point) in cases {
+        for (mods, operation) in [
+            (Mods::SHIFT, SelectionOperation::Add),
+            (Mods::ALT, SelectionOperation::Subtract),
+            (Mods { alt: true, ..Mods::SHIFT }, SelectionOperation::Intersect),
+        ] {
+            let mut rig = rig_on(kind, line, edge);
+            click(&mut rig, point, mods);
+            let events = rig.tool_mut().events();
+            assert_eq!(events, [commit((line.x0, line.y0, line.x1, line.y1), operation)], "{kind:?} {operation:?}");
+        }
+    }
+    let mut rig = rig_on(MarqueeKind::SingleColumn, cases[0].1, cases[0].2);
+    click(&mut rig, (96.5, 150.0), Mods::SHIFT);
+    assert_eq!(rig.tool_mut().events(), [commit((100.0, 0.0, 101.0, 300.0), SelectionOperation::Add)], "the guide still snaps");
+}
+
 // ---- the Lasso ----
 
 // An open New outline hides the selection it will replace: the lasso reports it from the Alt-click on, not before or after.
@@ -663,14 +700,15 @@ fn the_lasso_reports_the_operation_its_outline_latched() {
 
 // ---- the Polygonal Lasso ----
 
-// Shift turns a segment to 45 degree steps from the last vertex, not for the first vertex and not with Alt.
+// Shift puts a segment on the axis or the 45 degree line from the last vertex, not for the first vertex and not with
+// Alt.
 #[trial]
 fn polygon_shift_constrains_to_45_degrees() {
     let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     focus(&mut rig);
     hold(&mut rig, Modifiers::SHIFT);
     click(&mut rig, (50.0, 50.0), Mods::SHIFT);
-    // 11 degrees from the last vertex rounds to 0, keeping the distance.
+    // 11 degrees from the last vertex goes onto the axis, keeping the pointer's x.
     click(&mut rig, (150.0, 70.0), Mods::SHIFT);
     hold(&mut rig, Modifiers::SHIFT | Modifiers::ALT);
     click(&mut rig, (140.0, 170.0), Mods { shift: true, alt: true, ..NONE });
@@ -679,10 +717,9 @@ fn polygon_shift_constrains_to_45_degrees() {
     let events = rig.tool_mut().events();
     let [SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation, .. }] = events.as_slice() else { panic!("one commit: {events:?}") };
     assert_eq!(*operation, SelectionOperation::Add);
-    let turned = Point::new(50.0 + 100.0_f64.hypot(20.0), 50.0);
     assert_eq!(points.len(), 3);
     assert_eq!(points[0], Point::new(50.0, 50.0), "the first vertex is never turned");
-    assert!((points[1] - turned).hypot() < 1e-9, "{:?}", points[1]);
+    assert_eq!(points[1], Point::new(150.0, 50.0));
     assert_eq!(points[2], Point::new(140.0, 170.0), "Shift with Alt keeps the point");
 }
 
@@ -721,6 +758,76 @@ fn a_polygonal_lasso_closes_by_double_click_or_its_start_and_retracts_by_backspa
     }
     let events = rig.tool_mut().events();
     assert_eq!(events, [polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)], SelectionOperation::New)], "a click on the start closes");
+}
+
+// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes; on a lone
+// first vertex it is an ordinary vertex.
+#[trial]
+fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    hold(&mut rig, Modifiers::COMMAND);
+    click(&mut rig, (300.0, 100.0), Mods::CMD);
+    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 2 }, "a Cmd-click on one vertex adds a vertex");
+    click(&mut rig, (300.0, 300.0), Mods::CMD);
+    hold(&mut rig, Modifiers::NONE);
+    let events = rig.tool_mut().events();
+    assert_eq!(events, [polygon(&[(100.0, 100.0), (300.0, 100.0), (300.0, 300.0)], SelectionOperation::New)]);
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+}
+
+// photocraft#18116: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does
+// (a click is a zero move, which the app takes as Deselect) and shows the move cursor; Shift (Add) starts an outline
+// there, and so does any press once an outline is open.
+#[trial]
+fn a_polygonal_lasso_press_inside_the_selection_drags_its_outline() {
+    use craft_behavior::CursorIcon;
+    let mut tool = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    click(&mut tool, (150.0, 150.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "commit 0,0"], "a click inside");
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle, "no outline opened");
+
+    down(&mut tool, (150.0, 150.0), NONE);
+    drag_to(&mut tool, (200.0, 200.0), NONE);
+    up(&mut tool, (200.0, 200.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "update 50,50", "commit 50,50"], "a drag inside");
+
+    hold(&mut tool, Modifiers::SHIFT);
+    click(&mut tool, (150.0, 150.0), Mods::SHIFT);
+    hold(&mut tool, Modifiers::NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 1 }, "Shift inside starts an Add outline");
+    click(&mut tool, (160.0, 160.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 2 }, "an open outline takes a plain press inside");
+    assert!(tool.tool_mut().events().is_empty());
+
+    let mut covered = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(-1e4, -1e4, 1e4, 1e4)));
+    assert_eq!(lasso_cursor(&mut covered, Modifiers::NONE), Some(CursorIcon::Move.into()), "the move cursor over the selection");
+    assert_ne!(lasso_cursor(&mut covered, Modifiers::SHIFT), Some(CursorIcon::Move.into()), "Add draws");
+}
+
+// Enter or a double-click on an outline of two vertices commits the line, which the app turns into an empty
+// selection (photocraft#18113); one vertex and Enter commits nothing.
+#[trial]
+fn a_polygonal_lasso_of_two_vertices_closes_into_a_line() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0)));
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    click(&mut rig, (200.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    let line = [(100.0, 100.0), (200.0, 100.0)];
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "Enter commits the two vertices");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    rig.double_press_at(at((200.0, 100.0)));
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "a double-click at the second vertex commits them");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    assert!(rig.tool_mut().events().is_empty(), "one vertex and Enter commits nothing");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "and drops the outline");
 }
 
 // A new outline replaces the selection while it is open: true only for the operation New.

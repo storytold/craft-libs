@@ -13,16 +13,21 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// The Polygonal Lasso: each click adds a vertex; the outline closes into a selection.
 ///
 /// The drawing rules are [`OutlineDraft`]'s with [`DraftKind::Polygonal`]: Shift (without Alt) puts the new vertex in
-/// the nearest of eight directions from the last vertex (not the first vertex), an Alt drag draws freehand. The first
+/// the nearest of eight directions from the last vertex (not the first vertex), an Alt drag draws freehand. A vertex
+/// lands where the button goes up: a drag without Alt carries it from the press to the release, the first vertex too,
+/// and after an Alt part whose Alt was let go the release sets the next vertex. The first
 /// click latches the operation (Alt with nothing selected is New). The outline closes on a click near the first
-/// vertex (3 or more), on a click at the last, on Enter or a double-click. Backspace, Delete or a secondary click
-/// retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
+/// vertex (3 or more), on a click at the last, on Enter or a double-click, and on a Cmd-click once it has two vertices
+/// (the click's point becomes the last vertex). Enter or a double-click with only two vertices commits them as a line
+/// that selects nothing (the app warns for New); with one it cancels. Backspace, Delete or a secondary click retract the last vertex (the last one cancels): the tool takes the secondary button while an outline is open, so
 /// the app calls nothing and shows no context menu then. Escape cancels, between clicks and during a press alike; a
 /// document change or [`reset`](Self::reset) drops it. While an outline is open, hovering near the canvas edge
 /// scrolls the view toward it (`CanvasTool::autoscrolls_on_hover`).
 ///
-/// Click-driven: a plain press inside the selection places a vertex. Only Cmd drags the selection (pixels; module
-/// docs), and not while an outline is open. A Cmd press outside the selection is `ToolAction::Ignored`.
+/// With no outline open, a press inside the selection drags it as the Lasso's does: a plain press whose operation is
+/// New drags the outline (a click without a drag ends as a zero move, which the app takes as Deselect), Cmd the pixels
+/// (module docs). While an outline is open every press goes to the outline. A Cmd press outside the selection is
+/// `ToolAction::Ignored`.
 ///
 /// While a New outline is open the selection it will replace is hidden: [`replaces_selection`](Self::replaces_selection)
 /// is for the selection overlay's `visible`.
@@ -132,9 +137,9 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         cursor(&shown, self.probe, cx)
     }
 
-    /// A secondary press retracts the last vertex (`ToolAction::Done`: no drag follows). Cmd inside the selection with
-    /// no outline open: a pixel drag. Otherwise the click goes to the draft (the first latches the operation); a
-    /// double-click closes.
+    /// A secondary press retracts the last vertex (`ToolAction::Done`: no drag follows). Inside the selection with no
+    /// outline open: an outline drag (plain, New) or a pixel drag (Cmd). Otherwise the click goes to the draft (the first latches the operation); a
+    /// double-click closes, and so does a Cmd-click on an outline of two or more vertices (adding its point first).
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return ToolAction::Ignored };
@@ -150,12 +155,18 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         if pointer.mods.cmd && !open {
             return ToolAction::Ignored;
         }
-        let event = if open && pointer.clicks >= 2 { tool.draft.close() } else { tool.draft.press(sample(pointer, &place), probe.has_selection()) };
+        let event = if open && pointer.clicks >= 2 {
+            tool.draft.close()
+        } else if open && pointer.mods.cmd && tool.draft.points().len() >= 2 {
+            tool.draft.close_at(sample(pointer, &place))
+        } else {
+            tool.draft.press(sample(pointer, &place), probe.has_selection())
+        };
         apply(event, tool.bar, probe.has_selection(), &mut tool.operation, &mut tool.report);
         ToolAction::Claimed
     }
 
-    /// An Alt drag adds freehand points; a selection drag moves.
+    /// An Alt drag adds freehand points, a plain drag carries the pressed vertex; a selection drag moves.
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return };
@@ -169,7 +180,8 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         apply(event, tool.bar, probe.has_selection(), &mut tool.operation, &mut tool.report);
     }
 
-    /// Ends an Alt-drag segment or a selection drag; the outline stays open.
+    /// Sets the vertex at the release (after an Alt-drag segment only once Alt is up) or ends a selection drag; the
+    /// outline stays open.
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return };

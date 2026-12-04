@@ -191,7 +191,7 @@ impl MarqueeTool {
     fn follow(&mut self, pointer: &ToolPointer, raw: Point, cx: &mut ToolContext<'_>) {
         let (constraint, kind) = (self.constraint, self.kind);
         let space = cx.held(Key::Space) && !kind.is_line();
-        let at = if space { raw } else { cx.snap(raw) };
+        let at = if space { raw } else { snap_press(kind, raw, cx) };
         let Some(press) = self.press.as_mut() else { return };
         press.gesture.follow(Some(pointer.pos), pointer.mods);
         press.last = at;
@@ -214,6 +214,12 @@ impl MarqueeTool {
         let (words, units) = (cx.words::<SelectWords>(), cx.units());
         cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
     }
+}
+
+/// The pointer's document point `raw` snapped: a row or column line snaps as a point to every kind but the selection,
+/// whose edges on a one-pixel line would pick the line beside it (#18173); a rectangle or ellipse to every kind.
+fn snap_press(kind: MarqueeKind, raw: Point, cx: &mut ToolContext<'_>) -> Point {
+    if kind.is_line() { cx.snap_of(raw, SnapKinds::ALL.without(SnapKind::Selection)) } else { cx.snap(raw) }
 }
 
 /// The one-pixel row (column) under `at`, kept on the canvas, across the whole `size`.
@@ -296,7 +302,7 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
         if pointer.mods.cmd {
             return ToolAction::Ignored;
         }
-        let at = cx.snap(raw);
+        let at = snap_press(tool.kind, raw, cx);
         // With a selection the press modifiers pick the operation and must be pressed again to square or centre;
         // with nothing selected they square and centre from the first move.
         let held = if probe.has_selection() { pointer.mods } else { Mods::NONE };
@@ -350,10 +356,9 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
             let still = matches!(&event, SelectEvent::DragSelection(EditEvent::Commit { after, .. }) if after.delta == [0, 0]);
             // The click selects the line at the press snapped as a point, not to the selection it replaces (on a
             // one-pixel line its edges would pick the line beside it).
-            let not_selection = SnapKinds::ALL.without(SnapKind::Selection);
             let picked = line
                 .filter(|_| still)
-                .and_then(|line| Some((single_line(tool.kind, line.size, cx.snap_of(line.at, not_selection))?, line.operation)));
+                .and_then(|line| Some((single_line(tool.kind, line.size, snap_press(tool.kind, line.at, cx))?, line.operation)));
             match picked {
                 Some((rect, operation)) => {
                     // The press was a click: the drag ends with no change, and the click selects the line.
