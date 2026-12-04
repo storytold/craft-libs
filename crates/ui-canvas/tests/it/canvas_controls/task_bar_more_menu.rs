@@ -53,7 +53,8 @@ fn the_more_menu_lines_up_its_end_edge_with_the_more_button() {
     let at_bottom = corners(-2000.0, -2000.0, 3000.0, 3000.0);
     for (case, anchor, height, opens_below) in [("below", below, 720.0, true), ("above", at_bottom, 380.0, false)] {
         let (_, button, menu) = opened(anchor, height);
-        assert_eq!(menu.top() >= button.bottom() - SLACK, opens_below, "{case}: the menu {menu:?} opens on its side of {button:?}");
+        let on_its_side = if opens_below { menu.top() >= button.bottom() - SLACK } else { menu.bottom() <= button.top() + SLACK };
+        assert!(on_its_side, "{case}: the menu {menu:?} opens on its side of {button:?} without covering it");
         assert!((menu.right() - button.right()).abs() < SLACK, "{case}: the menu {menu:?} ends where the button {button:?} ends");
         assert!(menu.left() < button.left(), "{case}: the menu {menu:?} reaches left of the button {button:?}");
     }
