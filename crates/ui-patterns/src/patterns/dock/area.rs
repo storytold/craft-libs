@@ -1977,7 +1977,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let apart = !inline && self.apart(group);
             key.feed_hash(&apart);
             if !apart {
-                self.feed_versions(key, group.active_panel().into_iter())?;
+                let active = group.active.min(group.panels.len().saturating_sub(1));
+                self.feed_versions(key, group.panels.get(active).into_iter())?;
             }
         }
         self.feed_versions(key, extra.into_iter().flatten().filter(|panel| column.panels().any(|held| held == *panel)))
@@ -2121,7 +2122,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// area was shown in, which no key follows), or where the scope holds an input a key cannot follow.
     fn stepped_key(&self, ui: &Ui, column: &Column<P>, width: f32, in_window: bool) -> Option<u128> {
         let scene = self.scene;
-        if column.groups.iter().filter_map(Group::active_panel).any(|panel| scene.host_body(panel)) {
+        if column
+            .groups
+            .iter()
+            .filter_map(|group| group.panels.get(group.active.min(group.panels.len().saturating_sub(1))))
+            .any(|panel| scene.host_body(panel))
+        {
             return None;
         }
         let mut key = self.area_key(None);

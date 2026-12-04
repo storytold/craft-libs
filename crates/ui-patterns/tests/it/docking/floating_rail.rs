@@ -125,6 +125,10 @@ fn counted(version: Option<u64>) -> (Fixture, RailState) {
 
 /// [`counted`] with the rail's spec from `specs`.
 fn counted_with<S: PanelSpecs<usize> + 'static>(version: Option<u64>, specs: S) -> (Fixture, RailState) {
+    counted_with_active(version, specs, 0)
+}
+
+fn counted_with_active<S: PanelSpecs<usize> + 'static>(version: Option<u64>, specs: S, active: usize) -> (Fixture, RailState) {
     let state = RailState {
         version: Rc::new(Cell::new(version)),
         tools: Rc::new(Cell::new(4)),
@@ -132,7 +136,7 @@ fn counted_with<S: PanelSpecs<usize> + 'static>(version: Option<u64>, specs: S) 
         shown: Rc::new(Cell::new(Rect::NOTHING)),
         interact: Rc::new(Cell::new(18.0)),
     };
-    let layout = Layout::new(None, vec![Floating::new(1, Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1), WINDOW_AT)]);
+    let layout = Layout::new(None, vec![Floating::new(1, Column::new(vec![Group::new(vec![RAIL], active)]).with_steps(1), WINDOW_AT)]);
     let workspace = std::cell::RefCell::new(Arc::new(Workspace::new(layout)));
     let specs = Tracked::new(specs);
     let mut panels = Counted { slots: Tracked::new(slots(4)), last: Tracked::new(LastUsed::default()), state: state.clone() };
@@ -146,6 +150,22 @@ fn counted_with<S: PanelSpecs<usize> + 'static>(version: Option<u64>, specs: S) 
     fixture.room(Vec2::new(600.0, 900.0));
     fixture.settle();
     (fixture, state)
+}
+
+/// A stale selected-tab index still shows the last panel; its version must invalidate the kept height.
+#[trial]
+fn an_out_of_range_active_tab_still_invalidates_a_stepped_height() {
+    let (mut fixture, state) = counted_with_active(Some(0), Specs, usize::MAX);
+    let before = state.height();
+    assert!(before > 0.0, "the clamped tab is shown");
+    state.measures.set(0);
+    fixture.idle(3);
+    assert_eq!(state.measures.get(), 0, "the height is cached before the content changes");
+    state.tools.set(12);
+    state.version.set(Some(1));
+    fixture.idle(3);
+    assert!(state.measures.get() > 0, "the shown panel's new version triggers measurement");
+    assert!(state.height() > before, "the window takes the taller content");
 }
 
 /// A floating stepped window sizes itself to its rail's measured height. While the rail's version holds, the window at
@@ -228,6 +248,17 @@ fn a_floating_host_rail_is_measured_again_when_the_outer_style_changes() {
     fixture.idle(3);
     assert!(state.measures.get() > 0, "a new outer style measures the rail again");
     assert!(state.height() > before, "the window grows with the taller measure: {before} to {}", state.height());
+}
+
+#[trial]
+fn an_out_of_range_active_host_tab_does_not_cache_its_measure() {
+    let (mut fixture, state) = counted_with_active(Some(0), HostSpecs, usize::MAX);
+    let before = state.height();
+    state.interact.set(60.0);
+    state.measures.set(0);
+    fixture.idle(3);
+    assert!(state.measures.get() > 0, "the clamped host tab is measured after the outer style changes");
+    assert!(state.height() > before, "the window takes the updated host measurement");
 }
 
 /// The window's own surface: the rect painted at its place with an opaque fill and round corners.
