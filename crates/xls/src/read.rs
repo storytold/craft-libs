@@ -505,8 +505,9 @@ struct SheetState<'g> {
     drawing: Vec<u8>,
     /// The sheet has an AutoFilterInfo record: its filter is on.
     filtered: bool,
-    /// Window2's `fFrozen`, Scl (numerator, denominator) and Pane (column split, row split), joined into `Sheet::view` at the end.
-    win_frozen: bool,
+    /// Window2's `fFrozen` (`None` with no Window2 yet or after a truncated one), Scl (numerator, denominator) and Pane (column
+    /// split, row split), joined into `Sheet::view` at the end.
+    win_frozen: Option<bool>,
     scl: Option<(u16, u16)>,
     pane: Option<(u16, u16)>,
 }
@@ -669,7 +670,7 @@ fn worksheet<'g>(
         palette: g.styles.color_table(),
         drawing: vec![],
         filtered: false,
-        win_frozen: false,
+        win_frozen: None,
         scl: None,
         pane: None,
     };
@@ -710,7 +711,7 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
         let sheet = &mut st.sheet;
         let zoom = st.scl.filter(|&(n, d)| d > 0 && n != d).map(|(n, d)| (u32::from(n) * 100 / u32::from(d)).clamp(10, 400) as u16);
         // A frozen Pane counts its split in columns and rows; a split one in twips.
-        let freeze = st.pane.filter(|_| st.win_frozen).map(|(cols, rows)| (u32::from(rows), u32::from(cols)));
+        let freeze = st.pane.filter(|_| st.win_frozen == Some(true)).map(|(cols, rows)| (u32::from(rows), u32::from(cols)));
         if let Some(view) = sheet.view.as_mut() {
             (view.zoom, view.freeze) = (zoom, freeze);
         }
@@ -891,8 +892,9 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
         }
         0x023E => {
-            // Scl, Pane and the frozen flag are their own Window2's: a later window does not inherit them, even a truncated one.
-            (st.scl, st.pane, st.win_frozen) = (None, None, false);
+            // Scl, Pane and the frozen flag are their own Window2's: a later window does not inherit them, even a truncated one,
+            // whose own Scl and Pane are not read.
+            (st.scl, st.pane, st.win_frozen) = (None, None, None);
             let flags = if c.remaining() >= WINDOW2_MIN_LEN { c.u16().ok() } else { None };
             let Some(flags) = flags else { return Ok(()) };
             let on = |bit: u16| flags & bit != 0;
@@ -905,12 +907,12 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 zoom: None,
                 freeze: None,
             });
-            st.win_frozen = on(0x0008);
+            st.win_frozen = Some(on(0x0008));
         }
         // Scl: the zoom as a numerator and a denominator.
-        0x00A0 if c.remaining() >= 4 => st.scl = Some((c.u16()?, c.u16()?)),
+        0x00A0 if st.win_frozen.is_some() && c.remaining() >= 4 => st.scl = Some((c.u16()?, c.u16()?)),
         // Pane: the column split, then the row split.
-        0x0041 if c.remaining() >= 4 => st.pane = Some((c.u16()?, c.u16()?)),
+        0x0041 if st.win_frozen.is_some() && c.remaining() >= 4 => st.pane = Some((c.u16()?, c.u16()?)),
         0x005D | 0x01B6 | 0x001C | 0x00EC => match object_record(rec, &mut c, st, budget, report) {
             Err(Error::Invalid(_)) => {
                 if rec.id == 0x005D {
