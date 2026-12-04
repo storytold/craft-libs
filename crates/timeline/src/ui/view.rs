@@ -21,7 +21,7 @@ use craft_ui::runtime::commands::CommandState;
 use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
-use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -230,6 +230,12 @@ pub struct TimelineViewStyle {
     /// The room a fitted strip ([`fit_origin`](TimelineView::fit_origin)) leaves before its origin and past its end:
     /// half the ruler's playhead head, so a head or a marker flag at either end shows whole.
     end_room: f32,
+}
+
+/// The room a fitted strip leaves before its origin and past its end: half the ruler's playhead head (`head_width`),
+/// which is wider than a marker's flag.
+fn end_room(tokens: &UiTokens) -> f32 {
+    tokens.size.icon.glyph_sm / 2.0
 }
 
 /// One shape of a hovering drop's preview the view draws over the panes (`drops::register` works them out): a band
@@ -532,14 +538,24 @@ impl<'a> TimelineView<'a> {
         *next = match self.fit_origin {
             // A monitor's strip shows its span, from its origin to its end, with room for a head or a flag at either
             // end to show whole.
-            Some(origin) => {
-                let mut fit = TimeView::fit(TimeRange::from_bounds(origin, self.end.max(origin)), width, 2.0 * room);
-                fit.start = origin - Self::room_ticks(room, &fit);
-                fit
-            }
+            Some(origin) => Self::fit_from(origin, self.end, width, room),
             None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * FIT_MARGIN_SHARE),
         };
         self.anim.anchor = None;
+    }
+
+    /// The view a strip fitted from `origin` ([`fit_origin`](Self::fit_origin)) keeps over `origin..end` in `width`
+    /// points under `tokens`. A host that keeps no view of its own hands a fitted strip this one, so the strip keeps
+    /// the view it is given and writes nothing back.
+    pub fn origin_fit(tokens: &UiTokens, origin: Tick, end: Tick, width: f32) -> TimeView {
+        Self::fit_from(origin, end, width, end_room(tokens))
+    }
+
+    /// `origin..end` fitted in `width` points, leaving `room` points before the origin and past the end.
+    fn fit_from(origin: Tick, end: Tick, width: f32, room: f32) -> TimeView {
+        let mut fit = TimeView::fit(TimeRange::from_bounds(origin, end.max(origin)), width, 2.0 * room);
+        fit.start = origin - Self::room_ticks(room, &fit);
+        fit
     }
 
     /// `room` points as time under `view`'s zoom.
@@ -755,8 +771,7 @@ impl Component for TimelineView<'_> {
             well: cx.color(cx.tokens.color.surface.lane),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.solid),
-            // half the ruler's playhead head (`head_width`), which is wider than a marker's flag
-            end_room: cx.tokens.size.icon.glyph_sm / 2.0,
+            end_room: end_room(cx.tokens),
         }
     }
 
