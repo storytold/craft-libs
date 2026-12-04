@@ -346,6 +346,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::OverlayStroke => Accent(9),
         T::OverlayCursor => Same(T::OverlayStroke),
         T::OverlayLine => Same(T::AccentSolid),
+        T::OverlayGhost => Same(T::OverlayLine),
         T::OverlayHalo => Fixed(Rgba::BLACK.with_alpha(alpha(0.6))),
         T::OverlayHandleFill => Fixed(Rgba::WHITE),
         T::OverlayHandleStroke => Same(T::AccentSolid),

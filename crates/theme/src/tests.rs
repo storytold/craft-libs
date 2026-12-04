@@ -70,6 +70,22 @@ fn an_accent_over_a_theme_keeps_its_pinned_cursor_colour() {
     assert_ne!(after.color(ColorToken::OverlayCursor), before.color(ColorToken::OverlayCursor), "and with it the new accent");
 }
 
+/// A user's accent leaves an app's pinned draft ink as it is (FilmCraft's drags draw their drafts in a fixed ink, not an
+/// accent shade), and an unpinned one follows `overlay.line` to the new accent.
+#[test]
+fn an_accent_over_a_theme_keeps_an_app_s_pinned_ghost_ink() {
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let seed = Rgba::rgb(0x12, 0x80, 0x30);
+    let pro = builtins().iter().find(|t| t.id.as_str() == "craft.pro").unwrap();
+    let app = pro.apps.keys().find(|app| app.as_str() == "filmcraft").unwrap();
+    let (before, after) = (resolve(pro, appearance, Some(app)).tokens, resolve(&pro.with_accent(seed), appearance, Some(app)).tokens);
+    assert_ne!(after.color(ColorToken::OverlayLine), before.color(ColorToken::OverlayLine), "the accent moved the line");
+    assert_eq!(after.color(ColorToken::OverlayGhost), before.color(ColorToken::OverlayGhost), "the app's pin stays");
+    let plain = resolve(&pro.with_accent(seed), appearance, None).tokens;
+    assert_eq!(plain.color(ColorToken::OverlayGhost), plain.color(ColorToken::OverlayLine), "an unpinned ghost follows the line");
+}
+
 /// Accent edits of single-mode themes remain valid files.
 #[test]
 fn an_accent_over_a_dark_only_theme_stays_writable() {

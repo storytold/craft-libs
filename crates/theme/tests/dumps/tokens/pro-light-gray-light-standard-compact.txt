@@ -82,6 +82,7 @@ state.stripe = #c6c6c640
 overlay.stroke = #8abfffff
 overlay.cursor = #8abfffff
 overlay.line = #378ef0ff
+overlay.ghost = #378ef0ff
 overlay.halo = #00000099
 overlay.handle_fill = #ffffffff
 overlay.handle_stroke = #378ef0ff

@@ -106,8 +106,10 @@ Component styles in `craft-ui` derive their state fills from these tokens. In hi
 
 Hover, pressed, dividers and disabled text have no rule, and control edges have none in Standard, so they take their derived
 or pinned values in Standard contrast (and in High contrast, for hover, pressed, dividers and disabled text), as do the guide colours and `overlay.line`, the bare accent
-line of a transform box, path outlines, a pen draft and warp boundaries: a bare line on an image
-can't promise a ratio. `overlay.handle_stroke` follows `overlay.stroke`, pinned or not, and the
+line of a transform box, path outlines, a pen draft and warp boundaries, and `overlay.ghost`, the
+draft a drag shows before it commits (a shape being drawn, moved layers), which follows
+`overlay.line` unless a theme pins it: a bare line on an image can't promise a ratio. A pinned
+`overlay.ghost`, like a pinned `overlay.cursor`, keeps its pin under a user's accent. `overlay.handle_stroke` follows `overlay.stroke`, pinned or not, and the
 contrast pass moves it from there as far as `overlay.handle_fill` needs; so a theme that pins an
 `overlay.stroke` failing on the white handle fill gets handle outlines off its pin, and no
 warning names them. A translucent fill is measured over `surface.panel`.
