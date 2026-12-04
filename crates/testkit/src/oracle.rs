@@ -533,7 +533,7 @@ fn lookup_with_probe(
             Some(dir) => {
                 let key = (Key::new(s, version_arg, limits), path.clone());
                 match cached_probe(key, || {}, || probe(&path, Some(dir))) {
-                    Err(OracleError::Start { .. }) if probe_dir(s).is_none() => probe(&path, None),
+                    Err(OracleError::Start { .. }) if probe_dir(s).is_none() || searchable(dir).is_none() => probe(&path, None),
                     result => result,
                 }
             }
@@ -555,18 +555,32 @@ fn lookup_with_probe(
 /// the probe inherits the process's current directory. On Unix a child started in `cwd` also needs
 /// search permission on it, checked for the effective user.
 fn probe_dir<'a>(s: &Search<'a>) -> Option<&'a Path> {
-    s.cwd.filter(|cwd| cwd.is_dir() && searchable(cwd))
+    s.cwd.filter(|cwd| cwd.is_dir() && searchable(cwd) != Some(false))
 }
 
-#[cfg(unix)]
-fn searchable(dir: &Path) -> bool {
+/// Whether the effective user may search `dir`, or `None` when the platform cannot check it. A
+/// probe that fails to start in an unchecked directory falls back to the inherited directory.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+fn searchable(dir: &Path) -> Option<bool> {
     use rustix::fs::{Access, AtFlags, CWD, accessat};
-    accessat(CWD, dir, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
+    Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::EACCESS).is_ok())
 }
 
-#[cfg(not(unix))]
-fn searchable(_: &Path) -> bool {
-    true
+/// rustix does not offer `AT_EACCESS` on Android, so the check uses the real ids. When they differ
+/// from the effective ids, the result is unknown.
+#[cfg(target_os = "android")]
+fn searchable(dir: &Path) -> Option<bool> {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    use rustix::process::{getegid, geteuid, getgid, getuid};
+    if getuid() != geteuid() || getgid() != getegid() {
+        return None;
+    }
+    Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::empty()).is_ok())
+}
+
+#[cfg(any(not(unix), target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))]
+fn searchable(_: &Path) -> Option<bool> {
+    None
 }
 
 fn cached_probe(key: CacheKey, ready: impl FnOnce(), probe: impl FnOnce() -> Result<Oracle, OracleError>) -> Result<Oracle, OracleError> {
