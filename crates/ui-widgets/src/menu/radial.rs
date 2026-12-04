@@ -1340,6 +1340,8 @@ impl Component for Ring<'_> {
         draw.stroke(&PaintShape::Circle(center, self.size.outer_radius()), StrokeWidth::Thin, cx.resolve(&style.edge));
         // A disabled item under the pointer is not the highlight, so it names no command in the caption.
         let hovered = (0..count).find(|at| self.items[*at].enabled && cx.part(self.item(*at)).hovered);
+        // A ring scaled below the smallest item size draws its letters and caption at the same scale.
+        let text_scale = (self.size.control / RadialRing::new(style.control).control).min(1.0);
         for (index, item) in self.items.iter().enumerate() {
             let at = self.size.item_center(center, index, count, rtl);
             let shape = PaintShape::Circle(at, self.size.button / 2.0);
@@ -1357,7 +1359,8 @@ impl Component for Ring<'_> {
                 draw.icon(Rect::from_center_size(at, Vec2::splat(side)), &IconSpec::svg(icon).color(ink));
             } else {
                 let letter = initial(&item.label);
-                draw.text(Rect::from_center_size(at, Vec2::splat(self.size.button)), &TextRun::new(letter).color(ink).align(HAlign::Center));
+                let run = TextRun::new(letter).color(ink).align(HAlign::Center).size_scale(text_scale);
+                draw.text(Rect::from_center_size(at, Vec2::splat(self.size.button)), &run);
             }
         }
         let arm = self.size.inner_radius() * 2.0 / 5.0;
@@ -1370,7 +1373,7 @@ impl Component for Ring<'_> {
             let caption = self.size.caption_height();
             let below =
                 Rect::from_center_size(center + vec2(0.0, self.size.outer_radius() + caption / 2.0), vec2(self.size.outer_radius() * 2.0, caption));
-            draw.text(below, &TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)).elide());
+            draw.text(below, &TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)).size_scale(text_scale).elide());
         }
     }
 

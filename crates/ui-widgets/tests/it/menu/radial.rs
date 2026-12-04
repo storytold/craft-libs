@@ -995,6 +995,21 @@ fn in_a_ring_shrunk_to_a_tiny_window_the_pointer_takes_the_nearest_item() {
 }
 
 #[trial]
+fn in_a_ring_shrunk_to_a_tiny_window_the_letters_fit_their_items() {
+    let (mut fixture, state) = opened();
+    fixture.window(vec2(14.0, 14.0)).settle();
+    state.borrow_mut().open = Some(pos2(7.0, 7.0));
+    fixture.settle();
+    let copy = fixture.by_label("Copy").unwrap_or_else(|| panic!("the item Copy")).rect;
+    let letter = fixture.texts().iter().find(|run| run.text == "C").unwrap_or_else(|| panic!("the letter of Copy"));
+    assert!(
+        letter.rect.height() <= copy.height() + 0.5,
+        "the shrunk ring draws its letters at the shrunk size: letter {:?}, item {copy:?}",
+        letter.rect
+    );
+}
+
+#[trial]
 fn releasing_without_moving_leaves_the_ring_open() {
     let (mut fixture, state) = held_open();
     fixture.frame(vec![key_release(Key::Q, Modifiers::NONE)]);
