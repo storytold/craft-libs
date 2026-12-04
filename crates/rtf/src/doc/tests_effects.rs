@@ -173,3 +173,48 @@ fn a_link_keeps_its_underline_kind_through_a_save() {
     let saved = export(&doc);
     assert!(saved.contains(r"\uldb"), "{saved}");
 }
+
+#[test]
+fn a_character_styles_formatting_survives_a_save() {
+    use craft_wordmodel::props::PropChange;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = Document::new();
+    Arc::make_mut(&mut doc.styles).styles.push(Style {
+        id: "Loud".into(),
+        name: "Loud".into(),
+        kind: StyleKind::Character,
+        chr: CharProps { bold: Some(true), caps: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    doc.revisions = vec![craft_wordmodel::Revision::new(craft_wordmodel::RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")];
+    let styled = CharProps { style: Some("Loud".into()), ..Default::default() };
+    let changed = CharProps { italic: Some(true), fmt_change: PropChange::boxed(0, styled.clone()), ..Default::default() };
+    let mut p = craft_wordmodel::Paragraph::with_text("One ", styled);
+    p.insert_text(4, "Two", &changed).unwrap();
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    let back = back_of(&doc);
+    let p = back.body[0].as_para().unwrap();
+    let one = props_at(p, "One");
+    assert_eq!((one.bold, one.caps), (Some(true), Some(true)), "{one:?}");
+    let old = props_at(p, "Two").fmt_change.expect("the change is kept").old.clone();
+    assert_eq!((old.bold, old.caps), (Some(true), Some(true)), "{old:?}");
+}
+
+#[test]
+fn a_hidden_field_and_a_hidden_phonetic_guide_stay_hidden_in_a_save() {
+    use craft_wordmodel::para::InlineObject;
+    let hid = CharProps { hidden: Some(true), ..Default::default() };
+    let mut p = craft_wordmodel::Paragraph::with_text("Body ", CharProps::default());
+    let field =
+        InlineObject::Field { instr: "AUTHOR".into(), result: "Someone".into(), locked: false, dirty: false, code: false, form: String::new() };
+    p.push_object(field, &hid);
+    p.push_object(model::ruby_object("Base".into(), "guide".into(), 12.0), &hid);
+    let mut doc = Document::new();
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    let saved = export(&doc);
+    for word in ["Someone", "Base"] {
+        let at = saved.find(word).unwrap_or_else(|| panic!("{word} is gone: {saved}"));
+        let group = saved[..at].rfind('{').unwrap();
+        assert!(saved[group..at].contains("\\v"), "{word} is not hidden: {saved}");
+    }
+}

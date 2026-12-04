@@ -95,14 +95,14 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
 }
 
 /// The flow formatting of a run with properties `props`: with `opts.chars`, its extra formatting,
-/// its custom character style by name (only its direct formatting then its own) and a
-/// monospaced font by its name.
+/// a monospaced font by its name and, with `opts.char_styles`, its custom character style by name
+/// (only its direct formatting then its own).
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
     let mut f = fmt_of(doc, props, in_code);
     if !opts.chars {
         return f;
     }
-    let custom = props.style.as_deref().filter(|id| is_custom_char_style(doc, id));
+    let custom = props.style.as_deref().filter(|id| opts.char_styles && is_custom_char_style(doc, id));
     let direct;
     let props_now = match custom {
         Some(_) => {
@@ -533,6 +533,12 @@ pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
     flow_paras_in(doc, p, FlowOpts::default(), &mut DrawingLinks::default())
 }
 
+/// Whether `obj` is a hidden drawing, or a drawing or an equation in text whose drawings are left
+/// out (`leave_out`).
+fn drawing_left_out(obj: &InlineObject, leave_out: bool) -> bool {
+    (leave_out && matches!(obj, InlineObject::Equation { .. })) || obj.frame().is_some_and(|(_, _, f)| f.hidden || leave_out)
+}
+
 /// [`flow_paras`]; `tracked` keeps tracked changes: deleted text stays, and text carries its
 /// insertion and deletion marks.
 fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut DrawingLinks) -> Vec<Para> {
@@ -578,9 +584,10 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let hidden = props.hidden.unwrap_or(false) || props.del.is_some();
         // Formats that keep hidden text get it, marked hidden.
         let hidden_text = (props.hidden.unwrap_or(false) && !opts.chars) || (props.del.is_some() && !tracked);
-        // A picture carries no hidden mark in the flow: only a format that keeps objects whole (ODT) keeps
-        // a hidden one, the others leave it out rather than show what the author hid.
-        let hidden_obj = (props.hidden.unwrap_or(false) && !(opts.chars && opts.boxes)) || props.del.is_some();
+        let hidden_obj = (props.hidden.unwrap_or(false) && !opts.chars) || props.del.is_some();
+        // A drawing or an equation carries no hidden mark in the flow: only a format that keeps objects
+        // whole (ODT) keeps a hidden one, the others leave it out rather than show what the author hid.
+        let hidden_drawing = props.hidden.unwrap_or(false) && !opts.boxes;
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
@@ -640,9 +647,9 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             let obj = p.objects.get(k);
             k += 1;
             control.interrupt(obj, &mut out, &f);
-            // A hidden object a format cannot mark hidden, a deleted object, or a hidden drawing: not in
-            // the copy.
-            if hidden_obj || obj.and_then(InlineObject::frame).is_some_and(|(_, _, f)| f.hidden) {
+            // Hidden text a format leaves out, a deleted object, or a drawing that is hidden or that the
+            // format cannot mark hidden: not in the copy.
+            if hidden_obj || obj.is_some_and(|o| drawing_left_out(o, hidden_drawing)) {
                 continue;
             }
             let from = out.inlines.len();
