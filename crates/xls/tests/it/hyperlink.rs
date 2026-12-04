@@ -61,10 +61,10 @@ fn file_moniker(up: u16, ansi: &str, unicode: Option<&str>) -> Vec<u8> {
     v
 }
 
-/// TipText: its FrtHeader, the cells it belongs to, then the text.
+/// HLinkTooltip: rt, the cells it belongs to, then the text.
 fn tip(cells: [u16; 4], text: &str) -> Vec<u8> {
     let [r0, r1, c0, c1] = cells;
-    rec(0x0800, &cat(&[&u16s(&[0x0800, 0, r0, r1, c0, c1]), &utf16z(text)]))
+    rec(0x0800, &cat(&[&u16s(&[0x0800, r0, r1, c0, c1]), &utf16z(text)]))
 }
 
 #[test]

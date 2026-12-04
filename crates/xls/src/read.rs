@@ -935,7 +935,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
             _ => report.warn(Warning::Hyperlinks),
         },
-        // TipText: the tooltip of the hyperlink over the same cells.
+        // HLinkTooltip: the tooltip of the hyperlink over the same cells.
         0x0800 => {
             // It follows its HLink directly, so only the last link is checked.
             if let Some((range, tip)) = crate::link::tip(&c.rest())

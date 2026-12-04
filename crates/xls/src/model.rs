@@ -127,7 +127,7 @@ pub struct Hyperlink {
     pub target: String,
     /// A place in the target (`Sheet2!A1`, a name); empty when there is none.
     pub location: String,
-    /// The text shown over the link (TipText, [MS-XLS] 2.4.325).
+    /// The tooltip shown over the link (HLinkTooltip, [MS-XLS] 2.4.141).
     pub tooltip: Option<String>,
 }
 

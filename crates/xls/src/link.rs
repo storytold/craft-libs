@@ -1,5 +1,5 @@
 //! Hyperlinks: the HLink record ([MS-XLS] 2.4.140) with its HyperlinkObject ([MS-OSHARED]
-//! 2.3.7.1) and the tooltip that follows it (TipText, [MS-XLS] 2.4.325).
+//! 2.3.7.1) and the tooltip that follows it (HLinkTooltip, [MS-XLS] 2.4.141).
 
 use crate::model::{CellRef, Hyperlink, Range};
 
@@ -116,11 +116,11 @@ pub(crate) fn hlink(data: &[u8]) -> Option<Hyperlink> {
     Some(Hyperlink { range, target, location, tooltip: None })
 }
 
-/// A TipText record: its FrtHeader, the cells, then the tip in UTF-16 up to a null. The cells
+/// An HLinkTooltip record ([MS-XLS] 2.4.141): rt (2 bytes), the cells, then the tip in UTF-16 up to a null. The cells
 /// say which hyperlink it belongs to.
 pub(crate) fn tip(data: &[u8]) -> Option<(Range, String)> {
     let mut b = Bytes(data);
-    b.take(4)?;
+    b.take(2)?;
     let (r0, r1, c0, c1) = (b.u16()?, b.u16()?, b.u16()?, b.u16()?);
     let range = Range::new(CellRef::new(u32::from(r0), u32::from(c0)), CellRef::new(u32::from(r1.max(r0)), u32::from(c1.max(c0))));
     Some((range, utf16(b.0)))
