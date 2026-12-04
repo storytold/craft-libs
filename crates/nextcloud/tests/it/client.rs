@@ -28,6 +28,27 @@ fn list_returns_children() {
 }
 
 #[test]
+fn list_reads_a_folder_past_craft_davs_default_node_limit() {
+    // 6,000 files are 20 nodes each in the fake server's listing, 120,000 in all: past craft-dav's default 100,000,
+    // which a listing read as one tree couldn't take.
+    let server = FakeServer::start();
+    let files: Vec<(String, usize, u64)> = (0..6000)
+        .map(|i| {
+            let name = format!("{i:04}.jpg");
+            let id = server.add_file(&format!("/big/{name}"), vec![0; i % 7]);
+            (name, i % 7, id)
+        })
+        .collect();
+    let client = client(&server);
+    let mut entries = client.list(&client.account().root().join("big").unwrap()).unwrap();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(entries.len(), files.len());
+    for (entry, (name, size, id)) in entries.iter().zip(&files) {
+        assert_eq!((&entry.name, entry.size, entry.fileid, entry.is_dir), (name, *size as u64, Some(*id), false));
+    }
+}
+
+#[test]
 fn list_round_trips_awkward_names() {
     let server = FakeServer::start();
     server.add_file("/x/a b%#?é.jpg", vec![1]);

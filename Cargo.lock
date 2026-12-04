@@ -3556,10 +3556,11 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "craft-atomic",
+ "craft-dav",
  "craft-nextcloud",
+ "craft-xml",
  "keyring",
  "percent-encoding",
- "quick-xml 0.41.0",
  "rustls",
  "rustls-platform-verifier",
  "rustls-rustcrypto",

@@ -213,12 +213,12 @@ optional, for headless tools that receive the password another way.
 
 Every number and name from the server is hostile:
 - response size caps: e.g. 64 MiB per `PROPFIND`, 256 MiB for the Memories timeline;
-- XML element depth and entry-count caps;
+- listings read by `craft-dav` one response at a time, within byte, node and depth caps, and at most 100,000 entries;
 - checked or saturating arithmetic on sizes and ranges;
 - no indexing by server-supplied offsets.
 
-XML is parsed with `quick-xml`, JSON with `serde_json`. `lib.rs` carries the suite's
-`#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo,
+WebDAV multistatus replies are read with `craft-dav` (on `craft-xml`), JSON with `serde_json`. `lib.rs` carries the
+suite's `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo,
 clippy::unreachable)]`.
 
 ## Testing

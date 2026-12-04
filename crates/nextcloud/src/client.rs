@@ -17,7 +17,7 @@ use crate::{Account, Error, RemotePath};
 
 /// No bytes from the server for this long and a download is `Unreachable`.
 const DEFAULT_STALL: Duration = Duration::from_secs(30);
-const MAX_LISTING: u64 = 64 << 20;
+pub(crate) const MAX_LISTING: u64 = 64 << 20;
 const MAX_PREVIEW: u64 = 32 << 20;
 const MAX_RANGE: u64 = 64 << 20;
 const CHUNK: usize = 64 << 10;

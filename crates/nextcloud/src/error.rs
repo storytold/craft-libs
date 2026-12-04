@@ -89,8 +89,8 @@ pub enum Error {
     UnknownCertificate { fingerprint: Fingerprint },
     /// The server is busy (HTTP 429 or 503 after the retries) or in maintenance mode. The user tries again later.
     RateLimited,
-    /// More data than this crate allows: a response over its size cap, a listing of more than 100,000 entries, or a
-    /// [`Client::read_range`](crate::Client::read_range) of more than 64 MiB.
+    /// More data than this crate allows: a response over its size cap, a listing of more than 100,000 entries or with
+    /// one entry too large to read, or a [`Client::read_range`](crate::Client::read_range) of more than 64 MiB.
     TooLarge,
     /// A server reply that couldn't be used (bad XML or JSON, an unexpected status or redirect, a `Content-Range` that
     /// doesn't match), or a malformed value passed in (a remote path, a fingerprint). The detail says what was wrong.
