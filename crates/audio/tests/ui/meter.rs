@@ -114,6 +114,33 @@ fn a_narrow_surround_bridge_keeps_its_scale_by_narrowing_its_gaps() {
     assert!(gap > 0.0 && bar > 0.0, "its bars stay apart and shown: gap {gap}, bar {bar} at width {least}");
 }
 
+/// A surround strip's six-bar bridge beside its fader narrows to the room the strip leaves it rather than running past
+/// the strip's edge, so the bridge keeps its scale inside the strip (a 5.1 Mix strip's meter).
+#[trial]
+fn a_surround_strips_bridge_keeps_its_scale_inside_the_strip() {
+    use craft_audio::ui::controls::Fader;
+    use craft_audio::ui::mixer::{ChannelStrip, fader_meter};
+    use craft_ui::contract::Bind;
+    let seen = Rc::new(Cell::new(Rect::NOTHING));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut volume = 0.0;
+        let fader = move |ui: &mut egui::Ui| {
+            Fader::new("Volume", Bind::bound(&mut volume), -96.0..=15.0).marks(vec![15.0, 0.0, -30.0, -96.0]).show(ui);
+        };
+        let meter = |ui: &mut egui::Ui| {
+            bridge(6).show(ui);
+        };
+        let strip = ChannelStrip::new("Mix", "").fader_meter(fader_meter(fader, meter)).show(ui);
+        out.set(strip.rect);
+    });
+    fixture.room(vec2(600.0, 500.0)).settle();
+    let strip = seen.get();
+    let tree = fixture.tree();
+    let scale = tree.find_key("meters.scale").first().and_then(|node| tree.bounds_of(*node)).expect("the strip's bridge keeps its scale");
+    assert!(scale.max.x <= strip.max.x + 0.5, "the scale stands inside the strip: {scale:?} in {strip:?}");
+}
+
 /// A shorter bridge uses fewer scale labels and eventually hides the scale and feet.
 #[trial]
 fn a_shortening_bridge_thins_its_scale_then_hides_it_and_the_feet() {

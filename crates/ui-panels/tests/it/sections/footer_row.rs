@@ -358,6 +358,46 @@ fn a_footer_bar_moves_its_actions_below_a_leading_control_that_cannot_narrow_fur
     }
 }
 
+/// The leading controls' rect and the actions' rects of a bar whose leading controls are a row of ten icon buttons,
+/// which do not narrow, and six actions, `width` wide.
+fn wide_leading_footer(width: f32) -> (Rect, Vec<Rect>) {
+    let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let actions = ["trash", "plus", "new_folder", "copy", "ban", "check"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+        let (output, leading) = FooterBar::actions(actions).show_footer_leading(ui, |ui, _| {
+            Row::new()
+                .show(ui, |ui, _| {
+                    for at in 0..10 {
+                        IconButton::new(IconId::new("settings")).label(format!("Setting {at}")).show(ui);
+                    }
+                })
+                .output
+                .rect
+        });
+        *out.borrow_mut() = (leading.unwrap_or(Rect::NOTHING), output.responses.iter().map(|response| response.rect).collect());
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.borrow().clone()
+}
+
+/// An end group that would stand as a column beside its leading controls, two actions a line on three lines, moves
+/// below them, where it takes one line.
+#[trial]
+fn a_footer_bar_moves_below_an_end_group_that_would_stand_as_a_column_beside_its_leading_controls() {
+    let (leading, wide) = wide_leading_footer(2000.0);
+    let action = wide[0].width();
+    let span =
+        wide.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max) - wide.iter().map(|rect| rect.min.x).fold(f32::INFINITY, f32::min);
+    // Room beside the leading controls for two actions a line at most, and room below them for all six on one line.
+    let width = (leading.width() + action * 2.5).ceil();
+    assert!(width >= span + 1.0, "premise: the six actions fit on one line below the leading controls");
+    let (leading, actions) = wide_leading_footer(width);
+    assert_eq!(actions.len(), 6);
+    assert!(actions.iter().all(|rect| rect.min.y >= leading.max.y - 0.5), "the actions stand below the leading control: {leading:?}, {actions:?}");
+    assert!(actions.iter().all(|rect| (rect.min.y - actions[0].min.y).abs() < 0.5), "below it they share one line: {actions:?}");
+}
+
 /// A narrow bar whose start group holds every action wraps the actions after its leading slider inside the bar.
 #[trial]
 fn a_footer_bar_wraps_a_start_group_of_every_action_after_its_leading_control() {

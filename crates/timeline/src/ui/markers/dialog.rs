@@ -30,8 +30,9 @@ use crate::ui::{LabelPalette, TimecodeField, TimelineWords, label_palette};
 
 /// The Comments field's height in lines (EffectCraft `markers_ui.rs:151`).
 const COMMENT_ROWS: usize = 3;
-/// The Review's Notes field's height in lines: FilmCraft's Notes box, about 120 px tall.
-const NOTE_ROWS: usize = 6;
+/// The Review's Notes field's height in lines: FilmCraft's Notes box, about 120 px tall. The box keeps that height and
+/// scrolls longer notes, so the dialog does not grow with them.
+const NOTE_ROWS: usize = 7;
 /// The sixteen label colours. In the colour group's one index space label `n` is member `n` and custom swatch `k` is
 /// member `LABELS + k`.
 const LABELS: u8 = 16;
@@ -418,7 +419,11 @@ impl StackDialog for MarkerDialog {
                         });
                     });
                     Field::new(words.notes.clone()).show(ui, |ui, _| {
-                        keyed(TextField::new(words.notes.clone(), Bind::bound(&mut draft.comment)).lines(NOTE_ROWS), fields.comment.clone()).show(ui);
+                        keyed(
+                            TextField::new(words.notes.clone(), Bind::bound(&mut draft.comment)).lines(NOTE_ROWS).max_lines(NOTE_ROWS),
+                            fields.comment.clone(),
+                        )
+                        .show(ui);
                     });
                     GroupBox::new(words.options.clone(), None).show(ui, |ui, _| {
                         Text::new(words.color_caption.clone()).show(ui);

@@ -357,17 +357,7 @@ impl Component for Text {
                 &ui.env.tokens.typography,
             )
         });
-        let run = self.run(role, cx.resolved.label).color(cx.resolve(&cx.style.text.color));
-        // A line breaks between words, never inside one, as `measure` lays it out: a rect a little narrower than the
-        // widest word (a row that placed the text at its least) lets that word run past it rather than split it.
-        let mut rect = cx.content_rect;
-        if self.elide == Elide::Off && draw.layout(&run, rect.width()).galley.rows.len() > 1 {
-            let widest = self.word_runs(role, cx.resolved.label).iter().map(|word| draw.layout(word, f32::INFINITY).size().x).fold(0.0, f32::max);
-            if widest > rect.width() {
-                rect.set_width(widest);
-            }
-        }
-        draw.text(rect, &run);
+        draw.text(cx.content_rect, &self.run(role, cx.resolved.label).color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

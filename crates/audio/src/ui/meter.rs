@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{Axis, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{
     Stateful, Variant,
     variant::{Emphasis, Tone},
@@ -409,11 +409,22 @@ impl Component for MeterBridge<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let style = cx.style;
+        let n = self.channels.len() as f32;
+        let scale = if self.scale.is_some() { style.scale_width + style.gap } else { 0.0 };
+        // At its least the bars stand a heavy stroke wide with hairline gaps, as `arrange` narrows them; offered less
+        // room than its full bars take, the bridge takes the room, down to that least, so a row that holds it (a
+        // surround strip's six bars beside a fader) keeps it, scale and all, inside the row.
+        let least = n * style.thinnest.min(style.track.thickness) + (n - 1.0).max(0.0) * style.hairline;
+        let full = n * (style.track.thickness + style.gap);
+        let bars = match (cx.proposal, cx.room) {
+            (Proposal::Min, _) => least,
+            (_, Some(room)) => full.min(room - scale).max(least),
+            _ => full,
+        };
         Vec2::new(
-            self.channels.len() as f32 * (cx.style.track.thickness + cx.style.gap)
-                + if self.scale.is_some() { cx.style.scale_width + cx.style.gap } else { 0.0 },
-            if self.readout.is_some() { cx.style.readout_height + cx.style.gap } else { 0.0 }
-                + if self.names.is_empty() { 0.0 } else { cx.style.line },
+            bars + scale,
+            if self.readout.is_some() { style.readout_height + style.gap } else { 0.0 } + if self.names.is_empty() { 0.0 } else { style.line },
         )
     }
     fn fills(&self) -> Option<Axis> {
@@ -476,11 +487,17 @@ impl Component for MeterBridge<'_> {
         if let Some(rect) = parts.unit {
             draw.text(rect, &TextRun::new("dB").role(TypeRole::Caption).color(color));
         }
-        for (name, rect) in self.names.iter().zip(&parts.feet) {
-            let name = cx.env.resolve(name);
-            let run = TextRun::new(name.as_str()).role(TypeRole::Caption).color(color);
-            if draw.layout(&run, f32::INFINITY).size().x <= rect.width() {
-                draw.text(*rect, &run);
+        // The names stand under their bars all together or not at all: a row missing some (a surround bridge's LFE, Ls
+        // and Rs under narrow bars) would name the wrong channels to a glance.
+        let names: Vec<_> = self
+            .names
+            .iter()
+            .zip(&parts.feet)
+            .map(|(name, rect)| (TextRun::new(cx.env.resolve(name).as_str().to_owned()).role(TypeRole::Caption).color(color), *rect))
+            .collect();
+        if names.iter().all(|(run, rect)| draw.layout(run, f32::INFINITY).size().x <= rect.width()) {
+            for (run, rect) in &names {
+                draw.text(*rect, run);
             }
         }
         if let (Some(readout), Some((rect, units))) = (self.readout, parts.readout) {
