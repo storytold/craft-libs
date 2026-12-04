@@ -287,3 +287,107 @@ fn repeated_premultiplied_pixels_decode_to_straight_rgba() {
 
     assert_picture(&file, &[STRAIGHT[0]; 2]);
 }
+
+// Developer metadata may precede the extension. A valid
+// adjacent range must not suppress premultiplied conversion,
+// but an overlapping range makes the declaration ambiguous.
+
+fn append_metadata_footer(file: &mut Vec<u8>, extension: usize, directory: usize) {
+    file.extend_from_slice(&(extension as u32).to_le_bytes());
+    file.extend_from_slice(&(directory as u32).to_le_bytes());
+    file.extend_from_slice(b"TRUEVISION-XFILE.\0");
+}
+
+fn type4_record() -> [u8; 495] {
+    let mut extension = [0u8; 495];
+
+    extension[..2].copy_from_slice(&495u16.to_le_bytes());
+    extension[494] = 4;
+
+    extension
+}
+
+fn preceding_payload_fixture(rle: bool, overlap: bool) -> Vec<u8> {
+    let mut file = fixture(rle, None, &STORED);
+
+    let payload = file.len();
+
+    file.extend_from_slice(&[11, 22, 33]);
+
+    let extension = file.len();
+
+    file.extend_from_slice(&type4_record());
+
+    let directory = file.len();
+
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&7u16.to_le_bytes());
+    file.extend_from_slice(&(payload as u32).to_le_bytes());
+
+    let length = if overlap { 4u32 } else { 3u32 };
+
+    file.extend_from_slice(&length.to_le_bytes());
+
+    append_metadata_footer(&mut file, extension, directory);
+
+    file
+}
+
+fn preceding_directory_fixture(rle: bool, overlap: bool) -> Vec<u8> {
+    let mut file = fixture(rle, None, &STORED);
+
+    let directory = file.len();
+
+    // A one-entry developer directory occupies 12 bytes.
+    // In the malformed case the extension starts within it.
+    let extension = directory + if overlap { 2 } else { 12 };
+
+    file.resize(extension, 0);
+    file.extend_from_slice(&type4_record());
+
+    let payload = file.len();
+
+    file.push(42);
+
+    file[directory..directory + 2].copy_from_slice(&1u16.to_le_bytes());
+
+    if !overlap {
+        file[directory + 2..directory + 4].copy_from_slice(&7u16.to_le_bytes());
+    }
+
+    file[directory + 4..directory + 8].copy_from_slice(&(payload as u32).to_le_bytes());
+
+    file[directory + 8..directory + 12].copy_from_slice(&1u32.to_le_bytes());
+
+    append_metadata_footer(&mut file, extension, directory);
+
+    file
+}
+
+#[test]
+fn preceding_overlapping_payload_does_not_enable_conversion() {
+    for rle in [false, true] {
+        assert_picture(&preceding_payload_fixture(rle, true), &STORED);
+    }
+}
+
+#[test]
+fn preceding_adjacent_payload_preserves_conversion() {
+    for rle in [false, true] {
+        assert_picture(&preceding_payload_fixture(rle, false), &STRAIGHT);
+    }
+}
+
+#[test]
+fn preceding_overlapping_directory_does_not_enable_conversion() {
+    for rle in [false, true] {
+        assert_picture(&preceding_directory_fixture(rle, true), &STORED);
+    }
+}
+
+#[test]
+fn preceding_adjacent_directory_preserves_conversion() {
+    for rle in [false, true] {
+        assert_picture(&preceding_directory_fixture(rle, false), &STRAIGHT);
+    }
+}

@@ -192,24 +192,28 @@ fn metadata_offset(body: &[u8], offset: usize, first_pixel: usize) -> Option<usi
     (offset >= first_pixel && offset < body.len()).then_some(offset)
 }
 
-/// The start of every developer-directory payload with a nonzero length, from the directory at
-/// `directory` in `body` (none when that offset holds no readable directory).
-fn developer_payload_starts(body: &[u8], directory: usize) -> Vec<usize> {
+/// The declared directory end and the half-open ranges of its nonempty developer payloads.
+/// Retain declared extents even when malformed metadata extends beyond the file.
+fn developer_metadata_ranges(body: &[u8], directory: usize) -> (usize, Vec<(usize, usize)>) {
     let Some(count) =
         body.get(directory..directory.saturating_add(2)).and_then(|v| v.first_chunk::<2>()).map(|v| usize::from(u16::from_le_bytes(*v)))
     else {
-        return Vec::new();
+        return (directory, Vec::new());
     };
-    let Some(fields) = body.get(directory.saturating_add(2)..) else { return Vec::new() };
-    fields
+    let directory_end = directory.saturating_add(2 + count * 10);
+    let Some(fields) = body.get(directory.saturating_add(2)..) else {
+        return (directory_end, Vec::new());
+    };
+    let payloads = fields
         .chunks(10)
         .take(count)
         .filter_map(|field| {
             let start = field.get(2..6).and_then(|v| v.first_chunk::<4>()).map(|v| u32::from_le_bytes(*v) as usize)?;
             let length = field.get(6..10).and_then(|v| v.first_chunk::<4>()).map(|v| u32::from_le_bytes(*v))?;
-            (length != 0).then_some(start)
+            (length != 0).then_some((start, start.saturating_add(length as usize)))
         })
-        .collect()
+        .collect();
+    (directory_end, payloads)
 }
 
 // End of the pixel data and whether the extension declares premultiplied alpha.
@@ -243,12 +247,15 @@ fn image_data_info(bytes: &[u8], first_pixel: usize) -> Result<(usize, bool)> {
         let declared =
             body.get(offset..offset.saturating_add(2)).and_then(|v| v.first_chunk::<2>()).map_or(0, |v| usize::from(u16::from_le_bytes(*v)));
         let mut record_end = offset.saturating_add(declared.min(495));
-        // The developer directory and its payloads may sit anywhere after the pixels, a payload
-        // before its directory included; whichever starts first after the extension ends it.
+        // The developer directory and its payloads may precede or follow the extension.
+        // Compare half-open ranges so adjacent metadata remains valid, while a range
+        // starting before the extension cannot lend it an ambiguous alpha declaration.
         // A directory offset of zero means there is none: the header is not read as one.
-        let payloads = metadata_offset(body, directory, first_pixel).map(|d| developer_payload_starts(body, d)).unwrap_or_default();
-        let extension_shared = directory == offset || payloads.contains(&offset);
-        for next in std::iter::once(directory).chain(payloads) {
+        let (directory_end, payloads) = metadata_offset(body, directory, first_pixel).map(|d| developer_metadata_ranges(body, d)).unwrap_or_default();
+        let extension_shared = directory == offset
+            || (directory < record_end && offset < directory_end)
+            || payloads.iter().any(|&(start, end)| start < record_end && offset < end);
+        for next in std::iter::once(directory).chain(payloads.into_iter().map(|(start, _)| start)) {
             if next > offset {
                 record_end = record_end.min(next);
             }
