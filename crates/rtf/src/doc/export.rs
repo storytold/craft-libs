@@ -672,6 +672,34 @@ impl Writer {
         }
     }
 
+    /// Tab stops in the order the paragraph holds them: a stop's alignment, then its leader,
+    /// then its position. A bar stop is a `\tb` position of its own. A clear stop only removes an
+    /// inherited stop at its position, and the stylesheet writes no stops to inherit.
+    fn tab_stops(&self, tabs: &[craft_wordmodel::props::TabStop], out: &mut String) {
+        use craft_wordmodel::props::{TabAlign, TabLeader};
+        for t in tabs.iter().filter(|t| t.pos.is_finite() && t.align != TabAlign::Clear) {
+            out.push_str(match t.align {
+                TabAlign::Center => "\\tqc",
+                TabAlign::Right => "\\tqr",
+                TabAlign::Decimal => "\\tqdec",
+                _ => "",
+            });
+            out.push_str(match t.leader {
+                TabLeader::Dot => "\\tldot",
+                TabLeader::Hyphen => "\\tlhyph",
+                TabLeader::Underscore => "\\tlul",
+                TabLeader::MiddleDot => "\\tlmdot",
+                TabLeader::None => "",
+            });
+            let twips = (t.pos * 20.0).round() as i64;
+            if t.align == TabAlign::Bar {
+                out.push_str(&format!("\\tb{twips}"));
+            } else {
+                out.push_str(&format!("\\tx{twips}"));
+            }
+        }
+    }
+
     /// The paragraph formatting control words of `p`, from `\pard\plain` (its list left out).
     fn para_ctl(&mut self, p: &Para, intbl: bool) -> String {
         let mut out = String::from("\\pard\\plain");
@@ -711,6 +739,9 @@ impl Writer {
             }
             Kind::Title => out.push_str("\\sa80\\fs56"),
             Kind::Normal => {}
+        }
+        if let Some(tabs) = p.extra.as_ref().and_then(|e| e.tabs.as_ref()) {
+            self.tab_stops(tabs, &mut out);
         }
         out
     }
@@ -900,7 +931,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, paras: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();

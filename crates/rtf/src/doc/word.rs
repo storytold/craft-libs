@@ -73,7 +73,7 @@ impl Reader {
         if self.skip_ignorable_destination(w, starred, first_in_group) {
             return;
         }
-        if self.destination_word(w, p, on, pv) {
+        if self.destination_word(w, p, on, pv) || self.tab_word(w, p) {
             return;
         }
         match w {
@@ -200,42 +200,6 @@ impl Reader {
             "s" => self.st.style = pv,
             "outlinelevel" => self.st.outline = Some(pv.clamp(0, 9) as u8),
             "pagebb" => self.st.pagebb = on,
-            // Tab stops: a `\tq*`/`\tl*` word sets the alignment or leader of the next `\tx`.
-            // The stops a group holds clone with it (`open` copies the whole state), so the
-            // collection is bounded; a discarded stop still consumes its pending alignment and
-            // leader, so they do not apply to a later stop.
-            "tx" => {
-                let align = self.st.tab_align.take();
-                let leader = self.st.tab_leader.take();
-                if self.st.tabs.len() < MAX_TABS {
-                    self.st.tabs.push(craft_wordmodel::props::TabStop {
-                        pos: (pv.max(0) as f32) / 20.0,
-                        align: align.unwrap_or_default(),
-                        leader: leader.unwrap_or_default(),
-                    });
-                }
-            }
-            // A bar tab position: `\tb n` (twips from the left margin), beside the `\tbar`
-            // alignment word.
-            "tb" => {
-                let leader = self.st.tab_leader.take();
-                if self.st.tabs.len() < MAX_TABS {
-                    self.st.tabs.push(craft_wordmodel::props::TabStop {
-                        pos: (pv.max(0) as f32) / 20.0,
-                        align: craft_wordmodel::props::TabAlign::Bar,
-                        leader: leader.unwrap_or_default(),
-                    });
-                }
-            }
-            "tql" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Left),
-            "tqr" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Right),
-            "tqc" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Center),
-            "tqdec" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Decimal),
-            "tbar" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Bar),
-            "tldot" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Dot),
-            "tlhyph" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Hyphen),
-            "tlul" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Underscore),
-            "tlmdot" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::MiddleDot),
             "intbl" => self.st.intbl = true,
             "ls" => self.st.ls = Some(pv),
             "ilvl" => self.st.ilvl = pv.clamp(0, 8) as u8,
@@ -428,6 +392,50 @@ impl Reader {
             _ => HfPages::Default,
         };
         self.start_header_footer(HeaderFooter { footer, pages });
+        true
+    }
+
+    /// The tab-stop words: a `\tq*`/`\tl*` word sets the alignment or leader of the next `\tx`,
+    /// and `\tb` is a bar stop at its position. The stops a group holds clone with it (`open`
+    /// copies the whole state), so the collection is bounded; a discarded stop still consumes
+    /// its pending alignment and leader, so they do not apply to a later stop.
+    fn tab_word(&mut self, w: &str, p: Option<i32>) -> bool {
+        let pv = p.unwrap_or(0);
+        match w {
+            "tx" => {
+                let align = self.st.tab_align.take();
+                let leader = self.st.tab_leader.take();
+                if self.st.tabs.len() < MAX_TABS {
+                    self.st.tabs.push(craft_wordmodel::props::TabStop {
+                        pos: (pv.max(0) as f32) / 20.0,
+                        align: align.unwrap_or_default(),
+                        leader: leader.unwrap_or_default(),
+                    });
+                }
+            }
+            // A bar tab position: `\tb n` (twips from the left margin), beside the `\tbar`
+            // alignment word.
+            "tb" => {
+                let leader = self.st.tab_leader.take();
+                if self.st.tabs.len() < MAX_TABS {
+                    self.st.tabs.push(craft_wordmodel::props::TabStop {
+                        pos: (pv.max(0) as f32) / 20.0,
+                        align: craft_wordmodel::props::TabAlign::Bar,
+                        leader: leader.unwrap_or_default(),
+                    });
+                }
+            }
+            "tql" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Left),
+            "tqr" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Right),
+            "tqc" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Center),
+            "tqdec" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Decimal),
+            "tbar" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Bar),
+            "tldot" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Dot),
+            "tlhyph" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Hyphen),
+            "tlul" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Underscore),
+            "tlmdot" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::MiddleDot),
+            _ => return false,
+        }
         true
     }
 

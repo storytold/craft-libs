@@ -1,5 +1,6 @@
 #![allow(clippy::type_complexity)] // The tests came from an app whose lints allow this.
 use super::*;
+use craft_wordmodel::props::{TabAlign, TabLeader, TabStop};
 
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
@@ -2475,6 +2476,25 @@ fn a_bar_tab_position_is_read() {
         }],
         "one bar stop at 72 pt with a dot leader"
     );
+}
+
+fn tabs_of(d: &Document) -> Vec<Option<Vec<TabStop>>> {
+    d.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.tabs.clone()).collect()
+}
+
+#[test]
+fn tab_stops_keep_position_alignment_and_leader_through_a_save() {
+    let d = import(br"{\rtf1\ansi\pard\tqr\tldot\tx7200\tqc\tx3600\tx1800\tb900 A\tab B\par\pard C\par}").unwrap();
+    let read = tabs_of(&d);
+    let stops = read[0].clone().expect("the first paragraph has tab stops");
+    assert_eq!(stops.len(), 4, "{stops:?}");
+    assert_eq!((stops[0].align, stops[0].leader), (TabAlign::Right, TabLeader::Dot));
+    assert_eq!((stops[1].align, stops[1].leader), (TabAlign::Center, TabLeader::None));
+    assert_eq!((stops[2].align, stops[3].align), (TabAlign::Left, TabAlign::Bar));
+    assert!(stops[0].pos > stops[1].pos && stops[1].pos > stops[2].pos, "{stops:?}");
+    // The next paragraph starts over: `\pard` resets the stops.
+    assert_eq!(read[1], None);
+    assert_eq!(tabs_of(&import(export(&d).as_bytes()).unwrap()), read);
 }
 
 /// The stop collection is bounded: stops past the cap are dropped, but a dropped stop still
