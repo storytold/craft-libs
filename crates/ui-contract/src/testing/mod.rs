@@ -47,6 +47,8 @@ pub mod text;
 pub mod wheel;
 pub mod windows;
 
+#[cfg(feature = "testing")]
+pub use crate::contract::overlay::popups::registry_visits as popup_registry_visits;
 pub use crate::contract::{Exemption, PatternKind, PatternProbe, Probe, Registration};
 #[cfg(feature = "testing")]
 pub use crate::fonts::document::set_budget as document_face_budget;
@@ -55,6 +57,8 @@ pub use crate::primitives::sensing::known_part_lookups;
 pub use crate::runtime::audit::{in_run as in_audit_run, set as audit_replays};
 #[cfg(feature = "testing")]
 pub use crate::runtime::env::env_walks;
+#[cfg(feature = "testing")]
+pub use crate::runtime::env::reader_builds as unit_reader_builds;
 #[cfg(feature = "testing")]
 pub use crate::runtime::layout_memory::forget_kept as forget_measurements;
 #[cfg(feature = "testing")]
