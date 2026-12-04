@@ -1316,6 +1316,8 @@ fn a_marks_yellow_meets_every_background_as_it_did() {
             "a child inheriting through the mark",
         ),
         (r#"<p><mark><mark>x</mark></mark></p>"#, None, Some(Yellow), "a nested mark"),
+        (r#"<p><mark style="background-color:transparent">x</mark></p>"#, None, Some(Yellow), "a transparent mark"),
+        (r#"<p><mark style="background:url(a.png)">x</mark></p>"#, None, Some(Yellow), "a mark with a background image"),
     ] {
         let doc = import(html);
         let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
