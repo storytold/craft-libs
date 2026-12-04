@@ -1,9 +1,70 @@
-//! `Segmented` in a room narrower than its line.
+//! `Segmented`'s layout: `SegmentedLayout::Row` keeps its segments on one row; `SegmentedLayout::Wrap` flows them onto
+//! further lines, a control high and `space.gap.item` apart, inside the room it is offered.
 
-use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Role, Show as _};
+use craft_ui::choice::{Segmented, SegmentedLayout};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use egui::{Id, Rect, Vec2};
+
+const NAMES: [&str; 5] = ["New", "Add", "Subtract", "Intersect", "Exclude"];
+
+/// The room the trial offers: narrower than the five segments on one row.
+const ROOM: f32 = 200.0;
+
+/// The rects of the `Segmented` and of its segments in entry order, laid out by `layout` in a room `ROOM` wide, and
+/// the item gap of the theme.
+fn shown(layout: SegmentedLayout) -> (Rect, Vec<Rect>, f32) {
+    let id = Id::unique("segmented layout");
+    let mut fixture = Fixture::new(move |ui| {
+        let entries: Vec<Entry<u8>> = (0..).zip(NAMES).map(|(at, name)| Entry::new(at, name)).collect();
+        let _ = Segmented::new("Combine", Bind::given(0_u8), &entries).layout(layout).id(id).show(ui);
+    });
+    fixture.room(Vec2::new(ROOM, 300.0)).settle();
+    let row = fixture.node_of(id).expect("the segmented row's node").rect;
+    let segments = NAMES.iter().map(|name| fixture.by_label(name).expect("a segment's node").rect).collect();
+    let gap = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.space.gap.item);
+    (row, segments, gap)
+}
+
+#[trial]
+fn a_segmented_row_wraps_inside_its_room() {
+    let (row, segments, _) = shown(SegmentedLayout::Row);
+    let dump = format!("{row:?}: {segments:?}");
+    assert!(segments.iter().all(|segment| (segment.top() - segments[0].top()).abs() < 0.5), "Row stays one row: {dump}");
+    assert!(segments.iter().map(Rect::width).sum::<f32>() > ROOM, "premise: one row is wider than the room: {dump}");
+
+    let (row, segments, gap) = shown(SegmentedLayout::Wrap);
+    let dump = format!("{row:?}: {segments:?}");
+    assert!(segments.iter().all(|segment| row.expand(0.5).contains_rect(*segment)), "every segment lies inside the row: {dump}");
+    assert!(row.right() <= ROOM + 0.5, "the wrapped row stays inside its room: {dump}");
+    for (at, a) in segments.iter().enumerate() {
+        for b in &segments[at + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "no two segments overlap: {a:?}, {b:?} in {dump}");
+        }
+    }
+    // The lines in reading order: entry order never steps back to an earlier line.
+    let mut lines: Vec<Rect> = Vec::new();
+    for segment in &segments {
+        match lines.last_mut() {
+            Some(line) if (segment.top() - line.top()).abs() < 0.5 => *line = line.union(*segment),
+            Some(line) => {
+                assert!(segment.top() > line.bottom(), "a later line lies below the one before: {dump}");
+                lines.push(*segment);
+            }
+            None => lines.push(*segment),
+        }
+    }
+    assert!(lines.len() > 1, "a room narrower than one row wraps the segments: {dump}");
+    for pair in lines.windows(2) {
+        let between = pair[1].top() - pair[0].bottom();
+        assert!((between - gap).abs() < 0.5, "lines stand the item gap apart ({between} against {gap}): {dump}");
+        assert!((pair[1].height() - pair[0].height()).abs() < 0.5, "every line is the control height: {dump}");
+    }
+    let last = lines.last().map_or(row.bottom(), Rect::bottom);
+    assert!((row.bottom() - last).abs() < 0.5, "the measured height ends at the last line, as the parts lay it out: {dump}");
+}
+
+use craft_ui::contract::Role;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -18,7 +79,7 @@ fn a_segmented_row_in_a_narrow_room_wraps_without_cutting_a_segment() {
     let mut fixture = Fixture::new(move |ui| {
         let entries: Vec<Entry<u8>> = (0..).zip(MODES).map(|(at, mode)| Entry::new(at, mode)).collect();
         let mut value = held.get();
-        Segmented::new("Combine", Bind::bound(&mut value), &entries).show(ui);
+        Segmented::new("Combine", Bind::bound(&mut value), &entries).layout(SegmentedLayout::Wrap).show(ui);
         held.set(value);
     });
     let room = 200.0;

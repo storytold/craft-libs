@@ -77,6 +77,8 @@ pub(super) struct BodyHooks<'b> {
     rules: regions::RuleBands,
     /// The least width of the content, from `ContainerProps::least_width`.
     least_width: f32,
+    /// The most width of the content, from `ContainerProps::most_width`; unbounded without one.
+    most_width: f32,
     /// How far the widest region wants to exceed the width the room allows, from this pass's measure.
     overflow: f32,
     /// The room the mount offers, in which a content-sized body runs.
@@ -144,6 +146,10 @@ pub(super) struct BodyHooks<'b> {
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
+    /// The content extent a measuring run found when it laid the content out beside the vertical bar's lane and the
+    /// content overflowed the view by less than the view's height: the run tries the content once more at the full
+    /// width, where content whose height follows its width (wrapped text) may fit without the bar.
+    lane_overflows: Option<(f32, f32)>,
     view: Option<Rect>,
     save: Option<SaveKey>,
     layer: bool,
@@ -222,6 +228,7 @@ impl<'b> BodyHooks<'b> {
             header_gap: 0.0,
             rules: regions::RuleBands::default(),
             least_width: 0.0,
+            most_width: f32::INFINITY,
             overflow: 0.0,
             room: Vec2::ZERO,
             squeezed: false,
@@ -260,6 +267,7 @@ impl<'b> BodyHooks<'b> {
             end_unfit: None,
             extent: None,
             view_moves: None,
+            lane_overflows: None,
             view: None,
             save: None,
             layer: false,

@@ -4,7 +4,7 @@
 //! canvas's press, hover and keys to the trait's calls; pointer positions are screen points, and the tool maps
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
-use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, march_shift};
+use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -241,6 +241,8 @@ pub(crate) struct ToolRequests {
     pub(crate) autoscroll_at: Option<Pos2>,
     /// The pan's scroll-all-windows choice, from [`ToolContext::pan_view`].
     pub(crate) pan: Option<bool>,
+    /// A valid discrete Zoom click, including a source view that is already at its limit.
+    pub(crate) zoom_step: Option<super::ViewZoomStep>,
     /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`].
     pub(crate) hud: Option<Vec<(Label, String)>>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
@@ -274,7 +276,11 @@ pub struct ToolContext<'a> {
     /// Whether Caps Lock is on now (a brush shows its precise cursor): the platform's toggle state, read once per
     /// pass, not a count of key presses.
     pub caps_lock: bool,
+    /// Whether the user inverts wheel zoom, provided only during [`CanvasTool::wheel`] callbacks.
+    /// Other callbacks receive false. A viewless tool applies this only to wheel zoom, not to pan or drag zoom.
+    pub invert_wheel_zoom: bool,
     space: Option<CanvasSpace>,
+    view_target: Option<ViewTarget>,
     gesture: Option<GestureId>,
     down: &'a [Key],
     painter: Option<&'a ContentPainterCx<'a>>,
@@ -332,9 +338,11 @@ impl<'a> ToolContext<'a> {
             time: 0.0,
             slop: 0.0,
             space,
+            view_target: None,
             gesture: None,
             down: &[],
             caps_lock: false,
+            invert_wheel_zoom: false,
             painter: None,
             style: None,
             env: None,
@@ -344,6 +352,20 @@ impl<'a> ToolContext<'a> {
             over_drop_target: false,
             pointer_moved: false,
         }
+    }
+
+    /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
+    pub fn fit_view(&self) -> Option<CanvasView> {
+        let space = self.space?;
+        let target = self.view_target.or_else(|| space.document().map(ViewTarget::new))?;
+        let mut view = space.target();
+        ViewCommands::FitOnScreen.apply(&mut view, &target, None, space.pixels_per_point, &space.zoom_scheme());
+        Some(view)
+    }
+
+    pub(crate) fn view_target(mut self, target: Option<ViewTarget>) -> Self {
+        self.view_target = target;
+        self
     }
 
     /// The pointer's last sample.
@@ -468,6 +490,11 @@ impl<'a> ToolContext<'a> {
         self.requests.ease = Some(ViewEase { anchor });
     }
 
+    /// Records a valid discrete click of the built-in Zoom tool, including an unchanged bounded view.
+    pub(crate) fn zoom_step(&mut self, out: bool) {
+        self.requests.zoom_step = Some(super::ViewZoomStep { out });
+    }
+
     /// Paints marching ants along `points` (closed when `closed`) in a paint call; it paints nothing in any other.
     /// The ants march on the runtime's pass clock, step by step, and the pass asks for its next repaint a step ahead
     /// only while some are painted; where motion is off they stand still.
@@ -522,6 +549,16 @@ impl<'a> ToolContext<'a> {
     pub fn snap_rect_of(&mut self, rect: kurbo::Rect, kinds: SnapKinds) -> kurbo::Vec2 {
         let Some(snap) = self.snap else { return kurbo::Vec2::ZERO };
         let (offset, lines) = snap.rect_of(rect, self.mods, kinds);
+        self.requests.snapped.extend(lines);
+        offset
+    }
+
+    /// [`snap_rect`](Self::snap_rect) by the rect's edges only, never its centre, and only to the lines that run along
+    /// an axis in `along` (`Axis::Y` lines move it across x): a frame moved onto other layers' edges, or held to one
+    /// direction with Shift. Zero when Control suspends snapping or the canvas has no snap.
+    pub fn snap_rect_edges(&mut self, rect: kurbo::Rect, along: &[Axis]) -> kurbo::Vec2 {
+        let Some(snap) = self.snap else { return kurbo::Vec2::ZERO };
+        let (offset, lines) = snap.rect_edges_of(rect, self.mods, SnapKinds::ALL, along);
         self.requests.snapped.extend(lines);
         offset
     }
@@ -678,6 +715,8 @@ pub struct ToolClaims {
     /// Decrement on the tool's node and turns them into [`ToolKey::Nudge`], so a tool that claims the nudges
     /// describes what they move in [`CanvasTool::access`]. The arrows reach [`CanvasTool::key`] either way.
     pub nudges: bool,
+    /// An active gesture owns the view and suppresses canvas wheel navigation.
+    pub(crate) freeze_wheel: bool,
     /// The tool takes a lone Alt tap, delivered as [`ToolKey::AltTap`].
     pub alt_tap: bool,
     /// Single chords the tool takes while the rest of the keyboard stays the app's, delivered as [`ToolKey::Kept`].
@@ -686,7 +725,7 @@ pub struct ToolClaims {
 
 impl ToolClaims {
     /// No keys: every key stays the app's.
-    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, keys: &[] };
+    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, freeze_wheel: false, keys: &[] };
 
     /// The same claims with the single chords `keys`.
     #[must_use]
@@ -798,10 +837,19 @@ pub trait CanvasTool {
         Cursor::System(CursorIcon::Default)
     }
 
+    /// A raw wheel share over a canvas without a view, at `pointer` in the canvas's space; true when the tool used it.
+    /// Use `cx.invert_wheel_zoom` to invert a zoom gesture, keeping panning direction intact. A canvas with a view
+    /// moves its view with the wheel and never calls this. Default: `false`.
+    fn wheel(&mut self, wheel: &craft_behavior::Wheel, pointer: Pos2, cx: &mut ToolContext<'_>) -> bool {
+        let _ = (wheel, pointer, cx);
+        false
+    }
+
     /// Whether a press of `button` with `mods` held starts a gesture with this tool. A gesture keeps its button
     /// until that button comes up. A brush takes the primary button, and the secondary while Alt is held (the
-    /// resize chord). The middle button never reaches `takes`: the canvas turns every middle press into a pan before
-    /// the host asks. Default: the primary button.
+    /// resize chord). On a canvas with a view the middle button never reaches `takes`: the canvas turns every middle
+    /// press into a pan or an autoscroll before the host asks. On a canvas without a view a middle press is a tool
+    /// press and reaches `takes` like any other. Default: the primary button.
     fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
         button == PointerButton::Primary
     }
@@ -895,6 +943,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         (**self).cursor(cx)
+    }
+
+    fn wheel(&mut self, wheel: &craft_behavior::Wheel, pointer: Pos2, cx: &mut ToolContext<'_>) -> bool {
+        (**self).wheel(wheel, pointer, cx)
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
