@@ -243,7 +243,10 @@ pub enum Warning {
 /// counts the copies of a clipped group's objects once for each container that clips that group.
 /// When the reader cannot tell how many objects it passed over (the records after an object of
 /// unknown length in a version 1 or 2 file, the images a `.cmx` page jumps over), the
-/// unsupported-objects warning is listed with no count for them.
+/// unsupported-objects warning is listed with no count for them. Objects the reader skips at its
+/// limits are not counted by kind either: an object it stops at the object limit, the records
+/// after it in a version 1 or 2 file, and the objects in groups or content it skips at the depth,
+/// chunk or object limits. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
     /// Text objects.
