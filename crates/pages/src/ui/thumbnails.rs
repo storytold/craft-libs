@@ -612,20 +612,32 @@ fn editing<'g>(
     }
 }
 
-/// Page `at`'s width and height in whole points, each at least 1 and at most `u16::MAX`: the one shape the tile's
-/// frame and the placeholder are both drawn from, so they cannot disagree.
+/// Page `at`'s shape as two whole numbers in 1..=65535: the one shape the tile's frame and the placeholder are both
+/// drawn from, so they cannot disagree. A page in range keeps its sides in whole points; one that is not (under a
+/// point, or past 65535) has both sides scaled together until the longer is 65535, so the ratio is kept (to the
+/// rounding of the shorter side). A size that is not finite and positive is square.
 fn page_sides(source: &dyn PageSource, at: usize) -> (u16, u16) {
     let size = source.page_size(at);
-    // A NaN side casts to 0, which the floor of 1 then lifts.
-    let side = |points: f64| (points.round().clamp(1.0, f64::from(u16::MAX)) as u16).max(1);
-    (side(size.width), side(size.height))
+    let (wide, high) = (size.width, size.height);
+    if !(wide.is_finite() && high.is_finite() && wide > 0.0 && high > 0.0) {
+        return (u16::MAX, u16::MAX);
+    }
+    let longer = wide.max(high);
+    if wide.min(high).round() >= 1.0 && longer.round() <= f64::from(u16::MAX) {
+        return (wide.round() as u16, high.round() as u16);
+    }
+    let side = |points: f64| {
+        // A ratio past 65535:1 keeps the shorter side at 1. A product that overflows to infinity clamps to the top.
+        let scaled = (points / longer * f64::from(u16::MAX)).round();
+        (scaled.clamp(1.0, f64::from(u16::MAX)) as u16).max(1)
+    };
+    (side(wide), side(high))
 }
 
-/// Page `at`'s width over its height from its whole-point sides: always finite and positive.
+/// Page `at`'s width over its height, from the sides the frame uses.
 fn aspect_of(source: &dyn PageSource, at: usize) -> f32 {
     let (wide, high) = page_sides(source, at);
-    let ratio = f32::from(wide) / f32::from(high);
-    if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 }
+    f32::from(wide) / f32::from(high)
 }
 
 /// Page `at`'s picture shape as the tile takes it.

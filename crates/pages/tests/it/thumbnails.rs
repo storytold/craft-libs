@@ -499,6 +499,14 @@ fn shapes_of_second_page(
     // Page 2 is neither current nor picked, and the pointer is away.
     let tile = fixture.by_label("Page 2").expect("second page").rect;
     let shapes = fixture.frame_shapes();
+    // Nothing painted anywhere is NaN or infinite (checked before the tile filter below, which a NaN rect never passes).
+    for shape in &shapes {
+        match shape {
+            egui::Shape::Rect(rect) => assert!(rect.rect.min.is_finite() && rect.rect.max.is_finite(), "a rect is finite: {rect:?}"),
+            egui::Shape::Mesh(mesh) => assert!(mesh.vertices.iter().all(|vertex| vertex.pos.is_finite()), "a mesh is finite"),
+            _ => {}
+        }
+    }
     let rects: Vec<_> = shapes
         .iter()
         .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect.clone()) } else { None })
@@ -533,11 +541,9 @@ fn frame_of_second_page(
 /// The frame of the unselected second page when its picture failed, and the placeholder in its place: every visible
 /// line as long as a page's edge is one rect (no second outline), and the placeholder fills it. Also asserts the page
 /// reached `Failed` (the warning icon is painted, smaller than the placeholder, at its centre) and that nothing painted
-/// is NaN or infinite.
-fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) {
+/// is NaN or infinite. Returns the frame.
+fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) -> egui::Rect {
     let (rects, _, meshes) = shapes_of_second_page(pages, arrangement);
-    let finite = |rect: egui::Rect| rect.min.is_finite() && rect.max.is_finite();
-    assert!(rects.iter().all(|rect| finite(rect.rect)) && meshes.iter().all(|mesh| finite(*mesh)), "{label}: every painted rect is finite");
     // The visible lines as long as a page's edge (the check box's is short).
     let lines: Vec<_> = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.width() > 40.0).collect();
     assert!(!lines.is_empty(), "{label}: a line is drawn round the page");
@@ -561,6 +567,7 @@ fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrange
         placeholder.height().min(placeholder.width()) < 8.0 || warning.is_some(),
         "{label}: the page failed, so the warning icon is painted at the placeholder's centre ({meshes:?})"
     );
+    first
 }
 
 /// While a page's picture failed, the placeholder in its place is the page's shape, so Organize's frame (which hugs
@@ -586,17 +593,33 @@ fn the_strip_placeholder_fills_the_cell_frame() {
 }
 
 /// A page size that is tiny, huge, zero or not a number still gives a placeholder the frame agrees with, and no
-/// painted rect is NaN or infinite. The sides round to whole points and clamp to 1..=65535 for the frame, so
-/// the placeholder is drawn from the same sides: 0.4 x 0.3 is square and 200000 x 100000 is square.
+/// painted rect is NaN or infinite. Both sides scale together into 1..=65535, so the page's ratio is kept: 0.4 x 0.3 is
+/// 4:3 and 200000 x 100000 is 2:1, as the frame and the placeholder both show. A size that is not finite and positive
+/// is square; a 65535:1 sliver is as wide as the cell.
 #[trial]
 fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
-    for (width, height) in [(1e39, 1.0), (f64::NAN, f64::NAN), (f64::INFINITY, 1.0), (0.0, 0.0), (0.4, 0.3), (200_000.0, 100_000.0)] {
+    // The width over the height the frame must have, where the page can show it.
+    let cases = [
+        (1e39, 1.0, None),
+        (f64::NAN, f64::NAN, Some(1.0)),
+        (f64::INFINITY, 1.0, Some(1.0)),
+        (0.0, 0.0, Some(1.0)),
+        (0.4, 0.3, Some(4.0 / 3.0)),
+        (200_000.0, 100_000.0, Some(2.0)),
+        (3e-3, 1e-3, Some(3.0)),
+    ];
+    for (width, height, ratio) in cases {
+        let label = format!("{width} x {height}");
         let size = kurbo::Size::new(width, height);
-        one_outline_filled_by_the_placeholder(
-            &format!("{width} x {height}"),
+        let frame = one_outline_filled_by_the_placeholder(
+            &label,
             SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), size]),
             ThumbnailArrangement::Organize,
         );
+        if let Some(ratio) = ratio {
+            let shown = f64::from(frame.width() / frame.height());
+            assert!((shown - ratio).abs() <= 0.03 * ratio, "{label}: the frame {frame:?} keeps the page's ratio {ratio} (is {shown})");
+        }
     }
 }
 
