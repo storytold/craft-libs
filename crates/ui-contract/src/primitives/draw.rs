@@ -303,12 +303,21 @@ pub struct Draw<'a> {
     data: DataMode,
     /// The paragraph direction of text: the env's direction unless the caller sets the interface's.
     text_direction: Direction,
+    /// The component painting, whose eviction drops the meshes [`Draw::kept_mesh`] keeps; `None` outside a
+    /// component's paint.
+    owner: Option<egui::Id>,
 }
 
 impl<'a> Draw<'a> {
     #[doc(hidden)]
     pub fn new(painter: &'a Painter, record: &'a RefCell<PaintRecord>, env: DrawEnv<'a>) -> Self {
-        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction }
+        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction, owner: None }
+    }
+
+    /// The same painter painting for the component `owner`: the meshes it keeps go when `owner` is evicted.
+    pub(crate) fn owned_by(mut self, owner: egui::Id) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     /// The same painter with `direction` as the paragraph direction of its text, while `env.direction` stays the
@@ -850,7 +859,14 @@ impl<'a> Draw<'a> {
     /// under a frozen band, a bracket cut at a lane's edge.
     pub fn clipped(&self, rect: Rect, paint: impl FnOnce(&Draw<'_>)) {
         let painter = self.painter.with_clip_rect(rect);
-        paint(&Draw { painter: &painter, record: self.record, env: self.env, data: self.data, text_direction: self.text_direction });
+        paint(&Draw {
+            painter: &painter,
+            record: self.record,
+            env: self.env,
+            data: self.data,
+            text_direction: self.text_direction,
+            owner: self.owner,
+        });
     }
 
     /// Runs `paint` with a `Draw` whose fills, strokes, text runs, icons and pictures are all `share` as opaque as
@@ -859,7 +875,14 @@ impl<'a> Draw<'a> {
     /// clamped and a non-finite one leaves the opacity as it was.
     pub fn faded(&self, share: f32, paint: impl FnOnce(&Draw<'_>)) {
         let painter = faded_painter(self.painter, share);
-        paint(&Draw { painter: &painter, record: self.record, env: self.env, data: self.data, text_direction: self.text_direction });
+        paint(&Draw {
+            painter: &painter,
+            record: self.record,
+            env: self.env,
+            data: self.data,
+            text_direction: self.text_direction,
+            owner: self.owner,
+        });
     }
 
     /// Paints `shape` with its stroke where [`stroke`](Self::stroke) puts it.
@@ -902,9 +925,11 @@ impl<'a> Draw<'a> {
             }
             PaintShape::Polygon(points) => {
                 if fill.is_some() {
-                    let feather = self.painter.ctx().tessellation_options(|options| {
-                        if options.feathering { options.feathering_size_in_pixels / self.painter.pixels_per_point() } else { 0.0 }
-                    });
+                    let pixels_per_point = self.painter.pixels_per_point() * self.layer_scale();
+                    let feather = self
+                        .painter
+                        .ctx()
+                        .tessellation_options(|options| if options.feathering { options.feathering_size_in_pixels / pixels_per_point } else { 0.0 });
                     let mesh = super::kit::fill_polygon(points, fill_color, feather);
                     if !mesh.is_empty() {
                         out(Shape::mesh(mesh));
@@ -926,16 +951,29 @@ impl<'a> Draw<'a> {
     /// same `id` and an equal `key` paints the kept mesh without calling `build` while the pixels per point, the
     /// tessellation options, the theme's stroke widths and the way this `Draw` paints data colors stay the same. Use it
     /// for many small marks that rarely change (the anchors and handles of thousands of paths): `key` must stand for
-    /// everything `build` reads. The context keeps one mesh for each `id`.
+    /// everything `build` reads. The context keeps one mesh for each `id`, and drops it with the shown state of the
+    /// component painting. A `Draw` from a face or from outside a component's paint keeps it until `id` is painted no
+    /// more and its grace runs out, as a component's shown state goes.
     ///
     /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
-    /// than a disc from the font atlas, and they are not culled one by one against the clip.
+    /// than a disc from the font atlas, and they are not culled one by one against the clip. On a layer the context
+    /// scales, they are tessellated for the scaled size, so the edges stay as soft as the layer's other shapes.
     pub fn kept_mesh<K>(&self, id: egui::Id, key: &K, build: impl FnOnce(&mut MeshShapes<'_, 'a>))
     where
         K: Clone + PartialEq + Send + Sync + 'static,
     {
         let ctx = self.painter.ctx();
-        let pixels_per_point = self.painter.pixels_per_point();
+        // A face registers no id of its own, so its mesh lives by its own id as one painted outside a component does.
+        let owner = match self.owner {
+            Some(owner) if crate::runtime::memory::owner_pass(ctx, owner).is_some() => owner,
+            _ => {
+                crate::runtime::memory::register_owner(ctx, id);
+                id
+            }
+        };
+        // egui moves a transformed layer's shapes before it tessellates them, so a mesh made in the layer's points
+        // would have its feathering scaled with them.
+        let pixels_per_point = self.painter.pixels_per_point() * self.layer_scale();
         let options = ctx.tessellation_options(|options| *options);
         let widths =
             [StrokeWidth::Hairline, StrokeWidth::Thin, StrokeWidth::Medium, StrokeWidth::Thick, StrokeWidth::Heavy].map(|width| self.width(width));
@@ -959,12 +997,19 @@ impl<'a> Draw<'a> {
                 #[cfg(feature = "testing")]
                 memory::with(ctx, |builds: &mut KeptMeshBuilds| builds.0 += 1);
                 memory::put(ctx, id, KeptMesh { key: key.clone(), made, mesh: Arc::clone(&mesh) });
+                crate::runtime::memory::adopt::<KeptMesh<K>>(ctx, owner, id);
                 mesh
             }
         };
         if !mesh.is_empty() {
             self.painter.add(Shape::Mesh(mesh));
         }
+    }
+
+    /// How much the context scales this painter's layer, 1 for a layer it does not transform.
+    fn layer_scale(&self) -> f32 {
+        let transform = self.painter.ctx().layer_transform_to_global(self.painter.layer_id());
+        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
     }
 }
 
