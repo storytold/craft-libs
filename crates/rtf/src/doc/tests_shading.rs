@@ -38,3 +38,15 @@ fn a_shading_index_past_the_colour_table_leaves_the_style_shading() {
     let rtf = br"{\rtf1\ansi{\colortbl;\red200\green10\blue20;}{\stylesheet{\s1 Base;}{\s2\sbasedon1\cbpat1 Shaded;}}\pard\s2\cbpat99 A\par\pard\s2\cbpat0 B\par}";
     assert_eq!(shades(&import(rtf).unwrap()), [Some(Rgb(200, 10, 20)), None]);
 }
+
+#[test]
+fn a_style_whose_shading_index_is_past_the_colour_table_inherits_its_bases() {
+    let rtf = br"{\rtf1\ansi{\colortbl;\red200\green10\blue20;}{\stylesheet{\s1\cbpat1 Base;}{\s2\sbasedon1\cbpat99 Child;}{\s3\sbasedon1\cbpat0 Clear;}}\pard\s2 A\par\pard\s3 B\par}";
+    assert_eq!(shades(&import(rtf).unwrap()), [Some(Rgb(200, 10, 20)), None]);
+}
+
+#[test]
+fn a_colour_defined_at_index_0_is_a_shading() {
+    let rtf = br"{\rtf1\ansi{\colortbl\red200\green10\blue20;}\pard\cbpat0 A\par}";
+    assert_eq!(shades(&import(rtf).unwrap()), [Some(Rgb(200, 10, 20))]);
+}

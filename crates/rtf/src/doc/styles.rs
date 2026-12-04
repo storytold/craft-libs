@@ -31,7 +31,7 @@ impl Reader {
             out.size = out.size.or(d.size);
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
-            out.shading = out.shading.or(d.shading);
+            out.shading = out.shading.or(d.shading.filter(|i| self.cbpat_shading(*i).is_some()));
             cur = d.based_on;
         }
         out
@@ -85,10 +85,10 @@ impl Reader {
         Kind::Normal
     }
 
-    /// What `\cbpat` with colour table index `i` sets: entry 0 is auto, which clears the shading a style
-    /// gives; an index past the table sets nothing.
+    /// What `\cbpat` with colour table index `i` sets: an entry without a colour (entry 0 as a rule) is
+    /// auto, which clears the shading a style gives; an index past the table sets nothing.
     pub(super) fn cbpat_shading(&self, i: i32) -> Option<Option<Rgb>> {
-        if i <= 0 { Some(None) } else { self.colors.get(i as usize).copied() }
+        if i <= 0 { Some(self.colors.first().copied().flatten()) } else { self.colors.get(i as usize).copied() }
     }
 
     /// The paragraph formatting of `st` (kind, alignment, page break, spacing, borders, list).
@@ -103,7 +103,7 @@ impl Reader {
         // A direct `\cbpat` (even `\cbpat0`) wins over the style's.
         let shading = st.shading.unwrap_or_else(|| {
             let i = self.file_style(st.style).shading?;
-            self.colors.get(usize::try_from(i).ok()?).copied().flatten()
+            self.cbpat_shading(i).flatten()
         });
         if shading.is_some() {
             p.extra.get_or_insert_with(Default::default).shading = shading;
