@@ -42,6 +42,8 @@ zeroize = "1.9"
 
 [dev-dependencies]
 craft-ui-patterns = { path = ".", features = ["suite"] }
+# The node editor's tests drive it through its AccessKit tree.
+egui_kittest = { version = "0.37" }
 craft-behavior = { workspace = true }
 craft-theme = { workspace = true }
 craft-ui-test-kit = { workspace = true, features = ["suite"] }

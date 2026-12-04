@@ -24,6 +24,7 @@ pub use craft_ui_panels::{
 };
 pub use craft_ui_panels::{dialog, docking, rails, sections};
 
+pub mod node_editor;
 pub mod patterns;
 
 /// The fixture, the suite runner and the story helpers.
