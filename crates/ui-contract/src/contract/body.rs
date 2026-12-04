@@ -23,6 +23,7 @@ mod reorder;
 pub(crate) mod scroll;
 mod size;
 pub(crate) use size::EnvFacts;
+mod view;
 mod window;
 
 pub(crate) use open::unshown;
@@ -76,6 +77,8 @@ pub(super) struct BodyHooks<'b> {
     rules: regions::RuleBands,
     /// The least width of the content, from `ContainerProps::least_width`.
     least_width: f32,
+    /// The most width of the content, from `ContainerProps::most_width`; unbounded without one.
+    most_width: f32,
     /// How far the widest region wants to exceed the width the room allows, from this pass's measure.
     overflow: f32,
     /// The room the mount offers, in which a content-sized body runs.
@@ -221,6 +224,7 @@ impl<'b> BodyHooks<'b> {
             header_gap: 0.0,
             rules: regions::RuleBands::default(),
             least_width: 0.0,
+            most_width: f32::INFINITY,
             overflow: 0.0,
             room: Vec2::ZERO,
             squeezed: false,
