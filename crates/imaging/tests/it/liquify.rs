@@ -449,8 +449,14 @@ fn assert_dab_reads(source: &DamageSource, dirty: PixelRect) {
     for reads in [source.picture.take_reads(), source.backdrop.take_reads()] {
         assert!(!reads.is_empty(), "the changed region must be read");
         assert!(reads.iter().all(|region| region.width() <= 64 && region.height() <= 64), "only the damaged region should be read: {reads:?}");
-        let covered = reads.iter().fold(PixelRect::default(), |area, region| area.union(region));
-        assert_eq!(covered.intersect(&dirty), dirty, "all damage must be covered");
+        for y in dirty.y0..dirty.y1 {
+            for x in dirty.x0..dirty.x1 {
+                assert!(
+                    reads.iter().any(|region| { (region.x0..region.x1).contains(&x) && (region.y0..region.y1).contains(&y) }),
+                    "damaged pixel ({x}, {y}) was not read: {reads:?}"
+                );
+            }
+        }
     }
 }
 
