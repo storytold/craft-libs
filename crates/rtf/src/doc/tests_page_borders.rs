@@ -35,3 +35,10 @@ fn a_page_border_in_a_header_is_not_the_bodys() {
     let b = d.last_section.page_borders.expect("the body's page borders");
     assert!(b.top.is_some() && b.bottom.is_none(), "{b:?}");
 }
+
+#[test]
+fn a_page_border_in_a_group_gives_the_cell_border_side_back() {
+    let d = import(br"{\rtf1\ansi\sectd\trowd\clbrdrt\brdrs{\pgbrdrb\brdrdb}\brdrw40\cellx2000\pard\intbl A\cell\row\pard\par}").unwrap();
+    let cell = &d.body.iter().find_map(|x| x.as_table()).expect("a table").rows[0].cells[0];
+    assert_eq!(cell.props.borders.and_then(|b| b.top).map(|b| b.width), Some(2.0), "{cell:?}");
+}

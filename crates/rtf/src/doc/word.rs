@@ -211,8 +211,7 @@ impl Reader {
                 self.st.page_side = None;
             }
             "pgbrdrt" | "pgbrdrl" | "pgbrdrb" | "pgbrdrr" => {
-                self.st.page_side = w.chars().last();
-                self.cell_side = None;
+                self.page_border_side(w.chars().last());
             }
             "trowd" => {
                 self.defs.clear();

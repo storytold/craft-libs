@@ -242,6 +242,8 @@ pub(super) struct St {
     pub(super) border_side: Option<char>,
     /// The page border side (`\pgbrdrt`, `l`, `b`, `r`) being described, like `border_side` for the page: its line style, width and colour follow.
     pub(super) page_side: Option<char>,
+    /// The cell border side a `\pgbrdr` word of this group replaced: the group's end gives it back.
+    pub(super) cell_resume: Option<char>,
     pub(super) sb: Option<i32>,
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
@@ -277,6 +279,7 @@ impl Default for St {
             borders: Default::default(),
             border_side: None,
             page_side: None,
+            cell_resume: None,
             sb: None,
             sa: None,
             sl: None,

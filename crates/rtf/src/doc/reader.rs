@@ -154,6 +154,14 @@ impl Reader {
         self.cell_side.is_some() || self.st.page_side.is_some() || self.st.border_side.is_some()
     }
 
+    /// A page border side is being described: the cell side gives way to it until the group ends.
+    pub(super) fn page_border_side(&mut self, side: Option<char>) {
+        self.st.page_side = side;
+        if self.cell_side.is_some() {
+            self.st.cell_resume = self.cell_side.take();
+        }
+    }
+
     /// The border of the cell side being described, else of the page side, else of the paragraph side.
     pub(super) fn cell_border_slot(&mut self) -> Option<&mut Option<craft_wordmodel::props::Border>> {
         let (b, side) = match (self.cell_side, self.st.page_side) {
@@ -425,7 +433,12 @@ impl Reader {
                 self.para_has = true;
             }
         }
+        // A page border side in the group took the cell side's place: the cell's is back with the group's end.
+        let resume = self.st.cell_resume.filter(|c| prev.cell_resume != Some(*c));
         self.st = prev;
+        if resume.is_some() {
+            self.cell_side = resume;
+        }
         self.after_shape_group();
         if self.hf.as_ref().is_some_and(|(d, _, _)| self.depth() < *d) {
             self.end_header_footer();
