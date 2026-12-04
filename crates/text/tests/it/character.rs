@@ -268,3 +268,29 @@ fn character_scale_menus_apply_the_selected_percentage() {
         assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
     }
 }
+
+/// The Language select of text that mixes languages shows the app's word for it, read as its value, and the other
+/// selects keep their own.
+#[trial]
+fn the_language_select_shows_the_apps_word_for_mixed_languages() {
+    use craft_ui::contract::Role;
+
+    let values = CharacterValues { language: None, digits: None, ..CharacterValues::default() };
+    let pairs = |list: [(&str, &str); 2]| list.map(|(t, n)| (t.to_owned(), n.to_owned())).to_vec();
+    let languages = pairs([("en-US", "English: USA"), ("de-DE", "German")]);
+    let digits = pairs([("western", "Western"), ("devanagari", "Devanagari")]);
+    let mut fixture = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &values, &[], &[]).digits(&digits).languages(&languages).language_mixed_label("Several").show(ui);
+    });
+    fixture.idle(10);
+    let value = |fixture: &Fixture, label: &str| {
+        let node = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} select is shown")).node;
+        assert!(fixture.tree().role_of(node) == Some(Role::COMBO_BOX), "{label} is a select");
+        fixture.tree().value_of(node).map(str::to_owned)
+    };
+    assert_eq!(value(&fixture, "Language").as_deref(), Some("Several"), "the Language select reads the app's word");
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Several"), "and shows it: {texts:?}");
+    let digits = value(&fixture, "Digits");
+    assert!(digits.is_some_and(|digits| !digits.is_empty() && digits != "Several"), "the Digits select keeps its own word");
+}
