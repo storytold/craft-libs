@@ -2120,6 +2120,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window);
+                // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
+                // the look around the dock.
+                let shown = match scene.config.rail_active_look.filter(|_| !in_window) {
+                    Some(look) => shown.active_look(look),
+                    None => shown,
+                };
                 let shown = match card {
                     Some(place) => shown.card(place),
                     None => shown,
