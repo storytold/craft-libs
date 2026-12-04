@@ -203,6 +203,23 @@ fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
     assert!(!selected.items.contains(&2), "a tile outside the rectangle is not: {:?}", selected.items);
 }
 
+/// The count line counts items, as its total does: a selected bin (a new one, named in place) leaves it at the item
+/// count, while a selected item reads as one of them.
+#[trial]
+fn a_selected_bin_is_not_counted_as_a_selected_item() {
+    let count_line = |selected: Selection<u32>| {
+        let mut state = BinState::<u32>::default();
+        let mut selected = selected;
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).selection(Bind::bound(&mut selected)).show(ui);
+        });
+        fixture.room(vec2(600.0, 700.0)).settle();
+        (fixture.by_label("2 items").is_some(), fixture.by_label("1 of 2 items selected").is_some())
+    };
+    assert_eq!(count_line(Selection::single(1)), (true, false), "with a bin selected the line gives the item count alone");
+    assert_eq!(count_line(Selection::single(10)), (false, true), "with an item selected it counts that item");
+}
+
 /// A host that keeps its own zoom and applies only the Thumbnail Size drag's Commit (it saves the zoom once, on release)
 /// keeps the drag: the bin does not take the zoom it is given back each pass as the host changing it under the drag.
 #[trial]

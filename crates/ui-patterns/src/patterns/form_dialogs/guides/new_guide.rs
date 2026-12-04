@@ -23,7 +23,6 @@ use crate::notices::{Notice, NoticeLayout};
 
 use crate::runtime::env::{Env, Label, Units};
 
-use crate::runtime::focus::{self, FocusTarget};
 
 use crate::runtime::overlay::CloseReason;
 use crate::text::NumberField;
@@ -146,8 +145,8 @@ impl GuideOrientationChoice {
 ///
 /// - Orientation: in the app's [`GuideOrientationChoice`], a segmented control with Horizontal first by default.
 /// - Keys: Tab walks the fields, Enter is OK, Escape cancels. Holding Alt turns Cancel into Reset, which restores the
-///   values from when the dialog opened and keeps the dialog open. The Position field has the focus when the dialog
-///   opens.
+///   values from when the dialog opened and keeps the dialog open. The Position field, the first field, has the focus
+///   when the dialog opens, unless the app's dialogs open unfocused (`RootEnv::dialog_focus`).
 /// - Position: a number field in the ruler unit over the document's width (vertical guides) or height (horizontal),
 ///   so "50%", "2 cm" and "12 pt" work; text that is not a length is refused with the field's message.
 /// - Colour: Photoshop's nine colours or Custom, which asks the host for a colour (`requests`); the host's answers
@@ -276,7 +275,7 @@ impl<'a> NewGuideDialog<'a> {
                         values.along = picked;
                     }
                 });
-                parsed = position_row(ui, &words, &number_units, &units, values, first, automation_key.as_deref());
+                parsed = position_row(ui, &words, &number_units, &units, values, automation_key.as_deref());
                 if coloring == GuideColoring::Chosen {
                     color_row(ui, &words, &mut values.color, NEW_GUIDE_COLOR_KEY, form.requests());
                 }
@@ -355,7 +354,6 @@ fn position_row(
     numbers: &Units,
     units: &GuideUnits,
     values: &mut NewGuideValues,
-    focus_here: bool,
     key: Option<&str>,
 ) -> bool {
     let ruler = units.ruler;
@@ -375,9 +373,6 @@ fn position_row(
                 field = field.automation_key(part_key(key, "position"));
             }
             let field = field.show(ui);
-            if focus_here {
-                focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
-            }
             if let Some(Some(typed)) = field.value().copied() {
                 let scale = 10f64.powi(i32::try_from(places).unwrap_or(0));
                 if (typed * scale).round() != (shown * scale).round() {

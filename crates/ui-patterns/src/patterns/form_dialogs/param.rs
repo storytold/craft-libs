@@ -702,6 +702,8 @@ pub(crate) struct RowOptions {
     whole_only: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
+    /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
+    content_line: bool,
     /// The labelled marks of a range row's slider.
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
@@ -780,6 +782,11 @@ impl RowOptions {
     /// Whether a number row writes every decimal of its step, zeros included.
     pub(crate) fn keeps_decimals(&self) -> bool {
         self.keep_decimals
+    }
+
+    /// Whether an uncaptioned read-only row is the dialog's content rather than a note.
+    pub(crate) fn is_content_line(&self) -> bool {
+        self.content_line
     }
 
     /// The labelled marks of a range row's slider.
@@ -1210,6 +1217,15 @@ impl Param {
     /// [`full_width`](Param::full_width) it has no label and spans the form (a note over the rows).
     pub fn read_only_text(key: impl Into<String>, label: impl Into<Label>, text: impl Into<Label>) -> Self {
         Self::new(key, label, ParamKind::ReadOnlyText { text: text.into() })
+    }
+
+    /// An uncaptioned line of read-only `text` that is the dialog's content (a question, a report's line, a detected
+    /// value): body text across the form from the row's start, where an uncaptioned [`read_only_text`](Param::read_only_text)
+    /// under `FormLook::Plain` is a note, muted and in the caption role.
+    pub fn content_line(key: impl Into<String>, text: impl Into<Label>) -> Self {
+        let mut param = Self::read_only_text(key, "", text);
+        param.options.get_or_insert_default().content_line = true;
+        param
     }
 
     /// A section heading: the label as the title of a section whose body is the rows that follow, up to the next

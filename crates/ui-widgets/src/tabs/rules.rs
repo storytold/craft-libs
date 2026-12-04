@@ -34,11 +34,16 @@ pub enum DialogTabLook {
     #[default]
     Text,
     /// Filled tabs ([`TabKind::Filled`]): the shown tab on the chosen option's fill, apart from the app's underlined panel
-    /// tabs. FilmCraft's.
+    /// tabs, over a rule across the dialog that parts them from the shown tab's rows. FilmCraft's.
     Filled,
 }
 
 impl DialogTabLook {
+    /// Whether a rule across the dialog parts the strip from the shown tab's rows.
+    pub fn rule_under(self) -> bool {
+        matches!(self, Self::Filled)
+    }
+
     /// The kind of strip a dialog's categories show in.
     pub fn kind(self) -> TabKind {
         match self {

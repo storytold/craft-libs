@@ -433,6 +433,10 @@ pub struct ParamDialog<'a> {
     /// a value row only applies the typed value.
     #[prop]
     enter_confirms: bool,
+    /// Whether the dialog opens with its first field focused whatever the root's `DialogFocus` says, as
+    /// [`FormDialog::opens_on_field`]: a dialog that opens to be typed in (a rename).
+    #[prop]
+    opens_on_field: bool,
     /// Whether the dialog has the Preview check box: the host previews its values while the box is on.
     #[prop]
     previews: bool,
@@ -575,6 +579,7 @@ impl<'a> ParamDialog<'a> {
             closable: true,
             close_unchanged: false,
             enter_confirms: true,
+            opens_on_field: false,
             previews: false,
             preview_on: None,
             preview: None,
@@ -709,6 +714,7 @@ impl<'a> ParamDialog<'a> {
             closable,
             close_unchanged,
             enter_confirms,
+            opens_on_field,
             previews,
             preview_on,
             preview,
@@ -761,6 +767,7 @@ impl<'a> ParamDialog<'a> {
             .closable(closable)
             .close_unchanged(close_unchanged)
             .enter_confirms(enter_confirms)
+            .opens_on_field(opens_on_field)
             .answers(answers);
         let reset_ctx = ui.ctx().clone();
         form = form.on_reset(move |_| {
@@ -1399,7 +1406,8 @@ impl DialogRows<'_> {
         }
         if tabs.len() > 1 {
             let last = tabs.len() - 1;
-            let kind = Env::of(ui).get::<DialogTabLook>().kind();
+            let look = Env::of(ui).get::<DialogTabLook>();
+            let kind = look.kind();
             let strip = TabStrip::new(title.clone()).kind(kind).shown(*shown).show_items(ui, &Titles(tabs), &mut |key, _| {
                 let tab = tabs.get(*key);
                 let part = tab.and_then(|tab| tab.key.clone()).unwrap_or_else(|| key.to_string());
@@ -1412,6 +1420,9 @@ impl DialogRows<'_> {
                 {
                     *shown = key.min(last);
                 }
+            }
+            if look.rule_under() {
+                crate::display::Divider::horizontal().show(ui);
             }
         }
         if let Some(tab) = tabs.get(*shown) {

@@ -935,8 +935,13 @@ where
                 search::collect_matches(model, local.shown.as_ref(), &local.search, 0, &mut found);
             }
             let total = total_of(model, local.shown.as_ref(), searching.then_some(found.as_slice()));
-            let selected =
-                held.items.iter().filter(|key| if searching { found.contains(key) } else { list::within(model, key, local.shown.as_ref()) }).count();
+            // The count line counts items, as its total does: a selected bin (a new one, named in place) is not one of them.
+            let selected = held
+                .items
+                .iter()
+                .filter(|key| !model.is_bin(key))
+                .filter(|key| if searching { found.contains(key) } else { list::within(model, key, local.shown.as_ref()) })
+                .count();
             let count_text = if selected == 0 {
                 words.items.text(total as u64, &env.format().integer(total as u64))
             } else {

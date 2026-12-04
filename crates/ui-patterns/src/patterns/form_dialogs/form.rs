@@ -214,6 +214,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     close_unchanged: bool,
     accept_stays_open: bool,
     enter_confirms: bool,
+    opens_on_field: bool,
     button_place: ButtonPlace,
     footer_extra: Option<FooterExtraFn<'a>>,
     /// The Preview check box when shown, over its owner's bind or (`None`) the footer's memory.
@@ -252,6 +253,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             close_unchanged: false,
             accept_stays_open: false,
             enter_confirms: true,
+            opens_on_field: false,
             button_place: ButtonPlace::Foot,
             footer_extra: None,
             preview: None,
@@ -381,6 +383,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Whether the dialog opens with its first field focused whatever the root's `DialogFocus` says
+    /// (`Initial::Field`): a dialog that opens to be typed in, as a rename does. Off (the default), it opens as the
+    /// root says.
+    pub fn opens_on_field(mut self, on: bool) -> Self {
+        self.opens_on_field = on;
+        self
+    }
+
     /// Controls before the buttons in the footer.
     pub fn footer_extra(mut self, extra: impl FnMut(&mut Ui) + 'a) -> Self {
         self.footer_extra = Some(Box::new(extra));
@@ -466,6 +476,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             close_unchanged,
             accept_stays_open,
             enter_confirms,
+            opens_on_field,
             button_place,
             footer_extra,
             preview,
@@ -547,6 +558,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         };
         if let Some(open) = open {
             dialog = dialog.opened(open);
+        }
+        if opens_on_field {
+            dialog = dialog.initial_focus(crate::runtime::focus::Initial::Field);
         }
         if collection_body {
             dialog = dialog.collection_body();

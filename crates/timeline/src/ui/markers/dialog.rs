@@ -373,6 +373,9 @@ impl StackDialog for MarkerDialog {
             .ok_label(words.done.clone())
             .ok_key("apply")
             .outer_gesture(true)
+            // The editor opens to have its marker named: its Name field takes the focus whatever the root's
+            // `DialogFocus` says.
+            .opens_on_field(true)
             .extra_buttons(extras.iter().map(|(_, label, part, enabled)| {
                 FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled).stays_open(true)
             }))

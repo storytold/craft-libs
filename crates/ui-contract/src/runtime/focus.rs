@@ -28,7 +28,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use crate::runtime::keys::Intents;
 pub use craft_behavior::{Letters, Roving};
-pub use policy::{ActivateKeys, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach};
+pub use policy::{
+    ActivateKeys, DialogFocus, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach,
+};
 
 /// Consumes one keyboard, request or opening arrival at the focused own stop.
 /// Measurement and held, pointer or removal focus do not consume an arrival.
@@ -156,6 +158,8 @@ pub(crate) struct BeginIn {
     pub(crate) tab_all_controls: bool,
     /// Which stops Tab visits inside a dialog's trap (`RootEnv::dialog_tab`).
     pub(crate) dialog_tab: TabReach,
+    /// Where a dialog with the default first focus puts it on open (`RootEnv::dialog_focus`).
+    pub(crate) dialog_focus: DialogFocus,
     pub(crate) frame: u64,
 }
 
@@ -200,6 +204,8 @@ pub(crate) struct State {
     /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
     pub(crate) tab_all_controls: bool,
     pub(crate) dialog_tab: TabReach,
+    /// This pass's `BeginIn::dialog_focus`, which the end hook's initial focus reads.
+    pub(crate) dialog_focus: DialogFocus,
     stop_ids: IdSet,
     /// The egui roots of `stops`.
     stop_roots: IdSet,
@@ -1427,13 +1433,14 @@ pub(crate) fn take_reveal(ctx: &Context) -> Option<StopKey> {
 }
 
 /// The begin hook: applies a pending request and this pass's Tab and F6 moves, then classifies the press.
-pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach) {
+pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach, dialog_focus: DialogFocus) {
     let input = BeginIn {
         focused: egui_focus::focused(ctx),
         press: press::press_at(ctx),
         nav: crate::runtime::keys::take_nav(ctx),
         tab_all_controls,
         dialog_tab,
+        dialog_focus,
         frame: crate::runtime::egui::pass::frame_nr(ctx, viewport(ctx)),
     };
     let focused = input.focused;
