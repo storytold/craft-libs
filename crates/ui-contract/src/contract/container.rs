@@ -146,6 +146,9 @@ pub enum Pad {
     /// A full-window page's margin around its content: two and a half roomy pads (40 pt in the compact set), as a
     /// File page's body stands off the window and its side menu.
     Page,
+    /// `space.inset.page_margin`: a start page of the app's own standing off its room as a page column does
+    /// (`GreetingInset::PageMargin`).
+    PageMargin,
 }
 
 /// The edges a container's padding tier applies to.

@@ -134,6 +134,19 @@ fn tile_page(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Social Square Post 1080×1080").card().card_text(CardText::Page).detail("1080 × 1080 px").page(1080.0, 1080.0).show(ui).into()
 }
 
+/// A source card (`CardText::Source`): the source's glyph in the accent at the reading start, its strong name and
+/// detail under it, on a flat card, as FilmCraft's Import page offers its sources.
+#[story(Tile<'static>, covers = [], drive = Drive::Never, title = "Source card")]
+fn tile_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Browse files…")
+        .card()
+        .card_text(CardText::Source)
+        .detail("Movies, audio and stills from disk")
+        .icon(IconId::new("folder"))
+        .show(ui)
+        .into()
+}
+
 /// A page card on a resting tile (`CardText::PageTile`): the same page and name on a light veil of the scrim.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_page_on_a_tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

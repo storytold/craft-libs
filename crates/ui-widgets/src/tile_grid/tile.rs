@@ -1060,8 +1060,8 @@ impl Component for Tile<'_> {
                 c(state.selected),
                 c(state.selected),
             ))
-        } else if key.card && key.card_text == CardText::Page {
-            // A page card lies flat on the surface under it.
+        } else if key.card && matches!(key.card_text, CardText::Page | CardText::Source) {
+            // A page card and a source card lie flat on the surface under them.
             let (rest, hover, pressed) = (c(clear), c(state.hover), c(state.pressed));
             Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
         } else if key.card && key.card_text == CardText::PageTile {
@@ -1090,7 +1090,7 @@ impl Component for Tile<'_> {
             .when(Flags::CURRENT, accent);
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
         let rest = if framed { thin } else { 0.0 };
-        let page_card = key.card && key.card_text.page();
+        let page_card = key.card && key.card_text.flat();
         // A card marked as a whole (`CardMark::Card`) has no ring round its picture; it is outlined as a band tile is.
         let card_marked = key.card && key.card_mark == CardMark::Card;
         let whole = key.action_place == TileActionPlace::Band || page_card || card_marked;
@@ -1149,7 +1149,12 @@ impl Component for Tile<'_> {
             stars: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
-            face: IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken)),
+            // A source card's glyph stands in the accent on the card itself, with no plate.
+            face: if key.card && key.card_text == CardText::Source {
+                IconLook::new(sizes.face_large, Stateful::new(cx.tone(Tone::Accent)))
+            } else {
+                IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken))
+            },
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
             plate_icon: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             placeholder: c(colors.surface.sunken),
@@ -1403,7 +1408,9 @@ impl Component for Tile<'_> {
         }
         // A card's picture is the sunken surface, which the placeholder's fill matches.
         let placeholder = if !style.sizes.card && cx.env.surface() == SurfaceKind::Sunken { style.placeholder_on_sunken } else { style.placeholder };
-        if !self.flat_thumbnail {
+        // A source card's glyph stands on the card itself: no well under it and no ring round it, as a flat thumbnail.
+        let source_card = style.sizes.card && style.sizes.text == CardText::Source;
+        if !self.flat_thumbnail && !source_card {
             // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
             // A picture that shows the scrub line has its hover mark in that line, so its ring reads as at rest.
             let mut state = *cx.state();
@@ -1461,9 +1468,16 @@ impl Component for Tile<'_> {
                 let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
                 let max_side = picture.width().min(picture.height()).max(0.0);
-                let face_side = if self.large_icon { style.sizes.face_large } else { style.face.side };
+                let source = source_card;
+                let face_side = if self.large_icon || source { style.sizes.face_large } else { style.face.side };
                 let side = (face_side * zoom).min(max_side);
-                let icon = Rect::from_center_size(picture.center(), Vec2::splat(side));
+                // A source card's glyph leads the card at the picture's reading start; any other icon is centred.
+                let icon = if source {
+                    let x = if cx.flow.is_rtl() { picture.right() - side } else { picture.left() };
+                    Rect::from_min_size(egui::pos2(x, picture.center().y - side / 2.0), Vec2::splat(side))
+                } else {
+                    Rect::from_center_size(picture.center(), Vec2::splat(side))
+                };
                 let color = match (face.color, paper) {
                     (Some(color), _) => color,
                     (None, Some(paper)) => ui.with_style(Variant::SECONDARY, |cx| cx.icon_ink_on(paper)),

@@ -50,6 +50,9 @@ pub enum TypeRole {
     Mono,
     /// A brand title: the app's name on its start screen.
     Display,
+    /// The title of a start page of the app's own (FilmCraft's Import page): the heading's style unless the app sets
+    /// its own (`typography.page_title`).
+    PageTitle,
     /// Document tab titles in the semibold look: the label's size and line height, in the condensed face
     /// ([`FontSlot::UiCondensed`]).
     TabTitle,
@@ -96,6 +99,8 @@ pub struct TypeTokens {
     pub mono: TypeStyle,
     /// A brand title: the app's name on its start screen.
     pub display: TypeStyle,
+    /// A start page's own title; the heading's style unless the app sets its own.
+    pub page_title: TypeStyle,
 }
 
 impl TypeTokens {
@@ -111,6 +116,7 @@ impl TypeTokens {
             TypeRole::BodyLarge => self.body_large,
             TypeRole::Mono => self.mono,
             TypeRole::Display => self.display,
+            TypeRole::PageTitle => self.page_title,
             TypeRole::TabTitle => TypeStyle { font: FontSlot::UiCondensed, ..self.label },
         }
     }
@@ -129,6 +135,7 @@ impl TypeTokens {
             body_large: s(self.body_large),
             mono: s(self.mono),
             display: s(self.display),
+            page_title: s(self.page_title),
         }
     }
 }

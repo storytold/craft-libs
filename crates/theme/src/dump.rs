@@ -272,7 +272,9 @@ fn slot(s: FontSlot) -> &'static str {
 }
 
 fn type_lines(out: &mut Lines, t: &TypeTokens) {
-    let TypeTokens { caption, label, body, body_strong, title, heading, body_large, mono, display } = t;
+    // PLAN: `typography.page_title` is not dumped, as `motion.slide`: a dump line changes every golden file under
+    // `tests/dumps/tokens`, which need regenerating with the role added below; owner: the lead (a blessed rerun).
+    let TypeTokens { caption, label, body, body_strong, title, heading, body_large, mono, display, page_title: _ } = t;
     let roles = [
         ("caption", caption),
         ("label", label),
