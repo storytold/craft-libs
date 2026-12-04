@@ -222,3 +222,26 @@ fn right_to_left_default_style_preserves_inheritance_and_left_to_right_overrides
     doc.kept.clear();
     assert_eq!(resolved_directions(&import(&export(&doc).unwrap()).unwrap()), [true, false, false]);
 }
+
+#[test]
+fn direction_and_script_languages_survive_together_in_a_custom_style() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles>
+        <style:default-style style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb"/><style:text-properties style:language-asian="zh" style:country-asian="CN" style:language-complex="hi" style:country-complex="IN"/></style:default-style>
+        <style:style style:name="Standard" style:family="paragraph"><style:text-properties style:language-asian="ja" style:country-asian="JP" style:language-complex="ar" style:country-complex="EG"/></style:style>
+        <style:style style:name="Own" style:display-name="Own" style:family="paragraph"><style:paragraph-properties style:writing-mode="lr-tb"/></style:style>
+        </office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p text:style-name="Own">text</text:p></office:text></office:body></office:document-content>"#
+    );
+    let check = |doc: &Document| {
+        assert_eq!(resolved_directions(doc), [false]);
+        let (_, text) = doc.styles.para_style_props("Own");
+        assert_eq!((text.lang_ea.as_deref(), text.lang_bidi.as_deref()), (Some("zh-CN"), Some("hi-IN")));
+    };
+    let mut doc = import(&package(&content, Some(&styles))).unwrap();
+    check(&doc);
+    doc.kept.clear();
+    check(&import(&export(&doc).unwrap()).unwrap());
+}
