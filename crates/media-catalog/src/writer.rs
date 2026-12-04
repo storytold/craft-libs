@@ -125,6 +125,18 @@ impl ManagedWave {
         at(path, files::digest(&mut file, || false))
     }
 
+    /// Verify the staging file through a second handle on it: opening it again by path would be
+    /// refused on Windows while the writer's own handle is open, because a media check shares
+    /// the file with readers only.
+    fn verify_staged(&self, temp: &tempfile::NamedTempFile) -> Result<[u8; 32]> {
+        let path = temp.path();
+        let mut file = at(path, temp.reopen())?;
+        if !matches!(at(path, files::probe(&file))?, files::Probe::Media(Identity::BroadcastWave(id), _) if id == self.umid()) {
+            return Err(Error::Invalid(format!("{}: managed Wave identity mismatch", path.display())));
+        }
+        at(path, files::digest(&mut file, || false))
+    }
+
     /// Encode privately, sync, and verify by reopening before publishing without replacement.
     /// A retry with the same identity and bytes reuses the complete output.
     pub fn prepare(&self, folder: &Path, audio: &AudioBuffer, metadata: BwfInfo, layout: Option<ChannelLayout>) -> Result<PendingWave> {
@@ -138,7 +150,7 @@ impl ManagedWave {
         enc.write(&audio.channels, audio.frames()).map_err(encode_error)?;
         enc.finish().map_err(encode_error)?;
         at(temp.path(), temp.as_file().sync_all())?;
-        let digest = self.verify_at(temp.path())?;
+        let digest = self.verify_staged(&temp)?;
         Ok(PendingWave { temp, output: PublishedWave { path, umid: self.umid(), digest, original_umid }, wave: self.clone() })
     }
 }
