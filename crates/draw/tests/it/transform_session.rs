@@ -1,9 +1,9 @@
 //! `TransformSession`: results, gestures, undo, presets, the warp phase, the mode menu and the settings.
 
-use craft_behavior::geometry::quad::BoxState;
+use craft_behavior::geometry::quad::{BoxState, TransformMode};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{EditEvent, GestureId, Mixed};
-use craft_draw::ui::transform::{TransformEdit, TransformSession, TransformWarp};
+use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession, TransformWarp};
 use craft_ui::testing::trial;
 use std::sync::Arc;
 
@@ -211,4 +211,136 @@ fn the_revision_follows_the_undo_steps_and_the_warp_phase() {
     assert_eq!(s.revision(), warped, "a warp edit inside the phase opens no phase");
     s.apply(TransformEdit::LeaveWarp, 0.0);
     assert!(s.revision() != warped && s.warp().is_none());
+}
+
+#[trial]
+fn grouped_presets_settle_as_one_undo_and_redo_across_idle_passes() {
+    let mut s = session();
+    let start = *s.state();
+    let mut ordinary = s.clone();
+    for (time, preset) in [(0.0, TransformPreset::Rotate90Clockwise), (2.0, TransformPreset::FlipHorizontal), (4.0, TransformPreset::Rotate180)] {
+        let revision = s.revision();
+        s.apply_grouped_preset(preset);
+        assert!(s.can_undo() && !s.can_redo());
+        assert!(s.revision() > revision, "Undo can observe each applied preset before settle");
+        s.settle(time, false);
+        s.settle(time + 1.0, false);
+        ordinary.apply(TransformEdit::Preset(preset), time);
+        ordinary.settle(time, false);
+        assert_eq!(s.state(), ordinary.state(), "grouping preserves the ordinary geometry");
+    }
+    let combined = *s.state();
+    assert!(ordinary.undo() && ordinary.undo() && ordinary.undo());
+    assert!(!ordinary.can_undo(), "ordinary presets still have three steps");
+    assert!(s.undo());
+    assert_eq!(*s.state(), start);
+    assert!(!s.can_undo());
+    assert!(s.can_redo() && s.redo());
+    assert_eq!(*s.state(), combined);
+    assert!(!s.can_redo(), "Redo applies the full run");
+
+    s.apply_grouped_preset(TransformPreset::FlipVertical);
+    s.settle(8.0, false);
+    assert!(s.undo());
+    assert_eq!(*s.state(), combined, "a preset after Redo starts a new run");
+    assert!(s.undo());
+    assert_eq!(*s.state(), start);
+
+    s.apply_grouped_preset(TransformPreset::FlipHorizontal);
+    assert!(!s.can_redo(), "a pending run invalidates the old redo branch");
+    assert!(!s.redo());
+    assert!(s.undo() && s.redo());
+    assert!(!s.can_redo(), "the new run is the sole redo step");
+}
+
+#[trial]
+fn ordinary_preset_typed_drag_and_nudge_each_interrupt_a_grouped_preset_run() {
+    let ordinary = |s: &mut TransformSession<Warp>| {
+        s.apply(TransformEdit::Preset(TransformPreset::Rotate180), 1.0);
+    };
+    let typed = |s: &mut TransformSession<Warp>| {
+        s.apply(TransformEdit::Fields(set(TransformRow::new(s.state().moved(doc(30.0, 10.0)), 4.0))), 1.0);
+    };
+    let dragged = |s: &mut TransformSession<Warp>| {
+        let state = s.state().moved(doc(25.0, 5.0));
+        drag(s, state, 1.0);
+    };
+    let nudged = |s: &mut TransformSession<Warp>| {
+        let state = s.state().moved(doc(1.0, 0.0));
+        nudge(s, state, 1.0);
+    };
+    let edits: [fn(&mut TransformSession<Warp>); 4] = [ordinary, typed, dragged, nudged];
+    for interrupt in edits {
+        let mut s = session().nudge_pause(Some(0.5));
+        let start = s.clone();
+        s.apply_grouped_preset(TransformPreset::FlipHorizontal);
+        s.settle(0.0, false);
+        let first = s.clone();
+        interrupt(&mut s);
+        let interrupted = s.clone();
+        assert_ne!(interrupted.state(), first.state());
+        // Apply before the interrupt's next quiet pass, including within the nudge pause.
+        s.apply_grouped_preset(TransformPreset::FlipVertical);
+        s.settle(1.1, false);
+        assert!(s.undo());
+        assert_eq!((s.state(), s.skew_v()), (interrupted.state(), interrupted.skew_v()));
+        assert!(s.undo());
+        assert_eq!((s.state(), s.skew_v()), (first.state(), first.skew_v()));
+        assert!(s.undo());
+        assert_eq!((s.state(), s.skew_v()), (start.state(), start.skew_v()));
+        assert!(!s.can_undo());
+    }
+}
+
+#[trial]
+fn mode_and_warp_close_a_run_and_ignore_grouped_presets_during_warp_or_drag() {
+    let mut s = session();
+    s.apply_grouped_preset(TransformPreset::FlipHorizontal);
+    let first = *s.state();
+    s.apply(TransformEdit::Mode(TransformMode::Rotate), 1.0);
+    s.apply_grouped_preset(TransformPreset::FlipVertical);
+    let second = *s.state();
+
+    s.apply(TransformEdit::Warp(Warp(false)), 2.0);
+    s.settle(2.0, false);
+    let revision = s.revision();
+    s.apply_grouped_preset(TransformPreset::Rotate180);
+    assert_eq!((s.state(), s.revision()), (&second, revision));
+    assert!(s.warp().is_some() && s.undo());
+    assert!(s.warp().is_none());
+    assert_eq!(*s.state(), second);
+    assert!(s.undo());
+    assert_eq!(*s.state(), first, "the mode edit separated the runs without adding its own step");
+    assert_eq!(s.current_mode(), TransformMode::Rotate);
+
+    let id = GestureId::new(5);
+    s.apply(TransformEdit::Box(begin(id)), 3.0);
+    let update_state = first.moved(doc(5.0, 0.0));
+    s.apply(TransformEdit::Box(update(id, update_state)), 3.1);
+    let revision = s.revision();
+    s.apply_grouped_preset(TransformPreset::Rotate180);
+    assert_eq!((s.state(), s.revision()), (&update_state, revision));
+    assert!(!s.undo());
+    s.apply(TransformEdit::Box(commit(id, update_state)), 3.2);
+    s.settle(3.2, false);
+    assert!(s.undo());
+    assert_eq!(*s.state(), first);
+}
+
+#[trial]
+fn a_grouped_preset_run_returning_to_its_start_creates_no_step() {
+    let mut s = TransformSession::<()>::new(Rect::new(0.0, 0.0, 128.0, 64.0));
+    let start = *s.state();
+    s.apply(TransformEdit::Box(set(start.moved(doc(8.0, 0.0)))), 0.0);
+    s.settle(0.0, false);
+    assert!(s.undo() && s.can_redo());
+    s.apply_grouped_preset(TransformPreset::FlipHorizontal);
+    s.settle(1.0, false);
+    assert!(s.can_undo() && !s.can_redo());
+    s.apply_grouped_preset(TransformPreset::FlipHorizontal);
+    s.settle(2.0, false);
+    assert_eq!(*s.state(), start);
+    assert!(!s.can_undo() && s.can_redo());
+    assert!(s.redo());
+    assert_eq!(*s.state(), start.moved(doc(8.0, 0.0)));
 }
