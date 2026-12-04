@@ -1,7 +1,7 @@
 //! Bringing a row into view: a requested reveal and the scroll that does it.
 
 use super::measure::{Known, RowMeasure};
-use super::{ItemsHooks, key_hash, rows};
+use super::{ItemsHooks, rows};
 use crate::contract::Collection;
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::lazy;
@@ -61,13 +61,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let mut in_view = Vec::new();
             layout.visible(ScrollPos { x: self.offset_x, y: self.offset }, view.size(), &mut in_view);
             let source = &*self.source;
-            let unmeasured: Vec<usize> = rows::measured_heights(&ctx, id, |height| {
+            let candidates: Vec<(usize, u64)> = super::members::with_item_hashes(&ctx, id, |hash| {
                 in_view
                     .into_iter()
                     .chain([at])
-                    .filter(|&row| row <= at && layout.is_auto(row) && !source.section_stop(row))
-                    .filter(|row| !measured.contains(row) && height(rows::measured_id(id, &source.key(*row))).is_none())
+                    .filter(|&row| row <= at && layout.is_auto(row) && !source.section_stop(row) && !measured.contains(&row))
+                    .map(|row| (row, hash(&source.key(row))))
                     .collect()
+            });
+            let unmeasured: Vec<usize> = rows::measured_heights(&ctx, id, |height| {
+                candidates.into_iter().filter(|&(_, hash)| height(rows::measured_id(id, hash)).is_none()).map(|(row, _)| row).collect()
             });
             if unmeasured.is_empty() {
                 // The revealed row is the anchor: rows that came or went before it this pass (an undo that put a row
@@ -94,14 +97,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         (measure(Proposal::Width(rect.width())).0, fits)
                     })
                 });
-                let key = self.source.key(row);
-                let height_id = rows::measured_id(id, &key);
+                // After the measure, which took the row's place among the keys of its hash.
+                let item_hash = super::members::item_hash(&ctx, id, &self.source.key(row));
+                let height_id = rows::measured_id(id, item_hash);
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_measure(&ctx, height_id);
                 rows::record_measure(&ctx, id, height_id, Vec2::new(rect.width(), size.y));
                 Arc::make_mut(layout).set_height(row, size.y);
                 let fit = fits.then_some(size.x);
-                if rows::keep_fit(&ctx, id, key_hash(&key), fit) {
+                if rows::keep_fit(&ctx, id, item_hash, fit) {
                     Arc::make_mut(layout).set_fit(row, fit);
                 }
                 measured.push(row);

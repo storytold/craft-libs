@@ -2109,3 +2109,45 @@ fn a_translated_pull_mirrors_around_its_anchor_and_refuses_nonfinite_geometry() 
         assert_eq!(path, before, "{why}: a refused edit changes nothing");
     }
 }
+
+/// The number of stroked lines among `shapes` that `keep` picks, and the farthest any of them reaches past the box of
+/// its own points once tessellated, in line widths. SVG's default miter limit of 4 widths keeps it at 2 or less.
+pub(crate) fn line_reach(shapes: Vec<egui::Shape>, keep: impl Fn(&egui::epaint::PathShape) -> bool) -> (usize, f32) {
+    let options = egui::epaint::TessellationOptions { feathering: false, coarse_tessellation_culling: false, ..Default::default() };
+    let mut tessellator = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new());
+    let (mut lines, mut farthest) = (0, 0.0_f32);
+    for shape in shapes {
+        let egui::Shape::Path(path) = &shape else { continue };
+        if path.stroke.is_empty() || !keep(path) {
+            continue;
+        }
+        let (bounds, width) = (egui::Rect::from_points(&path.points), path.stroke.width);
+        let mut mesh = egui::Mesh::default();
+        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+        let reach = mesh.vertices.iter().map(|vertex| (bounds.min - vertex.pos).max(vertex.pos - bounds.max).max(ScreenVec::ZERO).length());
+        lines += 1;
+        farthest = farthest.max(reach.fold(0.0, f32::max) / width);
+    }
+    (lines, farthest)
+}
+
+// A closed path whose corner at (300, 151) turns back nearly on itself: its outline stays near the path instead of
+// running a miter spike off the corner.
+#[trial]
+fn the_outline_of_a_corner_that_turns_back_on_itself_stays_near_the_path() {
+    let corners = vec![Knot::corner(p(100.0, 150.0)), Knot::corner(p(300.0, 151.0)), Knot::corner(p(100.0, 152.0))];
+    let red = craft_theme::Srgba::rgb(1.0, 0.0, 0.0);
+    let mut paths = vec![EditPath::new(1, vec![EditSubpath::new(corners, true)]).colored(Some(red))];
+    let selection = PathSelection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), p(200.0, 150.0), 1.0);
+        let _ = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| BezierOverlay::new("Paths", Bind::bound(&mut paths), &selection).show_at(ui, body.rect));
+    });
+    fixture.settle();
+    let red_line = |path: &egui::epaint::PathShape| path.stroke.color == egui::epaint::ColorMode::Solid(egui::Color32::RED);
+    let (lines, farthest) = line_reach(fixture.frame_shapes(), red_line);
+    assert!(lines > 0, "the overlay strokes the path");
+    assert!(farthest <= 2.0 + 1e-3, "the outline reaches {farthest} line widths past the path");
+}
