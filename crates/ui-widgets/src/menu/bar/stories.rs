@@ -89,6 +89,15 @@ fn menu_bar_open(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     MenuBar::new("Main menu", titles()).show(ui).into()
 }
 
+/// A view's own menu bar (`in_view`): drawn in its window with its titles under every menu placement, also where the
+/// app menu lives in the OS bar at the top of the screen. It leaves F10 and Alt to the app menu.
+#[story(MenuBar<'static>, covers = [], drive = Drive::Custom(open_file))]
+fn menu_bar_in_view(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    // The story shows the running platform's placement; the trial
+    // `a_views_own_bar_shows_its_titles_where_the_app_menu_lives_in_the_os_bar` runs the bar under macOS's.
+    MenuBar::new("View menu", titles()).in_view(true).keyboard(false).show(ui).into()
+}
+
 /// Titles set closer (`MenuTitlePad::Control`), as an app sets it at its root for a bar whose menus share the line with
 /// many controls.
 #[story(MenuBar<'static>, covers = [], drive = Drive::Never)]
