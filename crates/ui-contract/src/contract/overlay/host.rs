@@ -193,7 +193,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         }
         _ => None,
     };
-    let parent = overlay::drawing_parent(ctx);
+    // A popup a host's dialog shows outside any layer's body is a child of the layer the dialog was opened from.
+    let drawn = overlay::drawing_parent(ctx);
+    let adopted = drawn.is_none().then(|| overlay::adopted_parent(ctx, overlay.rank)).flatten();
+    let parent = drawn.or(adopted);
     let scope = (overlay.focus != FocusPolicy::NONE).then_some(overlay.focus);
     let mut spec = LayerSpec {
         id: area,
@@ -242,6 +245,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
             focus::push_scope_from(ctx, layer.id, overlay.focus, None, opener, layer.exiting, Some(entering));
+            if let Some(adopted) = adopted {
+                focus::nest_scope(ctx, layer.id, adopted);
+            }
         }
         areas::bound(ui, placed.room, min_width.min(placed.room.x));
         if overlay.fit == OverlayFit::Resizable {
@@ -266,6 +272,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     }
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.parent = parent;
+    entry.adopted = adopted.is_some();
     entry.role = overlay.role;
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
     entry.side = placed.side;
