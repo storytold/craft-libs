@@ -407,3 +407,15 @@ fn photo_find_element_matches_the_whole_name_and_empty_elements() {
     // Only quoted in CDATA: not there.
     assert!(craft_xml::find_element("<r><![CDATA[<dc:title>x</dc:title>]]></r>", "dc:title").is_none());
 }
+
+#[test]
+fn photo_find_element_ends_the_start_tag_outside_quoted_values() {
+    // A `>` inside a quoted attribute value does not end the start tag.
+    let x = r#"<r><b a='x>y' c="1>2">ok</b></r>"#;
+    let (start, end, inner) = craft_xml::find_element(x, "b").unwrap();
+    assert_eq!((&x[start..end], inner), (r#"<b a='x>y' c="1>2">ok</b>"#, "ok"));
+    // Nor does it hide a self-closing `/>` after the value.
+    let x = "<r><b a='x>y'/><c/></r>";
+    let (start, end, inner) = craft_xml::find_element(x, "b").unwrap();
+    assert_eq!((&x[start..end], inner), ("<b a='x>y'/>", ""));
+}
