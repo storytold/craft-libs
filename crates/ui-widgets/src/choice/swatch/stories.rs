@@ -143,6 +143,12 @@ fn swatch_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::new("Round", BLUE).shape(SwatchShape::Round).show(ui).into()
 }
 
+/// A colour mark: the read-only bar the Properties panel shows a node's colour in, before the node's name.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never)]
+fn swatch_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Swatch::new("Node color", BLUE).shape(SwatchShape::Bar).read_only(true).show(ui).into()
+}
+
 /// A colour before and after a change, in a square and a round well: before at the start edge.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_split(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
