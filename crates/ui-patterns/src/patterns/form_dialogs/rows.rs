@@ -1691,9 +1691,12 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
     }
 }
 
-/// The entry of the option `id` of a choice row: disabled with its reason when it has one, and with its description.
+/// The entry of choice option `id`, with its configured icon, description and disabled reason.
 fn option_entry(param: &Param, id: &str, label: &Label) -> Entry<String> {
     let mut entry = Entry::new(id.to_owned(), label.clone()).enabled(param.option_enabled(id));
+    if let Some(icon) = param.icon_of_option(id) {
+        entry = entry.icon(icon.clone());
+    }
     if let Some(reason) = param.disabled_reason(id) {
         entry = entry.disabled_reason(reason.clone());
     }
