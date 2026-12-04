@@ -1,19 +1,21 @@
 //! The hooks an app with its own eframe `App` calls to host the runtime: [`install`] once, then [`before_input`] and
 //! [`logic`] each frame and [`before_ui`] each pass, in that order. `app::run`'s driver is such an app and calls the
 //! same hooks. What the app calls where, and what the install takes over, is in docs/craft-framework.md section 2.2.
+//! With feature `app`, native apps can opt into `listed_monitors(cc)` as the window system in [`InstallSpec`].
 //!
 //! The window's keys that no component took (an Escape while nothing has framework focus) are read with
 //! [`crate::runtime::keys::with_window_intents`], last in the app's UI.
 
 use crate::fonts::{Stack, UiFonts};
-#[cfg(feature = "app")]
+#[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::egui::memory;
 use crate::runtime::frame::{FrameInput, FrameOutput, set_input, take_output};
 use crate::runtime::windows;
 use crate::runtime::{InstallError, InstallSpec};
 use egui::Context;
 
-/// What the app decides when the root window is asked to close.
+/// What the app decides when the root window is asked to close: the quit command, or with a windowless root also the
+/// last document window going.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CloseDecision {
@@ -21,7 +23,8 @@ pub enum CloseDecision {
     #[default]
     Close,
     /// The window stays open, brought forward, while the app asks (for example about unsaved documents) and closes
-    /// it with `WindowAction::Close` once the answer allows.
+    /// it with `WindowAction::Close` once the answer allows. With a windowless root, the document window that has the
+    /// focus comes forward, and the app ends by closing its document windows, as it does with its last one.
     Hold,
 }
 
@@ -47,30 +50,39 @@ pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) 
 /// takes the close where the platform has one. eframe runs `logic` while the window is minimized or hidden too, so
 /// the close path runs there and nowhere else.
 pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
-    if windows::root_close_requested(ctx) && close_requested() == CloseDecision::Hold {
-        windows::hold_close(ctx);
+    if windows::root_close_requested(ctx) {
+        match close_requested() {
+            CloseDecision::Hold => windows::hold_close(ctx),
+            _ => windows::let_close(ctx),
+        }
     }
     windows::logic(ctx);
 }
 
 /// Each pass of the root window, from eframe's `App::ui`, before the app's UI: hands the runtime the root's native
-/// window where the runtime drives it (Windows), and fits the root window to its monitor once the monitor is known.
-#[cfg(feature = "app")]
-pub fn before_ui(ctx: &Context, frame: &eframe::Frame) {
+/// window (`window`, eframe's `Frame`) where the runtime drives it (Windows), and fits the root window to its monitor
+/// once the monitor is known. Native only: in the browser the page owns the canvas's size and there is no native
+/// window.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn before_ui(ctx: &Context, window: &impl raw_window_handle::HasWindowHandle) {
+    // A windowless root has no native window to route or fit.
+    if windows::windowless_root(ctx) {
+        return;
+    }
     #[cfg(windows)]
-    windows::route_root(ctx, || craft_window::native::NativeWindow::of_handle(frame));
+    windows::route_root(ctx, || craft_window::native::NativeWindow::of_handle(window));
     #[cfg(not(windows))]
-    let _ = frame;
+    let _ = window;
     fit_once(ctx);
 }
 
 /// Whether the fit has run for this context.
-#[cfg(feature = "app")]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Fitted(bool);
 
 /// Runs [`fit_first`] from the first passes until its monitor is known, then never again for this context.
-#[cfg(feature = "app")]
+#[cfg(not(target_arch = "wasm32"))]
 fn fit_once(ctx: &Context) {
     if memory::with::<Fitted, _>(ctx, |fitted| fitted.0) {
         return;
@@ -84,7 +96,7 @@ fn fit_once(ctx: &Context) {
 /// opens maximized on a small display). Never on macOS, which keeps new windows inside the screen's visible frame
 /// itself, and never for a window that is already maximized or in full screen. Returns whether the monitor was
 /// known, which is when the fit has run.
-#[cfg(feature = "app")]
+#[cfg(not(target_arch = "wasm32"))]
 fn fit_first(ctx: &Context) -> bool {
     use crate::runtime::windows::{WindowAction, WindowHost};
     use craft_host::target::{Os, WindowState};
@@ -103,4 +115,65 @@ fn fit_first(ctx: &Context) -> bool {
         host.act(ViewportId::ROOT, WindowAction::SetMaximized(true));
     }
     true
+}
+
+/// Lists the root window's distinct monitors through an opt-in window system.
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_window::system::{HeldButtons, SystemWindows, WindowSystem};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    struct ListedMonitors {
+        system: SystemWindows,
+        monitors: Vec<Monitor>,
+    }
+
+    impl WindowSystem for ListedMonitors {
+        fn desktop_pointer(&self) -> Option<[f32; 2]> {
+            self.system.desktop_pointer()
+        }
+
+        fn buttons_held(&self) -> Option<HeldButtons> {
+            self.system.buttons_held()
+        }
+
+        fn discard_marked_text(&self) -> bool {
+            self.system.discard_marked_text()
+        }
+
+        fn command_held(&self) -> Option<bool> {
+            self.system.command_held()
+        }
+
+        fn warp_pointer(&self, to: [f32; 2]) -> bool {
+            self.system.warp_pointer(to)
+        }
+
+        fn monitors(&self) -> Vec<Monitor> {
+            self.monitors.clone()
+        }
+    }
+
+    let monitors = cc.winit_window().map_or_else(Vec::new, |window| {
+        // Wayland may repeat an output handle; distinct handles can have the same name and size.
+        window
+            .available_monitors()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|handle| {
+                let position = handle.position();
+                let size = handle.size();
+                let size_px = [size.width, size.height];
+                Monitor::new(
+                    MonitorKey::new(handle.name().unwrap_or_default(), size_px),
+                    [position.x, position.y],
+                    size_px,
+                    handle.scale_factor() as f32,
+                )
+            })
+            .collect()
+    });
+    Arc::new(ListedMonitors { system: SystemWindows, monitors })
 }

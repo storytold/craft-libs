@@ -133,7 +133,7 @@ incrementally (the original bytes untouched) or as a full, garbage-collected rew
 `crypt` and `filters`; the reader (`read`) and writer (`write`) are separate and do not use it.
 
 ```rust
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_incremental};
+use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_full_to, write_incremental};
 
 let doc = Document::open(bytes)?;                              // Arc<Vec<u8>>
 let doc = Document::open_with_password(bytes, Some("owner"))?; // encrypted files
@@ -143,6 +143,7 @@ doc.set(r, Object::Dict(d));                                   // edits land in 
 let r = doc.add(obj);
 let bytes = write_incremental(&doc, &SaveOptions::default())?; // append a revision
 let bytes = write_full(&doc, &SaveOptions::default())?;        // rewrite what the trailer reaches
+let len = write_full_to(&doc, &SaveOptions::default(), file)?; // the same, streamed to a Write
 ```
 
 With `content`, `cos::content` reads and writes page content streams. `parse` keeps each
@@ -163,16 +164,37 @@ interpretation needs.
   the file's last one, so earlier revisions and their signatures stay as they were; it falls back
   to `write_full` when an edit cannot be appended. `write_full` renumbers what the trailer
   reaches and, by default, packs objects into object streams. Both return the bytes.
+- `write_full_to` is `write_full` handing each object to a `std::io::Write` sink as it is
+  serialized, so the output is never held whole and a large rewrite does not have to fit in
+  memory twice. Only the output buffer goes away: the writer's own working memory (objects
+  parsed while numbering, kept for the write pass up to 64 MiB, object-stream batches of up to
+  8 MiB, the largest single object, bookkeeping that grows with the number of objects and
+  references, and the cross-reference section, built in full before it is written) is the same
+  as `write_full`'s. A document that asked for a new identifier
+  (`Document::require_full_save_with_new_id`) is the exception: the identifier hashes every
+  byte before the trailer, so that output is held until the trailer is written. A failing sink
+  gives `CosError::Io { kind, message }`, `kind` being its `std::io::ErrorKind`.
+  - The sink's next byte must be byte 0 of the PDF: the cross-reference offsets count from the
+    first byte written, so do not pass a file opened for appending or one with a moved cursor.
+  - On any error, discard what the sink received; it is a PDF cut short. An error can come after
+    part of the file was handed on (the sink failing, an object failing to read). To replace an
+    existing file, write to a temporary file and rename it over the original after `Ok`.
+  - The same document and options give the same bytes as `write_full`, both running one
+    serialization. A regenerated identifier is the qualification: without
+    `SaveOptions::id_entropy` every save draws fresh entropy, so two saves differ in `/ID`.
 - `Document` is cheap to clone: the bytes, index and caches are shared, so a clone is a
   snapshot for undo or a background job.
+- `Document::decoding_view` gives a stream to decode with its `/DecodeParms` made direct,
+  sharing its data and copying no more of its dictionary than `/Filter` and the parameters
+  (made public for storytold/pdfcraft#6821).
 - Images: `ImageBudget::decode` gives an image's samples after its filters, CCITT fax and JBIG2
   included, all images of one operation spending from one allowance. DCT and JPX are not decoded
   here.
 - Not here: streaming files larger than memory, linearized output.
 
 The code comes from PdfCraft's `pdfcraft-cos` crate (revision
-`1d2af9907ba772b368f6b54811359805fa5428e9`), unchanged apart from module paths and doc
-comments. Its test helpers come along: `src/cos/testkit.rs` (synthetic files, from
+`1d2af9907ba772b368f6b54811359805fa5428e9`), unchanged apart from module paths, doc comments
+and the changes noted above. Its test helpers come along: `src/cos/testkit.rs` (synthetic files, from
 `pdfcraft-testkit`) and `tests/cos/oracle.rs` (qpdf runs, from `pdfcraft-oracle`; a missing
 `qpdf` skips those tests, or fails them when `CRAFT_PDF_ORACLES_REQUIRED` is set). Tests:
 `cargo test -p craft-pdf --no-default-features --features cos`. Other crates' tests use the
