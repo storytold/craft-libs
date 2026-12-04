@@ -486,6 +486,37 @@ impl<'a> CanvasScrollbars<'a> {
         Self::clamp_with_margin(view, doc, (0.0, 0.0))
     }
 
+    /// Keeps an upright view inside the pasteboard range the scroll bars expose with Overscroll on.
+    pub(crate) fn clamp_overscroll(view: &mut CanvasView, doc: DocRect) -> bool {
+        if !(view.rotation.abs() < 1e-8 && view.rect.width() > 0.0 && view.rect.height() > 0.0 && doc.width() > 0.0 && doc.height() > 0.0) {
+            return false;
+        }
+        // A bar includes the view's current span even when it is already outside the limit. Center a temporary view
+        // to obtain the canonical pasteboard range, then move the actual span inside that same range.
+        let mut centered = *view;
+        centered.center = doc.center();
+        let bounds = Bars::spans(&centered, doc);
+        let spans = Bars::spans(view, doc);
+        let mut changed = false;
+        for (axis, (bound, span)) in [Axis::X, Axis::Y].into_iter().zip(bounds.into_iter().zip(spans)) {
+            let (Some(bound), Some(span)) = (bound, span) else { continue };
+            let content = bound.content(true);
+            // Extreme input can overflow the content extent or the visible length. Only bounded spans may reach the
+            // generic scroll rule or update the camera centre.
+            if !(content.start.is_finite() && content.end.is_finite() && (span.v1 - span.v0).is_finite()) {
+                continue;
+            }
+            let scroll = ScrollSpan::new(content, span.v0..span.v1);
+            let range = craft_behavior::scroll::shifted(&scroll, 0.0);
+            let next = moved(view, doc, axis, &range);
+            if next.center.x.is_finite() && next.center.y.is_finite() && next.center != view.center {
+                *view = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Applies image pasteboard bounds with Overscroll off. An upright image larger on both axes can move until
     /// 100 screen points remain visible. Fitting and single-axis images retain document-edge bounds.
     /// True when the view moved. Pair with [`ScrollBounds::Image`] on the canvas and scroll bars.
