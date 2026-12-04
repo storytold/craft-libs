@@ -22,7 +22,7 @@ use craft_behavior::{
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_click};
-use craft_ui::canvas_controls::{Marquee, MarqueeLook, path_runs};
+use craft_ui::canvas_controls::{Marquee, MarqueeLook, line_run, path_runs};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -1507,6 +1507,7 @@ impl Component for BezierOverlay<'_> {
         // The path's thickness is a document width; without one the lines take the theme's widths. A path with a
         // thickness and no colour of its own keeps that width in the theme's line colour.
         let line = |points: Vec<Pos2>, closed: bool, segment: bool, color: Option<Srgba>| {
+            let (points, closed) = line_run(points, closed);
             let shape = if closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) };
             let named = if segment { StrokeWidth::Thick } else { StrokeWidth::Medium };
             match (color, thickness) {

@@ -419,6 +419,7 @@ mod native {
         table_merges(doc);
         table_cell_heights(doc);
         table_style_rows(doc, false);
+        drop_built_rows(doc);
         keep_sort_handles(doc);
         drop_orphaned_dgn_components(doc)
     }
@@ -426,6 +427,42 @@ mod native {
     /// Runs `f`, turning a panic into an error (the reader and writer are guarded the same way).
     fn guarded<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> Result<R, ()> {
         std::panic::catch_unwind(f).map_err(|_| ())
+    }
+
+    /// Drop only rows which the DXF-to-DWG conversion can regenerate byte-for-byte.
+    /// Real named cell styles, including modified built-in rows, remain in the DXF.
+    fn drop_built_rows(doc: &mut acadrust::CadDocument) {
+        use acadrust::objects::ObjectType;
+        if doc.version < acadrust::DxfVersion::AC1024
+            || !doc.objects.values().any(|object| matches!(object, ObjectType::TableStyle(style) if style.modern_overrides.iter().any(|(_, row)| ROW_NAMES.contains(&row.name.as_str()))))
+        {
+            return;
+        }
+        let mut rebuilt = acadrust::CadDocument::new();
+        rebuilt.version = doc.version;
+        rebuilt.text_styles = doc.text_styles.clone();
+        rebuilt.objects = doc
+            .objects
+            .iter()
+            .filter_map(|(h, o)| {
+                let ObjectType::TableStyle(style) = o else { return None };
+                let mut style = style.clone();
+                style.modern_overrides.retain(|(_, row)| !ROW_NAMES.contains(&row.name.as_str()));
+                Some((*h, ObjectType::TableStyle(style)))
+            })
+            .collect();
+        if table_style_row_margins(&mut rebuilt).is_err() {
+            return;
+        }
+        for (h, object) in &mut doc.objects {
+            let ObjectType::TableStyle(style) = object else { continue };
+            let Some(ObjectType::TableStyle(generated)) = rebuilt.objects.get(h) else { continue };
+            let unique = ROW_NAMES.map(|name| style.modern_overrides.iter().filter(|(_, row)| row.name == name).count() == 1);
+            style.modern_overrides.retain(|(key, row)| {
+                !ROW_NAMES.iter().zip(unique).any(|(name, one)| *name == row.name && one)
+                    || !generated.modern_overrides.iter().any(|(generated_key, generated_row)| key == generated_key && row == generated_row)
+            });
+        }
     }
 
     /// The version a proxy record of a DWG of `version` names its format by (Open Design
@@ -988,8 +1025,9 @@ mod native {
     /// The ASCII DXF with its `$ACADVER` set to `kept` when that is newer than the version it
     /// declares, or `None` to read it as it is (binary, no `$ACADVER`, or non-ASCII text without a
     /// `$DWGCODEPAGE` to decode it by). From AutoCAD 2007 (AC1021) a DXF is UTF-8, so other bytes
-    /// are first decoded with the code page the DXF declares; `\U+XXXX` escapes read the same in
-    /// every version, and CADCraft's R2000 DXF is ASCII with such escapes.
+    /// are first decoded with the code page the DXF declares. The code-page escapes an older DXF
+    /// writes (`\U+XXXX`, `\M+`; CADCraft's R2000 DXF is ASCII with such escapes) stay: `convert`
+    /// decodes them once its own scans are done ([`decode_escapes`]).
     pub(super) fn declare_version(dxf: &[u8], kept: acadrust::DxfVersion) -> Option<Vec<u8>> {
         if dxf.starts_with(b"AutoCAD Binary DXF") {
             return None;
@@ -1022,6 +1060,30 @@ mod native {
         out.extend_from_slice(text.get(..at)?);
         out.extend_from_slice(code.as_bytes());
         out.extend_from_slice(text.get(at.checked_add(value.len())?..)?);
+        Some(out)
+    }
+
+    /// DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as acadrust's
+    /// reader decodes them in a DXF before 2007, or `None` when it has none. A line whose escapes
+    /// stand for a line break keeps them, so no value is cut in two.
+    pub(super) fn decode_escapes(s: &str) -> Option<String> {
+        use acadrust::io::dxf::code_page::{decode_legacy_escapes, has_legacy_escape};
+        if !has_legacy_escape(s) {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        for line in s.split_inclusive('\n') {
+            let body = line.trim_end_matches(['\r', '\n']);
+            if has_legacy_escape(body) {
+                let decoded = decode_legacy_escapes(body);
+                if !decoded.contains(['\r', '\n']) {
+                    out.push_str(&decoded);
+                    out.push_str(line.get(body.len()..).unwrap_or_default());
+                    continue;
+                }
+            }
+            out.push_str(line);
+        }
         Some(out)
     }
 
@@ -1570,6 +1632,9 @@ mod native {
                 mb(Limits::DEFAULT.max_dxf_bytes as u64)
             ));
         }
+        let older = header_value(dxf, b"$ACADVER")
+            .and_then(|(_, v)| std::str::from_utf8(v).ok())
+            .is_some_and(|v| acadrust::DxfVersion::from_version_string(v) < acadrust::DxfVersion::AC1021);
         // Decoding a code page to UTF-8 can grow the text, so the limit applies again.
         let (data, legacy) = match kept.and_then(|k| declare_version(dxf, k).map(|d| (k, d))) {
             Some((_, d)) if d.len() > Limits::DEFAULT.max_dxf_bytes => {
@@ -1583,11 +1648,16 @@ mod native {
             Some((k, d)) => (d, k >= acadrust::DxfVersion::AC1021),
             None => (dxf.to_vec(), false),
         };
-        let (classes, source, legacy) = guarded(AssertUnwindSafe(|| {
+        // An older DXF read as 2007 or later: its escapes, decoded by the scans below, are text to
+        // acadrust (0.6.9) in a UTF-8 DXF, so its reader gets them decoded.
+        let escapes = legacy && older;
+        let (classes, source, legacy, numbers) = guarded(AssertUnwindSafe(|| {
             let legacy = if legacy { legacy_field_formats(&data) } else { Vec::new() };
-            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy)
+            let numbers = super::proxy_transport::file_class_numbers(&data);
+            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
+        let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
@@ -1603,6 +1673,7 @@ mod native {
         let mut margin_error: Option<String> = None;
         let unwritten = guarded(AssertUnwindSafe(|| {
             super::fail_in_test("convert");
+            super::proxy_transport::keep_file_class_numbers(&mut doc, &numbers);
             // From 2013 the DWG takes the source classes as they are, duplicates and metadata
             // included; otherwise (before 2013, a binary DXF, classes that can't be written back)
             // proxies are matched to classes by name or left out.
@@ -1662,20 +1733,18 @@ mod native {
     /// from the DXF / DWG file"), though it reads the same drawing as DXF — which has no such
     /// dictionary either, as CADCraft's and ezdxf's writers don't make one. `AutoCAD`'s AC1032 DWGs
     /// read there without it, so newer output is left as it was, and a dictionary the drawing
-    /// does have keeps its own entries and values.
+    /// does have keeps its own entries and values. An empty one counts as none: acadrust (0.6.9)
+    /// gives every document it starts, a DXF's included, an empty dictionary.
     fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
-        use acadrust::objects::{Dictionary, DictionaryVariable, ObjectType};
+        use acadrust::objects::ObjectType;
         if doc.version >= acadrust::DxfVersion::AC1032 {
             return;
         }
-        let root_handle = doc.header.named_objects_dict_handle;
-        match doc.objects.get(&root_handle) {
-            Some(ObjectType::Dictionary(root)) => {
-                if root.get(VARIABLE_DICTIONARY).is_some() {
-                    return;
-                }
-            }
-            _ => return,
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return };
+        if let Some(handle) = root.get(VARIABLE_DICTIONARY)
+            && !matches!(doc.objects.get(&handle), Some(ObjectType::Dictionary(d)) if d.entries.is_empty())
+        {
+            return;
         }
         // The variables AutoCAD writes for a drawing with default styles and a 1:1 annotation
         // scale. DIMASSOC and HIDETEXT keep the drawing's own header values; LAYEREVAL and
@@ -1689,21 +1758,9 @@ mod native {
             ("LAYEREVAL", "0".to_string()),
             ("LAYERNOTIFY", "0".to_string()),
         ];
-        let dictionary_handle = doc.allocate_handle();
-        let mut dictionary = Dictionary::new();
-        dictionary.handle = dictionary_handle;
-        dictionary.owner = root_handle;
+        // Makes the dictionary when there is none and adds each variable to it.
         for (name, value) in variables {
-            let handle = doc.allocate_handle();
-            let mut variable = DictionaryVariable::new(name, &value);
-            variable.handle = handle;
-            variable.owner_handle = dictionary_handle;
-            dictionary.add_entry(name, handle);
-            doc.objects.insert(handle, ObjectType::DictionaryVariable(variable));
-        }
-        doc.objects.insert(dictionary_handle, ObjectType::Dictionary(dictionary));
-        if let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle) {
-            root.add_entry(VARIABLE_DICTIONARY, dictionary_handle);
+            doc.set_drawing_variable(name, &value);
         }
     }
 
@@ -1736,6 +1793,51 @@ mod native {
     mod post_tests {
         use super::*;
         use acadrust::entities::{CellRange, EntityType, Table};
+
+        #[test]
+        fn generated_rows_are_removed_but_custom_rows_are_kept() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                if let Some((_, row)) = style.modern_overrides.iter_mut().find(|(_, row)| row.name == "_HEADER") {
+                    row.cell_style.content_format.text_height += 1.0;
+                }
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 101, name: "Custom".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                assert_eq!(style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect::<Vec<_>>(), ["_HEADER", "Custom"]);
+            }
+            assert!(checked > 0);
+        }
+
+        #[test]
+        fn built_row_cleanup_preserves_aliases_and_reserved_ids() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 1, name: "Custom".into(), ..Default::default() }));
+                style.modern_overrides.push((102, NamedTableCellStyle { id: 102, name: "_title".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                let names: Vec<_> = style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect();
+                assert!(names.contains(&"_TITLE"));
+                assert!(names.contains(&"_title"));
+                assert!(names.contains(&"Custom"));
+            }
+            assert!(checked > 0);
+        }
 
         fn doc_with_table(rows: usize, cols: usize, ranges: usize) -> acadrust::CadDocument {
             let mut t = Table::new(acadrust::types::Vector3::new(0.0, 0.0, 0.0), rows, cols);
@@ -2759,6 +2861,7 @@ mod tests {
             row.fill_enabled = r.fill.0;
             row.fill_color = Color::from_index(r.fill.1);
             row.text_style_name = r.text_style.to_string();
+            row.text_style_handle = None;
             row.alignment = r.alignment;
             row.text_height = r.height;
             row.text_color = Color::from_index(r.text_colour);
@@ -3109,6 +3212,7 @@ mod tests {
                 is_scale_independent: false,
                 is_snappable: false,
                 root_component: root,
+                undecoded_fields: None,
                 properties: vec![],
             },
         );
@@ -3165,6 +3269,51 @@ mod tests {
         let dxf = r2000(b"A\\U+00E7\\U+00E3o");
         let out = native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
+    }
+
+    /// The code-page escapes of each line are decoded as acadrust decodes them before 2007
+    /// (a surrogate pair into one character, `\M+` too); a line whose escapes stand for a line
+    /// break keeps them, and text without escapes gives nothing.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn decode_escapes_decodes_each_line_once_and_keeps_line_breaks() {
+        let line = "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1 \\U+005CU+0041";
+        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n");
+        let out = native::decode_escapes(&text).unwrap();
+        let want = acadrust::io::dxf::code_page::decode_legacy_escapes(line);
+        assert!(want.starts_with("Ação 😀 ") && want.ends_with(" \\U+0041"), "{want}");
+        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n"));
+        assert_eq!(native::decode_escapes("  1\nplain\n"), None);
+    }
+
+    /// An older DXF saved as a newer kept version has its escapes decoded once: text reaches the
+    /// DWG as the characters it escapes, and an escaped backslash stays a backslash in a class's
+    /// application name, which the DWG takes from the bridge's own scan of the CLASSES. A DXF of
+    /// 2007 or later is UTF-8, where acadrust reads escapes as text: they stay.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn kept_versions_decode_an_older_dxfs_escapes_once() {
+        let older = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n\
+                   0\nCLASS\n1\nCUSTOM\n2\nFirst\n3\n\\U+005CU+0041pp\n90\n1025\n91\n1\n280\n1\n281\n1\n0\nENDSEC\n\
+                   0\nSECTION\n2\nENTITIES\n\
+                   0\nTEXT\n5\n30\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n10\n0\n20\n0\n30\n0\n40\n1\n1\nA\\U+00E7\\U+00E3o\n100\nAcDbText\n\
+                   0\nACAD_PROXY_ENTITY\n5\n20\n100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n500\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n\
+                   0\nENDSEC\n0\nEOF\n";
+        let newer = older.replacen("AC1015", "AC1021", 1);
+        for (dxf, want) in [(older, "Ação"), (newer.as_str(), "A\\U+00E7\\U+00E3o")] {
+            let (dwg, unwritten) = dxf_to_dwg_kept_noted(dxf.as_bytes(), "AC1032", "AC1032").unwrap();
+            assert!(unwritten.is_empty(), "{unwritten:?}");
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+            let text = back.entities().find_map(|e| match e {
+                acadrust::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want));
+            if dxf == older {
+                let class = back.classes.iter().find(|c| c.dxf_name == "CUSTOM").map(|c| c.application_name.clone());
+                assert_eq!(class.as_deref(), Some("\\U+0041pp"));
+            }
+        }
     }
 
     /// A kept version not newer than the declared one, a binary DXF and a DXF without `$ACADVER`
@@ -3247,8 +3396,8 @@ mod tests {
     /// AutoCAD's DWG scale action (BLOCKSCALEACTION) ends with a byte after its three
     /// connections that DXF doesn't carry. acadrust 0.6.4 neither read nor wrote it, so AutoCAD
     /// read past the object and refused every DWG CADCraft wrote with a dynamic block that scales
-    /// ("Error Decrypting Data"); 0.6.5 added it and 0.6.6, which this uses, still keeps it (0.6.6 also
-    /// fixes multi-layout DWGs, #1463). The byte reaches the DWG, and a scale action
+    /// ("Error Decrypting Data"); 0.6.5 added it, and 0.6.9, which this uses, still keeps it
+    /// (multi-layout DWGs were fixed in 0.6.6, #1463). The byte reaches the DWG, and a scale action
     /// from DXF is written whole, with the byte AutoCAD writes (0).
     #[cfg(not(no_dwg_bridge))]
     #[test]
@@ -3309,6 +3458,63 @@ mod tests {
         }
         let (_, unwritten) = dxf_to_dwg_noted(dxf(line).as_bytes(), "AC1032").unwrap();
         assert!(unwritten.is_empty(), "{unwritten:?}");
+    }
+
+    /// Proxies keep the classes the DXF numbers them by in a 2018 DWG, two classes with one name
+    /// included, and a proxy whose number names no class of the DXF, or that has no handle to
+    /// find its number by, is left out and counted. The DXF reader renumbers proxies by class name
+    /// (acadrust 0.6.9); the bridge maps the file's own numbers. An application's 91 before the
+    /// proxy's own groups is not its class number.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn proxies_keep_the_classes_the_dxf_numbers_them_by() {
+        let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n");
+        for (cpp, entity) in [("First", 1), ("Second", 1), ("Object", 0)] {
+            dxf.push_str(&format!("0\nCLASS\n1\nCUSTOM\n2\n{cpp}\n3\nSynthetic\n90\n1025\n91\n1\n280\n1\n281\n{entity}\n"));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        for (handle, class) in [("5\n20\n", 501), ("5\n21\n102\n{APP\n91\n7\n102\n}\n", 500), ("5\n22\n", 537), ("", 500)] {
+            dxf.push_str(&format!(
+                "0\nACAD_PROXY_ENTITY\n{handle}100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n{class}\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n"
+            ));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nCUSTOM_OBJECT\n350\n30\n");
+        dxf.push_str("0\nACAD_PROXY_OBJECT\n5\n30\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n502\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n0\nENDSEC\n0\nEOF\n");
+        let (dwg, unwritten) = dxf_to_dwg_noted(dxf.as_bytes(), "AC1032").unwrap();
+        assert_eq!(unwritten, [("ACAD_PROXY_ENTITY".to_string(), 2)].into_iter().collect::<Unwritten>());
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let class = |id: i32| back.classes.iter().find(|c| i32::from(c.class_number) == id).map(|c| format!("{} {}", c.dxf_name, c.cpp_class_name));
+        let mut classes: Vec<(u64, Option<String>)> = back
+            .entities()
+            .filter_map(|e| match e {
+                acadrust::EntityType::Extended(x) => match &x.data {
+                    acadrust::entities::ExtendedEntityData::Proxy(p) => Some((x.common.handle.value(), class(p.class_id))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        classes.extend(back.objects.iter().filter_map(|(h, o)| match o {
+            acadrust::objects::ObjectType::ProxyObject(p) => Some((h.value(), class(p.class_id))),
+            _ => None,
+        }));
+        classes.sort();
+        let want = [(0x20, "CUSTOM Second"), (0x21, "CUSTOM First"), (0x30, "CUSTOM Object")].map(|(h, c)| (h, Some(c.to_string())));
+        assert_eq!(classes, want);
+    }
+
+    /// A DWG before 2018 gets the drawing variables dictionary with the drawing's own `$DIMASSOC`
+    /// and `$HIDETEXT`: acadrust (0.6.9) starts every document with an empty one, which counts as
+    /// none.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_older_dwg_gets_the_drawing_variables() {
+        let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$DIMASSOC\n70\n1\n9\n$HIDETEXT\n70\n0\n0\nENDSEC\n0\nEOF\n";
+        let dwg = dxf_to_dwg_as(dxf.as_bytes(), "AC1018").unwrap();
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        assert_eq!(back.drawing_variable("DIMASSOC"), Some("1"));
+        assert_eq!(back.drawing_variable("HIDETEXT"), Some("0"));
+        assert_eq!(back.drawing_variable("CTABLESTYLE"), Some("Standard"));
     }
 
     /// An OLE2FRAME, which CADCraft keeps as its DXF groups without modelling it, is written to
