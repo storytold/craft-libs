@@ -752,7 +752,9 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 /// relative to the `movi` list's type id, or (some writers) absolute: the first entry decides.
 /// When the `movi` list (`movi`, its type id, to `movi_end`) reaches more than 4 GB past the
 /// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
-/// wrapped. Each entry is then placed where a chunk with its id starts: first where file order
+/// wrapped. Each entry is then placed where a chunk of the `movi` list with its id starts (a
+/// chunk boundary, found by walking the list, not matching bytes inside `JUNK` or frame data):
+/// first where file order
 /// puts it (past the next 4 GB when its offset does not rise from the one before, as no two
 /// chunks share an offset), else at the nearest
 /// other 4 GB step, so a stretch of more than 4 GB without an entry and an index in playback
@@ -772,6 +774,12 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
     };
     let base = if relative { movi } else { 0 };
     let wraps = (movi_end - base) / WRAP;
+    // where the `movi` list's chunks start (in file order): a candidate offset must be one of
+    // them, not four matching bytes inside another chunk's data
+    let mut starts = Vec::new();
+    if wraps > 0 {
+        chunk_positions(src, movi + 4, movi_end, 0, &mut starts);
+    }
     let file_order = flags & AVIF_MUSTUSEINDEX == 0;
     let (mut k, mut last, mut misses) = (0u64, None, 0u64);
     for e in entries {
@@ -782,9 +790,10 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
             let at = |k: u64| base + k * WRAP + u64::from(low);
             // in file order no two chunks share an offset: one that does not rise has wrapped
             let guess = (k + u64::from(file_order && last.is_some_and(|last| low <= last))).min(wraps);
-            k = if !sample || misses >= MAX_WRAPS || id_at(at(guess)) == Some(id) {
+            let chunk_at = |pos: u64| starts.binary_search(&pos).is_ok() && id_at(pos) == Some(id);
+            k = if !sample || misses >= MAX_WRAPS || chunk_at(at(guess)) {
                 guess
-            } else if let Some(found) = (guess + 1..=wraps).chain((0..guess).rev()).find(|&k| id_at(at(k)) == Some(id)) {
+            } else if let Some(found) = (guess + 1..=wraps).chain((0..guess).rev()).find(|&k| chunk_at(at(k))) {
                 found
             } else {
                 misses += 1;
@@ -803,6 +812,28 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
             continue;
         };
         s.chunks.push(Chunk { offset, size: len, key: flags & 0x10 != 0 || s.kind != StreamKind::Video });
+    }
+}
+
+/// Append where each chunk of `[from, to)` starts, and those of the lists in it, in file order.
+/// Stops at the first header whose id is not four letters, digits or spaces (zeroed or damaged
+/// data), so a hole costs one read, not one per 8 bytes.
+fn chunk_positions<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64, depth: u32, out: &mut Vec<u64>) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    let mut at = from;
+    while at.checked_add(8).is_some_and(|e| e <= to) {
+        let Ok((id, size, data)) = header_at(src, at) else { break };
+        if !id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ') {
+            break;
+        }
+        let size = size.min(to - data);
+        out.push(at);
+        if id == *b"LIST" && size >= 4 {
+            chunk_positions(src, data + 4, data + size, depth + 1, out);
+        }
+        at = data + size + (size & 1);
     }
 }
 

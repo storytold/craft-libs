@@ -691,7 +691,8 @@ impl ByteSource for Runs {
 /// bytes short. Every frame is found, also the one past 4 GB, even when frame data at the stated
 /// `movi` end looks like a chunk header, when JUNK between frames keeps an offset's drop under
 /// 2 GB, when no frame lies between the first and the one past 4 GB (no drop at all), and when
-/// that one lies exactly 4 GB past the first (the same offset stored twice). The
+/// that one lies exactly 4 GB past the first (the same offset stored twice), and when JUNK data
+/// where its offset reads without the wrap looks like its header. The
 /// header list before `movi` keeps its size although chunks follow 4 GB past its end. An index in
 /// playback order (`AVIF_MUSTUSEINDEX`) that steps back is placed right too.
 #[test]
@@ -709,6 +710,11 @@ fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
     }
 }
 
+/// The 8 bytes of a chunk header: id and size.
+fn chunk_header(id: &[u8; 4], size: u64) -> Vec<u8> {
+    [&id[..], &(size as u32).to_le_bytes()].concat()
+}
+
 /// `late` is how far past 4 GB the last frame lies (4: exactly 4 GB past the first).
 fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, late: u64, flags: u32) {
     let wrap = 1u64 << 32;
@@ -722,7 +728,6 @@ fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, late: u64, flags: u32) {
     // position of the `movi` type id
     let movi = head.len() as u64 + 8;
     head.extend(b"LIST\0\0\0\0movi");
-    head.extend(chunk(b"00dc", &[1; 10]));
     // maybe a frame `mid_off` in, then one past 4 GB
     let late_off = wrap + late;
     let late = chunk(b"00dc", &[2; 6]);
@@ -748,13 +753,27 @@ fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, late: u64, flags: u32) {
     let stray_at = movi + (movi_size as u32) as u64;
     // chunks 4 GB past the header list's end (where the `movi` header is)
     let junk = [chunk(b"JUNK", &[]), chunk(b"JUNK", &[])].concat();
-    let mut runs = vec![(0, head), (stray_at, stray.to_vec()), (movi + late_off, late), (idx1_at, idx1)];
+    // the frames inside `movi`, JUNK filling the gaps between them so the chunks chain
+    let mut inside = vec![(4u64, chunk(b"00dc", &[1; 10])), (late_off, late)];
+    if let Some(mid_off) = mid_off {
+        inside.insert(1, (mid_off, chunk(b"00dc", &[3; 8])));
+    }
+    let mut runs = vec![(0, head), (idx1_at, idx1)];
+    for pair in inside.windows(2) {
+        let (mut at, next) = (pair[0].0 + pair[0].1.len() as u64, pair[1].0);
+        while at < next {
+            let step = (next - at).min(1 << 31);
+            runs.push((movi + at, chunk_header(b"JUNK", step - 8)));
+            at += step;
+        }
+    }
+    runs.extend(inside.into_iter().map(|(off, bytes)| (movi + off, bytes)));
     if late_off >= wrap + 8 {
         runs.push((movi - 8 + wrap, junk));
+        // JUNK data near the start of `movi` that reads like the late frame's header
+        runs.push((movi + late_off - wrap, chunk_header(b"00dc", 6)));
     }
-    if let Some(mid_off) = mid_off {
-        runs.push((movi + mid_off, chunk(b"00dc", &[3; 8])));
-    }
+    runs.push((stray_at, stray.to_vec()));
     let src = Runs(runs, len);
     let f = open(&src).unwrap();
     assert_eq!(f.index, IndexSource::Idx1);
