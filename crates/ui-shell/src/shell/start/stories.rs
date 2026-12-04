@@ -231,18 +231,17 @@ fn start_screen_greeting_page_margin(ui: &mut Ui, _: &mut StoryData) -> StoryOut
     )
 }
 
-/// Recent files one line each (`RecentRowLook::Inline`, FilmCraft's Import page): the name, then its folder muted.
+/// Recent files one line each (`RecentRows::Inline`, FilmCraft's Import page): the name, then its folder muted.
 #[story(StartScreen<'static>, covers = [], drive = Drive::Never, title = "Greeting with inline recent rows")]
 fn start_screen_greeting_inline_rows(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let files: Vec<RecentFile> = plain_files().into_iter().map(|file| file.icon(IconId::new("sequence"))).collect();
     let (mut view, mut sort) = (RecentView::default(), RecentSort::default());
-    crate::runtime::env::with_env(
-        ui,
-        |overrides| {
-            overrides.values.set(crate::shell::RecentRowLook::Inline);
-        },
-        |ui| StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).now(NOW).layout(StartLayout::Greeting).show(ui).into(),
-    )
+    StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+        .now(NOW)
+        .layout(StartLayout::Greeting)
+        .recent_rows(RecentRows::Inline)
+        .show(ui)
+        .into()
 }
 
 #[story(StartScreen<'static>, covers = [], drive = Drive::Never)]
