@@ -427,6 +427,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
+    /// Places the menu at the reading start of a centered header.
+    #[prop]
+    menu_at_start: bool,
     /// The panel menu button's icon: `more` unless the dock gives another (`DockConfig::panel_menu_icon`).
     #[prop]
     panel_menu_icon: IconId,
@@ -473,6 +476,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             host_body: false,
             menu: None,
             panel_menu_shown: true,
+            menu_at_start: false,
             panel_menu_icon: IconId::new("more"),
             command_states: Vec::new(),
             extra: None,
@@ -563,7 +567,11 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         }
     }
 
-    /// The room the panel menu button takes past the drag band, with the gap before it; none when it does not show.
+    fn menu_edge(&self) -> HeaderEdge {
+        if self.centered_title && self.menu_at_start { HeaderEdge::Start } else { HeaderEdge::End }
+    }
+
+    /// The room the panel menu button takes, including the gap beside it.
     fn menu_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
         if self.shows_menu_button() { cx.tokens.space.gap.item + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
     }
@@ -612,9 +620,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         Sense::SURFACE
     }
 
-    /// The band the group is dragged by and the panel menu button, at the end of the header: the band first. The
-    /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did; beside
-    /// [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`] and [`PanelTabLook::Block`] tabs, in the strip's middle.
+    /// The drag band and Close stay at the end; a leading panel menu aligns vertically with Close.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
@@ -635,19 +641,28 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             (slot, flow)
         };
         // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
-        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, self.header_grip_width(cx.tokens));
+        let edge = self.menu_edge();
+        let trailing_menu = if edge == HeaderEdge::End { self.menu_room(cx) } else { 0.0 };
+        let width = (slot.width() - trailing_menu).clamp(0.0, self.header_grip_width(cx.tokens));
         let (band, rest) = flow.take_start(width);
         let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
         let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
         if self.shows_menu_button() {
-            // An icon button is square: its side is the slot's room past the band and the gap.
-            let side = (slot.width() - width - cx.tokens.space.gap.item).max(0.0);
-            let end = rest.take_end(side).0;
-            let height = side.min(slot.height());
-            let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
-            let button = Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height));
+            let gap = cx.tokens.space.gap.item;
+            let button = if edge == HeaderEdge::Start {
+                let Some(start) = cx.header_slot(edge) else { return };
+                let side = (start.width() - gap).max(0.0);
+                let area = craft_behavior::Flow::new(start, cx.flow.is_rtl()).take_start(side).0;
+                Rect::from_center_size(area.center(), Vec2::new(area.width(), side.min(area.height())))
+            } else {
+                let side = (slot.width() - width - gap).max(0.0);
+                let end = rest.take_end(side).0;
+                let height = side.min(slot.height());
+                let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
+                Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height))
+            };
             let _ = cx
-                .header_part(HeaderEdge::End, MENU, button)
+                .header_part(edge, MENU, button)
                 .sense(Sense::CLICK | Sense::FOCUS)
                 .focusable()
                 .toggles("panel_menu")
@@ -810,8 +825,14 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     /// visible. The host's items count with the width the header last handed forward for them; before it has, they
     /// count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
-        let button = self.menu_room(cx) + self.close_room(cx);
-        let parts = HeaderParts::NONE.end(self.header_grip_width(cx.tokens) + button);
+        let menu = self.menu_room(cx);
+        let close = self.close_room(cx);
+        let band = self.header_grip_width(cx.tokens);
+        if self.menu_edge() == HeaderEdge::Start {
+            return HeaderParts::NONE.start(menu).end(band + close);
+        }
+        let button = menu + close;
+        let parts = HeaderParts::NONE.end(band + button);
         if self.titled {
             return parts;
         }
@@ -895,6 +916,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                             document.map_or(0.0, |document| gap + Text::new(document.label.clone()).role(TypeRole::Title).measure_in(ui, proposal).x);
                         let count_width =
                             count.as_ref().map_or(0.0, |count| gap + Text::new(count.clone()).role(TypeRole::Caption).measure_in(ui, proposal).x);
+                        // On a narrow panel, keep the full row for the title, document and count before eliding.
                         if half > 0.0 && half * 2.0 >= name_width + document_width + count_width {
                             room.min.x = center - half;
                             room.max.x = center + half;
