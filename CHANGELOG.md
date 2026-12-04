@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-xml
+
+- `find_element(xml, tag)` finds the first element's byte span and raw inner text in XML text,
+  skipping start and end tags that are inside CDATA sections. Moved from PhotoCraft's File Info.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the

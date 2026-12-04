@@ -7,6 +7,7 @@
 //!   becomes a whole tree. [`Options::events`] is the pull reader underneath.
 //! - [`Names`] chooses how names are read: as written, by local name, or rewritten to the
 //!   caller's canonical prefixes by namespace URI.
+//! - [`find_element`] finds one element's byte span in XML text, skipping CDATA sections.
 //! - [`esc`], [`esc_attr`], [`El::to_xml`], [`El::to_xml_pretty`] and [`Writer`] write XML.
 //!
 //! No document type definition is processed, and no entity is expanded except the five
@@ -27,6 +28,7 @@ struct ReadmeExamples;
 
 pub mod dtd;
 mod read;
+mod scan;
 mod tree;
 pub mod value;
 mod write;
@@ -35,6 +37,7 @@ pub use read::{
     AttrValueHook, Canonical, Doctype, ElementHook, Event, Events, Limits, Names, NsName, Options, Scope, UnknownEntity, XML_NS, entity, parse,
     to_utf8, unescape,
 };
+pub use scan::find_element;
 pub use tree::{Descendants, El, Local, Node, Pat};
 pub use write::{DECL, DECL_STANDALONE, Tag, Writer, esc, esc_attr, is_name, is_xml_char, push_esc, push_esc_attr};
 
