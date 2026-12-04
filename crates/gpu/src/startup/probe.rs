@@ -180,6 +180,7 @@ pub(super) fn run_test(mut cmd: Command, timeout: Duration) -> Outcome {
         Err(e) => return Outcome::NotRun(e.to_string()),
     };
     let report = Arc::new(Mutex::new(Report::default()));
+    let mut reader = None;
     if let Some(out) = child.stdout.take() {
         let report = Arc::clone(&report);
         let read = move || {
@@ -190,8 +191,9 @@ pub(super) fn run_test(mut cmd: Command, timeout: Duration) -> Outcome {
                 }
             }
         };
-        if let Err(e) = std::thread::Builder::new().name("graphics-test".into()).spawn(read) {
-            log::warn!("can't read the graphics test start: {e}");
+        match std::thread::Builder::new().name("graphics-test".into()).spawn(read) {
+            Ok(handle) => reader = Some(handle),
+            Err(e) => log::warn!("can't read the graphics test start: {e}"),
         }
     }
     let snapshot = |report: &Arc<Mutex<Report>>| report.lock().map(|r| r.clone()).unwrap_or_default();
@@ -205,8 +207,12 @@ pub(super) fn run_test(mut cmd: Command, timeout: Duration) -> Outcome {
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                // Let the reader take the last lines.
-                std::thread::sleep(POLL);
+                // The verdict needs every line the child wrote: let the reader reach the end of its
+                // output, however slowly a busy machine runs it. A pipe some other process keeps
+                // open never ends, so the wait stops at the start's own deadline.
+                while reader.as_ref().is_some_and(|r| !r.is_finished()) && began.elapsed() < timeout {
+                    std::thread::sleep(POLL);
+                }
                 let r = snapshot(&report);
                 return if r.done {
                     Outcome::Passed(r)

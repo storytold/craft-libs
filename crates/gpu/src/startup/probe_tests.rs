@@ -95,6 +95,18 @@ fn lines_then_exit(lines: &[&str], code: i32) -> Command {
     cmd
 }
 
+/// The verdict waits for the child's last lines, however late they reach the reader: on a busy
+/// machine they can arrive well after the child has exited.
+#[cfg(not(windows))]
+#[test]
+fn a_test_starts_last_lines_count_however_late_they_arrive() {
+    // The shell exits at once; a process it left behind writes the lines a second later.
+    let mut late = Command::new("sh");
+    late.arg("-c").arg(r#"(sleep 1; printf '%s\n' '{"stage":"error","error":"no adapter"}') & exit 1"#);
+    let failed = run_test(late, Duration::from_secs(20));
+    assert!(matches!(&failed, Outcome::Failed(r) if r.error.as_deref() == Some("no adapter")), "{failed:?}");
+}
+
 /// A command that runs for `secs` seconds without writing anything.
 fn hangs_for(secs: u32) -> Command {
     let mut cmd = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
