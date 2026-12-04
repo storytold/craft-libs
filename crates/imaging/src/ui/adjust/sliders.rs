@@ -14,7 +14,7 @@ use std::sync::Arc;
 use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Value, decimals_for_step};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::form::{FieldGroup, SliderField};
-use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
+use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, WordTemplate, with_env};
 use craft_ui::style::DataColor;
 use craft_ui::text::UnitPlacement;
 use craft_ui::value_drag::TrackFace;
@@ -57,7 +57,7 @@ pub struct AdjustField {
     /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
     pub unreadable: Option<f64>,
     /// A range hint for a row that displays a signed, unitless number.
-    signed_unitless_tooltip: Option<Label>,
+    signed_unitless_range_tip: Option<WordTemplate>,
 }
 
 impl AdjustField {
@@ -72,7 +72,7 @@ impl AdjustField {
             step: None,
             track: AdjustTrack::Plain,
             unreadable: None,
-            signed_unitless_tooltip: None,
+            signed_unitless_range_tip: None,
         }
     }
 
@@ -140,8 +140,11 @@ impl AdjustField {
                 .or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
             slider = slider.number_codec(codec);
         }
-        if let Some(tooltip) = &self.signed_unitless_tooltip {
-            slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip.clone());
+        if let Some(template) = &self.signed_unitless_range_tip {
+            let min = self.range.start().to_string();
+            let max = self.range.end().to_string();
+            let tooltip = template.fill(&[("min", &min), ("max", &max)]);
+            slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip);
         }
         match &self.track {
             AdjustTrack::Colors(stops) if context.dynamic_color_sliders() => slider.track_face(TrackFace::new(ToneRamp::new(stops))),
@@ -172,9 +175,7 @@ impl AdjustField {
     pub fn vibrance_properties(words: &AdjustWords) -> Vec<AdjustField> {
         let mut fields = Self::vibrance(words);
         for field in &mut fields {
-            let min = field.range.start().to_string();
-            let max = field.range.end().to_string();
-            field.signed_unitless_tooltip = Some(words.range_tip.fill(&[("min", &min), ("max", &max)]).into());
+            field.signed_unitless_range_tip = Some(words.range_tip.clone());
         }
         fields
     }
