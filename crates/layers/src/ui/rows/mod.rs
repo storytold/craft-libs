@@ -218,7 +218,7 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, toolti
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
-            .tooltip(tooltip)
+            .tooltip(tooltip.clone())
             .show(ui);
         edit = field.edit.events.map(|typed| typed.unwrap_or(value));
     });

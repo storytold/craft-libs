@@ -527,11 +527,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                     let modes =
                         tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
                     let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
-                        && cx.selection.active.as_ref().is_some_and(|active| {
-                            cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background
-                        });
+                        && cx
+                            .selection
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
                     let mut edits = Vec::new();
-                    let props = BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
+                    let props =
+                        BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
