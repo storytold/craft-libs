@@ -3,16 +3,26 @@
 use craft_behavior::{GestureId, Value};
 use craft_ui::contract::{Bind, Sampler as _};
 use craft_ui::dialog::{
-    DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
+    ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
 use craft_ui::patterns::form_dialogs::FormDialog;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::access::{Politeness, announce};
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::SaveKey;
 use egui::{Context, Ui};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{AdjustContext, LevelsClip, TonePicker};
+
+craft_ui::words! {
+    /// Announcements for adjustment Preview changes.
+    pub struct AdjustDialogWords {
+        preview_with_shortcut: "adjustDialog.previewWithShortcut" = "Preview (Alt+P)";
+        preview_on: "adjustDialog.previewOn" = "Preview on";
+        preview_off: "adjustDialog.previewOff" = "Preview off";
+    }
+}
 
 /// The target a reset aims for, from the current and the opening value.
 type ResetWith<V> = Box<dyn Fn(&V, &V) -> V + Send>;
@@ -85,7 +95,7 @@ type JsonForm<V> = dyn Fn(&V, bool) -> serde_json::Map<String, serde_json::Value
 
 /// An Image › Adjustments dialog the [`DialogHost`](craft_ui::dialog::DialogHost) owns: an adjustment editor over a
 /// value `V` the host keeps, in a form dialog with the Preview box at the start of the footer and OK and Cancel at its
-/// end (Alt turns Cancel into Reset, which restores the value the dialog opened with). The editor runs in its dialog form
+/// end by default (Alt turns Cancel into Reset, which restores the value the dialog opened with). The editor runs in its dialog form
 /// ([`AdjustContext::dialog`]). What the editor asks of the app (Levels' Auto, Black & White's Auto) is an `E` that
 /// waits in [`take_asks`](Self::take_asks). It answers with the value at OK.
 ///
@@ -112,6 +122,8 @@ pub struct HostedAdjustDialog<V, E = ()> {
     comparing: bool,
     context: AdjustContext,
     resizable: bool,
+    button_place: Option<ButtonPlace>,
+    preview_shortcut: bool,
     remember: Option<SaveKey>,
     canvas: Option<egui::Id>,
     reset_with: Option<ResetWith<V>>,
@@ -154,6 +166,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
             comparing: false,
             context: AdjustContext::dialog(true),
             resizable: false,
+            button_place: None,
+            preview_shortcut: false,
             remember: None,
             canvas: None,
             reset_with: None,
@@ -202,6 +216,22 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
     #[must_use]
     pub fn resizable(mut self, on: bool) -> Self {
         self.resizable = on;
+        self
+    }
+
+    /// Places the form's action buttons using the shared dialog layout.
+    /// Without this option, the form keeps its default placement.
+    #[must_use]
+    pub fn button_place(mut self, place: ButtonPlace) -> Self {
+        self.button_place = Some(place);
+        self
+    }
+
+    /// Enables Alt+P to toggle Preview while this dialog is the topmost dialog.
+    /// Existing dialogs do not consume the shortcut unless enabled.
+    #[must_use]
+    pub fn preview_shortcut(mut self) -> Self {
+        self.preview_shortcut = true;
         self
     }
 
@@ -321,7 +351,18 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<V>> {
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<V>> {
+        if self.open
+            && self.preview_shortcut
+            && stack.top() == Some(self.id)
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::P))
+        {
+            self.preview = !self.preview;
+            let words = Env::of(ui).words::<AdjustDialogWords>();
+            let announcement = if self.preview { &words.preview_on } else { &words.preview_off };
+            announce(ui.ctx(), announcement.as_str().to_owned(), Politeness::Polite);
+        }
+        let preview_label = self.preview_shortcut.then(|| Env::of(ui).words::<AdjustDialogWords>().preview_with_shortcut.clone());
         let HostedAdjustDialog {
             title,
             open,
@@ -332,6 +373,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             comparing,
             context,
             resizable,
+            button_place,
             remember,
             editor,
             asks,
@@ -361,6 +403,14 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                     None => dialog,
                 }
             });
+        let form = match preview_label {
+            Some(label) => form.preview_label(label),
+            None => form,
+        };
+        let form = match button_place {
+            Some(place) => form.button_place(*place),
+            None => form,
+        };
         let form = match reset_with.as_deref() {
             Some(target) => form.reset_with(|current, opened, _| target(current, opened)),
             None => form,

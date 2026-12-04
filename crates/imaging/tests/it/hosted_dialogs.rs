@@ -9,7 +9,7 @@ use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor, Cu
 use craft_imaging::ui::curve::Curve;
 use craft_imaging::ui::layer_style::{HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
-use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
+use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -102,6 +102,115 @@ fn a_hosted_adjustment_dialog_previews_and_answers_with_its_value() {
     assert_eq!(host.borrow_mut().take::<Adjust>(), Some(DialogResult::Cancel), "Escape cancels a reopened dialog");
 }
 
+// The placement option changes only the button arrangement, not Preview or the
+// dialog's value. Existing callers retain the default footer row.
+#[trial]
+fn adjustment_dialog_buttons_can_stand_beside_the_form() {
+    for side in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        let dialog = brightness_contrast();
+        let dialog = if side { dialog.button_place(ButtonPlace::Side) } else { dialog };
+        host.borrow_mut().open(dialog);
+        fixture.idle(10);
+
+        let ok = fixture.by_label("OK").expect("the OK button").rect;
+        let cancel = fixture.by_label("Cancel").expect("the Cancel button").rect;
+        if side {
+            assert!(ok.bottom() <= cancel.top() || cancel.bottom() <= ok.top(), "side buttons occupy separate rows");
+        } else {
+            assert!(ok.right() <= cancel.left() || cancel.right() <= ok.left(), "default buttons occupy separate columns");
+        }
+
+        let preview = fixture.by_label("Preview").expect("the Preview box");
+        fixture.click(&preview).idle(4);
+        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::edited), Some(false));
+
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(host.borrow_mut().take::<Adjust>(), Some(DialogResult::Cancel));
+    }
+}
+
+// The side-button adjustment form keeps the Preview keyboard shortcut.
+#[trial]
+fn a_side_button_dialog_toggles_preview_with_alt_p() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
+    fixture.idle(10);
+    assert!(fixture.by_label("Preview (Alt+P)").is_some(), "the checkbox advertises its shortcut");
+
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::edited), Some(false));
+}
+
+// A covered adjustment dialog must not consume the active dialog's shortcut.
+#[trial]
+fn a_covered_adjustment_dialog_does_not_toggle_preview() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().preview_shortcut());
+    fixture.idle(10);
+
+    host.borrow_mut().open(layer_style());
+    fixture.idle(10);
+    assert!(host.borrow().is_open::<HostedLayerStyle>());
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<HostedLayerStyle>());
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+}
+
+// The shortcut is opt-in even when buttons stand beside the form.
+#[trial]
+fn adjustment_dialogs_without_the_shortcut_leave_preview_unchanged() {
+    for side in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        let dialog = brightness_contrast();
+        let dialog = if side { dialog.button_place(ButtonPlace::Side) } else { dialog };
+        host.borrow_mut().open(dialog);
+        fixture.idle(10);
+
+        fixture.key(Key::P, Modifiers::ALT).idle(4);
+        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    }
+}
+
+// Holding Preview temporarily compares against the original without editing the value.
+#[trial]
+fn a_side_button_dialog_compares_while_preview_is_held() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
+    fixture.idle(10);
+
+    let state = || host.borrow().get::<Adjust>().map(|dialog| (dialog.is_previewing(), dialog.is_comparing(), dialog.edited()));
+    assert_eq!(state(), Some((true, false, false)));
+
+    let preview = fixture.by_label("Preview (Alt+P)").expect("the Preview box");
+    fixture.press(&preview).idle(1);
+    assert_eq!(state(), Some((true, true, false)));
+
+    fixture.release(&preview).settle();
+    assert_eq!(state(), Some((false, false, false)));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(state(), Some((true, false, false)));
+}
+
 // The dialog's own edited signal: false at open, after a preview toggle and after a seed; true after an editor change,
 // and after a field set of the value.
 #[trial]
@@ -136,9 +245,18 @@ fn an_adjustment_dialog_counts_editor_changes_and_sets_as_edits_but_not_seeds_or
 // the value to the seed, not to the value the dialog opened with.
 #[trial]
 fn a_seed_moves_the_reset_baseline() {
+    check_seed_reset(brightness_contrast());
+}
+
+#[trial]
+fn a_side_button_dialog_resets_to_its_latest_seed() {
+    check_seed_reset(brightness_contrast().button_place(ButtonPlace::Side));
+}
+
+fn check_seed_reset(dialog: Adjust) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
-    host.borrow_mut().open(brightness_contrast());
+    host.borrow_mut().open(dialog);
     fixture.idle(10);
     let seeded = BrightnessContrast { brightness: 5.0, contrast: 5.0, legacy: false };
     if let Some(dialog) = host.borrow_mut().get_mut::<Adjust>() {
@@ -193,9 +311,18 @@ const REFUSED: &str = "The layer is locked.";
 // enabled and the reason shown until the value changes; an accepted OK closes it with the value.
 #[trial]
 fn a_held_adjustment_ok_refused_stays_open_and_an_accepted_one_closes() {
+    check_held_ok(brightness_contrast().held_ok());
+}
+
+#[trial]
+fn a_side_button_dialog_preserves_held_ok() {
+    check_held_ok(brightness_contrast().button_place(ButtonPlace::Side).held_ok());
+}
+
+fn check_held_ok(dialog: Adjust) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
-    let id = host.borrow_mut().open(brightness_contrast().held_ok());
+    let id = host.borrow_mut().open(dialog);
     fixture.idle(10);
     let on_dialog = |act: &mut dyn FnMut(&mut Adjust)| host.borrow_mut().get_mut::<Adjust>().map(act);
 
