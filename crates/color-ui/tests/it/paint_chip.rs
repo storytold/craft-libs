@@ -1,9 +1,12 @@
-//! `PaintChip`'s menu mark, the arrow after the well that is part of the chip, its swatch size and its ring.
+//! `PaintChip`'s menu mark, the arrow after the well that is part of the chip, its swatch size, its ring and the
+//! mark of a mixed paint.
 
+use craft_behavior::Mixed;
 use craft_color_ui::ui::{GradientPreview, Paint, PaintChip, PaintChipSize};
 use craft_theme::Srgba;
 use craft_ui::buttons::PopupMark;
 use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::primitives::MixedMark;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Shape};
 use std::cell::Cell;
@@ -100,4 +103,25 @@ fn a_click_on_a_swatch_chip_opens_nothing_and_reports_the_click() {
     fixture.click(&chip).idle(4);
     assert!(clicked.get(), "the click is reported");
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
+}
+
+/// A chip of a mixed paint shows the dash unless `mixed_mark` asks for the question mark, which it draws inside its
+/// well.
+#[trial]
+fn a_mixed_chip_shows_the_mark_it_is_given() {
+    for (mark, expected) in [(MixedMark::Dash, 0), (MixedMark::Question, 1)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PaintChip::new("Fill", Bind::given(Mixed::<Paint>::Mixed), Srgba::BLACK).popover(false).mixed_mark(mark).show(ui);
+        });
+        fixture.settle();
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a colour well").rect;
+        let marks = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter(|shape| {
+                matches!(shape, Shape::Text(text) if text.galley.text() == "?"
+                    && chip.contains(Rect::from_min_size(text.pos, text.galley.size()).center()))
+            })
+            .count();
+        assert_eq!(marks, expected, "{mark:?}: the question marks inside the chip");
+    }
 }

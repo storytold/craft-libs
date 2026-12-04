@@ -1,12 +1,15 @@
-//! `Swatch`: the focus ring of a shaped well follows its outline, and a swatch with a drag payload drags it.
+//! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, and a mixed
+//! well shows the mark it is given.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
+use craft_behavior::Mixed;
 use craft_theme::Srgba;
 use craft_ui::choice::{RadioGroup, Swatch, SwatchShape};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
+use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::drag;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Shape, vec2};
@@ -48,6 +51,37 @@ fn a_swatch_with_a_payload_drags_it_and_keeps_its_click() {
 /// Every shape of the frame, groups opened.
 fn flat(shapes: Vec<Shape>) -> Vec<Shape> {
     shapes.into_iter().flat_map(|shape| if let Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
+}
+
+/// The question marks the frame draws with their centers inside `well`.
+fn question_marks(shapes: &[Shape], well: egui::Rect) -> usize {
+    shapes
+        .iter()
+        .filter(|shape| {
+            matches!(shape, Shape::Text(text) if text.galley.text() == "?"
+                && well.contains(egui::Rect::from_min_size(text.pos, text.galley.size()).center()))
+        })
+        .count()
+}
+
+/// A mixed swatch shows the dash unless `mixed_mark` asks for the question mark, which it draws inside its well; a
+/// swatch with a color of its own shows no mark whichever mark it is given.
+#[trial]
+fn a_mixed_swatch_shows_the_mark_it_is_given() {
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            Swatch::new("Dash", Mixed::<Srgba>::Mixed).show(ui);
+            Swatch::new("Question", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::Question).show(ui);
+            Swatch::new("Solid", Srgba::rgb(0.2, 0.4, 0.8)).mixed_mark(MixedMark::Question).show(ui);
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    let shapes = flat(fixture.frame_shapes());
+    let well = |label: &str| fixture.by_label(label).expect(label).rect;
+    assert_eq!(question_marks(&shapes, well("Question")), 1, "the question mark is inside the mixed well that asks for it");
+    assert_eq!(question_marks(&shapes, well("Dash")), 0, "a mixed well keeps the dash by default");
+    assert_eq!(question_marks(&shapes, well("Solid")), 0, "a well with a colour shows no mark");
 }
 
 /// A focused round member swatch draws its ring as a circle round its well, a square one round its rect: the component's

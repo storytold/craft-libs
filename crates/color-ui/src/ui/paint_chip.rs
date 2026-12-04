@@ -24,7 +24,7 @@ use craft_ui::controls::disclosure::DisclosureGlyph;
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::presets::{DefaultOpen, PresetBrowser, PresetEvent, PresetRowMenu, PresetState};
 use craft_ui::primitives::textures::CachedTexture;
-use craft_ui::primitives::{ContentPainterCx, FacePaint, PaintShape, StrokeWidth};
+use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle};
@@ -435,6 +435,9 @@ pub struct PaintChip<'a> {
     /// [`PopupMark::ToolGroup`] draws none.
     #[prop]
     popup_mark: PopupMark,
+    /// The mark the well shows while the paint is mixed: the dash (the default), or a question mark.
+    #[prop]
+    mixed_mark: MixedMark,
     /// How large the chip is; [`PaintChipSize::Regular`] by default.
     #[style_key]
     #[prop]
@@ -467,6 +470,7 @@ impl<'a> PaintChip<'a> {
             popover: true,
             ring: false,
             popup_mark: PopupMark::None,
+            mixed_mark: MixedMark::default(),
             chip_size: PaintChipSize::Regular,
             pick_color: None,
             clicked: None,
@@ -801,7 +805,7 @@ impl Component for PaintChip<'_> {
             ui.draw().icon(Rect::from_center_size(mark.center(), vec2(cx.style.arrow, cx.style.arrow)), &arrow);
         }
         let Some(paint) = cx.value().cloned() else {
-            ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed));
+            ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
             return;
         };
         paint_well(ui, cx, well, &paint, &cx.style.well_look(self.ring));
