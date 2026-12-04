@@ -809,6 +809,42 @@ impl Writer {
         self.chain.clear();
     }
 
+    /// The first item `q` of a list without the page-anchored drawings it starts with, which are
+    /// written to `out` (before the list): as read from its markup kept as read, else from the
+    /// model (it was edited). `None` when it starts with none.
+    fn frames_before_list(&mut self, q: &Para, out: &mut String) -> Option<Para> {
+        let page_anchored = |i: &Inline| {
+            let float = match i {
+                Inline::Image(m) => m.float.as_deref(),
+                Inline::Shape { float, .. } | Inline::Group { float, .. } => float.as_deref(),
+                Inline::Chart(c) => c.float.as_deref(),
+                _ => None,
+            };
+            float.is_some_and(|f| f.page > 0)
+        };
+        if self.group_whole(q)
+            && let Some(xml) = q.kept.as_deref()
+        {
+            let lead = super::kept::leading_drawings(xml);
+            if let (Some(before), Some(rest)) = (xml.get(..lead), xml.get(lead..))
+                && lead > 0
+                && self.kept_markup(before, out)
+            {
+                // Its model's inlines hold them too, for the item written from the model.
+                let n = super::kept::drawing_count(before);
+                let inlines = q.inlines.get(n..).unwrap_or(&[]).to_vec();
+                return Some(Para { kept: Some(std::sync::Arc::from(rest)), inlines, ..q.clone() });
+            }
+        }
+        let n = q.inlines.iter().take_while(|i| page_anchored(i)).count();
+        if n == 0 {
+            return None;
+        }
+        self.close_ins(out);
+        self.plain_inlines(q.inlines.get(..n).unwrap_or(&[]), out);
+        Some(Para { inlines: q.inlines.get(n..).unwrap_or(&[]).to_vec(), ..q.clone() })
+    }
+
     /// Paragraph `p` (`chain`: the paragraphs a tracked deletion joins it to) with the sections
     /// kept as read that open before it and close after it, at the top only.
     fn wrapped_para(&mut self, p: &Para, chain: Option<&Vec<Para>>, out: &mut String, depth: usize) {
@@ -992,15 +1028,11 @@ impl Writer {
                     };
                     let (opens, closes) = (wrap_of(start).map(|w| (w.0.clone(), 0)), wrap_of(end.saturating_sub(1)).map(|w| (Vec::new(), w.1)));
                     let _ = self.open_wrap(opens.as_ref(), out);
-                    // Drawings its first item kept with its markup stand before the list, as read: a list item
+                    // Drawings its first item holds in front stand before the list, as read: a list item
                     // holds paragraphs, not frames (they are page-anchored, so where they are written
-                    // matters to the page they appear on).
+                    // matters to the page they appear on). The item is then written without them.
                     let first_item = match blocks.get(start) {
-                        Some(FBlock::Para(q)) if self.group_whole(q) => q.kept.as_deref().and_then(|xml| {
-                            let lead = super::kept::leading_drawings(xml);
-                            let (before, rest) = (xml.get(..lead)?, xml.get(lead..)?);
-                            (lead > 0 && self.kept_markup(before, out)).then(|| Para { kept: Some(std::sync::Arc::from(rest)), ..q.clone() })
-                        }),
+                        Some(FBlock::Para(q)) if chain(start).is_none() => self.frames_before_list(q, out),
                         _ => None,
                     };
                     self.list_styles.push(kinds);

@@ -53,3 +53,37 @@ fn a_frame_before_a_list_stays_inside_the_section_that_holds_them() {
     let frame = saved.find("<draw:frame").expect("the frame is gone");
     assert!(open < frame && frame < close, "the frame left its section: {saved}");
 }
+
+#[test]
+fn a_frame_before_a_list_stays_before_it_when_its_first_item_is_edited() {
+    let mut doc = sample();
+    let first = doc.body.iter().position(|b| b.as_para().is_some_and(|p| p.text.contains("Alpha"))).unwrap();
+    // The frame is an object at the start of the item's text: edit after it.
+    let at = doc.body[first].as_para().and_then(|p| p.text.find("Alpha")).unwrap();
+    doc.insert_text(&craft_wordmodel::Pos::body(first, at), "Edited ", &Default::default()).unwrap();
+    let saved = content_of(&export(&doc).unwrap());
+    assert!(saved.contains("Edited Alpha"), "{saved}");
+    assert_frame_before_the_list(&saved);
+    assert_eq!(saved.matches("<draw:frame").count(), 1, "the frame is written once: {saved}");
+}
+
+#[test]
+fn a_frame_before_a_list_is_written_once_when_the_page_setup_is_not_as_read() {
+    // The list's first item starts a page style; with the page setup changed no markup kept as
+    // read is written for it, so the item comes from the model, which holds the frame too.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="First"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="First" style:page-layout-name="pm1" style:next-style-name="Standard"/></office:master-styles></office:document-styles>"#
+    );
+    let frame = r#"<draw:frame draw:name="Badge" text:anchor-type="page" text:anchor-page-number="1" svg:x="1cm" svg:y="1cm" svg:width="2cm" svg:height="1cm"><draw:text-box><text:p>Badge</text:p></draw:text-box></draw:frame>"#;
+    let list = r#"<text:list text:style-name="Steps"><text:list-item>
+<text:p text:style-name="Opening">Alpha</text:p></text:list-item><text:list-item><text:p>Beta</text:p></text:list-item></text:list>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"><office:automatic-styles><text:list-style style:name="Steps"><text:list-level-style-number text:level="1" style:num-format="1"/></text:list-style></office:automatic-styles><office:body><office:text>{frame}{list}</office:text></office:body></office:document-content>"#
+    );
+    let mut doc = import(&package(&content, Some(&styles))).unwrap();
+    doc.last_section.page_w += 10.0;
+    let saved = content_of(&export(&doc).unwrap());
+    assert!(saved.contains("Alpha"), "{saved}");
+    assert_frame_before_the_list(&saved);
+    assert_eq!(saved.matches("<draw:frame").count(), 1, "the frame is written once: {saved}");
+}

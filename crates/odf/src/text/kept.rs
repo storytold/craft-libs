@@ -949,6 +949,20 @@ pub(super) fn leading_drawings(xml: &str) -> usize {
     lead
 }
 
+/// How many whole drawings `xml` holds at its top level.
+pub(super) fn drawing_count(xml: &str) -> usize {
+    let (mut depth, mut n) = (0usize, 0usize);
+    events_at(xml.as_bytes(), |ev, _| match ev {
+        Ev::Start(..) => {
+            n += usize::from(depth == 0);
+            depth += 1;
+        }
+        Ev::End(_) => depth = depth.saturating_sub(1),
+        Ev::Text(_) => {}
+    });
+    n
+}
+
 /// The kept definitions markup naming `start` needs, each once, what they name included:
 /// `(automatic, common, font faces)`, by name (with its name space's suffix, see `space`), as kept. `None` when one of them makes a page
 /// start (`style:master-page-name`): WordCraft names its master pages afresh, so such markup is
