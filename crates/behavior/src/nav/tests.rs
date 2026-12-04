@@ -57,6 +57,21 @@ fn flat_moves_skip_disabled_rows_and_stop_or_wrap_at_the_ends() {
     assert_eq!(go(NavShape::Flat, &rows, &mut none, NavMove::Up), NavStep::Moved(4), "the first backward move lands on the last row");
 }
 
+/// Seven rows flowing down columns of three: Left and Right keep the row across columns and stop where the next column
+/// is too short; Down at a column's foot goes on to the top of the next one.
+#[test]
+fn column_flow_moves_across_by_a_column_and_down_through_the_order() {
+    let rows = Rows::flat(7);
+    let shape = NavShape::column_flow(3);
+    let mut state = NavState::at(1);
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Forward), NavStep::Moved(4), "Right keeps the row in the next column");
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Forward), NavStep::Stay, "the last column has no second row");
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Back), NavStep::Moved(1));
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Back), NavStep::Stay, "the first column has none before it");
+    let mut foot = NavState::at(2);
+    assert_eq!(go(shape, &rows, &mut foot, NavMove::Down), NavStep::Moved(3), "a column's foot leads to the next column's top");
+}
+
 /// Rows of 3, 1 and 2 positions; a sheet of 3 rows by 4 columns; four items at free positions.
 struct Shapes;
 

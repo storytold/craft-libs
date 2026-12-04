@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Lists that flow into columns
+
+- `List::flow_columns(cell, gap)` and `PresetBrowser::list_columns(cell, gap)`: once a list is as wide as two cells,
+  its rows keep the cell width and fill a column as tall as the list shows before the next one to the right; Left and
+  Right go across a column (`NavShape::ColumnFlow`, `SpanLayout::flow`). Narrower lists, unbounded heights and trees
+  with groups keep one column across the width.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
