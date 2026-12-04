@@ -62,7 +62,9 @@ craft_ui::words! {
         part_of: "aboutDialog.partOf" = "Part of";
         grab_bag: "aboutDialog.grabBag" = "Grab bag";
         table: "aboutDialog.table" = "Table";
-        counts: template "aboutDialog.counts" = "Contributors: {contributors} · Commits: {commits}";
+        /// `{contributors}` and `{commits}` are the counted phrases ("10 contributors", "41 commits").
+        counts: template "aboutDialog.countLine" = "{contributors} · {commits}";
+        contributor_count: count "aboutDialog.contributorCount" = "{n} contributor" | "{n} contributors";
         no_contributors: "aboutDialog.noContributors" = "No contributor data was built into this copy.";
         no_models: "aboutDialog.noModels" = "No model credits were built into this copy.";
         sort_name: "aboutDialog.sortName" = "Name (A–Z)";
@@ -129,6 +131,10 @@ pub enum AboutLayout {
     /// link and then the other links in their order, the built-with line as a faint caption, the links set apart from
     /// the lines above and below them by the item gap; Close closes.
     Listed,
+    /// One centred column, as DeckCraft's About: the mark large, the app's name as a heading and the version muted
+    /// under it; then each line of the blurb; then the community link and the other links, one to a line; then the
+    /// built-with line as a faint caption, the four blocks set apart by the item gap; Close closes.
+    Column,
 }
 
 /// A tab the app adds after Models and Licenses: a name for the hosted dialog's `tab` field, a title and a body.
@@ -302,7 +308,7 @@ impl<'a> AboutDialog<'a> {
         let link = RefCell::new(None);
         let button = match layout {
             AboutLayout::Centred => common.ok.clone(),
-            AboutLayout::Listed => words.close.clone(),
+            AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
         };
         let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons([FooterButton::new(button, DialogRole::Accept)]);
         if let Some(open) = open {
@@ -321,8 +327,14 @@ impl<'a> AboutDialog<'a> {
                 kept.tab = held;
             }
             let before = kept.tab;
+            // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
+            // listed layout's, so their toolbars and columns show whole.
+            let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
             *view.borrow_mut() = kept;
-            Stack::new().header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width().show(ui, |ui, _| {
+            // The section gap sets the tab strip apart from the shown tab's content.
+            let body = Stack::new().gap(Gap::Section).header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
+            let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
+            body.show(ui, |ui, _| {
                 let tab = view.borrow().tab;
                 let app = match tab {
                     AboutTab::App(at) => app_tabs.as_deref_mut().and_then(|tabs| tabs.get_mut(usize::from(at))),
@@ -380,11 +392,11 @@ impl Shown<'_> {
         let source = keyed(&tabs[..], |tab: &(AboutTab, Label)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
         let shown = view.borrow().tab;
         // The strip sits in the stack's header, which is as tall as what it holds: it takes its tabs' height. The listed
-        // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred layout's are
-        // its text.
+        // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred and column
+        // layouts' are their text.
         let kind = match self.layout {
             AboutLayout::Listed => TabKind::Panel,
-            AboutLayout::Centred => TabKind::Text,
+            AboutLayout::Centred | AboutLayout::Column => TabKind::Text,
         };
         let out =
             TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
@@ -423,6 +435,10 @@ impl Shown<'_> {
             return;
         }
         let dark = Env::of(ui).view().mode() == Mode::Dark;
+        if self.layout == AboutLayout::Column {
+            self.column(ui, link, dark);
+            return;
+        }
         // Four blocks set apart by the section gap: the blurb and version at the start edge, the community button and
         // the link row each centred across the body, the built-with line at the start edge. The app's mark, when it has
         // one, is centred above them, and "Part of" with the suite's logo, when it has one, follows the link row.
@@ -471,6 +487,49 @@ impl Shown<'_> {
         });
     }
 
+    /// The About tab in [`AboutLayout::Column`]: every line centred, the blocks set apart by the item gap.
+    fn column(&self, ui: &mut Ui, link: &RefCell<Option<String>>, dark: bool) {
+        let (words, info) = (self.words, self.info);
+        let centred = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+            Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| add(ui));
+        };
+        Stack::new().gap(Gap::Item).fill_width().show(ui, |ui, _| {
+            Stack::new().fill_width().show(ui, |ui, _| {
+                if let Some(mark) = &info.mark {
+                    centred(ui, &mut |ui| {
+                        Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+                    });
+                }
+                centred(ui, &mut |ui| {
+                    Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
+                });
+                centred(ui, &mut |ui| {
+                    Text::new(words.version.fill(&[("version", info.version.as_str())])).shade(Shade::Muted).show(ui);
+                });
+            });
+            // Each line of the blurb is centred on its own: wrapped text keeps to the start edge.
+            Stack::new().fill_width().show(ui, |ui, _| {
+                for line in info.blurb.as_str().lines() {
+                    centred(ui, &mut |ui| {
+                        Text::new(line.to_owned()).show(ui);
+                    });
+                }
+            });
+            Stack::new().fill_width().show(ui, |ui, _| {
+                for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
+                    centred(ui, &mut |ui| {
+                        if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
+                            *link.borrow_mut() = Some(item.url.clone());
+                        }
+                    });
+                }
+            });
+            centred(ui, &mut |ui| {
+                Text::new(info.built_with.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+            });
+        });
+    }
+
     /// The Contributors tab: the controls, the counts line and the table.
     fn contributors(&self, ui: &mut Ui, view: &RefCell<View>, link: &RefCell<Option<String>>) {
         let (words, writer) = (self.words, self.writer);
@@ -501,8 +560,11 @@ impl Shown<'_> {
                 Divider::vertical().show(ui);
                 Segmented::new(words.view.clone(), Bind::bound(&mut work.table), &views).show(ui);
             });
-            let counts =
-                words.counts.fill(&[("contributors", &writer.count(list.len() as u64)), ("commits", &writer.count(self.credits.total_commits))]);
+            let (people, commits) = (list.len() as u64, self.credits.total_commits);
+            let counts = words.counts.fill(&[
+                ("contributors", &words.contributor_count.text(people, &writer.count(people))),
+                ("commits", &words.commit_count.text(commits, &writer.count(commits))),
+            ]);
             Text::new(counts).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             if list.is_empty() {
                 Text::new(words.no_contributors.clone()).show(ui);
@@ -530,7 +592,7 @@ impl Shown<'_> {
                 .iter()
                 .map(|key| {
                     let width = if *key == ContributorSort::Name { ColumnWidth::fill(1.0) } else { ColumnWidth::Content };
-                    let mut column = ColumnSpec::new(key.column(), key.labels(words).1.clone(), width).sortable();
+                    let mut column = ColumnSpec::new(key.column(), key.labels(words).1.clone(), width).sortable().resizable();
                     if key.numeric() {
                         column = column.numeric();
                     }
@@ -589,7 +651,7 @@ impl Shown<'_> {
             .iter()
             .map(|column| {
                 let width = if *column == ModelColumn::Company { ColumnWidth::fill(1.0) } else { ColumnWidth::Content };
-                let spec = ColumnSpec::new(column.key(), column.head(words), width);
+                let spec = ColumnSpec::new(column.key(), column.head(words), width).resizable();
                 if column.numeric() { spec.numeric() } else { spec }
             })
             .collect();

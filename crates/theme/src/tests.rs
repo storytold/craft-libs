@@ -53,3 +53,60 @@ fn an_accent_over_a_theme_takes_its_fill_and_fails_no_pair_the_theme_passes() {
         }
     }
 }
+
+/// A user's accent leaves a theme's pinned pointer colour as it is, and an unpinned one follows `overlay.stroke` to the
+/// new accent.
+#[test]
+fn an_accent_over_a_theme_keeps_its_pinned_cursor_colour() {
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let seed = Rgba::rgb(0x12, 0x80, 0x30);
+    let vectorcraft = builtins().iter().find(|t| t.id.as_str() == "craft.vectorcraft-modern").unwrap();
+    let pinned = resolve(&vectorcraft.with_accent(seed), appearance, None).tokens;
+    assert_eq!(pinned.color(ColorToken::OverlayCursor), Rgba::WHITE, "the theme's pin stays");
+    let pro = builtins().iter().find(|t| t.id.as_str() == "craft.pro").unwrap();
+    let (before, after) = (resolve(pro, appearance, None).tokens, resolve(&pro.with_accent(seed), appearance, None).tokens);
+    assert_eq!(after.color(ColorToken::OverlayCursor), after.color(ColorToken::OverlayStroke), "an unpinned cursor follows the stroke");
+    assert_ne!(after.color(ColorToken::OverlayCursor), before.color(ColorToken::OverlayCursor), "and with it the new accent");
+}
+
+/// Accent edits of single-mode themes remain valid files.
+#[test]
+fn an_accent_over_a_dark_only_theme_stays_writable() {
+    let theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.solarized-dark").unwrap();
+    let accented = theme.with_accent(Rgba::rgb(0x12, 0x80, 0x30));
+    let file = format::to_file(&accented).expect("the single-mode theme stays valid");
+    assert!(format::write(&file).is_ok());
+}
+
+/// MaterialCraft's authored light accent remains readable on its pinned panel.
+#[test]
+fn materialcraft_modern_medium_light_accent_meets_panel_contrast() {
+    let theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.vectorcraft-modern-medium").unwrap();
+    let app = theme.apps.keys().find(|app| app.as_str() == "materialcraft").unwrap();
+    let appearance =
+        Appearance { mode: Mode::Light, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let tokens = resolve(theme, appearance, Some(app)).tokens;
+    assert!(contrast_ratio(tokens.color(ColorToken::AccentText), tokens.color(ColorToken::SurfacePanel)) >= 4.5);
+}
+
+/// MaterialCraft's hover and pressed accents follow its teal accent, not the theme's orange seed they would derive
+/// from, and text on them stays readable.
+#[test]
+fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
+    for id in ["craft.vectorcraft-modern", "craft.vectorcraft-modern-medium"] {
+        let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
+        let app = theme.apps.keys().find(|app| app.as_str() == "materialcraft").unwrap();
+        for mode in [Mode::Light, Mode::Dark] {
+            let appearance =
+                Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+            let tokens = resolve(theme, appearance, Some(app)).tokens;
+            for token in [ColorToken::AccentHover, ColorToken::AccentPressed] {
+                let [r, g, b, _] = tokens.color(token).0;
+                assert!(b > r && g > r, "{id} {mode:?} {token:?} is teal, not the orange seed: {r},{g},{b}");
+                let ratio = contrast_ratio(tokens.color(ColorToken::TextOnAccent), tokens.color(token));
+                assert!(ratio >= 4.5, "{id} {mode:?} text on {token:?}: {ratio:.2}");
+            }
+        }
+    }
+}

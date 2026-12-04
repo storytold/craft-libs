@@ -505,13 +505,15 @@ fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16]) -> std::result::Res
         out[idx] = val as u16;
         idx += 1;
 
+        // FFmpeg's prores_ks may end after the last difference. Reading a run here
+        // would mistake byte-alignment padding for another run or reject exact EOF.
+        if idx == n {
+            break;
+        }
         if r.bits_left() < 1 {
             return Err(());
         }
         if r.read_bit() {
-            if idx == n {
-                break;
-            }
             continue;
         }
         if r.bits_left() < 4 {
@@ -623,25 +625,55 @@ mod alpha_decode_tests {
     }
 
     #[test]
+    fn alpha_decoder_accepts_a_terminal_difference_without_a_run() {
+        for (ty, bits, short_bits) in [(AlphaType::Bits8, 8, 4), (AlphaType::Bits16, 16, 7)] {
+            for full in [false, true] {
+                for count in [1, 9] {
+                    let mut encoded = Writer::new();
+                    for index in 0..count {
+                        encoded.put(u32::from(full), 1);
+                        // Both difference forms add one, wrapping from the initial maximum.
+                        encoded.put(u32::from(full), if full { bits } else { short_bits });
+                        if index + 1 < count {
+                            encoded.put(1, 1);
+                        }
+                    }
+                    let mut data = encoded.finish();
+                    for padding in [0, 2] {
+                        data.resize(data.len() + padding, 0);
+                        let mut out = vec![0; count];
+                        assert!(decode_alpha(&data, ty, &mut out).is_ok(), "{ty:?}, full={full}, count={count}, padding={padding}");
+                        assert_eq!(out, (0..count as u16).collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn alpha_decoder_requires_complete_bounded_runs() {
-        let mut out = [0u16; 1];
+        let mut out = [0u16; 2];
         assert!(decode_alpha(&[], AlphaType::Bits16, &mut out).is_err());
+
+        // A complete difference still needs a run flag while output values remain.
+        assert!(decode_alpha(&[0], AlphaType::Bits16, &mut out).is_err());
 
         let mut missing_run = Writer::new();
         missing_run.put(1, 1);
         missing_run.put(0, 16);
+        missing_run.put(0, 1);
         assert!(decode_alpha(&missing_run.finish(), AlphaType::Bits16, &mut out).is_err());
 
         let mut oversized_run = Writer::new();
         oversized_run.put(1, 1);
         oversized_run.put(0, 16);
         oversized_run.put(0, 1);
-        oversized_run.put(1, 4);
+        oversized_run.put(2, 4);
         assert!(decode_alpha(&oversized_run.finish(), AlphaType::Bits16, &mut out).is_err());
 
         let mut valid = Writer::new();
-        encode_alpha(&mut valid, &[u16::MAX as u32], 16);
+        encode_alpha(&mut valid, &[u16::MAX as u32; 2], 16);
         assert!(decode_alpha(&valid.finish(), AlphaType::Bits16, &mut out).is_ok());
-        assert_eq!(out, [u16::MAX]);
+        assert_eq!(out, [u16::MAX; 2]);
     }
 }

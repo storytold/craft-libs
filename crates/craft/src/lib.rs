@@ -103,6 +103,8 @@ pub use craft_drawingml as drawingml;
 pub use craft_dwg as dwg;
 #[cfg(feature = "dxf")]
 pub use craft_dxf as dxf;
+#[cfg(feature = "ease")]
+pub use craft_ease as ease;
 #[cfg(feature = "ecproj-format")]
 pub use craft_ecproj_format as ecproj_format;
 #[cfg(feature = "elf")]
@@ -159,12 +161,16 @@ pub use craft_geom as geom;
 pub use craft_gif as gif;
 #[cfg(feature = "gpu")]
 pub use craft_gpu as gpu;
+#[cfg(feature = "gpu-device")]
+pub use craft_gpu_device as gpu_device;
 #[cfg(feature = "gpu-null")]
 pub use craft_gpu_null as gpu_null;
 #[cfg(feature = "gpu-providers")]
 pub use craft_gpu_providers as gpu_providers;
 #[cfg(feature = "gpu-wgpu")]
 pub use craft_gpu_wgpu as gpu_wgpu;
+#[cfg(feature = "gpu-yuv")]
+pub use craft_gpu_yuv as gpu_yuv;
 #[cfg(feature = "gridcraft-format")]
 pub use craft_gridcraft_format as gridcraft_format;
 #[cfg(feature = "gzip")]
@@ -181,6 +187,8 @@ pub use craft_html as html;
 #[cfg(feature = "http-url")]
 pub use craft_http_url as http_url;
 pub use craft_i18n as i18n;
+#[cfg(feature = "i18n-build")]
+pub use craft_i18n_build as i18n_build;
 #[cfg(feature = "ical")]
 pub use craft_ical as ical;
 #[cfg(feature = "idml")]
@@ -237,12 +245,16 @@ pub use craft_mcp as mcp;
 pub use craft_mcp_server as mcp_server;
 #[cfg(feature = "media")]
 pub use craft_media as media;
+#[cfg(feature = "media-catalog")]
+pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
 pub use craft_mesh as mesh;
+#[cfg(feature = "mesh-ops")]
+pub use craft_mesh_ops as mesh_ops;
 #[cfg(feature = "metadata")]
 pub use craft_metadata as metadata;
 #[cfg(feature = "metafile")]
@@ -251,6 +263,8 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "nightly")]
+pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -267,6 +281,8 @@ pub use craft_ora as ora;
 pub use craft_pages as pages;
 #[cfg(feature = "palette")]
 pub use craft_palette as palette;
+#[cfg(feature = "pbr")]
+pub use craft_pbr as pbr;
 #[cfg(feature = "pcap")]
 pub use craft_pcap as pcap;
 #[cfg(feature = "pcraft-bundle")]
@@ -317,6 +333,8 @@ pub use craft_pst as pst;
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
 pub use craft_raster_codecs as raster_codecs;
+#[cfg(feature = "raster3d")]
+pub use craft_raster3d as raster3d;
 #[cfg(feature = "raw")]
 pub use craft_raw as raw;
 #[cfg(feature = "review")]
@@ -325,6 +343,8 @@ pub use craft_review as review;
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]
 pub use craft_sbs as sbs;
+#[cfg(feature = "scopes")]
+pub use craft_scopes as scopes;
 #[cfg(feature = "score")]
 pub use craft_score as score;
 #[cfg(feature = "scraft-format")]
@@ -345,6 +365,8 @@ pub use craft_silhouette_studio as silhouette_studio;
 pub use craft_sketch as sketch;
 #[cfg(feature = "smime")]
 pub use craft_smime as smime;
+#[cfg(feature = "snappy")]
+pub use craft_snappy as snappy;
 #[cfg(feature = "sniff")]
 pub use craft_sniff as sniff;
 #[cfg(feature = "sourcemap")]
