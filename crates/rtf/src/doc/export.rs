@@ -476,9 +476,13 @@ impl Writer {
             let i = old_color.map_or(0, |c| self.t.color(c));
             ctl.push_str(&format!("\\cf{i}"));
         }
-        if old.background != cur.background {
+        // The marker pen is its own control: it restores a pen as one, and clears one that the
+        // change added.
+        let pen = |f: &Fmt| f.background.is_some_and(|c| f.extra.as_deref().and_then(|x| x.highlight).is_some_and(|h| h.rgb() == Some(c)));
+        if (old.background, pen(old)) != (cur.background, pen(cur)) {
             let i = old.background.map_or(0, |c| self.t.color(c));
-            ctl.push_str(&format!("\\chcbpat{i}"));
+            let word = if pen(old) || (old.background.is_none() && pen(cur)) { "highlight" } else { "chcbpat" };
+            ctl.push_str(&format!("\\{word}{i}"));
         }
         ctl
     }

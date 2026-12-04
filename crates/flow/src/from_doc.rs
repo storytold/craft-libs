@@ -583,7 +583,10 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change = props
+                .fmt_change
+                .as_deref()
+                .map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: run_fmt(doc, p.props.style.as_deref(), &c.old, in_code, opts) }));
         }
         let mut buf = String::new();
         for c in text.chars() {
