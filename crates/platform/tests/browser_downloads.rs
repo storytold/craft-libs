@@ -46,6 +46,9 @@ async fn a_queued_webkit_open_offers_a_real_input_that_can_be_cancelled() -> Res
     use craft_host::{Files, PickRequest, Picked};
     use craft_platform::browser_files::BrowserFiles;
     use js_sys::{Object, Promise, Reflect};
+    use std::future::poll_fn;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Poll, Waker};
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
@@ -61,7 +64,14 @@ async fn a_queued_webkit_open_offers_a_real_input_that_can_be_cancelled() -> Res
     Reflect::set(&descriptor, &"value".into(), &"Apple Computer, Inc.".into())?;
     let existing = Object::get_own_property_descriptor(object, &vendor);
     Reflect::define_property(object, &vendor, &descriptor)?;
-    let service = BrowserFiles::new(|| {});
+    let waiter = Arc::new(Mutex::new(None::<Waker>));
+    let wake = Arc::clone(&waiter);
+    let service = BrowserFiles::new(move || {
+        let waker = wake.lock().unwrap().take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    });
     let id = service.pick(PickRequest::open("file.open").title("Open a PDF"));
     if existing.is_undefined() {
         Reflect::delete_property(object, &vendor)?;
@@ -74,8 +84,17 @@ async fn a_queued_webkit_open_offers_a_real_input_that_can_be_cancelled() -> Res
         document.query_selector("dialog[open][aria-label='Open a PDF']")?.ok_or("no visible picker")?.dyn_into()?;
     assert!(dialog.query_selector("input[type=file]")?.is_some());
     dialog.close();
-    JsFuture::from(wait_for_cleanup()).await?;
-    assert_eq!(service.take_answer(id), Some(Picked::Cancelled));
+    let picked = poll_fn(|cx| {
+        let mut waiter = waiter.lock().unwrap();
+        if let Some(answer) = service.take_answer(id) {
+            Poll::Ready(answer)
+        } else {
+            *waiter = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await;
+    assert_eq!(picked, Picked::Cancelled);
     assert!(document.query_selector("dialog[aria-label='Open a PDF']")?.is_none());
     Ok(())
 }
