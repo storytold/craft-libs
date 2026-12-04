@@ -14,7 +14,8 @@ use crate::runtime::windows;
 use crate::runtime::{InstallError, InstallSpec};
 use egui::Context;
 
-/// What the app decides when the root window is asked to close.
+/// What the app decides when the root window is asked to close: the quit command, or with a windowless root also the
+/// last document window going.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CloseDecision {
@@ -22,7 +23,8 @@ pub enum CloseDecision {
     #[default]
     Close,
     /// The window stays open, brought forward, while the app asks (for example about unsaved documents) and closes
-    /// it with `WindowAction::Close` once the answer allows.
+    /// it with `WindowAction::Close` once the answer allows. With a windowless root, the document window that has the
+    /// focus comes forward, and the app ends by closing its document windows, as it does with its last one.
     Hold,
 }
 
@@ -63,6 +65,10 @@ pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
 /// window.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn before_ui(ctx: &Context, window: &impl raw_window_handle::HasWindowHandle) {
+    // A windowless root has no native window to route or fit.
+    if windows::windowless_root(ctx) {
+        return;
+    }
     #[cfg(windows)]
     windows::route_root(ctx, || craft_window::native::NativeWindow::of_handle(window));
     #[cfg(not(windows))]

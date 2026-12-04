@@ -341,6 +341,62 @@ fn a_disabled_fill_stroke_rgb_row_does_not_switch_its_units() {
     assert!(state.borrow().rgb_percent, "with the rows disabled a double click switches nothing");
 }
 
+/// The panel's number fields and hex fields as a host that gives `edited` with a well of `well` shows them.
+struct ShownFields {
+    /// The number fields' values.
+    numbers: Vec<Option<f64>>,
+    /// The hex fields' text, in capitals.
+    hex: Vec<String>,
+    /// How many of those fields are disabled.
+    disabled: usize,
+    /// Whether the out-of-gamut chip shows.
+    gamut_chip: bool,
+}
+
+fn shown_fields(layout: ColorPanelLayout, mode: ColorPanelMode, well: Srgba, edited: Option<PickedColor>) -> ShownFields {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode, ..Default::default() };
+        let _ = ColorPanel::new(Bind::bound(&mut state), [well, BLUE]).layout(layout).shown(ColorPanelShown::Mode(mode)).edited(edited).show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let tree = fixture.tree();
+    let (spins, texts) = (fixture.by_role(Role::SPIN_BUTTON), fixture.by_role(Role::TEXT_INPUT));
+    ShownFields {
+        numbers: spins.iter().filter_map(|field| tree.numeric_of(field.node)).map(|number| number.value).collect(),
+        hex: texts.iter().filter_map(|field| tree.value_of(field.node)).map(str::to_ascii_uppercase).collect(),
+        disabled: spins.iter().chain(&texts).filter(|field| tree.is_disabled_key(field.node)).count(),
+        gamut_chip: fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some(),
+    }
+}
+
+/// A host's `edited(None)` (a mixed selection, None or a pattern) leaves the rows, the hex field and the readout
+/// without a value and disabled, and shows no out-of-gamut chip, in both layouts, rather than showing the well the
+/// host passed (the first object's colour). With the colour given, the same fields show it and take edits. The well is
+/// a printable-out teal, so the chip shows for it.
+#[trial]
+fn a_mixed_color_shows_no_value_in_the_rows_the_hex_field_or_the_readout() {
+    let well = Srgba::from_hex("#12D994").expect("a colour");
+    let cases = [
+        (ColorPanelLayout::FillStroke, ColorPanelMode::RgbSliders, true),
+        (ColorPanelLayout::ForegroundBackground, ColorPanelMode::RgbSliders, false),
+        (ColorPanelLayout::ForegroundBackground, ColorPanelMode::HueCube, true),
+    ];
+    for (layout, mode, has_hex) in cases {
+        let given = shown_fields(layout, mode, well, Some(PickedColor::rgb(well)));
+        let numbers = &given.numbers;
+        assert!(numbers.contains(&Some(18.0)) && numbers.contains(&Some(217.0)), "{mode:?}: the colour's R and G show: {numbers:?}");
+        assert_eq!(given.hex.iter().any(|text| text.contains("12D994")), has_hex, "{mode:?}: the hex shows the colour: {:?}", given.hex);
+        assert_eq!(given.disabled, 0, "{mode:?}: the fields take edits");
+        assert!(given.gamut_chip, "{mode:?}: the colour's out-of-gamut chip shows");
+        let mixed = shown_fields(layout, mode, well, None);
+        let numbers = &mixed.numbers;
+        assert!(!numbers.is_empty() && numbers.iter().all(Option::is_none), "{mode:?}: no number shows for a mixed colour: {numbers:?}");
+        assert!(mixed.hex.iter().all(|text| !text.contains("12D994")), "{mode:?}: the hex is not the well's: {:?}", mixed.hex);
+        assert_eq!(mixed.disabled, mixed.numbers.len() + mixed.hex.len(), "{mode:?}: every field is disabled");
+        assert!(!mixed.gamut_chip, "{mode:?}: no chip for a mixed colour");
+    }
+}
+
 /// A Color panel whose host supplies authoritative native CMYK components.
 fn native_cmyk_panel(picked: PickedColor) -> (Fixture, Rc<RefCell<PickedColor>>, Edits) {
     native_panel_in(picked, ColorPanelLayout::FillStroke, ColorPanelMode::CmykSliders)
@@ -1718,4 +1774,23 @@ fn the_color_guide_variation_cells_stand_apart() {
     assert!(next.left() >= first.right() + 1.0, "a gap lies between two cells of a row: {first:?}, {next:?}");
     let below = cells.iter().find(|cell| cell.top() > first.center().y).expect("a second row of cells");
     assert!(below.top() >= first.bottom() + 1.0, "a gap lies between two rows: {first:?}, {below:?}");
+}
+
+#[trial]
+fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
+    use craft_color_ui::ui::{InfoDocumentSizes, InfoPanel, InfoReadings};
+
+    let sizes = Some(InfoDocumentSizes::new("351.6K", "468.8K"));
+    let cases = [(Some([400, 300]), sizes.clone(), "Doc: 351.6K/468.8K"), (Some([400, 300]), None, "Doc: 400 x 300"), (None, sizes, "No document")];
+    for (document, sizes, expected) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            let readings = InfoReadings::new().document(document).document_sizes(sizes.clone());
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let lines: Vec<_> =
+            fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| text.starts_with("Doc:") || *text == "No document").collect();
+        assert_eq!(lines, [expected]);
+        assert!(fixture.by_label(expected).is_some(), "the readout is available to assistive technology");
+    }
 }

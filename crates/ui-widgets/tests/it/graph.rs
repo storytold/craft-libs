@@ -7,10 +7,12 @@ use craft_behavior::{CanvasTransform, EditEvent, Selection, keyed};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction};
 use craft_ui::graph::{
-    Node, NodeEvent, NodeFooter, NodeGraph, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire, WireEvent,
+    Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire,
+    WireEvent,
 };
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::{DataColor, StyleCx};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::RefCell;
@@ -32,11 +34,26 @@ struct Kind {
     footer: Option<&'static str>,
     /// Whether its left port pairs with either direction (`PortDirection::Any`) instead of being an input.
     any: bool,
+    /// Its header band lies over its body (`NodeHeader::overlay`).
+    overlay: bool,
+    /// Its footer sits under the card (`NodeFooter::below`).
+    below: bool,
 }
 
 impl Kind {
     fn new(title: &'static str, ports: [&'static str; 2]) -> Self {
-        Kind { title, ports, takes_many: false, detaches: true, shape: NodeShape::Card, tooltip: None, footer: None, any: false }
+        Kind {
+            title,
+            ports,
+            takes_many: false,
+            detaches: true,
+            shape: NodeShape::Card,
+            tooltip: None,
+            footer: None,
+            any: false,
+            overlay: false,
+            below: false,
+        }
     }
 }
 
@@ -82,7 +99,11 @@ impl NodeKind for Kind {
     }
 
     fn footer(&self) -> Option<NodeFooter<'_>> {
-        self.footer.map(|text| NodeFooter::new(text, 14.0))
+        self.footer.map(|text| if self.below { NodeFooter::new(text, 14.0).below() } else { NodeFooter::new(text, 14.0) })
+    }
+
+    fn header(&self, _cx: &StyleCx<'_>) -> Option<NodeHeader> {
+        self.overlay.then(|| NodeHeader::new(DataColor::new(egui::Color32::from_rgb(40, 120, 140)), 18.0).overlay())
     }
 }
 
@@ -110,6 +131,8 @@ struct Setup {
     bounds: NodeTextBounds,
     /// A wire pulled in a pass inserts this node at the pull and selects it, in that pass.
     on_pull: Option<Kind>,
+    /// The graph keeps its wire selection in its own memory (`Bind::kept`) instead of the rig's.
+    kept_wires: bool,
 }
 
 impl Setup {
@@ -125,6 +148,7 @@ impl Setup {
             labels: PortLabels::Hidden,
             bounds: NodeTextBounds::default(),
             on_pull: None,
+            kept_wires: false,
         }
     }
 }
@@ -135,7 +159,7 @@ fn rig(setup: Setup) -> Rig {
     let nodes = Rc::new(RefCell::new(Selection::default()));
     let wired = Rc::new(RefCell::new(Selection::default()));
     let (events_in, wires_in, nodes_in, wired_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull } = setup;
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires } = setup;
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
         let pulled = {
@@ -146,7 +170,7 @@ fn rig(setup: Setup) -> Rig {
             let graph = NodeGraph::new(&rects, &shown, &wires)
                 .label("Graph")
                 .selection(Bind::bound(&mut *nodes))
-                .wire_selection(Bind::bound(&mut *wired))
+                .wire_selection(if kept_wires { Bind::kept() } else { Bind::bound(&mut *wired) })
                 .port_labels(labels)
                 .text_bounds(bounds)
                 .zoom(CanvasTransform::new(zoom, pan));
@@ -548,6 +572,28 @@ fn wire_clicks_select_wires_beside_the_node_selection() {
     assert!(rig.wires_selected().is_empty(), "a plain press on empty space clears the wires");
 }
 
+/// A graph that keeps its wire selection itself reads it back: a secondary click on a wire it holds keeps that
+/// selection, so the nodes stay picked, while a secondary click on a wire it does not hold clears them.
+#[trial]
+fn a_kept_wire_selection_reads_back_the_wires_it_holds() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)];
+    let wires = vec![Wire::new(1, port(0, 1), port(1, 0))];
+    let mut rig = rig(Setup { wires, kept_wires: true, ..Setup::cards(kinds, places) });
+    let middle = rig.at("A out").lerp(rig.at("B in"), 0.5);
+    let nodes = |rig: &Rig| rig.nodes.borrow().items.clone();
+
+    rig.click(middle, Modifiers::NONE);
+    rig.click(rig.at("A"), Modifiers::SHIFT);
+    assert_eq!(nodes(&rig), [NodeId::new(0)], "Shift picks the node beside the wire");
+    rig.secondary_click(middle);
+    assert_eq!(nodes(&rig), [NodeId::new(0)], "a secondary click on the held wire keeps the selection");
+
+    rig.click(rig.at("B"), Modifiers::NONE);
+    rig.secondary_click(middle);
+    assert!(nodes(&rig).is_empty(), "a secondary click on a wire the graph does not hold selects it alone");
+}
+
 /// A press on a wire that moves past the slop reports `Pulled` once; a node the app inserts and selects in that pass
 /// follows the pointer, as the graph's one free move, which commits once.
 #[trial]
@@ -632,4 +678,100 @@ fn a_node_shows_its_kinds_tooltip_and_publishes_its_footer_as_its_description() 
     };
     assert_eq!(description(&rig, "A").as_deref(), Some(FOOTER), "the footer is the node's description");
     assert_eq!(description(&rig, "B"), None, "a node without a footer has no description");
+}
+
+/// A drag from empty space sweeps a marquee: the nodes it touches become the selection, and so do the wires it crosses,
+/// without the box holding a whole node or a whole wire; Shift adds to what was selected. A drag from a node still moves
+/// the node and selects no wire. The same holds zoomed and panned.
+#[trial]
+fn a_drag_from_empty_space_selects_the_nodes_and_wires_its_marquee_touches() {
+    for (zoom, pan) in [(1.0, Vec2::ZERO), (0.5, Vec2::new(30.0, 10.0))] {
+        let kinds = vec![
+            Kind::new("A", ["A in", "A out"]),
+            Kind::new("B", ["B in", "B out"]),
+            Kind::new("C", ["C in", "C out"]),
+            Kind::new("D", ["D in", "D out"]),
+        ];
+        let places = vec![Pos2::new(20.0, 20.0), Pos2::new(270.0, 20.0), Pos2::new(20.0, 200.0), Pos2::new(270.0, 200.0)];
+        let wires = vec![Wire::new(1, port(0, 1), port(1, 0)), Wire::new(2, port(2, 1), port(3, 0))];
+        let mut rig = rig(Setup { wires, zoom, pan, ..Setup::cards(kinds, places) });
+        let nodes = |rig: &Rig| {
+            let mut items = rig.nodes.borrow().items.clone();
+            items.sort_unstable_by_key(|id| id.0);
+            items
+        };
+
+        // A box over the corner of A only: A is selected, no wire.
+        let a = rig.fixture.by_label("A").expect("A shows").rect;
+        rig.drag(a.left_top() - Vec2::new(6.0, 6.0), a.center());
+        assert_eq!(nodes(&rig), [NodeId::new(0)], "zoom {zoom}: the marquee over part of A selects it");
+        assert!(rig.wires_selected().is_empty(), "zoom {zoom}: and no wire");
+
+        // A small box across the first wire's middle: the wire alone.
+        let first = rig.at("A out").lerp(rig.at("B in"), 0.5);
+        rig.drag(first - Vec2::new(10.0, 10.0), first + Vec2::new(10.0, 10.0));
+        assert_eq!(rig.wires_selected(), [1], "zoom {zoom}: the marquee across a wire selects it");
+        assert!(nodes(&rig).is_empty(), "zoom {zoom}: and no node");
+
+        // Shift adds the second wire and keeps the first.
+        let second = rig.at("C out").lerp(rig.at("D in"), 0.5);
+        rig.fixture.hold(Modifiers::SHIFT);
+        rig.drag(second - Vec2::new(10.0, 10.0), second + Vec2::new(10.0, 10.0));
+        rig.fixture.hold(Modifiers::NONE);
+        assert_eq!(rig.wires_selected(), [1, 2], "zoom {zoom}: Shift adds the crossed wire");
+
+        // A drag from a node moves it: no marquee, no wire.
+        rig.click(first + Vec2::new(0.0, 60.0), Modifiers::NONE);
+        rig.drag(rig.at("A"), rig.at("A") + Vec2::new(0.0, 40.0));
+        assert!(rig.wires_selected().is_empty(), "zoom {zoom}: a node drag selects no wire");
+        let [_, _, commits, _] = rig.moves();
+        assert_eq!(commits, 1, "zoom {zoom}: the node drag is a move");
+    }
+}
+
+/// The text `text` painted last frame, whole and not clipped away.
+fn shown_text(rig: &Rig, text: &str) -> Option<Rect> {
+    rig.fixture.texts().iter().find(|run| run.text == text && run.clip.contains_rect(run.rect)).map(|run| run.rect)
+}
+
+/// With names outside, the hovered node's port names show whole outside its card, inputs left of it and outputs right
+/// of it, and hide with the pointer away; a footer below the card shows whole under the card's bottom edge, hovered or
+/// not.
+#[trial]
+fn outside_port_names_and_a_footer_below_show_past_the_card() {
+    let footed = Kind { footer: Some("2048x2048 - C16"), below: true, ..Kind::new("A", ["Primary input", "Output"]) };
+    let kinds = vec![footed, Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(120.0, 60.0), Pos2::new(300.0, 60.0)];
+    let mut rig = rig(Setup { labels: PortLabels::Outside, ..Setup::cards(kinds, places) });
+    let card = rig.fixture.by_label("A").expect("A shows").rect;
+
+    let footer = shown_text(&rig, "2048x2048 - C16").expect("the footer shows whole");
+    // The caption centres in its band under the card; its line may stand a rounding above the band.
+    let under = card.bottom() - 1.0;
+    assert!(footer.top() >= under, "the footer {footer:?} lies under the card {card:?}");
+    assert!(shown_text(&rig, "Primary input").is_none(), "no names with the pointer away");
+
+    rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
+    let input = shown_text(&rig, "Primary input").expect("the input's name shows whole");
+    let output = shown_text(&rig, "Output").expect("the output's name shows whole");
+    assert!(input.right() <= card.left(), "the input's name {input:?} lies left of the card {card:?}");
+    assert!(output.left() >= card.right(), "the output's name {output:?} lies right of the card {card:?}");
+    assert!(shown_text(&rig, "B in").is_none(), "a node the pointer is not over names no port");
+    assert!(shown_text(&rig, "2048x2048 - C16").is_some(), "the footer still shows");
+}
+
+/// An overlay header shows its title over the top of the body at rest and clears while the pointer is over the node,
+/// so the whole body shows.
+#[trial]
+fn an_overlay_header_clears_while_the_pointer_is_over_its_node() {
+    let kinds = vec![Kind { overlay: true, ..Kind::new("Blur", ["Blur in", "Blur out"]) }];
+    let mut rig = rig(Setup::cards(kinds, vec![Pos2::new(120.0, 60.0)]));
+    let card = rig.fixture.by_label("Blur").expect("the node shows").rect;
+    let title = shown_text(&rig, "Blur").expect("the title shows at rest");
+    // The kind's band is 18 high, from the card's top.
+    let band = Rect::from_min_size(card.min, Vec2::new(card.width(), 18.0)).expand(1.0);
+    assert!(band.contains_rect(title), "the title {title:?} lies in the band at the card's top {card:?}");
+
+    rig.fixture.frame(vec![pointer::moved(card.center())]).settle();
+    assert!(shown_text(&rig, "Blur").is_none(), "the band and its title clear while hovered");
 }
