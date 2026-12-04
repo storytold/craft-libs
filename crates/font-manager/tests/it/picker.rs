@@ -1113,6 +1113,10 @@ struct Library {
 
 /// A library list with Hack as a recent family: the shown picker and the catalog of Inter (two styles) and Hack (one).
 fn library_rig(served: Vec<String>) -> (Fixture, Rc<RefCell<Library>>) {
+    library_rig_with_host(served, Vec::new())
+}
+
+fn library_rig_with_host(served: Vec<String>, host: Vec<HostFontRow>) -> (Fixture, Rc<RefCell<Library>>) {
     let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
     let mut settings = FontPickerSettings::default();
     settings.recent = vec!["Hack".to_owned()];
@@ -1122,10 +1126,12 @@ fn library_rig(served: Vec<String>) -> (Fixture, Rc<RefCell<Library>>) {
     let mut fx = Fixture::new(move |ui| {
         let mut state = shown.borrow_mut();
         let Library { family, settings } = &mut *state;
+        let host_group = [HostFontGroup::new(None, &host)];
         FontPicker::new("Font family", Bind::bound(family), &catalog)
             .settings(Bind::bound(settings))
             .filters(Bind::bound(&mut filters))
             .served(&served)
+            .host(if host.is_empty() { &[] } else { &host_group })
             .show(ui);
     });
     fx.in_room(Room::Window);
@@ -1411,10 +1417,10 @@ fn secondary_click_on_a_library_style_commits_the_family_and_style_once() {
     assert!(!present(&fx, "SemiBold"), "the style pick closes the list");
 }
 
-#[trial]
-fn reopening_a_scrolled_font_library_shows_recents_and_keeps_the_current_keyboard_choice() {
+fn assert_library_reopens_at_recents(with_host_row: bool) {
     let served = (0..60).map(|i| format!("Zulu Fixture {i:02}")).collect();
-    let (mut fx, state) = library_rig(served);
+    let host = if with_host_row { vec![HostFontRow::action("load", "Load document font")] } else { Vec::new() };
+    let (mut fx, state) = library_rig_with_host(served, host);
     let recent = fx.by_label("Hack").expect("the recent font starts in view");
     fx.frame(vec![moved(recent.rect.center())]);
     for _ in 0..5 {
@@ -1431,11 +1437,25 @@ fn reopening_a_scrolled_font_library_shows_recents_and_keeps_the_current_keyboar
     let hack = fx.by_label("Hack").expect("reopening brings the recent font back into view").rect;
     let inter = fx.by_label("Inter").expect("the current font is still in the regular list").rect;
     assert!(hack.top() < inter.top(), "the recent group is above the regular list");
+    if with_host_row {
+        let host = fx.by_label("Load document font").expect("the host row is still visible").rect;
+        assert!(host.top() < hack.top(), "the host row still precedes the recent group");
+    }
 
     fx.key(Key::Enter, Modifiers::NONE);
     fx.settle();
     assert_eq!(state.borrow().family, "Inter", "scrolling to the recent group does not make it the keyboard choice");
     assert_eq!(state.borrow().settings.recent, ["Inter", "Hack"], "Enter picked the current family");
+}
+
+#[trial]
+fn reopening_a_scrolled_font_library_shows_recents_and_keeps_the_current_keyboard_choice() {
+    assert_library_reopens_at_recents(false);
+}
+
+#[trial]
+fn reopening_a_scrolled_font_library_shows_recents_below_host_rows() {
+    assert_library_reopens_at_recents(true);
 }
 
 /// The class column is a list of options: a class narrows the list, All Classes brings every family back.
