@@ -71,7 +71,7 @@ craft_ui::words! {
         clipboard: "newDocument.clipboard" = "Clipboard";
         custom: "newDocument.custom" = "Custom";
         untitled: "newDocument.untitled" = "Untitled-1";
-        name: "newDocument.name" = "Name";
+        name: "newDocument.documentName" = "Document Name";
         width: "newDocument.width" = "Width";
         height: "newDocument.height" = "Height";
         width_unit: "newDocument.widthUnit" = "Width Unit";
@@ -98,7 +98,7 @@ craft_ui::words! {
         transparent: "newDocument.transparent" = "Transparent";
         custom_color: "newDocument.customColor" = "Custom…";
         custom_swatch: "newDocument.customSwatch" = "Custom background color";
-        /// The icon right of Name that opens the naming pane, and the pane's header.
+        /// The save icon right of Document Name that opens the naming pane, and the pane's header.
         save_preset_title: "newDocument.savePresetTitle" = "Save Document Preset";
         /// The naming pane's button that saves the preset.
         save_preset: "newDocument.savePreset" = "Save Preset";
