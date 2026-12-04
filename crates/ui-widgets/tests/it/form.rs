@@ -150,3 +150,46 @@ fn a_disabled_slider_fields_reason_is_on_the_part_read_first() {
         assert_eq!(forward, order, "Tab order of a disabled {layout:?} slider field");
     }
 }
+
+/// A slider field whose edit target changes drops the value typed into its number field, even when the new target has
+/// the same value, and keeps the focus: a later Enter commits nothing, and the next value typed goes to the new target.
+#[trial]
+fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(20.0), Cell::new(20.0)]);
+        let (shown_target, shown_values) = (target.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let model = &shown_values[current];
+            let mut value = model.get();
+            fn field(value: &mut f64, layout: SliderFieldLayout, current: usize) -> SliderField<'_> {
+                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current)
+            }
+            if matches!(layout, SliderFieldLayout::Inline) {
+                Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current).show(ui));
+            } else {
+                field(&mut value, layout, current).show(ui);
+            }
+            model.set(value);
+        });
+        fixture.settle();
+        let caption = label(&fixture);
+        fixture.click(&caption).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("10+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "10+"), "the {layout:?} field shows the typed value");
+
+        target.set(1);
+        fixture.settle();
+        assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the {layout:?} number field keeps the focus");
+        assert!(!fixture.texts().iter().any(|text| text.text == "10+"), "the {layout:?} field drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((values[0].get(), values[1].get()), (20.0, 20.0), "Enter after the change commits nothing ({layout:?})");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((values[0].get(), values[1].get()), (20.0, 13.0), "the next value goes to the new target ({layout:?})");
+    }
+}
