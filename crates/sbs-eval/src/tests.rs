@@ -387,3 +387,18 @@ fn a_gradient_map_with_more_colours_than_are_taken_is_refused() {
     let err = evaluate(&gradient(65), &none(), &Limits::default()).unwrap_err();
     assert!(matches!(&err, Error::Unsupported { what } if what.contains("64")), "{err}");
 }
+
+#[test]
+fn two_outputs_for_one_usage_are_refused_not_one_dropped() {
+    let uniform = |uid: &str, c: &str| filter(uid, "uniform", &[param("outputcolor", "Float4", c)], &[]);
+    let nodes = [uniform("10", "1 0 0 1"), uniform("11", "0 0 1 1"), output("20", "10", "90"), output("21", "11", "91")];
+    let doc = package(1, &[("90", "baseColor"), ("91", "baseColor")], &nodes, "");
+    let err = evaluate(&doc, &none(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::BadNode { why, .. } if why.contains("baseColor")), "{err}");
+    // One graph output bridged twice is the same conflict.
+    let twice = package(1, &[("90", "baseColor")], &[uniform("10", "1 0 0 1"), output("20", "10", "90"), output("21", "10", "90")], "");
+    assert!(matches!(evaluate(&twice, &none(), &Limits::default()), Err(Error::BadNode { .. })));
+    // A declared output no bridge uses takes nothing from the one that is used.
+    let unused = package(1, &[("90", "baseColor"), ("91", "baseColor")], &[uniform("10", "1 0 0 1"), output("20", "10", "90")], "");
+    assert!(close(evaluate(&unused, &none(), &Limits::default()).unwrap()[&Usage::BaseColor].pixels[0], [1.0, 0.0, 0.0, 1.0], 1e-6));
+}

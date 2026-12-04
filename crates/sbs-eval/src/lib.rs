@@ -22,7 +22,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use craft_material_graph::context::{EvalContext, Files};
 use craft_material_graph::graph::{Graph, Node};
@@ -201,6 +201,7 @@ pub fn build(source: &[u8], resources: &BTreeMap<String, Vec<u8>>, limits: &Limi
         resource_bytes: 0,
         bitmap_pixels: 0,
         largest_bitmap: 0,
+        usages_built: HashSet::new(),
     }
     .graph(entry)
 }
@@ -217,6 +218,8 @@ struct Builder<'a, 'd, 'i> {
     /// Decoded pixels of every bitmap node, and of the largest one.
     bitmap_pixels: u64,
     largest_bitmap: u64,
+    /// The usages an output node was built for.
+    usages_built: HashSet<Usage>,
 }
 
 fn value<'a>(node: XmlNode<'a, '_>, tag: &str) -> Option<&'a str> {
@@ -279,6 +282,10 @@ impl Builder<'_, '_, '_> {
             let output = value(bridge, "output").unwrap_or_default();
             // An output whose usage has no name here is left out, not an error.
             let Some(usage) = usages.get(output) else { return Ok(()) };
+            // The evaluator keys its results by usage: a second output of it would replace the first.
+            if !self.usages_built.insert(*usage) {
+                return Err(bad(&uid, &format!("a second output for the `{}` usage", usage.sbs_name())));
+            }
             let mut n = Node { kind: "output".into(), ..Node::default() };
             n.strs.insert("usage".into(), usage.graph_name().into());
             n.strs.insert("identifier".into(), usage.graph_name().into());
