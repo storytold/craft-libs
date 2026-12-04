@@ -84,6 +84,7 @@ overlay.stroke = #d1e6ffff
 overlay.cursor = #d1e6ffff
 overlay.line = #0058abff
 overlay.ghost = #0058abff
+overlay.caret = #d1e6ffff
 overlay.halo = #00000099
 overlay.handle_fill = #ffffffff
 overlay.handle_stroke = #1b77d7ff

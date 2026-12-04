@@ -233,6 +233,9 @@ pub struct OverlayColors {
     /// A draft the pointer drags before it is committed: a shape being drawn, the outline of layers being moved.
     /// Follows `line` unless pinned, and a theme's pin outlasts a user's accent, as `cursor`'s does.
     pub ghost: Rgba,
+    /// The text caret of an editor on the canvas. Follows `stroke` unless pinned, and a theme's pin outlasts a user's
+    /// accent, as `cursor`'s does.
+    pub caret: Rgba,
     /// The outline drawn under overlays so they read on any image.
     pub halo: Rgba,
     /// Inside of handles.
@@ -402,6 +405,7 @@ impl ColorTokens {
                 cursor: c,
                 line: c,
                 ghost: c,
+                caret: c,
                 halo: c,
                 handle_fill: c,
                 handle_stroke: c,
@@ -644,6 +648,8 @@ color_tokens! {
     OverlayLine = "overlay.line" => overlay.line;
     /// `overlay.ghost`
     OverlayGhost = "overlay.ghost" => overlay.ghost;
+    /// `overlay.caret`
+    OverlayCaret = "overlay.caret" => overlay.caret;
     /// `overlay.halo`
     OverlayHalo = "overlay.halo" => overlay.halo;
     /// `overlay.handle_fill`

@@ -128,7 +128,10 @@ impl Component for BalanceWheel<'_> {
             ring_min: t.size.icon.sm,
             ring_max: t.size.control.md,
             inset: t.space.gap.tight,
-            slider_width: t.size.hit.target,
+            // The lightness slider's column holds its thumb across the track, a round knob or a tab: the control's icon
+            // side. The pointer's hit target is a least reach, narrower than a knob in a compact theme, which cut the
+            // knob to a sliver.
+            slider_width: cx.control().icon,
             gap: t.space.gap.tight,
             most: t.size.plot.width,
             cross_size: t.size.icon.sm,

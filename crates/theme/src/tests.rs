@@ -86,6 +86,22 @@ fn an_accent_over_a_theme_keeps_an_app_s_pinned_ghost_ink() {
     assert_eq!(plain.color(ColorToken::OverlayGhost), plain.color(ColorToken::OverlayLine), "an unpinned ghost follows the line");
 }
 
+/// A user's accent leaves an app's pinned caret ink as it is (FilmCraft's text caret on the picture is white, not an
+/// accent shade), and an unpinned one follows `overlay.stroke`.
+#[test]
+fn an_accent_over_a_theme_keeps_an_app_s_pinned_caret_ink() {
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let seed = Rgba::rgb(0x12, 0x80, 0x30);
+    let pro = builtins().iter().find(|t| t.id.as_str() == "craft.pro").unwrap();
+    let app = pro.apps.keys().find(|app| app.as_str() == "filmcraft").unwrap();
+    let (before, after) = (resolve(pro, appearance, Some(app)).tokens, resolve(&pro.with_accent(seed), appearance, Some(app)).tokens);
+    assert_ne!(after.color(ColorToken::OverlayStroke), before.color(ColorToken::OverlayStroke), "the accent moved the overlay stroke");
+    assert_eq!(after.color(ColorToken::OverlayCaret), before.color(ColorToken::OverlayCaret), "the app's pin stays");
+    let plain = resolve(&pro.with_accent(seed), appearance, None).tokens;
+    assert_eq!(plain.color(ColorToken::OverlayCaret), plain.color(ColorToken::OverlayStroke), "an unpinned caret follows the stroke");
+}
+
 /// Accent edits of single-mode themes remain valid files.
 #[test]
 fn an_accent_over_a_dark_only_theme_stays_writable() {

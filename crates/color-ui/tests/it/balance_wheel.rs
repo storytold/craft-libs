@@ -68,3 +68,19 @@ fn a_wheel_drag_sets_the_offset_a_double_click_centres_and_escape_restores() {
     assert_eq!(value.get(), before);
     assert!(events.borrow().iter().any(|e| matches!(e, EditEvent::Cancel { reason: CancelReason::Escape, .. })));
 }
+
+/// The lightness slider beside the wheel is as wide as its thumb across the track, in a theme whose pointer target is
+/// narrower than its knob: the knob is whole, not cut by the slider's column.
+#[trial]
+fn the_lightness_slider_holds_its_whole_thumb() {
+    let ids = Rc::new(Cell::new(None));
+    let seen = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = BalanceWheel::new("Shadows", Bind::given([0.0, 0.0])).lightness(Bind::given(0.0), -1.0..=1.0).show(ui);
+        seen.set(out.lightness.map(|lightness| (lightness.response.id, lightness.response.rect)));
+    });
+    fixture.theme_id(craft_theme::ThemeId::parse("craft.pro").expect("a theme id")).room(vec2(320.0, 320.0)).settle();
+    let (slider, column) = ids.get().expect("the wheel shows its lightness slider");
+    let thumb = fixture.part(slider, craft_ui::value_drag::Slider::THUMB).expect("the slider's thumb").rect;
+    assert!(column.expand(0.5).contains_rect(thumb), "the thumb {thumb:?} lies inside the slider's column {column:?}");
+}

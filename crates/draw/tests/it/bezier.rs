@@ -2226,3 +2226,25 @@ fn the_outline_of_a_corner_that_turns_back_on_itself_stays_near_the_path() {
     assert!(lines > 0, "the overlay strokes the path");
     assert!(farthest <= 2.0 + 1e-3, "the outline reaches {farthest} line widths past the path");
 }
+
+/// The direction handles' lines lie under the marks: an anchor's mark is painted after every handle line that meets it,
+/// so no line crosses a selected anchor's square (a mask's vertex read with the accent line through it).
+#[trial]
+fn handle_lines_lie_under_the_anchor_marks() {
+    let mut h = harness(vec![path_a()]);
+    h.update(|st| (st.handles, st.selection) = (HandlesShown::All, sel(1, &[(0, 2)])));
+    let anchor = h.screen(p(260.0, 60.0));
+    let shapes = h.fixture.frame_shapes();
+    let is_line = |shape: &egui::Shape| match shape {
+        egui::Shape::Path(path) => path.points.len() == 2 && path.points.iter().any(|q| q.distance(anchor) < 0.5),
+        egui::Shape::LineSegment { points, .. } => points.iter().any(|q| q.distance(anchor) < 0.5),
+        _ => false,
+    };
+    let is_mark = |shape: &egui::Shape| {
+        let bounds = shape.visual_bounding_rect();
+        !is_line(shape) && bounds.contains(anchor) && bounds.width() < 24.0 && bounds.height() < 24.0
+    };
+    let last_line = shapes.iter().rposition(is_line).expect("the anchor's handle lines are painted");
+    let last_mark = shapes.iter().rposition(is_mark).expect("the anchor's mark is painted");
+    assert!(last_mark > last_line, "the anchor's mark (shape {last_mark}) is painted over its handle lines (last at {last_line})");
+}
