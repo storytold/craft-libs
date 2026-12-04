@@ -2,7 +2,9 @@
 
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
-use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
+use craft_ui::buttons::Button;
+use craft_ui::contract::overlay::{OpenFilter, any_open};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
@@ -162,4 +164,55 @@ fn showing_a_transient_edge_keeps_the_hidden_canvas_allocation() {
     let (panels, canvas) = layout_under(end, true, true);
     assert_eq!(panels, BTreeSet::from([CANVAS, TOOLBAR, LAYERS, PALETTE]), "only the transient end dock is added");
     assert_eq!(canvas, base_canvas, "the original toolbar still reserves the same space");
+}
+
+/// Buttons fill their actual panel bodies, so the same pointer position can hit both layers.
+struct ClickPanels(Rc<RefCell<Vec<usize>>>);
+
+impl DockPanels<usize> for ClickPanels {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let name = match *panel {
+            CANVAS => "Canvas action",
+            LAYERS => "Revealed action",
+            _ => return,
+        };
+        let rect = ui.max_rect();
+        if Button::new(name).show_at(ui, rect).clicked() {
+            self.0.borrow_mut().push(*panel);
+        }
+    }
+
+    fn content(&self, _: &usize) -> Option<u64> {
+        Some(0)
+    }
+}
+
+#[trial]
+fn a_revealed_dock_receives_pointer_input_in_front_of_the_canvas() {
+    let width = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, width);
+    let hidden = ShellCx::detached(WindowKey::main(), BodyMode::Only, room);
+    let revealed = hidden.clone().with_edge_reveal(RevealEdge::End, true);
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&clicks);
+    let workspace = Arc::new(Workspace::new(layout()));
+    let specs = Tracked::new(Specs);
+
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = ClickPanels(Rc::clone(&seen));
+        let config = DockConfig::default().overlay_edge_reveals(true);
+        DockArea::new("Reveal test", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(width).root_value(ShellEntry(Some(revealed))).settle();
+    let at = fixture.by_label("Revealed action").expect("the overlay's button is visible").center();
+    let canvas = fixture.by_label("Canvas action").expect("the canvas under it is visible");
+    assert!(canvas.rect.contains(at), "the pointer is over both panel bodies");
+    assert!(!any_open(fixture.ctx(), OpenFilter::Keys), "the transient window does not freeze the shell's edge tracking");
+    fixture.click_at(at).settle();
+    assert_eq!(clicks.borrow().as_slice(), &[LAYERS], "the covered canvas does not receive the click");
+
+    fixture.root_value(ShellEntry(Some(hidden))).settle();
+    assert!(fixture.by_label("Revealed action").is_none(), "leaving the edge removes its controls");
+    fixture.click_at(at).settle();
+    assert_eq!(clicks.borrow().as_slice(), &[LAYERS, CANVAS], "the same point reaches the canvas after the reveal ends");
 }
