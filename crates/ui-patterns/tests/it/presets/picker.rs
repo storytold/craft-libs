@@ -5,9 +5,8 @@
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
-use craft_ui::patterns::presets::{
-    PickerField, PresetFns, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetState, PresetView, ThumbAspect,
-};
+use craft_ui::list::ThumbAspect;
+use craft_ui::patterns::presets::{PickerField, PresetFns, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::FacePaint;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, trial};
