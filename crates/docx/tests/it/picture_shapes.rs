@@ -72,3 +72,19 @@ fn a_rectangle_or_an_unknown_preset_is_saved_as_a_rectangle() {
         r#"<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>"#
     );
 }
+
+#[test]
+fn a_preset_the_drawing_library_draws_but_does_not_list_is_kept() {
+    let routed = r#"<a:prstGeom prst="bentConnector4"><a:avLst><a:gd name="adj1" fmla="val 20000"/><a:gd name="adj2" fmla="val 80000"/></a:avLst></a:prstGeom>"#;
+    assert_eq!(saved_geom(routed), routed);
+}
+
+#[test]
+fn a_guide_needs_a_separator_after_val() {
+    let (spaced, run_on) = (
+        r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 123"/></a:avLst></a:prstGeom>"#,
+        r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val123"/></a:avLst></a:prstGeom>"#,
+    );
+    assert_eq!(saved_geom(spaced), spaced);
+    assert_eq!(saved_geom(run_on), r#"<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>"#);
+}

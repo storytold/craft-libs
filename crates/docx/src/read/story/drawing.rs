@@ -868,14 +868,17 @@ const MAX_PICTURE_ADJUST: usize = 8;
 /// rectangle, with its adjust values. The gallery's `textBox` is not an `ST_ShapeType` value
 /// (ECMA-376 Part 1 §20.1.10.56), so it is not kept either.
 fn picture_shape(geom: &El) -> Option<Arc<craft_wordmodel::para::PictureShape>> {
-    let preset = geom.attr("prst").filter(|p| !matches!(*p, "rect" | "textBox") && craft_drawingml::preset::info(p).is_some())?;
+    // Every preset the drawing library draws, listed in its gallery or not (connectors are not).
+    let drawn = |p: &str| craft_drawingml::preset::info(p).is_some() || craft_drawingml::preset::build(p, 100.0, 100.0, &[]).is_some();
+    let preset = geom.attr("prst").filter(|p| !matches!(*p, "rect" | "textBox") && drawn(p))?;
     let adjust = geom
         .child("a:avLst")
         .into_iter()
         .flat_map(|l| l.children("a:gd"))
         .filter_map(|g| {
             let name = g.attr("name").filter(|n| !n.is_empty() && n.len() <= 32 && n.bytes().all(|b| b.is_ascii_alphanumeric()))?;
-            let v = g.attr("fmla")?.trim().strip_prefix("val")?.trim().parse::<i64>().ok()?;
+            // `val` then white space then the number: `val123` is no formula.
+            let v = g.attr("fmla")?.trim().strip_prefix("val").filter(|r| r.starts_with(char::is_whitespace))?.trim().parse::<i64>().ok()?;
             Some((name.to_string(), v))
         })
         .take(MAX_PICTURE_ADJUST)
