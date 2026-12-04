@@ -173,3 +173,26 @@ fn the_units_menu_opens_from_the_strips_and_reports_the_pick() {
     let corner = quiet.by_label(CanvasWords::default().ruler_menu.as_str()).expect("the corner is named");
     assert!(!quiet.by_role(Role::BUTTON).iter().any(|button| button.node == corner.node), "a painted-only corner is no button");
 }
+
+#[trial]
+fn a_narrow_spine_gap_does_not_hide_labels_elsewhere_in_the_spread() {
+    let mut pages = spread(0.5);
+    pages[1].rect = pages[1].rect.translate(vec2(-11.0, 0.0));
+    let seam = pages[0].rect.right();
+    let mut fixture = Fixture::new(move |ui| {
+        let full = craft_ui::testing::stage(ui);
+        let _ = PageViewRulers::new("Rulers", &pages).spreads(true).unit(DocUnit::new(UnitKind::Inches, 96.0)).show_at(ui, full);
+    });
+    fixture.room(vec2(900.0, 500.0));
+    fixture.settle();
+    let mut labels: Vec<Rect> = fixture
+        .texts()
+        .iter()
+        .filter(|text| text.rect.bottom() < 50.0 && text.text.chars().any(|ch| ch.is_ascii_digit()))
+        .map(|text| text.rect)
+        .collect();
+    assert!(labels.iter().any(|label| label.right() < seam - 20.0), "the left page keeps its labels");
+    assert!(labels.iter().any(|label| label.left() > seam + 20.0), "the right page keeps its labels");
+    labels.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert!(labels.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "neighboring labels must not overlap");
+}

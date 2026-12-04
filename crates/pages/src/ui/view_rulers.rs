@@ -431,6 +431,12 @@ impl Component for PageViewRulers<'_> {
                         found.into_iter().map(|tick| (tick, span.screen_at(tick.value / per_doc))).filter(|(_, at)| (from..=to).contains(at)),
                     );
                 }
+                // A spread has two origins. Near the spine their major ticks may be much
+                // closer than the normal label spacing on either page.
+                let spread = !vertical && spans.len() > 1;
+                if spread {
+                    ticks.sort_by(|a, b| a.1.total_cmp(&b.1));
+                }
                 let origin_at = if vertical { bar.top() } else { bar.left() };
                 let marks: Vec<Tick> = ticks.iter().map(|(tick, at)| Tick::new(*at - origin_at, tick.rank)).collect();
                 let majors: Vec<f32> = ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major).map(|(_, at)| *at).collect();
@@ -438,6 +444,7 @@ impl Component for PageViewRulers<'_> {
                 let fits = |label: Rect| (if vertical { label.height() } else { label.width() }) + style.pad < room;
                 let shows = |label: Rect| label.intersects(strip) && strip.contains_rect(label);
                 let mut galleys = Vec::new();
+                let mut previous_right = f32::NEG_INFINITY;
                 for (tick, at) in ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major) {
                     let label = text.tick_label(&numbers, tick.value, tick.step);
                     if vertical {
@@ -472,7 +479,9 @@ impl Component for PageViewRulers<'_> {
                             RulerFace::Edge => Rect::from_min_size(pos2(at + style.pad, strip.top() + style.pad), layout.size()),
                             RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()),
                         };
-                        if fits(boxed) && shows(boxed) {
+                        let fits_here = if spread { boxed.left() >= previous_right + style.pad } else { fits(boxed) };
+                        if fits_here && shows(boxed) {
+                            previous_right = boxed.right();
                             galleys.push((boxed.min, layout));
                         }
                     }
