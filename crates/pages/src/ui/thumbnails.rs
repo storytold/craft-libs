@@ -36,7 +36,8 @@ use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::DataColor;
 use craft_ui::tile_grid::{
-    CaptionPlace, GridEvent, GridZoom, TailRow, ThumbnailSlider, Tile, TileActionPlace, TileGrid, TileGroup, TileMark, TilePartEvent, TileZoom,
+    CaptionPlace, GridEvent, GridZoom, PictureEdge, TailRow, ThumbnailSlider, Tile, TileActionPlace, TileGrid, TileGroup, TileMark, TilePartEvent,
+    TileZoom,
 };
 use egui::{Id, Pos2, Response, Ui};
 
@@ -459,6 +460,7 @@ impl<'a> PageThumbnails<'a> {
             .id_source(id)
             .selection(Bind::bound(&mut *picked))
             .aspect(aspect)
+            .picture_edge(PictureEdge::Framed)
             .zoom(grid_zoom)
             .caption(caption)
             .current(Some(current))

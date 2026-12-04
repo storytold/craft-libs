@@ -428,3 +428,27 @@ fn strip_picks_stay_beside_the_current_page() {
     assert_eq!(got(&picked), [1, 2, 3], "a Shift-click ranges from the page the plain click went to");
     assert_eq!(current.get(), 1, "a Shift-click does not go to the page");
 }
+
+/// An unselected thumbnail is framed at rest: a visible line is stroked round its picture, so a white page stays
+/// outlined on a light panel instead of fading into it.
+#[trial]
+fn an_unselected_thumbnail_is_framed_at_rest() {
+    let pages = DemoPages::new(2);
+    let mut picked = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).show(ui);
+    });
+    fixture.room(vec2(300.0, 800.0)).settle();
+    // Page 2 is neither current nor picked, and the pointer is away.
+    let tile = fixture.by_label("Page 2").expect("second page").rect;
+    let rects: Vec<_> = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
+        .filter(|rect| tile.contains_rect(rect.rect))
+        .collect();
+    let paper = rects.iter().filter(|rect| rect.fill.a() > 0).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).expect("the paper");
+    let frame = rects.iter().find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).expect("a visible line round the picture");
+    assert!(frame.rect.contains_rect(paper.rect), "the line lies round the picture: {frame:?} / {paper:?}");
+    assert!(frame.stroke.color != paper.fill, "the line differs from the paper it frames");
+}
