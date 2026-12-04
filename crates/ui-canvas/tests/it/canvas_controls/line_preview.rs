@@ -1,0 +1,55 @@
+//! The straight-line preview: the Shift-click line and the smoothing string over a halo, and the brush leash in the
+//! app's colour with no halo.
+
+use craft_behavior::CanvasView;
+use craft_behavior::kurbo::Point;
+use craft_ui::canvas::Canvas;
+use craft_ui::canvas_controls::StraightLinePreview;
+use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::style::DataColor;
+use craft_ui::testing::{Frames, layout, trial};
+use egui::{Color32, Pos2, Vec2};
+
+const ROOM: Vec2 = Vec2::new(400.0, 300.0);
+const LEASH: Color32 = Color32::from_rgb(255, 74, 255);
+
+/// The stroke colours of the lines one frame paints with the preview from (40, 40) to (300, 200).
+fn line_colours(color: Option<DataColor>) -> Vec<Color32> {
+    let mut frames = Frames::new();
+    let room = egui::Rect::from_min_size(Pos2::ZERO, ROOM);
+    let show = |ui: &mut egui::Ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+        let _ = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let mut line = StraightLinePreview::new("Leash", Point::new(40.0, 40.0), Point::new(300.0, 200.0));
+            if let Some(color) = color {
+                line = line.color(color);
+            }
+            line.show_at(ui, body.rect);
+        });
+    };
+    for _ in 0..3 {
+        frames.frame(Vec::new(), |ui| layout::in_region(ui, room, |ui| show(ui)));
+    }
+    frames
+        .frame_shapes(|ui| layout::in_region(ui, room, |ui| show(ui)))
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if !path.closed && path.points.len() == 2 => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(colour) => Some(colour),
+                _ => None,
+            },
+            egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+            _ => None,
+        })
+        .filter(|colour| colour.a() > 0)
+        .collect()
+}
+
+#[trial]
+fn a_coloured_line_is_one_stroke_in_that_colour_without_the_halo() {
+    let themed = line_colours(None);
+    assert!(themed.len() >= 2, "the themed line paints a halo under the line: {themed:?}");
+    assert!(!themed.contains(&LEASH));
+    let leash = line_colours(Some(DataColor::new(LEASH)));
+    assert_eq!(leash, vec![LEASH], "the leash is only its own colour, with no halo");
+}
