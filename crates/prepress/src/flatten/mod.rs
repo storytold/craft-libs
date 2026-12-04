@@ -26,7 +26,7 @@ pub use geom::FillRule;
 pub use raster::{FlattenPageError, FlattenPageOptions, FlattenPageReport, flatten_page, flatten_page_with_limits};
 
 mod compose;
-mod document;
+pub(crate) mod document;
 pub mod font;
 pub mod geom;
 pub mod pdf;
