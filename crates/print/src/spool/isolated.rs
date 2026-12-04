@@ -31,6 +31,95 @@ enum Duplex {
     ShortEdge,
 }
 
+/// The wire form of [`crate::Staple`].
+#[derive(Serialize, Deserialize)]
+enum Staple {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    DualLeft,
+    DualRight,
+    DualTop,
+    DualBottom,
+    Saddle,
+}
+
+impl Staple {
+    fn from_job(staple: crate::Staple) -> Self {
+        match staple {
+            crate::Staple::TopLeft => Self::TopLeft,
+            crate::Staple::TopRight => Self::TopRight,
+            crate::Staple::BottomLeft => Self::BottomLeft,
+            crate::Staple::BottomRight => Self::BottomRight,
+            crate::Staple::DualLeft => Self::DualLeft,
+            crate::Staple::DualRight => Self::DualRight,
+            crate::Staple::DualTop => Self::DualTop,
+            crate::Staple::DualBottom => Self::DualBottom,
+            crate::Staple::Saddle => Self::Saddle,
+        }
+    }
+
+    fn job(self) -> crate::Staple {
+        match self {
+            Self::TopLeft => crate::Staple::TopLeft,
+            Self::TopRight => crate::Staple::TopRight,
+            Self::BottomLeft => crate::Staple::BottomLeft,
+            Self::BottomRight => crate::Staple::BottomRight,
+            Self::DualLeft => crate::Staple::DualLeft,
+            Self::DualRight => crate::Staple::DualRight,
+            Self::DualTop => crate::Staple::DualTop,
+            Self::DualBottom => crate::Staple::DualBottom,
+            Self::Saddle => crate::Staple::Saddle,
+        }
+    }
+}
+
+/// The wire form of a [`crate::Punch`]'s edge.
+#[derive(Serialize, Deserialize)]
+enum Edge {
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+/// The wire form of a [`crate::Finishing`].
+#[derive(Serialize, Deserialize)]
+struct Finishing {
+    staple: Option<Staple>,
+    punch: Option<(Edge, Option<u8>)>,
+    output_bin: Option<String>,
+}
+
+impl Finishing {
+    fn from_job(f: &crate::Finishing) -> Self {
+        let punch = f.punch.map(|p| {
+            let edge = match p.edge {
+                crate::Edge::Left => Edge::Left,
+                crate::Edge::Top => Edge::Top,
+                crate::Edge::Right => Edge::Right,
+                crate::Edge::Bottom => Edge::Bottom,
+            };
+            (edge, p.holes)
+        });
+        Self { staple: f.staple.map(Staple::from_job), punch, output_bin: f.output_bin.clone() }
+    }
+
+    fn job(self) -> crate::Finishing {
+        let punch = self.punch.map(|(edge, holes)| crate::Punch {
+            edge: match edge {
+                Edge::Left => crate::Edge::Left,
+                Edge::Top => crate::Edge::Top,
+                Edge::Right => crate::Edge::Right,
+                Edge::Bottom => crate::Edge::Bottom,
+            },
+            holes,
+        });
+        crate::Finishing { staple: self.staple.map(Staple::job), punch, output_bin: self.output_bin }
+    }
+}
+
 /// The wire form of a [`crate::Job`].
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -43,6 +132,7 @@ pub(crate) struct Request {
     shrink: bool,
     title: String,
     options: Vec<(String, String)>,
+    finishing: Finishing,
     /// The printer the driver's settings were chosen for, and their DEVMODE as hex.
     driver_settings: Option<(String, String)>,
 }
@@ -64,6 +154,7 @@ impl Request {
             shrink: job.scaling == crate::Scaling::ShrinkToFit,
             title: job.title.clone(),
             options: job.options.clone(),
+            finishing: Finishing::from_job(&job.finishing),
             driver_settings: job.driver_settings.as_ref().map(|settings| (settings.printer().to_owned(), settings.dev_mode().to_hex())),
         }
     }
@@ -88,6 +179,7 @@ impl Request {
             scaling: if self.shrink { crate::Scaling::ShrinkToFit } else { crate::Scaling::Exact },
             title: self.title,
             options: self.options,
+            finishing: self.finishing.job(),
             driver_settings,
         })
     }
