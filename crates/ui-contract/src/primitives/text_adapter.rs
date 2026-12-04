@@ -195,6 +195,9 @@ pub(crate) struct AdapterIn<'a> {
     pub now: f64,
     /// The app placed the caret this pass ([`place_caret`]): a multi-line part scrolls it into view.
     pub caret_placed: bool,
+    /// Something other than the widget set its selection this pass (a bound caret, Select All, an AccessKit request):
+    /// the widget runs, which collapses the selection of a part without focus.
+    pub selected: bool,
 }
 
 pub(crate) struct AdapterOut {
@@ -694,6 +697,20 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
     });
     let before_widget = display.clone();
+    // A part with nothing going on is drawn without running egui's widget: no focus this pass or the last, no draft,
+    // composition, edit or selection set this pass, no press on it, and no AccessKit nodes to build.
+    let idle = !focused_before
+        && !state.focused
+        && !input.held
+        && !input.keeps_selection
+        && state.draft.is_none()
+        && state.preedit.is_none()
+        && state.end.is_none()
+        && !edited
+        && !input.selected
+        && input.press.is_none()
+        && !multiline
+        && !crate::runtime::egui::access::builds_nodes(ctx);
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,
@@ -724,6 +741,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         scroll,
         line_break: line_break(input.options.submit_key),
         colors: input.options.color_ranges.as_deref(),
+        idle,
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
@@ -867,6 +885,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             scroll: 0.0,
             line_break: line_break(SubmitKey::default()),
             colors: None,
+            idle: false,
         },
     );
     crate::runtime::pointer::record_text_widget(&ctx, widget, owner);

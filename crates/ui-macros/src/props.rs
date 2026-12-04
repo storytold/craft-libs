@@ -193,7 +193,7 @@ const COLLECTION: &[Forwarded] = &[
     ("item_keys", "$ui::contract::ItemKeys", "Who takes the arrow keys: the collection (moves the lead) or the component around it."),
     ("marquee", "bool", "A drag on the background selects the rows it covers."),
     ("deletable", "bool", "Delete and Backspace at the lead report the items to delete."),
-    ("delete_target", "$ui::contract::DeleteTarget", "Where a deletable collection takes Delete and Backspace."),
+    ("hover_keys", "$ui::contract::HoverKeys", "The item keys the collection also takes while the pointer is over it."),
     ("drag_count", "$ui::runtime::env::Counted", "A row drag's preview reads this count word for the dragged items, one included."),
     (
         "drag_preview",
