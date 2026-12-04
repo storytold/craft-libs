@@ -8,6 +8,10 @@ use egui::Ui;
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
 use crate::ui::adjust::{AdjustContext, AdjustField};
 
+/// Brightness's furthest value from 0, and with Use Legacy.
+const BRIGHTNESS_REACH: f64 = 150.0;
+const LEGACY_BRIGHTNESS_REACH: f64 = 100.0;
+
 /// Contrast's lowest value, and with Use Legacy.
 const CONTRAST_MIN: f64 = -50.0;
 const LEGACY_CONTRAST_MIN: f64 = -100.0;
@@ -17,7 +21,7 @@ const LEGACY_CONTRAST_MIN: f64 = -100.0;
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct BrightnessContrast {
-    /// −150..=150, whole numbers.
+    /// −150..=150, or −100..=100 with `legacy`; whole numbers.
     pub brightness: f64,
     /// −50..=100, or −100..=100 with `legacy`; whole numbers.
     pub contrast: f64,
@@ -40,8 +44,10 @@ struct BrightnessMemory {
 
 /// Brightness/Contrast: two slider rows and Use Legacy.
 ///
-/// - Brightness −150..150, Contrast −50..100 (−100..100 with Use Legacy), both default 0 on a reset, whole numbers.
-/// - Turning Use Legacy off clamps Contrast to at least −50 in the same `Set`.
+/// - Brightness −150..150 and Contrast −50..100, both −100..100 with Use Legacy; both default 0 on a reset, whole
+///   numbers. Typed text with a letter and no digit ("abc") commits as 0.
+/// - Turning Use Legacy on holds Brightness in −100..100, and turning it off clamps Contrast to at least −50, in the
+///   same `Set`.
 /// - Keyboard and AccessKit as [`AdjustSliders`](super::super::AdjustSliders); the check box is a Tab stop.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
@@ -70,18 +76,18 @@ impl<'a> BrightnessContrastEditor<'a> {
         let mut edit = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
-            let lowest = if now.legacy { LEGACY_CONTRAST_MIN } else { CONTRAST_MIN };
-            let brightness = AdjustField::new("brightness", words.brightness.clone(), -150.0..=150.0, 0.0);
-            let contrast = AdjustField::new("contrast", words.contrast.clone(), lowest..=100.0, 0.0);
+            let (reach, lowest) = if now.legacy { (LEGACY_BRIGHTNESS_REACH, LEGACY_CONTRAST_MIN) } else { (BRIGHTNESS_REACH, CONTRAST_MIN) };
+            let brightness = AdjustField::new("brightness", words.brightness.clone(), -reach..=reach, 0.0).unreadable_as(0.0);
+            let contrast = AdjustField::new("contrast", words.contrast.clone(), lowest..=100.0, 0.0).unreadable_as(0.0);
             let mut run = Run::start(&mut value, context, now, cx.memory::<BrightnessMemory>().began);
             run.slider_row(ui, cx, &brightness, now.brightness, |now, x| BrightnessContrast { brightness: x, ..*now });
             run.slider_row(ui, cx, &contrast, now.contrast, |now, x| BrightnessContrast { contrast: x, ..*now });
             let legacy = Checkbox::new(Bind::given(now.legacy)).label(words.use_legacy.clone()).show(ui);
-            // Turning Use Legacy off puts a Contrast below the plain range back in it in the same `Set`.
+            // Turning Use Legacy on or off puts a value outside the new range back in it in the same `Set`.
             run.push(cx, legacy, |now, legacy| BrightnessContrast {
                 legacy: *legacy,
+                brightness: if *legacy { now.brightness.clamp(-LEGACY_BRIGHTNESS_REACH, LEGACY_BRIGHTNESS_REACH) } else { now.brightness },
                 contrast: if *legacy { now.contrast } else { now.contrast.max(CONTRAST_MIN) },
-                ..*now
             });
             cx.memory::<BrightnessMemory>().began = run.began();
             edit = Some(run.finish());

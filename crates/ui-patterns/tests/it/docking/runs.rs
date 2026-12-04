@@ -14,8 +14,8 @@ use craft_ui::runtime::drag;
 use craft_ui::sections::Panel;
 use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{
-    Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_derived_builds, last_pass_memo_key_bytes, last_pass_memo_runs,
-    last_pass_runs, trial,
+    Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_derived_builds, last_pass_measuring_runs, last_pass_memo_key_bytes,
+    last_pass_memo_runs, last_pass_runs, trial,
 };
 use craft_ui::testing::{audit_replays, in_audit_run};
 use egui::{Pos2, Rect, Ui, Vec2};
@@ -315,6 +315,27 @@ fn an_idle_open_flyout_replays_its_group_in_its_measure() {
         assert_eq!(ran, Vec::new(), "frame {frame}: memoized views ran");
         assert_eq!(body_runs(), Vec::<usize>::new(), "frame {frame}: no body ran");
         let now = fixture.by_label("Body 21").expect("the flyout still shows panel 21's body").rect;
+        assert_eq!(now, shown, "frame {frame}: the body keeps its place");
+    }
+}
+
+/// An open flyout whose body is not memoized runs it twice a frame: once in the flyout's measure and once to show it.
+/// The group shown at the height it measured takes that measure instead of measuring its body again.
+#[trial]
+fn an_open_flyout_measures_its_body_once_a_frame() {
+    let MemoDock { mut fixture, plain_runs, .. } = memo_dock(full(1), Some(21));
+    let icon = fixture.by_label("Panel 21").expect("the iconic column's icon").rect.center();
+    fixture.click_at(icon).settle();
+    fixture.frame(vec![moved(Pos2::new(10.0, 590.0))]).idle(SETTLE);
+    let shown = fixture.by_label("Plain").expect("the flyout shows panel 21's body").rect;
+    for frame in 0..3 {
+        plain_runs.set(0);
+        fixture.frame(Vec::new());
+        assert_eq!(fixture.passes(), 1, "frame {frame}: the frame runs once");
+        assert_eq!(plain_runs.get(), 2, "frame {frame}: the body runs in the flyout's measure and in its show");
+        let measured: Vec<u32> = last_pass_measuring_runs(fixture.ctx()).into_iter().map(|(_, runs)| runs).collect();
+        assert_eq!(measured, vec![1], "frame {frame}: the flyout's group is measured once");
+        let now = fixture.by_label("Plain").expect("the flyout still shows panel 21's body").rect;
         assert_eq!(now, shown, "frame {frame}: the body keeps its place");
     }
 }

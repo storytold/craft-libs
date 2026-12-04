@@ -298,6 +298,10 @@ struct AreaMemory<P> {
     /// The least window id above every id the workspaces this area showed held: an undo that brings back an older
     /// workspace keeps its new windows above it ([`Workspace::raise_window_floor`]).
     window_floor: u64,
+    /// How many passes ran a memoized column ([`Report::column_ran`]). A stepped column's kept height
+    /// ([`Pass::stepped_key`]) follows it, so the column is measured again after a run that may have changed what it
+    /// shows (input reached it, or its version changed).
+    column_runs: u64,
 }
 
 /// A floating window's move or resize as one workspace edit: its gesture and the workspace when it began.
@@ -309,7 +313,7 @@ struct Moving<P> {
 
 impl<P> Default for AreaMemory<P> {
     fn default() -> Self {
-        AreaMemory { open: None, moving: None, window_floor: 0 }
+        AreaMemory { open: None, moving: None, window_floor: 0, column_runs: 0 }
     }
 }
 
@@ -384,6 +388,8 @@ struct Report<P> {
     picks: Vec<(Id, P)>,
     /// The divider edits of the docked tree this pass.
     split: EditEvents<Layout<P>>,
+    /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
+    column_ran: bool,
 }
 
 /// A group the area showed: its shown panel, its rect and, where it is a `DockGroup` (not a host's view), its id.
@@ -513,6 +519,8 @@ struct Scene<'s, P> {
     rail_footer: Option<&'s P>,
     /// The style of the `Ui` the area was shown in, which the bodies of `PanelSpec::host_body` panels lay out with.
     host_style: &'s HostStyle,
+    /// [`AreaMemory::column_runs`] as the pass began.
+    column_runs: u64,
 }
 
 /// The spec of `panel` in `specs`, or `unnamed`.
@@ -724,6 +732,10 @@ struct ColumnView<'v, 's, P> {
 fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut ColumnView<'_, '_, P>, ui: &mut Ui) -> Drawn<P> {
     let mark = view.pass.mark();
     let cell = view.at.cell;
+    // A run of the replay audit stands in for a replay, which leaves the stepped heights as they are.
+    if !crate::runtime::in_audit_run(ui.ctx()) {
+        view.pass.report.column_ran = true;
+    }
     view.pass.column(ui, &view.name, view.column, view.at.clone());
     // The column takes no room in flow; the run covers its cell, so the pointer over it runs it again.
     ui.expand_to_include_rect(cell);
@@ -1103,6 +1115,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         floated: current.floated(),
         rail_footer,
         host_style,
+        column_runs: memory.column_runs,
     };
     let open = open_of(&mut flyout, body, &memory);
     let mut pass = Pass {
@@ -1123,6 +1136,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             apart: Vec::new(),
             picks: Vec::new(),
             split: EditEvents::new(),
+            column_ran: false,
         },
         dock: id,
         apart_depth: crate::runtime::open_depth(ctx),
@@ -1158,6 +1172,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let started = memory.moving.as_ref().map(|moving| moving.before.layout());
     let moved = if prune.floating { pass.windows(ui, body, &open, started) } else { None };
     let mut report = pass.report;
+    if report.column_ran {
+        memory.column_runs = memory.column_runs.wrapping_add(1);
+    }
     let label: Arc<str> = Arc::from(body.words::<DockWords>().move_window.as_str());
     if let Some((anchor, change, edge)) = moved
         && let Some(event) = window_edit(
@@ -2057,17 +2074,66 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// The height of the groups of an expanded stepped column ([`stepped`]) measured at `width`, the width of its
     /// steps: what the column shows under its bar. `None` for any other column.
+    ///
+    /// Where every panel the column shows has a version ([`DockPanels::content`]), the height is kept per column and
+    /// measured again only when its key ([`Pass::stepped_key`]) changes: a version, the arrangement, the width, the
+    /// scope, or a memoized column that ran in an earlier pass. A floating stepped window at rest then does not lay out
+    /// its groups to size itself each pass. A column that shows a panel without a version, or a panel that is the app's own
+    /// egui code (`PanelSpec::host_body`), is measured every pass.
     fn stepped_height(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> Option<f32> {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
         if column.iconic || scene.sizes.stepped(column, &spec).is_none() {
             return None;
         }
+        let (Some(key), Some(first)) = (self.stepped_key(ui, column, width, in_window), column.panels().next()) else {
+            return Some(self.measure_groups(ui, body, column, width, in_window));
+        };
+        let ctx = ui.ctx().clone();
+        let id = scene.dock.with(("stepped height", PanelKey::of(first)));
+        let mut measured = false;
+        let height = *derived(&ctx, id, &key, || {
+            measured = true;
+            self.measure_groups(ui, body, column, width, in_window)
+        });
+        // Each group's measure takes one child `Ui` of `ui` ([`Pass::group`]); a kept height skips as many auto ids, so
+        // the ids of what `ui` shows next are the same whether the groups were measured or not.
+        if !measured {
+            ui.skip_ahead_auto_ids(column.groups.iter().filter(|group| !group.panels.is_empty()).count());
+        }
+        Some(height)
+    }
+
+    /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]).
+    fn measure_groups(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> f32 {
         let mut height = 0.0;
         for group in &column.groups {
             height += self.group_of(ui, body, group, GroupAt::Measure(width), in_window, false).unwrap_or(0.0);
         }
-        Some(height)
+        height
+    }
+
+    /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
+    /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the area's column runs
+    /// ([`AreaMemory::column_runs`]), what the scope hands down ([`Env::inherited_key`]), the column's groups and what
+    /// it shows ([`Pass::feed_column`]: whether each group shows apart, and the versions of the panels it shows). `None` where one of those panels has no version ([`DockPanels::content`]), where
+    /// the active panel of one of its groups is the app's own egui code (`PanelSpec::host_body`: its measure takes the style of the `Ui` the
+    /// area was shown in, which no key follows), or where the scope holds an input a key cannot follow.
+    fn stepped_key(&self, ui: &Ui, column: &Column<P>, width: f32, in_window: bool) -> Option<u128> {
+        let scene = self.scene;
+        if column.groups.iter().filter_map(Group::active_panel).any(|panel| scene.host_body(panel)) {
+            return None;
+        }
+        let mut key = self.area_key(None);
+        scene.sizes.key(&mut key);
+        key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
+        key.feed_hash(&Env::of(ui).inherited_key(ui.ctx())?);
+        for group in &column.groups {
+            let panels: Vec<PanelKey> = group.panels.iter().map(PanelKey::of).collect();
+            key.feed_hash(&(panels, group.active, group.minimized));
+        }
+        self.feed_column(&mut key, column, [None, scene.rail_footer], in_window)?;
+        Some(key.finish())
     }
 
     /// What the double arrow of `column` does ([`ColumnArrow::of`]): it names the arrow and decides what a click asks
@@ -2120,6 +2186,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window);
+                // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
+                // the look around the dock.
+                let shown = match scene.config.rail_active_look.filter(|_| !in_window) {
+                    Some(look) => shown.active_look(look),
+                    None => shown,
+                };
                 let shown = match card {
                     Some(place) => shown.card(place),
                     None => shown,
@@ -2239,7 +2311,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.actions.push(Action::resize_flyout_width(panel.clone(), Some(width)));
             }
             if let Some(height) = resize.height {
-                self.report.actions.push(Action::resize_group(panel.clone(), Some(height)));
+                self.report.actions.push(Action::resize_flyout_height(panel.clone(), Some(height)));
             }
             if resize.offset.is_some() {
                 self.report.actions.push(Action::move_flyout_top(panel, resize.offset));

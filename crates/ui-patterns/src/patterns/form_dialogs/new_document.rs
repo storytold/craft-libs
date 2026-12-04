@@ -660,6 +660,7 @@ impl<'a> NewDocumentDialog<'a, DocumentOptions> {
 
     /// The cards Recent shows after the recent documents, in place of `PresetCategory::default_recent()`. A card with
     /// the id `"default"` is named "Default {app} Size".
+    /// Also supplies the cards of the one tab of a [`DocumentTabs::Presets`] dialog without categories.
     pub fn recent_defaults(mut self, presets: Vec<DocumentPreset>) -> Self {
         self.setup.recent_defaults = presets;
         self

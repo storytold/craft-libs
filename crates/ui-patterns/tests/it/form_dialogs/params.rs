@@ -10,12 +10,14 @@ use craft_ui::patterns::form_dialogs::{
     set_param_field,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Label, Scale, UnitKind};
+use craft_ui::runtime::memory::SaveKey;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberLook;
 use craft_ui::value_drag::SliderScale;
-use egui::{Key, Modifiers, Vec2};
+use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -410,6 +412,75 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(gain().step(0.0), gain(), "a zero step is ignored");
     assert_eq!(gain().step(f64::NAN), gain(), "a step that is no number is ignored");
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
+}
+
+const CHOICE_TINT: craft_theme::Srgba = craft_theme::Srgba::rgb(0.7, 0.2, 0.4);
+
+fn choice_icons_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let kind = ParamKind::choice(
+        [("plain", "Plain"), ("tinted", "Tinted"), ("none", "None"), ("mixed", "Mixed"), ("locked", "Unavailable")]
+            .map(|(id, label)| (id.into(), label.into()))
+            .into(),
+        Some("plain".into()),
+    );
+    let row = Param::new("tone", "Tone", kind)
+        .option_icon("tinted", IconSpec::swatch(CHOICE_TINT))
+        .option_icon("none", IconSpec::no_color_swatch())
+        .option_icon("mixed", IconSpec::empty_swatch())
+        .option_icon("locked", IconSpec::swatch(CHOICE_TINT))
+        .disabled_option("locked", "This tone is unavailable");
+    ParamDialog::new("choice-icons", "Choice icons", vec![row]).values(Bind::bound(fields)).remember(SaveKey::new("trial.choice-icons"))
+}
+
+/// Choice icons describe options without changing what the hosted form accepts or remembers.
+#[trial]
+fn choice_icons_paint_their_options_and_keep_the_selected_choice() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "choice-icons", DialogFields::new(), choice_icons_form));
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "tone", json!("locked")).is_err());
+    fixture.settle();
+    let choice = fixture.by_label("Tone").expect("the choice");
+    fixture.click(&choice).settle();
+    let tinted = fixture.by_label("Tinted").expect("the tinted option");
+    let none = fixture.by_label("None").expect("the no-colour option");
+    let mixed = fixture.by_label("Mixed").expect("the mixed-colour option");
+    let unavailable = fixture.by_label("Unavailable").expect("the disabled option");
+    assert!(fixture.tree().is_disabled_key(unavailable.node));
+    assert_eq!(fixture.tree().description_of(unavailable.node), Some("This tone is unavailable"));
+
+    let shapes = fixture.frame_shapes();
+    assert!(
+        shapes
+            .iter()
+            .any(|shape| matches!(shape, Shape::Rect(chip) if tinted.rect.contains(chip.rect.center()) && chip.fill == Color32::from(CHOICE_TINT)))
+    );
+    assert!(swatch_mark(&shapes, none.rect, true), "the no-colour option has a diagonal");
+    assert!(swatch_mark(&shapes, mixed.rect, false), "the mixed option keeps its dash");
+    assert!(!swatch_mark(&shapes, mixed.rect, true));
+
+    fixture.click(&tinted).settle();
+    let ok = fixture.by_label("OK").expect("OK");
+    fixture.click(&ok).settle();
+    let result = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(craft_ui::dialog::DialogResult::ok).expect("accepted");
+    assert_eq!(result.fields.text("tone"), Some("tinted"));
+    result.remember(&ctx);
+    let reopened = host.borrow_mut().open(HostedParamDialog::new(&ctx, "choice-icons", DialogFields::new(), choice_icons_form));
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(reopened).expect("reopened").fields().text("tone"), Some("tinted"));
+}
+
+fn swatch_mark(shapes: &[Shape], within: Rect, diagonal: bool) -> bool {
+    shapes.iter().any(|shape| {
+        let points = match shape {
+            Shape::LineSegment { points, .. } => points.as_slice(),
+            Shape::Path(path) => path.points.as_slice(),
+            _ => return false,
+        };
+        let [a, b] = points else { return false };
+        within.contains(*a) && within.contains(*b) && (a.x - b.x).abs() > 1.0 && ((a.y - b.y).abs() > 1.0) == diagonal
+    })
 }
 
 // A row with `visible_when` is there only while its condition holds, and one with `enabled_when` takes input only
