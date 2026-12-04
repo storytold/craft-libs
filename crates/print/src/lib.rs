@@ -22,6 +22,8 @@ mod grayscale;
 mod image_tiles;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
+/// The paper sizes the apps' print dialogs offer, and the CUPS media names they map to.
+pub mod papers;
 pub mod spool;
 pub mod submission;
 
