@@ -521,7 +521,7 @@ impl Reader {
             {
                 prev.colspan = (prev.colspan + 1).min(63);
                 // What the merged-away cell holds stays, after what the cell it joins holds.
-                if c.text().is_empty() {
+                if !holds_content(&c) {
                     continue;
                 }
                 prev.blocks.append(&mut c.blocks);
@@ -565,14 +565,24 @@ impl Reader {
                 .collect();
             for r in 1..rows.len() {
                 for ci in 0..rows[r].len() {
-                    if !rows[r][ci].covered || rows[r][ci].text().is_empty() {
+                    if !rows[r][ci].covered || !holds_content(&rows[r][ci]) {
                         continue;
                     }
                     let col = starts[r][ci];
-                    let top = (0..r).rev().find_map(|up| {
-                        let k = starts[up].iter().position(|&s| s == col)?;
-                        rows[up].get(k).filter(|c| !c.covered).map(|_| (up, k))
-                    });
+                    // Up the column to the cell that starts the merge: the cell of each row above whose
+                    // span holds the column, while those are continuations too.
+                    let mut top = None;
+                    for up in (0..r).rev() {
+                        let Some(k) =
+                            (0..rows[up].len()).find(|&k| (starts[up][k]..starts[up][k] + rows[up][k].colspan.max(1) as usize).contains(&col))
+                        else {
+                            break;
+                        };
+                        if !rows[up][k].covered {
+                            top = Some((up, k));
+                            break;
+                        }
+                    }
                     if let Some((up, k)) = top {
                         let mut moved = std::mem::take(&mut rows[r][ci].blocks);
                         rows[up][k].blocks.append(&mut moved);
@@ -583,4 +593,13 @@ impl Reader {
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
         }
     }
+}
+
+/// A cell holds something beyond empty paragraphs: text, a field such as `\chpgn`, a picture, a
+/// table.
+fn holds_content(c: &Cell) -> bool {
+    c.blocks.iter().any(|b| match b {
+        FBlock::Para(p) => p.inlines.iter().any(|i| !matches!(i, Inline::Text(s, _) if s.is_empty())),
+        FBlock::Table(_) => true,
+    })
 }

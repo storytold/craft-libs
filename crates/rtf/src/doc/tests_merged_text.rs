@@ -39,3 +39,33 @@ fn text_merged_up_goes_to_the_cell_in_its_own_grid_column() {
     assert!(t[0][owner].contains("Top"), "{t:?}");
     assert!(!t[0].iter().any(|c| c.contains("Side") && c.contains("Below")), "{t:?}");
 }
+
+#[test]
+fn text_merged_up_from_inside_a_wider_cell_goes_to_that_cell() {
+    // The upper cell spans two grid columns; the lower row's merged cell starts in its second one.
+    let t = cells(
+        r"{\rtf1\ansi\trowd\clvmgf\clmgf\cellx2000\clmrg\cellx4000\cellx6000 \pard\intbl Top\cell \cell Side\cell\row\trowd\cellx1000\clvmrg\cellx4000\cellx6000 \pard\intbl Left\cell Below\cell Other\cell\row\pard\par}",
+    );
+    let owner = t[0].iter().position(|c| c.contains("Below")).expect("the text is kept");
+    assert!(t[0][owner].contains("Top"), "{t:?}");
+    assert!(!t[1].iter().any(|c| c.contains("Below")), "{t:?}");
+}
+
+#[test]
+fn a_page_number_in_a_merged_away_cell_stays() {
+    let d = import(
+        br"{\rtf1\ansi\trowd\clvmgf\cellx3000\cellx6000 \pard\intbl Top\cell Right\cell\row\trowd\clvmrg\cellx3000\cellx6000 \pard\intbl\chpgn\cell Other\cell\row\pard\par}",
+    )
+    .unwrap();
+    let t = d.body.iter().find_map(|b| if let craft_wordmodel::Block::Table(t) = &**b { Some(t) } else { None }).expect("a table");
+    let pages = |c: &craft_wordmodel::table::Cell| {
+        c.blocks
+            .iter()
+            .filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None })
+            .flat_map(|p| &p.objects)
+            .filter(|o| matches!(o, craft_wordmodel::para::InlineObject::Field { instr, .. } if instr.trim() == "PAGE"))
+            .count()
+    };
+    assert_eq!(pages(&t.rows[0].cells[0]), 1, "{t:?}");
+    assert_eq!(pages(&t.rows[1].cells[0]), 0, "{t:?}");
+}
