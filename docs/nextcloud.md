@@ -142,8 +142,9 @@ written as if it were UTC (Unix seconds, no zone), so the two differ by the came
 The Memories API is not documented as stable. It is detected at run time, and callers must work without it.
 
 **Errors** are one `Error` enum: `Unreachable`, `Unauthorized`, `NotFound`, `CertificateChanged`,
-`UnknownCertificate { fingerprint }`, `RateLimited`, `TooLarge`, `Malformed`, `InvalidAddress`, `Cancelled`, `Io`.
-`Unreachable(String)`, `Malformed(String)` and `InvalidAddress(String)` carry a short detail; `Io(io::Error)`.
+`UnknownCertificate { fingerprint }`, `RateLimited`, `TooLarge`, `Malformed`, `Refused`, `InvalidAddress`, `Cancelled`,
+`Io`. `Unreachable(String)`, `Malformed(String)`, `Refused(String)` and `InvalidAddress(String)` carry a short detail;
+`Io(io::Error)`. `Refused` is an upload the server didn't store (`403`, `413`, `507`; see `create` above).
 `InvalidAddress` is a server address that can't be used (e.g. `http://` for a host other than localhost), from
 `SignIn::start` or `Client::new`. `Error` is `#[non_exhaustive]`. Its `Display` is technical English for logs, not for
 users: an app maps each variant to its own translated text, and each variant's documentation says what it means for the
