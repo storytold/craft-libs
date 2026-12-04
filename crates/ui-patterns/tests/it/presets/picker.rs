@@ -74,6 +74,29 @@ fn a_click_picks_and_closes_and_escape_closes_keeping_the_value() {
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "and closes the popover");
 }
 
+/// A field's popover is the field's dropdown: a list of presets far taller than the window stops at the dropdown's share
+/// of it, as a select's list does, and scrolls the rest, instead of running down to the window's edge.
+#[trial]
+fn a_long_list_of_presets_stops_at_a_dropdowns_share_of_the_window() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| (100..180).map(|key| PresetRow::item(key, format!("Preset {key}"), 0)).collect()));
+    let mut state = PresetState::<u32>::new();
+    let mut value = Some(100u32);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetPicker::new("Preset", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).view(PresetView::List).show(ui);
+    });
+    let room = Vec2::new(1200.0, 800.0);
+    fixture.room(room).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let popover = fixture.by_role(Role::DIALOG).first().map(|popover| popover.rect).expect("the popover shows");
+    let first = fixture.by_label("Preset 100").expect("the first preset shows").rect;
+    assert!(popover.contains_rect(first), "the popover lists the presets from the first: {popover:?} {first:?}");
+    assert!(popover.height() < room.y / 2.0, "the popover stops at a dropdown's share of the window: {popover:?} in {room:?}");
+    let last = fixture.by_label("Preset 179").map(|last| last.rect);
+    assert!(last.is_none_or(|last| !popover.contains_rect(last)), "the rest scroll, out of view: {last:?} past {popover:?}");
+}
+
 #[trial]
 fn a_picker_in_a_popover_opens_and_picks_with_the_popover_kept_open() {
     let (parent, value) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(Some(1u32))));
