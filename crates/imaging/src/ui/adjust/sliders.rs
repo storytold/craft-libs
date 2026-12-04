@@ -289,12 +289,20 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         }
     }
 
-    /// A one-step change the editor makes itself (a Default button): `after` as one `Set` named `label`.
+    /// The value the binding holds after this pass's writes so far: a part's commit earlier in the pass, or the value
+    /// the pass started with.
+    pub(super) fn landed(&self) -> V {
+        self.events.landed().cloned().unwrap_or_else(|| self.now.clone())
+    }
+
+    /// A one-step change the editor makes itself (a Default button): `after` as one `Set` named `label`, from the
+    /// value earlier writes in the pass left.
     pub(super) fn set(&mut self, cx: &mut BodyCx<'_>, label: &Label, after: V) {
-        if after == self.now {
+        let before = self.landed();
+        if after == before {
             return;
         }
-        let event = EditEvent::set(Mixed::Same(self.now.clone()), after, Arc::from(label.as_str()), None);
+        let event = EditEvent::set(Mixed::Same(before), after, Arc::from(label.as_str()), None);
         let _ = self.bind.reborrow().write(cx, &event);
         self.events.push(event);
     }
