@@ -751,7 +751,10 @@ fn rotations_accepted_close_to_unit_length_are_written_at_unit_length() {
     let mut s = animated();
     s.animations.clear();
     let trs = crate::Trs { rotation: [0.0, 0.0, 0.7, 0.71], ..s.nodes[1].trs.unwrap() };
-    (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    // the transform the parts give at unit length, so they are written as parts
+    let norm = (0.7_f64 * 0.7 + 0.71 * 0.71).sqrt();
+    let unit = crate::Trs { rotation: trs.rotation.map(|x| x / norm), ..trs };
+    (s.nodes[1].transform, s.nodes[1].trs) = (unit.matrix(), Some(trs));
     let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
     assert!((length(&j["nodes"][1]["rotation"]) - 1.0).abs() < 1e-12);
     // linear keys: every value is a rotation
@@ -769,4 +772,34 @@ fn rotations_accepted_close_to_unit_length_are_written_at_unit_length() {
     let written = &back.animations[0].channels[0].values;
     assert_eq!(written[..4], [0.0, 0.0, 0.0, 1.007_812_5], "an in-tangent is not a rotation");
     assert_eq!(written[4..8], [0.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn node_parts_are_compared_with_the_transform_at_the_rotation_they_are_written_with() {
+    // a rotation 0.3% short of unit length, with the transform it gives as it is: written at
+    // unit length it would place the node differently, so the transform is written
+    let off = |s: &mut Scene| {
+        let trs = crate::Trs { rotation: [0.0, 0.0, 0.7, 0.71], ..s.nodes[1].trs.unwrap() };
+        (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    };
+    let mut s = animated();
+    s.animations.clear();
+    off(&mut s);
+    let glb = write_glb(&s, &Limits::default()).unwrap();
+    let j = json_of(&glb);
+    assert!(j["nodes"][1].get("rotation").is_none());
+    assert_eq!(j["nodes"][1]["matrix"], json!(s.nodes[1].transform));
+    assert_eq!(parse(&glb).unwrap().nodes[1].transform, s.nodes[1].transform);
+    // an animated node must keep its parts, so it is refused
+    let mut s = animated();
+    off(&mut s);
+    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
+    // a rotation written with f32 digits is unit length to rounding, and stays in parts
+    let mut s = animated();
+    let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
+    let trs = crate::Trs { rotation: [0.0, 0.0, h, h], ..s.nodes[1].trs.unwrap() };
+    (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+    assert!(j["nodes"][1].get("matrix").is_none());
+    assert!(j["nodes"][1].get("rotation").is_some());
 }

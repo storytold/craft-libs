@@ -1423,9 +1423,10 @@ fn normalized(q: [f64; 4]) -> [f64; 4] {
     q.map(|x| x / length)
 }
 
-/// Whether two placements are the same, give or take rounding.
+/// Whether two placements are the same, give or take rounding. The tolerance lets a rotation
+/// written with `f32` digits (unit length to about 1e-7) match its placement once normalized.
 fn same_placement(a: &[f64; 16], b: &[f64; 16]) -> bool {
-    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-9 * (1.0 + x.abs().max(y.abs())))
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-6 * (1.0 + x.abs().max(y.abs())))
 }
 
 /// A node as written. `mesh` is its mesh's written index and the mesh, when the mesh is
@@ -1448,11 +1449,14 @@ fn node_json(n: &Node, mesh: Option<(usize, &Mesh)>, animated: bool) -> Result<V
             if !unit(t.rotation) {
                 return Err(bad("the rotation is not a unit quaternion"));
             }
-            let same = same_placement(&t.matrix(), &n.transform);
+            // the parts as written: a rotation accepted as close to unit length is written at
+            // unit length, so that is the placement they must still give
+            let written = Trs { rotation: normalized(t.rotation), ..*t };
+            let same = same_placement(&written.matrix(), &n.transform);
             if !same && animated {
                 return Err(bad("an animated node's transform no longer matches its translation, rotation and scale"));
             }
-            same.then_some(t)
+            same.then_some(written)
         }
         None => None,
     };
@@ -1462,10 +1466,8 @@ fn node_json(n: &Node, mesh: Option<(usize, &Mesh)>, animated: bool) -> Result<V
             if t.translation != [0.0; 3] {
                 out.insert("translation".into(), json!(t.translation));
             }
-            // a rotation accepted as close to unit length is written at unit length
-            let rotation = normalized(t.rotation);
-            if rotation != [0.0, 0.0, 0.0, 1.0] {
-                out.insert("rotation".into(), json!(rotation));
+            if t.rotation != [0.0, 0.0, 0.0, 1.0] {
+                out.insert("rotation".into(), json!(t.rotation));
             }
             if t.scale != [1.0; 3] {
                 out.insert("scale".into(), json!(t.scale));
