@@ -851,7 +851,11 @@ fn cancellable_output_until_reason(
     mut keep_waiting: impl FnMut(Pending) -> bool,
 ) -> Result<std::process::Output, Reason> {
     check()?;
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| Reason::new("couldn't run flatpak ({e})", &[("e", &e.to_string())]))?;
     let stdout = read_all(child.stdout.take()).map_err(|e| Reason::new("couldn't read flatpak output ({e})", &[("e", &e.to_string())]))?;
     let stderr = read_all(child.stderr.take()).map_err(|e| Reason::new("couldn't read flatpak output ({e})", &[("e", &e.to_string())]))?;
