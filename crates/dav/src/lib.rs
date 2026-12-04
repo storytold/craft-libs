@@ -12,10 +12,10 @@
 //!
 //! Nothing here does I/O. The reader fails closed: a document type declaration, an entity that
 //! is not predefined, a character XML cannot carry, malformed or unbalanced markup, a second root,
-//! text outside the root, a root that is not `d:multistatus` and anything past the limits make
-//! the whole document an error; a partial tree is never returned.
+//! text outside the root, a root that is not `d:multistatus` and anything past the [`Limits`]
+//! make the whole document an error; a partial tree is never returned.
 
-use craft_xml::{Canonical, Doctype, El, Limits, Options};
+use craft_xml::{Canonical, Doctype, El, Options};
 
 /// The WebDAV namespace.
 pub const DAV: &str = "DAV:";
@@ -37,6 +37,48 @@ pub const MAX_DEPTH: usize = 32;
 /// Most attributes on one element, and in the whole document.
 pub const MAX_ATTRS: usize = 64;
 pub const MAX_ATTRS_TOTAL: usize = 200_000;
+
+/// The size and node count the reader refuses to exceed. [`parse_multistatus`] uses
+/// [`Limits::DEFAULT`]; [`parse_multistatus_with_limits`] takes larger ones, for a server that
+/// answers with a longer listing. Both are checked as the document is read, so a document past
+/// one fails without building the rest of the tree.
+///
+/// Only these two can change: a longer listing needs nothing else, and raising the others is
+/// unsafe. Dropping a tree recurses once a level, so nesting deeper than [`MAX_DEPTH`] could
+/// overflow the stack, which aborts the process. [`MAX_ATTRS`] also bounds the namespace
+/// declarations in scope, which every name is looked up in, so a larger value makes reading
+/// quadratic. [`MAX_ATTRS_TOTAL`] stays fixed as well.
+///
+/// What a tree costs, in bytes asked of the allocator (resident memory is about 15% more):
+/// - A Nextcloud `PROPFIND` of a folder, with eight properties a file, is 22 nodes and about
+///   500 bytes of XML a file (38 nodes if the server indents its reply), and about 190 bytes a
+///   node. The default 100,000 nodes reads about 4,500 files into 19 MB; 1,000,000 nodes reads
+///   about 45,000 files into 190 MB, from 22 MB of XML, which also needs a `max_bytes` above
+///   the default 16 MiB.
+/// - The costliest documents measured take about 480 bytes a node plus their own length in names
+///   and text; past 200,000 nodes the attribute limit holds the rest to about 290 bytes a node.
+///   That is about 65 MB within the defaults, and 355 MB with 1,000,000 nodes and 32 MiB.
+///
+/// `#[non_exhaustive]`: start from [`Limits::default`] and set the fields you change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Limits {
+    /// Most bytes of a document, checked before anything is read. Default [`MAX_BYTES`].
+    pub max_bytes: usize,
+    /// Most nodes (elements and stretches of text) in a document. Default [`MAX_NODES`].
+    pub max_nodes: usize,
+}
+
+impl Limits {
+    /// [`MAX_BYTES`] and [`MAX_NODES`].
+    pub const DEFAULT: Limits = Limits { max_bytes: MAX_BYTES, max_nodes: MAX_NODES };
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits::DEFAULT
+    }
+}
 
 const NAMESPACES: [(&str, &str); 6] = [("d", DAV), ("c", CALDAV), ("card", CARDDAV), ("cs", CALENDARSERVER), ("oc", OWNCLOUD), ("nc", NEXTCLOUD)];
 const CANONICAL: Canonical<'static> = Canonical::new(&NAMESPACES);
@@ -64,21 +106,27 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Read one UTF-8 multistatus document (see the crate's documentation). The root is named
-/// `d:multistatus`; namespace declarations are not kept as attributes.
+/// Read one UTF-8 multistatus document (see the crate's documentation) within the default
+/// [`Limits`]. The root is named `d:multistatus`; namespace declarations are not kept as
+/// attributes.
 pub fn parse_multistatus(bytes: &[u8]) -> Result<El, Error> {
-    if bytes.len() > MAX_BYTES {
-        return Err(Error::Xml(craft_xml::Error::TooLarge(MAX_BYTES)));
+    parse_multistatus_with_limits(bytes, Limits::DEFAULT)
+}
+
+/// [`parse_multistatus`] within the caller's [`Limits`].
+pub fn parse_multistatus_with_limits(bytes: &[u8], limits: Limits) -> Result<El, Error> {
+    if bytes.len() > limits.max_bytes {
+        return Err(Error::Xml(craft_xml::Error::TooLarge(limits.max_bytes)));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Characters)?;
     if !text.chars().all(craft_xml::is_xml_char) {
         return Err(Error::Characters);
     }
-    let limits = Limits {
-        max_input: MAX_BYTES,
+    let limits = craft_xml::Limits {
+        max_input: limits.max_bytes,
         max_depth: MAX_DEPTH,
-        max_nodes: MAX_NODES,
-        max_elements: MAX_NODES,
+        max_nodes: limits.max_nodes,
+        max_elements: limits.max_nodes,
         max_attrs: MAX_ATTRS,
         max_attrs_total: MAX_ATTRS_TOTAL,
     };

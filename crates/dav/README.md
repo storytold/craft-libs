@@ -35,6 +35,23 @@ whole document an error.
 | `MAX_DEPTH` | 32 |
 | `MAX_ATTRS` per element / `MAX_ATTRS_TOTAL` | 64 / 200,000 |
 
+These are the defaults. A server can answer with a longer listing: a Nextcloud `PROPFIND` of a
+folder, with eight properties a file, is 22 nodes a file (38 if the server indents its reply), so
+the default reads about 4,500 files. `parse_multistatus_with_limits` takes a larger `max_bytes` and
+`max_nodes`. Depth and attributes stay fixed: a deeper tree could overflow the stack when it is
+dropped, and more namespace declarations in scope make reading quadratic.
+
+Such a tree takes about 190 bytes a node, so 1,000,000 nodes is about 45,000 files, 22 MB of XML
+and 190 MB of tree; resident memory is about 15% more. A hostile document can take about 480
+bytes a node plus its own length (see `Limits`).
+
+```rust
+let mut limits = craft_dav::Limits::default();
+limits.max_nodes = 1_000_000;
+limits.max_bytes = 32 * 1024 * 1024;
+let root = craft_dav::parse_multistatus_with_limits(body, limits)?;
+```
+
 ## What stays in the apps
 
 Requests, credentials and HTTP; what a collection or resource means; reading the iCalendar and
