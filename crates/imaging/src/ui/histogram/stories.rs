@@ -48,7 +48,8 @@ fn tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn rgb(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
-    let scale = *story.choice("scale", HistogramScale::Typical, &[("Peak", HistogramScale::Peak), ("Typical", HistogramScale::Typical)]);
+    let scales = [("Peak", HistogramScale::Peak), ("Typical", HistogramScale::Typical), ("Square root", HistogramScale::Sqrt)];
+    let scale = *story.choice("scale", HistogramScale::Typical, &scales);
     let marker = *story.value("marker", true);
     let (mut r, mut g, mut b) = (bell(100.0, 36.0, 9000.0), bell(120.0, 40.0, 8000.0), bell(150.0, 30.0, 7000.0));
     // Clipped pixels at both ends, far above the interior.
@@ -89,6 +90,24 @@ fn selection(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
     let data = HistogramData::tone(&humps(), ChannelColor::Neutral);
     let range = story.value("range", Some(LevelRange::new(60.0, 120.0)));
     Histogram::new("Histogram", &data).selection(Bind::bound(range)).value("Selected levels").show(ui).into()
+}
+
+/// A dark image with a few bright pixels: the square root lifts the small bins into view.
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn square_root(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let bins: Vec<u32> = bell(40.0, 16.0, 40_000.0).iter().zip(bell(200.0, 20.0, 300.0)).map(|(a, b)| a + b).collect();
+    let data = HistogramData::tone(&bins, ChannelColor::Neutral).scale(HistogramScale::Sqrt);
+    Histogram::new("Histogram", &data).value("Square root heights").show(ui).into()
+}
+
+/// An image that reaches neither black nor white: the levels it does not use are hatched.
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn unused_range(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let (first, last) = (40, 210);
+    let bins: Vec<u32> = humps().iter().enumerate().map(|(i, &count)| if (first..=last).contains(&i) { count.max(1) } else { 0 }).collect();
+    let data = HistogramData::tone(&bins, ChannelColor::Neutral);
+    let used = LevelRange::new(first as f32, last as f32);
+    Histogram::new("Histogram", &data).used(used).value("Levels 40 to 210 used").bordered().show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
