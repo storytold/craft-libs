@@ -5,10 +5,10 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
-use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, SmartGuides, SmartLine};
+use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
 use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Draw, StrokeWidth};
-use craft_ui::style::StyleColor;
+use craft_ui::style::{DataColor, StyleColor};
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -470,4 +470,86 @@ fn a_smart_guide_extension_takes_the_themes_dash_pattern() {
     let (smart, theme) = (starts(100.0), starts(200.0));
     assert!(smart.len() > 2 && theme.len() > 2, "both lines are dashed: {smart:?} {theme:?}");
     assert!((pitch(&smart) - pitch(&theme)).abs() < 0.5, "the extension repeats as the theme's dashes: {smart:?} against {theme:?}");
+}
+
+/// The colour [`Measured`] paints in, so its shapes are told from the fixture's.
+const MEASURED: egui::Color32 = egui::Color32::from_rgb(0x0b, 0xd4, 0x31);
+
+/// A tool that paints a dotted extension down x 300 from y 100 to 140, a level distance along y 200 from x 100 to 300
+/// and an upright one down x 400 from y 100 to 300.
+struct Measured;
+
+impl CanvasTool for Measured {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
+        let lines = [SmartLine::new(Point::new(300.0, 100.0), Point::new(300.0, 140.0)).dotted()];
+        let measures = [
+            Measure::new(Point::new(100.0, 200.0), Point::new(300.0, 200.0)).labelled("200 px"),
+            Measure::new(Point::new(400.0, 100.0), Point::new(400.0, 300.0)).labelled("200 px"),
+        ];
+        cx.paint_smart_guides(&SmartGuides::new(&lines, &measures).color(DataColor::new(MEASURED)));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+// A distance's label sits beside the line's middle, clear of an upright line, and centred on a level one with as many
+// pixels above it as below; a dotted extension is dots as long as the line is wide, with gaps as long.
+#[trial]
+fn a_distance_label_sits_beside_the_middle_and_a_dotted_extension_alternates_dots_and_gaps() {
+    for ppp in [1.0, 2.0] {
+        let mut fixture = ToolFixture::with_view("Document", Measured, view_at(1.0), |_, _| {});
+        fixture.fixture().pixels_per_point(ppp);
+        let shapes = fixture.fixture().frame_shapes();
+        let labels: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == MEASURED => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        let [level, upright] = labels[..] else { panic!("two labels at {ppp}: {labels:?}") };
+        // A line through y (points) covers this physical pixel row or column; a line `ppp` pixels wide is centred on a
+        // pixel's middle when that is odd and on a pixel edge when even.
+        let pixel = |v: f32| (v * ppp).floor();
+        let px = |v: f32| v * ppp;
+        let centre = if ppp % 2.0 == 1.0 { pixel(200.0) + 0.5 } else { px(200.0).round() };
+        // Level line at y 200: the label is centred on the line, beside the middle (x 200), not over it.
+        assert_eq!(centre - px(level.top()), px(level.bottom()) - centre, "as much label above the line as below at {ppp}: {level:?}");
+        assert!(px(level.left()) > pixel(200.0) + 1.0, "the label starts right of the middle at {ppp}: {level:?}");
+        // Upright line at x 400: the label is clear of it, its middle row the line's middle (y 200).
+        assert!(px(upright.left()) > pixel(400.0) + 1.0, "the label leaves the upright line free at {ppp}: {upright:?}");
+        assert_eq!(centre - px(upright.top()), px(upright.bottom()) - centre, "centred on the middle at {ppp}: {upright:?}");
+        assert_eq!(px(level.left()) - pixel(200.0), px(upright.left()) - pixel(400.0), "one rule for both axes at {ppp}");
+        assert!(level.height() > level.width() / 4.0 && (level.min.x * ppp).fract() == 0.0, "a whole-pixel label at {ppp}: {level:?}");
+
+        // The dotted extension: dots down x 300 between y 100 and 140.
+        let mut dots: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|v| v.color == MEASURED) => {
+                    Some(mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        dots.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert!(dots.len() > 5, "the extension is dotted at {ppp}: {dots:?}");
+        assert!(dots.iter().all(|dot| (dot.height() - dot.width()).abs() < 1e-3 && dot.top() >= 100.0 && dot.bottom() <= 140.0), "{dots:?}");
+        for pair in dots.windows(2) {
+            assert!((pair[1].top() - pair[0].bottom() - pair[0].height()).abs() < 1e-3, "each gap is a dot long at {ppp}: {pair:?}");
+        }
+    }
 }
