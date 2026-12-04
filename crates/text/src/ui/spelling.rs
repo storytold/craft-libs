@@ -111,6 +111,8 @@ pub struct SpellingItem {
     pub before: String,
     /// The sentence's text after the word.
     pub after: String,
+    /// Optional display text for the language used to check this word.
+    language_label: Option<String>,
 }
 
 /// A button the app acts on. Ignore is the dialog's own (it moves to the next item).
@@ -161,7 +163,23 @@ impl SpellingItem {
 
     /// The misspelling `word` at `range` of the text object `object`, with the `suggestions` best first.
     pub fn new(object: u64, range: Range<usize>, word: impl Into<String>, suggestions: Vec<String>) -> Self {
-        SpellingItem { object, range, delete: None, word: word.into(), suggestions, before: String::new(), after: String::new() }
+        SpellingItem {
+            object,
+            range,
+            delete: None,
+            word: word.into(),
+            suggestions,
+            before: String::new(),
+            after: String::new(),
+            language_label: None,
+        }
+    }
+
+    /// Shows the caller's localized language label for this result. Items without a label keep the default layout.
+    #[must_use]
+    pub fn language_label(mut self, label: impl Into<String>) -> Self {
+        self.language_label = Some(label.into());
+        self
     }
 
     /// Sets the sentence's text before and after the word.
@@ -411,6 +429,9 @@ impl CheckSpellingDialog {
                     }
                     _ => {}
                 }
+            }
+            if let Some(label) = item.as_ref().and_then(|item| item.language_label.as_ref()) {
+                Text::new(label.clone()).show(ui);
             }
             if *scope == SpellingScope::Layers {
                 let mut checked = *all_layers;

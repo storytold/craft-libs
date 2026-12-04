@@ -1024,28 +1024,34 @@ impl BodyHooks<'_> {
         let (layer, rect) = self.begin_measure_run(at, pass.core_mut(), padding);
         let mut values = AppValues::default();
         pass.content_env(&mut values);
-        // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. The content is
-        // laid out as overflowing along every axis it scrolls, beside the bars; when its overflow leaves another view
-        // (content that fits), the sweep is taken back and the content runs once more at that view. Content that
-        // overflows, whose children are the costly ones to run twice, runs once.
-        let overflows = crate::contract::MAX_EXTENT;
-        (self.last_extent, self.view_moves) = ((overflows, overflows), None);
-        if scroll_of(&self.props).is_some() {
-            let ctx = at.ui.ctx().clone();
-            let (overflow, _) = crate::contract::draft(
-                &ctx,
-                || {
-                    self.sweeps(pass, at, (layer, rect), &values);
-                    self.view_moves.take()
-                },
-                Option::is_none,
-            );
-            if let Some(extent) = overflow {
-                self.last_extent = extent;
+        // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. Vertical
+        // scroll bodies assume overflow first so long overflowing lists measure once; horizontal-only and overlay
+        // bodies assume zero inset so non-overflowing bars/ribbons run one sweep (overlay bars without strips never
+        // shrink the view, so no draft re-sweep is needed at all).
+        if let Some(scroll) = scroll_of(&self.props) {
+            let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
+            let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
+            (self.last_extent, self.view_moves) = ((assume, assume), None);
+            if no_room_taken {
                 self.sweeps(pass, at, (layer, rect), &values);
-                self.view_moves = None;
+            } else {
+                let ctx = at.ui.ctx().clone();
+                let (overflow, _) = crate::contract::draft(
+                    &ctx,
+                    || {
+                        self.sweeps(pass, at, (layer, rect), &values);
+                        self.view_moves.take()
+                    },
+                    Option::is_none,
+                );
+                if let Some(extent) = overflow {
+                    self.last_extent = extent;
+                    self.sweeps(pass, at, (layer, rect), &values);
+                    self.view_moves = None;
+                }
             }
         } else {
+            (self.last_extent, self.view_moves) = ((0.0, 0.0), None);
             self.sweeps(pass, at, (layer, rect), &values);
         }
         self.end_measure_run(at, pass.core().id, key, content)
@@ -1565,8 +1571,20 @@ impl BodyHooks<'_> {
                 ..line
             });
         }
-        let fitted = self.end_fit.filter(|_| !plan.real).map(|short| plan.line_env.derive_local(|scoped| scoped.rank_short = Some(short)));
-        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: fitted.as_ref().unwrap_or(&plan.line_env), gap: plan.gap };
+        // With the footer in it, the end region is a column as wide as the wider of its content and the footer, as the
+        // footer is: a fill-width child takes its measured width there and shows across the region, so a last side
+        // column takes the room a wider footer leaves beside it and never sets the region's width.
+        let in_end = footer_in_end(props);
+        let fitted = self.end_fit.filter(|_| !plan.real);
+        let end_env = (fitted.is_some() || in_end).then(|| {
+            plan.line_env.derive_local(|scoped| {
+                if let Some(short) = fitted {
+                    scoped.rank_short = Some(short);
+                }
+                scoped.content_column |= in_end;
+            })
+        });
+        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: end_env.as_ref().unwrap_or(&plan.line_env), gap: plan.gap };
         let closed = self.end_region(comp, ui, &mut end_cx, &frame, props, end, line);
         plan.close = plan.close.or(closed);
     }

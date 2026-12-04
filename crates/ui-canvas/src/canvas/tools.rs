@@ -811,6 +811,12 @@ pub struct RotateViewTool {
 }
 
 impl CanvasTool for RotateViewTool {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if cx.space().is_some_and(|space| space.rotation_reset()) {
+            self.drag = None;
+        }
+    }
+
     fn view_only(&self) -> bool {
         true
     }
@@ -854,7 +860,10 @@ impl CanvasTool for RotateViewTool {
         }
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        super::rotate::paint_drag_compass(draw, style, &space.view);
+    }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
         PaintedCursor::Hand.into()
