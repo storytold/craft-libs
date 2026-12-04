@@ -12,7 +12,7 @@ use egui::{CustomCursorImage, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
 
 #[path = "cursor_hidpi_snap_tests.rs"]
-mod cursor_hidpi_snap_tests;
+pub(crate) mod cursor_hidpi_snap_tests;
 
 const AT: Pos2 = Pos2::new(300.0, 300.0);
 
