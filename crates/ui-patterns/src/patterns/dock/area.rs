@@ -926,7 +926,16 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 // A drop that moves a native window moves its OS window too: the window records the place the drop marked.
                 let placed = match &action {
                     Action::MoveFloating { panel, rect, .. } => {
-                        current.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| native::dropped(&ctx, window, *rect))
+                        current.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| {
+                            // A size the window reported in this pass stays: the drop changes only its place.
+                            let reported = result.actions.iter().rev().find_map(|action| match action {
+                                Action::SetNative { panel, placement: Some(placement), .. } if window.contains(panel) => Some(placement.clone()),
+                                _ => None,
+                            });
+                            let mut window = window.clone();
+                            window.native = reported.or(window.native);
+                            native::dropped(&ctx, &window, *rect)
+                        })
                     }
                     _ => None,
                 };
