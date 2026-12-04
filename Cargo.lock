@@ -3305,6 +3305,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-lcp"
+version = "0.1.0"
+dependencies = [
+ "craft-xml",
+ "serde",
+]
+
+[[package]]
 name = "craft-lottie"
 version = "0.1.0"
 dependencies = [
