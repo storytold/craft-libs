@@ -434,19 +434,24 @@ fn strip_picks_stay_beside_the_current_page() {
 /// Two pages of `width` by `height` points, their pictures rendered in that shape.
 struct SizedPages {
     fake: FakeThumbSource<usize>,
-    width: u16,
-    height: u16,
+    sizes: [kurbo::Size; 2],
 }
 
 impl SizedPages {
     fn new(width: u16, height: u16) -> Self {
-        SizedPages { fake: FakeThumbSource::new().aspect(u32::from(width), u32::from(height)), width, height }
+        let size = kurbo::Size::new(f64::from(width), f64::from(height));
+        SizedPages { fake: FakeThumbSource::new().aspect(u32::from(width), u32::from(height)), sizes: [size, size] }
     }
 
     /// Every picture fails to render.
     fn failing(width: u16, height: u16) -> Self {
-        let fake = FakeThumbSource::new().aspect(u32::from(width), u32::from(height)).failing(0..2);
-        SizedPages { fake, width, height }
+        let size = kurbo::Size::new(f64::from(width), f64::from(height));
+        Self::failing_sizes([size, size])
+    }
+
+    /// Every picture fails to render, and page `n` has `sizes[n]` (any number, however hostile).
+    fn failing_sizes(sizes: [kurbo::Size; 2]) -> Self {
+        SizedPages { fake: FakeThumbSource::new().failing(0..2), sizes }
     }
 }
 
@@ -465,14 +470,23 @@ impl PageSource for SizedPages {
         2
     }
 
-    fn page_size(&self, _: usize) -> kurbo::Size {
-        kurbo::Size::new(f64::from(self.width), f64::from(self.height))
+    fn page_size(&self, at: usize) -> kurbo::Size {
+        self.sizes.get(at).copied().unwrap_or_default()
     }
 }
 
 /// The rects painted in the unselected second page's tile of a two-page grid in `arrangement`, and the colour of the
 /// panel the grid lies on.
 fn rects_of_second_page(pages: impl PageSource + 'static, arrangement: ThumbnailArrangement) -> (Vec<egui::epaint::RectShape>, egui::Color32) {
+    let (rects, panel, _) = shapes_of_second_page(pages, arrangement);
+    (rects, panel)
+}
+
+/// [`rects_of_second_page`] and the bounds of the textured meshes (icons, pictures) painted in the same tile.
+fn shapes_of_second_page(
+    pages: impl PageSource + 'static,
+    arrangement: ThumbnailArrangement,
+) -> (Vec<egui::epaint::RectShape>, egui::Color32, Vec<egui::Rect>) {
     let mut picked = Selection::default();
     let panel = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
     let seen = Rc::clone(&panel);
@@ -484,13 +498,18 @@ fn rects_of_second_page(pages: impl PageSource + 'static, arrangement: Thumbnail
     fixture.room(vec2(300.0, 800.0)).settle();
     // Page 2 is neither current nor picked, and the pointer is away.
     let tile = fixture.by_label("Page 2").expect("second page").rect;
-    let rects: Vec<_> = fixture
-        .frame_shapes()
-        .into_iter()
-        .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
+    let shapes = fixture.frame_shapes();
+    let rects: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect.clone()) } else { None })
         .filter(|rect| tile.contains_rect(rect.rect))
         .collect();
-    (rects, panel.get())
+    let meshes = shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Mesh(mesh) = shape { Some(mesh.calc_bounds()) } else { None })
+        .filter(|bounds| tile.contains_rect(*bounds))
+        .collect();
+    (rects, panel.get(), meshes)
 }
 
 /// The frame and the paper of the unselected second page of a two-page grid in `arrangement`, and the colour of the
@@ -511,32 +530,74 @@ fn frame_of_second_page(
     (frame, paper, panel)
 }
 
-/// While a page's picture failed, the placeholder in its place is the page's shape, so Organize's frame (which hugs
-/// the page) and the placeholder's own edge are one line: no grey block stands taller than the frame and covers
-/// its top and bottom lines.
-#[trial]
-fn the_organize_frame_hugs_a_placeholder_too() {
-    let (rects, _) = rects_of_second_page(SizedPages::failing(842, 595), ThumbnailArrangement::Organize);
+/// The frame of the unselected second page when its picture failed, and the placeholder in its place: every visible
+/// line as long as a page's edge is one rect (no second outline), and the placeholder fills it. Also asserts the page
+/// reached `Failed` (the warning icon is painted, smaller than the placeholder, at its centre) and that nothing painted
+/// is NaN or infinite.
+fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) {
+    let (rects, _, meshes) = shapes_of_second_page(pages, arrangement);
+    let finite = |rect: egui::Rect| rect.min.is_finite() && rect.max.is_finite();
+    assert!(rects.iter().all(|rect| finite(rect.rect)) && meshes.iter().all(|mesh| finite(*mesh)), "{label}: every painted rect is finite");
     // The visible lines as long as a page's edge (the check box's is short).
     let lines: Vec<_> = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.width() > 40.0).collect();
-    assert!(!lines.is_empty(), "a line is drawn round the page");
+    assert!(!lines.is_empty(), "{label}: a line is drawn round the page");
     let first = lines[0].rect;
+    let off_by = |a: egui::Rect, b: egui::Rect| [a.left() - b.left(), a.top() - b.top(), a.right() - b.right(), a.bottom() - b.bottom()];
     for line in &lines {
-        let off =
-            [line.rect.left() - first.left(), line.rect.top() - first.top(), line.rect.right() - first.right(), line.rect.bottom() - first.bottom()];
-        assert!(off.iter().all(|gap| gap.abs() <= 1.0), "the lines {:?} and {:?} are one rect (off by {off:?})", line.rect, first);
+        let off = off_by(line.rect, first);
+        assert!(off.iter().all(|gap| gap.abs() <= 1.0), "{label}: the lines {:?} and {:?} are one rect (off by {off:?})", line.rect, first);
     }
     let placeholder = rects
         .iter()
         .filter(|rect| rect.fill.a() > 0 && rect.rect.width() > 40.0)
         .max_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
-        .expect("the placeholder");
+        .expect("the placeholder")
+        .rect;
+    let off = off_by(placeholder, first);
+    assert!(off.iter().all(|gap| gap.abs() <= 1.0), "{label}: the placeholder {placeholder:?} fills the frame {first:?} (off by {off:?})");
+    let warning = meshes.iter().find(|mesh| mesh.width() < placeholder.width() && (mesh.center() - placeholder.center()).length() <= 1.0);
+    // A sliver of a page (65535:1) leaves no room for an icon; every other placeholder carries it.
     assert!(
-        placeholder.rect.height() <= first.height() + 1.0 && placeholder.rect.width() <= first.width() + 1.0,
-        "the placeholder {:?} lies within the frame {:?}",
-        placeholder.rect,
-        first
+        placeholder.height().min(placeholder.width()) < 8.0 || warning.is_some(),
+        "{label}: the page failed, so the warning icon is painted at the placeholder's centre ({meshes:?})"
     );
+}
+
+/// While a page's picture failed, the placeholder in its place is the page's shape, so Organize's frame (which hugs
+/// the page) and the placeholder's own edge are one line: no grey block stands taller than the frame and covers
+/// its top and bottom lines.
+#[trial]
+fn the_organize_frame_hugs_a_placeholder_too() {
+    one_outline_filled_by_the_placeholder("842x595", SizedPages::failing(842, 595), ThumbnailArrangement::Organize);
+    one_outline_filled_by_the_placeholder("595x842", SizedPages::failing(595, 842), ThumbnailArrangement::Organize);
+}
+
+/// The strip's frame is the whole cell (the first page's shape), so a failed page of another shape has a placeholder
+/// that fills the cell, not a shorter sunken rect inside the frame (a second outline).
+#[trial]
+fn the_strip_placeholder_fills_the_cell_frame() {
+    let portrait = kurbo::Size::new(595.0, 842.0);
+    let landscape = kurbo::Size::new(842.0, 595.0);
+    one_outline_filled_by_the_placeholder(
+        "landscape page 2 in a portrait strip",
+        SizedPages::failing_sizes([portrait, landscape]),
+        ThumbnailArrangement::Strip,
+    );
+}
+
+/// A page size that is tiny, huge, zero or not a number still gives a placeholder the frame agrees with, and no
+/// painted rect is NaN or infinite. The sides round to whole points and clamp to 1..=65535 for the frame, so
+/// the placeholder is drawn from the same sides: 0.4 x 0.3 is square and 200000 x 100000 is square.
+#[trial]
+fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
+    for (width, height) in [(1e39, 1.0), (f64::NAN, f64::NAN), (f64::INFINITY, 1.0), (0.0, 0.0), (0.4, 0.3), (200_000.0, 100_000.0)] {
+        let size = kurbo::Size::new(width, height);
+        one_outline_filled_by_the_placeholder(
+            &format!("{width} x {height}"),
+            SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), size]),
+            ThumbnailArrangement::Organize,
+        );
+    }
 }
 
 /// An unselected thumbnail is framed at rest: a line is stroked round its picture that shows against the panel and

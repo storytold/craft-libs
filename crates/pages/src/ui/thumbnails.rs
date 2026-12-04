@@ -515,11 +515,12 @@ impl<'a> PageThumbnails<'a> {
                 let ctx = cx.painter.ctx().clone();
                 let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.painter.pixels_per_point());
                 let state = thumbs.state(&ctx, source, &page, &request, Priority::VISIBLE);
-                // A picture fits itself into the cell; a placeholder (loading, missing or failed) is the page's shape too,
-                // so it fills the page's fitted rect, where Organize's frame lies, not the whole portrait cell.
+                // A picture fits itself into the cell. Organize's frame hugs the fitted page, so a placeholder (loading,
+                // missing or failed) there is the page's shape too; the strip's frame is the whole cell, which it fills.
                 let shown = match state {
                     TextureState::Ready(_) | TextureState::Loading { stand_in: Some(_), .. } => rect,
-                    _ => fit_rect(rect, vec2(aspect_of(source, page), 1.0)),
+                    _ if organize => fit_rect(rect, vec2(aspect_of(source, page), 1.0)),
+                    _ => rect,
                 };
                 thumbs.paint(cx, shown, &state, &ThumbPaint::default().paper(paper));
             })
@@ -611,14 +612,24 @@ fn editing<'g>(
     }
 }
 
-/// Page `at`'s width over its height; 1 for a page without a size.
-fn aspect_of(source: &dyn PageSource, at: usize) -> f32 {
+/// Page `at`'s width and height in whole points, each at least 1 and at most `u16::MAX`: the one shape the tile's
+/// frame and the placeholder are both drawn from, so they cannot disagree.
+fn page_sides(source: &dyn PageSource, at: usize) -> (u16, u16) {
     let size = source.page_size(at);
-    if size.width > 0.0 && size.height > 0.0 { (size.width / size.height) as f32 } else { 1.0 }
+    // A NaN side casts to 0, which the floor of 1 then lifts.
+    let side = |points: f64| (points.round().clamp(1.0, f64::from(u16::MAX)) as u16).max(1);
+    (side(size.width), side(size.height))
+}
+
+/// Page `at`'s width over its height from its whole-point sides: always finite and positive.
+fn aspect_of(source: &dyn PageSource, at: usize) -> f32 {
+    let (wide, high) = page_sides(source, at);
+    let ratio = f32::from(wide) / f32::from(high);
+    if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 }
 }
 
 /// Page `at`'s picture shape as the tile takes it.
 fn page_aspect(source: &dyn PageSource, at: usize) -> ThumbAspect {
-    let size = source.page_size(at);
-    ThumbAspect::new(size.width.round().clamp(1.0, f64::from(u16::MAX)) as u16, size.height.round().clamp(1.0, f64::from(u16::MAX)) as u16)
+    let (wide, high) = page_sides(source, at);
+    ThumbAspect::new(wide, high)
 }
