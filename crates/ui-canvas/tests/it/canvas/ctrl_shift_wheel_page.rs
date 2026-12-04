@@ -37,7 +37,7 @@ fn ctrl_shift_wheel_pages_sideways_with_a_sixteen_point_overlap() {
             for zoom in [0.25, 1.0, 2.0] {
                 for lines in [-2.0, -1.0, 1.0, 2.0] {
                     let mut options = NavigationOptions::default();
-                    options.ctrl_wheel_sideways = true;
+                    options.ctrl_shift_wheel_pages = true;
                     let (mut fixture, view) = rig(os, width, zoom, options);
                     let before = view.get();
                     wheel(
@@ -69,6 +69,7 @@ fn ctrl_shift_page_scrolling_preserves_other_mouse_wheel_gestures() {
         ] {
             let mut options = NavigationOptions::default();
             options.ctrl_wheel_sideways = true;
+            options.ctrl_shift_wheel_pages = true;
             let (mut fixture, view) = rig(os, 1456.0, 1.0, options);
             let before = view.get();
             wheel(&mut fixture, &view, delta, modifiers, MouseWheelSource::Wheel);
@@ -93,6 +94,7 @@ fn ctrl_shift_page_scrolling_leaves_unmeasured_devices_and_modifiers_independent
         for width in [320.0, 1456.0] {
             let mut options = NavigationOptions::default();
             options.ctrl_wheel_sideways = enabled;
+            options.ctrl_shift_wheel_pages = enabled;
             let (mut fixture, view) = rig(os, width, 1.0, options);
             let before = view.get();
             wheel(&mut fixture, &view, Vec2::new(0.0, lines), modifiers, source);
@@ -264,7 +266,7 @@ fn the_narrow_page_option_preserves_a_pinch_and_notch_in_the_same_pass() {
 }
 
 #[trial]
-fn broad_page_override_preserves_the_line_pan_of_a_mixed_pinch_pass() {
+fn broad_line_pan_changes_to_pages_only_with_the_independent_opt_in() {
     use craft_behavior::{Wheel, WheelPhase, WheelUnit};
     use craft_keymap::Mods;
     use craft_ui::canvas::{WheelAction, WheelNavigation};
@@ -283,8 +285,41 @@ fn broad_page_override_preserves_the_line_pan_of_a_mixed_pinch_pass() {
                     let baseline = WheelNavigation::default().read(&wheel, 16.0, os, &options);
                     assert_eq!(baseline, Some(WheelAction::Pan(Vec2::new(lines * 16.0, 0.0))), "the broad classifier still pans one line");
                     let with_view = WheelNavigation::default().read_for_view(&wheel, 16.0, os, &options, &view);
-                    let expected = if pinch { baseline } else { Some(WheelAction::Pan(Vec2::new(lines * 1440.0, 0.0))) };
+                    let expected = if narrow && !pinch { Some(WheelAction::Pan(Vec2::new(lines * 1440.0, 0.0))) } else { baseline };
                     assert_eq!(with_view, expected, "{os:?} narrow={narrow} pinch={pinch} lines={lines}");
+                }
+            }
+        }
+    }
+}
+
+#[trial]
+fn broad_only_ctrl_shift_wheel_keeps_its_line_pan_at_every_view_width() {
+    for os in [Platform::Windows, Platform::Linux] {
+        for source in [MouseWheelSource::Wheel, MouseWheelSource::Unknown] {
+            for raw_scroll in [false, true] {
+                for width in [320.0, 1456.0] {
+                    for zoom in [0.25, 1.0, 2.0] {
+                        for lines in [-1.0, 1.0] {
+                            let mut options = NavigationOptions::default();
+                            options.ctrl_wheel_sideways = true;
+                            assert!(!options.ctrl_shift_wheel_pages);
+                            let line = options.wheel_line;
+                            let (mut fixture, view) = rig(os, width, zoom, options);
+                            if raw_scroll {
+                                fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::ALT);
+                            }
+                            let before = view.get();
+                            wheel(&mut fixture, &view, Vec2::new(0.0, lines), Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT, source);
+                            let after = view.get();
+                            assert!(
+                                ((after.center.x - before.center.x) * zoom + f64::from(lines * line)).abs() < 1e-3,
+                                "broad-only pan: {os:?} {source:?} raw_scroll={raw_scroll} width={width} zoom={zoom} lines={lines}"
+                            );
+                            assert_eq!(after.center.y, before.center.y);
+                            assert_eq!(after.zoom, before.zoom);
+                        }
+                    }
                 }
             }
         }

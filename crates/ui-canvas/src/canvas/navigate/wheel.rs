@@ -155,9 +155,9 @@ impl WheelNavigation {
     }
 
     /// Reads `wheel` for `view`, using its width for a Ctrl+Shift wheel pan. Under Scroll on Windows/Linux,
-    /// `ctrl_shift_wheel_pages` independently enables this gesture for a discrete vertical mouse wheel. Existing
-    /// `ctrl_wheel_sideways` callers also page their sideways Ctrl+Shift mouse wheel. Horizontal wheels, macOS,
-    /// trackpads, fine gestures and other modifiers keep the action from [`Self::read`].
+    /// `ctrl_shift_wheel_pages` independently enables this gesture for a discrete vertical mouse wheel.
+    /// `ctrl_wheel_sideways` alone, horizontal wheels, macOS, trackpads, fine gestures and other modifiers keep the
+    /// action from [`Self::read`].
     pub fn read_for_view(&mut self, wheel: &Wheel, line: f32, os: Platform, options: &NavigationOptions, view: &CanvasView) -> Option<WheelAction> {
         let action = self.read(wheel, line, os, options);
         let width = view.rect.width();
@@ -189,26 +189,9 @@ impl WheelNavigation {
             && !wheel.mods.alt
             && width.is_finite()
         {
-            let page = (width - 16.0).max(0.0);
-            return Some(WheelAction::Pan(Vec2::new(lines.y * page, 0.0)));
-        }
-        if matches!(action, Some(WheelAction::Pan(_)))
-            // Keep the broad option's existing line pan when the pass also contains an explicit pinch.
-            && !wheel.pinch_zoom
-            && options.ctrl_wheel_sideways
-            && options.wheel == WheelScheme::Scroll
-            && matches!(os, Platform::Windows | Platform::Linux)
-            && (wheel.mods.cmd || wheel.mods.ctrl)
-            && wheel.mods.shift
-            && !wheel.mods.alt
-            && wheel.unit == WheelUnit::Line
-            && wheel.zoom_lines.x == 0.0
-            && wheel.zoom_lines.y != 0.0
-            && width.is_finite()
-        {
             // A viewport narrower than the overlap must not reverse the wheel's direction.
             let page = (width - 16.0).max(0.0);
-            return Some(WheelAction::Pan(Vec2::new(wheel.zoom_lines.y * page, 0.0)));
+            return Some(WheelAction::Pan(Vec2::new(lines.y * page, 0.0)));
         }
         action
     }
