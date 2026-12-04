@@ -1294,7 +1294,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 grid.caption(captions).thumb_size(ThumbSize::Large).zoom(GridZoom::Fixed(zoom))
             }
             // The zoom is a factor on the card thumbnail.
-            PresetTiles::Cards => grid.card().card_text(CardText::File).card_mark(card_mark).caption(CaptionPlace::Below).zoom(GridZoom::Fixed(zoom)),
+            PresetTiles::Cards => {
+                grid.card().card_text(CardText::Library).card_mark(card_mark).caption(CaptionPlace::Below).zoom(GridZoom::Fixed(zoom))
+            }
             // The zoom is a factor on the picture's width: a wide chip is the small thumbnail high.
             PresetTiles::Chips => grid
                 .caption(CaptionPlace::None)

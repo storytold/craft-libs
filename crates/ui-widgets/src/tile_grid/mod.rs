@@ -79,6 +79,9 @@ pub enum CardText {
     File,
     /// For cards of presets (New Document): the body type's name and the detail under it, both centred.
     Preset,
+    /// For cards of a library whose pictures show what its items hold (graphics templates): the body type's name and
+    /// the detail under it, both at the reading start.
+    Library,
     /// For cards of presets whose name stands out (`PresetCardLook::OutlineStrong`): a strong name and the detail under
     /// it, both centred.
     PresetStrong,
@@ -96,7 +99,7 @@ impl CardText {
     pub(super) fn name_role(self) -> craft_theme::TypeRole {
         match self {
             CardText::File | CardText::PresetStrong | CardText::Page | CardText::PageTile => craft_theme::TypeRole::BodyStrong,
-            CardText::Preset => craft_theme::TypeRole::Body,
+            CardText::Preset | CardText::Library => craft_theme::TypeRole::Body,
         }
     }
 
