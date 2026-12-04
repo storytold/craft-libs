@@ -62,12 +62,13 @@ pub struct StrokeCells<'a> {
     pixels_per_inch: f64,
     corners: bool,
     stroke_open: Option<Bind<'a, bool>>,
+    keeps_decimals: bool,
 }
 
 impl<'a> StrokeCells<'a> {
     /// The cells for `appearance`, in a document of `pixels_per_inch`.
     pub fn new(appearance: &'a ShapeAppearance, pixels_per_inch: f64) -> Self {
-        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None }
+        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false }
     }
 
     /// Whether the style popover offers corner joins; off for an ellipse.
@@ -82,14 +83,21 @@ impl<'a> StrokeCells<'a> {
         self
     }
 
+    /// An arrow step adds or takes away the step from the width as it is, keeping its decimals (2.5 up is 3.5), as in
+    /// the Shape bar; off, a step first goes to the next whole pixel.
+    pub fn step_keeps_decimals(mut self) -> Self {
+        self.keeps_decimals = true;
+        self
+    }
+
     /// Adds the cells to the bar's row `ui` and reports each change.
     pub fn show(self, ui: &mut Ui) -> StrokeCellsOutput {
-        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open } = self;
+        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals } = self;
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let mut events = Vec::new();
-        // In a bar, an arrow step keeps the width's decimals; the Appearance section's cell snaps as before.
-        let cell = width_cell(&words, &units, pixels_per_inch, appearance).step_keeps_decimals();
+        let cell = width_cell(&words, &units, pixels_per_inch, appearance);
+        let cell = if keeps_decimals { cell.step_keeps_decimals() } else { cell };
         let hidden = SideLabel::new().kind(LabelKind::Hidden);
         let (width, out_of_range) = Field::new(cell.caption.clone())
             .id_salt(cell.key)
