@@ -423,3 +423,42 @@ fn a_menu_row_stands_a_menu_row_high() {
     assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
 }
+
+/// The stroke inside `row` that is a flat two-point line: the mixed dash, when the row paints one. Its left edge
+/// stays in the row's mark column, before the label.
+fn dash_in(shapes: &[egui::Shape], row: Rect) -> Option<Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Path(path) if !path.closed && path.points.len() == 2 && path.points[0].y == path.points[1].y => {
+            let dash = Rect::from_two_pos(path.points[0], path.points[1]).expand(path.stroke.width / 2.0);
+            (row.contains_rect(dash) && dash.min.x - row.min.x < 40.0).then_some(dash)
+        }
+        _ => None,
+    })
+}
+
+/// A mixed row paints the framework's mixed dash in its mark column and reports the mixed state, where a checked
+/// row paints the tick and reports On: checked, but not in use.
+#[trial]
+fn a_mixed_menu_row_paints_the_dash_and_reports_mixed() {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::access::NodeKey;
+    let ids = Rc::new(Cell::new((egui::Id::NULL, egui::Id::NULL)));
+    let seen = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("View").show(ui, |ui, _| {
+            let mixed = MenuItem::new("Snap").check(true).mixed().show(ui).response.id;
+            let on = MenuItem::new("Rulers").check(true).show(ui).response.id;
+            seen.set((mixed, on));
+        });
+    });
+    fixture.settle();
+    let (mixed, on) = ids.get();
+    let tree = fixture.tree();
+    assert_eq!(tree.toggled_of(NodeKey::of(mixed)), Some(Mixed::Mixed), "the mixed row reports the mixed state");
+    assert_eq!(tree.toggled_of(NodeKey::of(on)), Some(Mixed::Same(true)), "a checked row still reports checked");
+    let shapes = fixture.frame_shapes();
+    let (snap, rulers) = (fixture.by_label("Snap").expect("the mixed row").rect, fixture.by_label("Rulers").expect("the checked row").rect);
+    let dash = dash_in(&shapes, snap).expect("the mixed row paints the dash in its mark column");
+    assert!(dash.width() >= 4.0 && dash.height() <= 4.0, "the mark is a dash, not a tick: {dash:?}");
+    assert!(dash_in(&shapes, rulers).is_none(), "the checked row paints no dash");
+}

@@ -226,16 +226,22 @@ pub enum ItemKind {
     Plain,
     /// A check item, and whether it is checked.
     Check(bool),
+    /// A check item in the mixed state: the in-window bar shows the mixed dash and reports the mixed state, for a
+    /// command that is on for some of the targets and off for others. The native macOS menu has no dash and shows it
+    /// as a checked item.
+    Mixed,
     /// One choice of a group: the radio items next to each other between separators. Whether it
     /// is the selected one. macOS shows it as a check item.
     Radio(bool),
 }
 
 impl ItemKind {
-    /// The checked or selected state, `None` for a plain item.
+    /// The checked or selected state, `None` for a plain item. A mixed item reads as checked: its dash is how the
+    /// in-window bar shows that state, and the native menu has no dash.
     pub fn checked(self) -> Option<bool> {
         match self {
             ItemKind::Plain => None,
+            ItemKind::Mixed => Some(true),
             ItemKind::Check(on) | ItemKind::Radio(on) => Some(on),
         }
     }
@@ -384,6 +390,12 @@ impl Item {
     /// Make this a check item.
     pub fn check(mut self, checked: bool) -> Item {
         self.kind = ItemKind::Check(checked);
+        self
+    }
+
+    /// Make this a check item in the mixed state: the dash, for a command on for some targets and off for others.
+    pub fn mixed(mut self) -> Item {
+        self.kind = ItemKind::Mixed;
         self
     }
 

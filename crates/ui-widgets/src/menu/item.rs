@@ -115,11 +115,28 @@ impl RowInput {
     }
 }
 
+/// The state of a check mark in the mark column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkState {
+    /// The tick.
+    On,
+    /// No mark, but the column is reserved.
+    Off,
+    /// The mixed dash: on for some of the targets and off for others.
+    Mixed,
+}
+
+impl From<bool> for MarkState {
+    fn from(on: bool) -> MarkState {
+        if on { MarkState::On } else { MarkState::Off }
+    }
+}
+
 /// The mark a row shows in its mark column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
-    /// A check mark, shown while the value is true.
-    Check(bool),
+    /// A check mark: the tick, the mixed dash, or nothing.
+    Check(MarkState),
     /// A radio mark, shown while the value is true.
     Radio(bool),
 }
@@ -268,6 +285,9 @@ pub struct MenuItem<'a> {
     /// A check mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     check: Option<bool>,
+    /// The row's check mark is the mixed dash: checked, but not one value across the targets.
+    #[prop(flag)]
+    mixed: bool,
     /// A radio mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     radio_mark: Option<bool>,
@@ -317,6 +337,7 @@ impl<'a> MenuItem<'a> {
             no_icon: false,
             compact: false,
             check: None,
+            mixed: false,
             radio_mark: None,
             mnemonic: None,
             detail: None,
@@ -384,20 +405,24 @@ impl<'a> MenuItem<'a> {
         self.icon.clone().or_else(|| MenuItem::command_icon(command))
     }
 
-    /// The mark in the mark column: the caller's own, the bound command's, or the entry's.
+    /// The mark in the mark column: the caller's own, the bound command's, or the entry's. A `mixed` row shows the
+    /// dash whatever the bound command reports: the dash is the caller's statement about its targets.
     fn mark(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Mark> {
         if let Some(on) = self.radio_mark {
             return Some(Mark::Radio(on));
         }
+        if self.mixed {
+            return Some(Mark::Check(MarkState::Mixed));
+        }
         if let Some(on) = self.check {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         if let Some(on) = command.and_then(|command| command.checked) {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         match self.entry {
             Some(on) if level.values() => Some(Mark::Radio(on)),
-            Some(true) => Some(Mark::Check(true)),
+            Some(true) => Some(Mark::Check(MarkState::On)),
             _ => None,
         }
     }
@@ -682,7 +707,9 @@ impl Component for MenuItem<'_> {
 
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
-        flags.set(Flags::CHECKED, self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true));
+        // A mixed row reports Mixed, not Checked, as the list's and the tile grid's toggles do.
+        flags.set(Flags::CHECKED, !self.mixed && (self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true)));
+        flags.set(Flags::MIXED, self.mixed);
         let highlighted = self.active || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
         // If aim holds an open submenu while a sibling takes the highlight, keep the parent's quieter tint.
@@ -714,7 +741,8 @@ impl Component for MenuItem<'_> {
             match mark {
                 Some(Mark::Radio(true)) => draw.fill(&glyph::dot(square.center(), side), ink),
                 Some(Mark::Radio(false)) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
-                Some(Mark::Check(true)) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                Some(Mark::Check(MarkState::On)) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                Some(Mark::Check(MarkState::Mixed)) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
                 _ => {}
             }
         }
