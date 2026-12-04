@@ -865,9 +865,10 @@ fn text_warp(e: &El) -> Option<TextWarp> {
 const MAX_PICTURE_ADJUST: usize = 8;
 
 /// A picture's frame shape (`pic:spPr/a:prstGeom`) when it is a known preset other than a
-/// rectangle, with its adjust values.
+/// rectangle, with its adjust values. The gallery's `textBox` is not an `ST_ShapeType` value
+/// (ECMA-376 Part 1 §20.1.10.56), so it is not kept either.
 fn picture_shape(geom: &El) -> Option<Arc<craft_wordmodel::para::PictureShape>> {
-    let preset = geom.attr("prst").filter(|p| *p != "rect" && craft_drawingml::preset::info(p).is_some())?;
+    let preset = geom.attr("prst").filter(|p| !matches!(*p, "rect" | "textBox") && craft_drawingml::preset::info(p).is_some())?;
     let adjust = geom
         .child("a:avLst")
         .into_iter()

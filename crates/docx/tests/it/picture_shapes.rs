@@ -64,6 +64,8 @@ fn a_rectangle_or_an_unknown_preset_is_saved_as_a_rectangle() {
     let rect = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
     assert_eq!(saved_geom(rect), rect);
     assert_eq!(saved_geom(r#"<a:prstGeom prst="noSuchShape"><a:avLst/></a:prstGeom>"#), rect);
+    // A name the drawing gallery knows but `ST_ShapeType` does not.
+    assert_eq!(saved_geom(r#"<a:prstGeom prst="textBox"><a:avLst/></a:prstGeom>"#), rect);
     // A guide that is not a plain value is dropped, the shape kept.
     assert_eq!(
         saved_geom(r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="*/ w 1 2"/></a:avLst></a:prstGeom>"#),
