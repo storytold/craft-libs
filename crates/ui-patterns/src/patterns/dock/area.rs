@@ -2127,7 +2127,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut key = self.area_key(None);
         scene.sizes.key(&mut key);
         key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
-        key.feed_hash(&Env::of(ui).inherited_key()?);
+        key.feed_hash(&Env::of(ui).inherited_key(ui.ctx())?);
         for group in &column.groups {
             let panels: Vec<PanelKey> = group.panels.iter().map(PanelKey::of).collect();
             key.feed_hash(&(panels, group.active, group.minimized));
