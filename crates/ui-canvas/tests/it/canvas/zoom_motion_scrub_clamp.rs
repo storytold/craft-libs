@@ -1,4 +1,4 @@
-//! A scrubby zoom drag that reaches the zoom range's end counts later moves from where it clamped.
+//! Scrubby Zoom reversals at the document zoom limits.
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};

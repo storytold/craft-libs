@@ -29,6 +29,6 @@ pub use quad::{
 };
 pub use selection_op::SelectionOperation;
 pub use snap::{
-    SNAP_PX, SnapGesture, SnapKind, SnapKinds, SnapLine, SnapOptions, SnapSuspend, SnapTarget, SnapTargets, across_axis, coordinate_across,
+    EqualGap, SNAP_PX, SnapGesture, SnapKind, SnapKinds, SnapLine, SnapOptions, SnapSuspend, SnapTarget, SnapTargets, across_axis, coordinate_across,
     motion_across,
 };
