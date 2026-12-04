@@ -69,16 +69,53 @@ pub(super) enum OpenOp {
 /// Popups registered this pass, the open changes waiting for step 15 and the popups shown this pass.
 #[derive(Default)]
 pub(crate) struct Popups {
-    registered: Vec<(Id, Id)>,
+    /// What each owner registered and showed, by the owner: a component reads and resets only its own record.
+    owners: IdMap<Owned>,
     pending: Vec<(Id, OpenOp)>,
-    pub(super) shown: Vec<(Id, Id)>,
-    /// Every popup an owner showed or kept closed this pass, for the anchor's access node.
-    pub(super) anchors: Vec<(Id, PopupShown)>,
     /// The opener that opened each layer with openers, by the layer's first opener: its id and trigger (two
     /// openers on one response differ by trigger) and how it fired.
     pub(super) opened_by: IdMap<(Id, Trigger, Opening)>,
     /// The popups whose layer is a container running now (`OverlayUi::show_container`), innermost last.
     pub(super) layers: Vec<PopupLayer>,
+    visits: Visits,
+}
+
+/// How many registry entries the bookkeeping has looked at; counted with the `testing` feature only.
+#[derive(Default)]
+struct Visits(#[cfg(feature = "testing")] u64);
+
+impl Visits {
+    fn add(&mut self, entries: usize) {
+        #[cfg(feature = "testing")]
+        {
+            self.0 += entries as u64;
+        }
+        #[cfg(not(feature = "testing"))]
+        let _ = entries;
+    }
+}
+
+/// One owner's popups in this pass.
+#[derive(Default)]
+struct Owned {
+    /// The popups it registered, in the order it registered them.
+    registered: Vec<Id>,
+    /// Whether it showed one of them open.
+    shown: bool,
+    /// Every popup it showed or kept closed, for the anchor's access node.
+    anchors: Vec<PopupShown>,
+}
+
+impl Popups {
+    /// Records `popup`, open or closed, among the popups `owner` showed this pass.
+    pub(super) fn anchor(&mut self, owner: Id, popup: PopupShown) {
+        self.owners.entry(owner).or_default().anchors.push(popup);
+    }
+
+    /// Records that `owner` showed a popup open this pass.
+    pub(super) fn mark_shown(&mut self, owner: Id) {
+        self.owners.entry(owner).or_default().shown = true;
+    }
 }
 
 /// A popup shown as a container's layer, while the container runs: the popup's open state, which the container takes
@@ -110,21 +147,43 @@ pub(super) fn with_popups<R>(ctx: &Context, f: impl FnOnce(&mut Popups) -> R) ->
     pass_state::with::<Popups, _>(ctx, f)
 }
 
+/// How many registry entries the popup bookkeeping of `ctx` has looked at.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn registry_visits(ctx: &Context) -> u64 {
+    with_popups(ctx, |popups| popups.visits.0)
+}
+
 /// Step 8b, before the text part runs: the popups `owner` registers are registered again.
 pub(crate) fn begin_owner(ctx: &Context, owner: Id) {
     with_popups(ctx, |popups| {
-        popups.registered.retain(|(registered, _)| *registered != owner);
-        popups.shown.retain(|(shown, _)| *shown != owner);
-        popups.anchors.retain(|(anchor, _)| *anchor != owner);
+        // The record is cleared in place and keeps its capacity.
+        if let Some(owned) = popups.owners.get_mut(&owner) {
+            popups.visits.add(owned.registered.len() + owned.anchors.len());
+            owned.registered.clear();
+            owned.shown = false;
+            owned.anchors.clear();
+        }
     });
 }
 
 fn register(ctx: &Context, owner: Id, popup: Id) {
     with_popups(ctx, |popups| {
-        if !popups.registered.contains(&(owner, popup)) {
-            popups.registered.push((owner, popup));
+        let owned = popups.owners.entry(owner).or_default();
+        popups.visits.add(owned.registered.len());
+        if !owned.registered.contains(&popup) {
+            owned.registered.push(popup);
         }
     });
+}
+
+/// The popups `owner` registered this pass, in the order it registered them.
+fn registered_by(ctx: &Context, owner: Id) -> Vec<Id> {
+    with_popups(ctx, |popups| {
+        let registered = popups.owners.get(&owner).map_or(&[][..], |owned| &owned.registered);
+        popups.visits.add(registered.len());
+        registered.to_vec()
+    })
 }
 
 pub(super) fn queue(ctx: &Context, popup: Id, op: OpenOp) {
@@ -149,20 +208,22 @@ fn open_now(stage: &mut MemoryStage, popup: Id) -> bool {
 
 /// The popups of `owner` in this pass, open or closed, for the anchor's access node.
 pub(crate) fn popups_shown(ctx: &Context, owner: Id) -> Vec<PopupShown> {
-    with_popups(ctx, |popups| popups.anchors.iter().filter(|(anchor, _)| *anchor == owner).map(|(_, popup)| *popup).collect())
+    with_popups(ctx, |popups| {
+        let anchors = popups.owners.get(&owner).map_or(&[][..], |owned| &owned.anchors);
+        popups.visits.add(anchors.len());
+        anchors.to_vec()
+    })
 }
 
 /// Whether a popup of `owner` was shown in this pass; step 12 reads it as the `OPEN` flag.
 pub(crate) fn popup_shown(ctx: &Context, owner: Id) -> bool {
-    with_popups(ctx, |popups| popups.shown.iter().any(|(shown, _)| *shown == owner))
+    with_popups(ctx, |popups| popups.owners.get(&owner).is_some_and(|owned| owned.shown))
 }
 
 /// Step 10: the open state of every popup `owner` registered, with the closes `request_close` queued applied.
 pub(crate) fn open_map(stage: &mut MemoryStage, owner: Id) -> IdMap<bool> {
     let ctx = stage.ctx().clone();
-    let popups: Vec<Id> =
-        with_popups(&ctx, |popups| popups.registered.iter().filter(|(registered, _)| *registered == owner).map(|(_, popup)| *popup).collect());
-    popups
+    registered_by(&ctx, owner)
         .into_iter()
         .map(|popup| {
             if overlay::take_close(&ctx, popup).is_some() {
@@ -183,9 +244,7 @@ pub(crate) fn apply_closes(ctx: &Context, closed: Vec<(Id, CloseReason)>) {
 /// Step 15: writes the open slots of the popups `owner` registered, then forgets the queued changes.
 pub(crate) fn write_open(stage: &mut MemoryStage, owner: Id) {
     let ctx = stage.ctx().clone();
-    let popups: Vec<Id> =
-        with_popups(&ctx, |popups| popups.registered.iter().filter(|(registered, _)| *registered == owner).map(|(_, popup)| *popup).collect());
-    for popup in popups {
+    for popup in registered_by(&ctx, owner) {
         let open = open_now(stage, popup);
         stage.shown::<OpenSlot>(popup).0 = open;
         with_popups(&ctx, |popups| popups.pending.retain(|(id, _)| *id != popup));

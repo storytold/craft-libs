@@ -105,7 +105,9 @@ pass_state! {
         surface_frames: crate::primitives::SurfaceFrames,
         held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
+        content_fills: crate::layout::body::ContentFills,
         view_fills: crate::layout::body::ViewFills,
+        view_content_fills: crate::layout::body::ViewContentFills,
         held_widths: crate::layout::body::HeldWidths,
         first_lines: crate::layout::body::FirstLines,
         row_lines: crate::layout::body::RowLines,
@@ -249,7 +251,7 @@ pub(crate) fn in_pass_here(ctx: &Context) -> bool {
     bound(ctx) || crate::runtime::frame::running(ctx).is_some()
 }
 
-pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
+pub(crate) fn with_component_tree<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
     let entry = HELD.with(|held| held.try_borrow_mut().ok()?.take(ctx));
     let Some(entry) = entry else { return run() };
 
@@ -267,9 +269,16 @@ pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
         }
     }
     let restore = Restore(Some(entry));
-    if let Some(entry) = &restore.0 {
-        RUNNING.set(entry, run);
+    match &restore.0 {
+        Some(entry) => RUNNING.set(entry, run),
+        None => run(),
     }
+}
+
+/// Runs `run` inside a component tree, as a component's run does: a memoized view or a `Lazy` child shown outside
+/// every component reads its services from the binding instead of looking up the thread's held states on every read.
+pub(crate) fn in_tree<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
+    if in_component_tree() { run() } else { with_component_tree(ctx, run) }
 }
 
 fn keep(entry: Held) {
