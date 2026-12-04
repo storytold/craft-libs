@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dwg
+
+- Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
+  unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
+  including table styles, proxy objects and text across DXF round trips.
+
 ### Windowless root
 
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
