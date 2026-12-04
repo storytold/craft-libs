@@ -123,7 +123,7 @@ fn take(layout: &mut Layout<u8>, resize: FlyoutResize<u8>) {
         actions.push(Action::resize_flyout_width(panel, Some(width)));
     }
     if let Some(height) = resize.height {
-        actions.push(Action::resize_group(panel, Some(height)));
+        actions.push(Action::resize_flyout_height(panel, Some(height)));
     }
     if resize.offset.is_some() {
         actions.push(Action::move_flyout_top(panel, resize.offset));
@@ -309,7 +309,7 @@ fn flyout_top_edge_and_free_top_corner_grow_it_upward() {
         assert!(near(raised.bottom(), before.bottom()), "right={right}: {before:?} -> {raised:?}");
         assert!(near(raised.width(), before.width()), "right={right}: {before:?} -> {raised:?}");
         let group = d.group(1);
-        assert!(group.height.is_some_and(|height| near(height, raised.height())), "{:?} for {raised:?}", group.height);
+        assert!(group.flyout_height.is_some_and(|height| near(height, raised.height())), "{:?} for {raised:?}", group.flyout_height);
         assert!(group.flyout_offset.is_some_and(|offset| near(offset, -30.0)), "{:?}", group.flyout_offset);
         assert_eq!(group.flyout_width, None, "a vertical drag leaves the width following the column");
         assert_eq!(d.group(0).flyout_offset, None, "another group keeps its own placement");
@@ -337,6 +337,35 @@ fn flyout_top_edge_and_free_top_corner_grow_it_upward() {
         d.open("Swatches");
         assert_eq!(d.rect(), grown, "right={right}: reopening gives the same rect");
     }
+}
+
+#[trial]
+fn flyout_height_does_not_follow_the_docked_group_height() {
+    let mut automatic = Flyouts::new(&[&[1]], true, screen());
+    automatic.open("Brushes");
+    let automatic_height = automatic.rect().height();
+
+    let mut d = Flyouts::new(&[&[1]], true, screen());
+    d.apply(Action::resize_group(1, Some(40.0)));
+    d.open("Brushes");
+    let before = d.rect();
+    assert!(near(before.height(), automatic_height));
+
+    d.drag(Pos2::new(before.center().x, before.bottom() - 0.5), Vec2::new(0.0, 60.0));
+    let group = d.group(0);
+    assert!(group.flyout_height.is_some_and(|height| near(height, before.height() + 60.0)));
+    assert_eq!(group.height, Some(40.0));
+
+    let flyout_height = group.flyout_height;
+    d.apply(Action::resize_group(1, Some(300.0)));
+    assert_eq!(d.group(0).flyout_height, flyout_height);
+    assert!(near(d.rect().height(), before.height() + 60.0));
+
+    let mut zero = Flyouts::new(&[&[1]], true, screen());
+    zero.apply(Action::resize_flyout_height(1, Some(0.0)));
+    zero.open("Brushes");
+    let minimum = zero.sizes();
+    assert!(near(zero.rect().height(), minimum.strip + minimum.least));
 }
 
 /// The top grip is the standard one, inside the edge: a press inside it resizes; a press below it reaches the
@@ -394,7 +423,7 @@ fn a_top_edge_drag_down_stops_at_the_minimum_height() {
     let group = d.group(1);
     let icons = d.icon_rect("Swatches").top();
     assert!(group.flyout_offset.is_some_and(|offset| near(offset, small.top() - icons)), "{:?} for {small:?}", group.flyout_offset);
-    assert!(group.height.is_some_and(|height| near(height, small.height())), "{:?} for {small:?}", group.height);
+    assert!(group.flyout_height.is_some_and(|height| near(height, small.height())), "{:?} for {small:?}", group.flyout_height);
     d.open("Brushes");
     d.open("Swatches");
     assert_eq!(d.rect(), small);

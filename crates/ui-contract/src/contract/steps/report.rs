@@ -75,9 +75,9 @@ pub(crate) fn report(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn
 /// Registers a component bound to a command as where that command is shown, for `commands::shown`. A measuring run
 /// or a layer that shows nothing records nothing (`parted`), and a component the clip cuts is not shown whole.
 fn register_shown(core: &CxCore<'_>) {
-    let Some(command) = core.command.as_deref().filter(|_| core.parted && core.visible == core.rect) else { return };
+    let Some(command) = core.command.as_deref().filter(|_| core.parted && core.visible.contains_rect(core.rect)) else { return };
     let label = if *core.resolved.label == *command.label { Label::from(command.label.clone()) } else { Label::from(core.resolved.label.to_owned()) };
-    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.visible, label, &command.command);
+    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.rect, label, &command.command);
 }
 
 /// The message of a validity that warns or refuses as text, registered with the innermost label scope, and whether
@@ -203,7 +203,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         id,
         component: facts.name,
         role,
-        rect: core.rect,
+        rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.rect),
         label: resolved.label,
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
         tooltip,
@@ -318,11 +318,20 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
     let declared = decls.iter().find(|(decl, _)| (decl.key, decl.index) == key);
     let mut node = node.clone();
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
+    let rect = result.map_or(core.rect, |result| result.rect);
+    let body = declared.is_some_and(|(decl, _)| decl.body);
+    node.ltr_axis |= body && core.body_document;
+    let rect = if body {
+        crate::primitives::sensing::body_rect_in_root(&core.ctx, core.id, rect)
+    } else {
+        crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, rect)
+    };
+    node.bounds = node.bounds.map(|bounds| crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, bounds));
     let decl = SubDecl {
         owner: core.id,
         component: "",
         node: &node,
-        rect: result.map_or(core.rect, |result| result.rect),
+        rect,
         enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
         focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
         clickable: core.resolved.enabled
