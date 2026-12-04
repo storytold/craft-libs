@@ -123,6 +123,7 @@ pub struct LayerStyleDialog<'a> {
     specs: Option<&'a [EffectSpec]>,
     blend_keys: Option<&'a HashMap<String, String>>,
     blend_modes: &'a [Entry<String>],
+    blending_options_modes: Option<&'a [Entry<String>]>,
     patterns: Option<&'a PresetSource<'a, String>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
@@ -143,6 +144,7 @@ impl<'a> LayerStyleDialog<'a> {
             specs: None,
             blend_keys: None,
             blend_modes: &[],
+            blending_options_modes: None,
             patterns: None,
             user_contours: &[],
             sampler: None,
@@ -188,6 +190,12 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// Overrides the blend-mode entries on the Blending Options page only.
+    pub fn blending_options_modes(mut self, modes: &'a [Entry<String>]) -> Self {
+        self.blending_options_modes = Some(modes);
+        self
+    }
+
     /// The patterns Pattern Overlay offers, keyed by the pattern's key.
     pub fn patterns(mut self, patterns: &'a PresetSource<'a, String>) -> Self {
         self.patterns = Some(patterns);
@@ -225,6 +233,7 @@ impl<'a> LayerStyleDialog<'a> {
             specs,
             blend_keys,
             blend_modes,
+            blending_options_modes,
             patterns,
             user_contours,
             sampler,
@@ -259,6 +268,7 @@ impl<'a> LayerStyleDialog<'a> {
                     draft,
                     specs,
                     blend_modes,
+                    blending_options_modes: blending_options_modes.unwrap_or(blend_modes),
                     patterns,
                     user_contours,
                     sampler,
@@ -342,6 +352,7 @@ struct PageEnv<'a> {
     draft: &'a LayerStyleDraft,
     specs: &'a [EffectSpec],
     blend_modes: &'a [Entry<String>],
+    blending_options_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
@@ -426,7 +437,7 @@ impl Work {
                     blend_if_channel: self.next.blend_if_channel,
                     channel_names: env.channel_names,
                     blend_if_names: env.blend_if_names,
-                    blend_modes: env.blend_modes,
+                    blend_modes: env.blending_options_modes,
                 };
                 let out = blending_page(ui, &input);
                 push_edit(&mut self.edit, out.edit);

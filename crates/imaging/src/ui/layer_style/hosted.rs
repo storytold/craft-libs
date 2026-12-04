@@ -156,6 +156,7 @@ pub struct HostedLayerStyle {
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
+    blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
@@ -186,6 +187,7 @@ impl HostedLayerStyle {
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
+            blending_options_modes: None,
             patterns: None,
             user_contours: Vec::new(),
             sampler: None,
@@ -225,6 +227,12 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn blend_modes(mut self, modes: Vec<Entry<String>>) -> Self {
         self.blend_modes = modes;
+        self
+    }
+
+    /// Overrides the blend-mode entries on the Blending Options page only.
+    pub fn blending_options_modes(mut self, modes: Vec<Entry<String>>) -> Self {
+        self.blending_options_modes = Some(modes);
         self
     }
 
@@ -342,6 +350,7 @@ impl StackDialog for HostedLayerStyle {
             specs,
             blend_keys,
             blend_modes,
+            blending_options_modes,
             patterns,
             user_contours,
             sampler,
@@ -367,7 +376,7 @@ impl StackDialog for HostedLayerStyle {
             .opened(Bind::bound(open))
             .preview(Some(Bind::bound(&mut preview)))
             .button_place(ButtonPlace::Side)
-            .extra_buttons([FooterButton::new(new_style, DialogRole::Other)])
+            .extra_buttons([FooterButton::new(new_style, DialogRole::Other).stays_open(true)])
             .footer_extra(|ui| {
                 if let (Some(paint), Some(draft)) = (preview_thumb.as_deref(), snapshot.as_ref()) {
                     PreviewSwatch::new(swatch_label.clone(), paint, draft).show(ui);
@@ -376,7 +385,7 @@ impl StackDialog for HostedLayerStyle {
             .show(ui, |ui, cx, draft| {
                 if let Some(canvas) = *canvas {
                     cx.keep_view_open(canvas);
-                    if draft.drags_shadow() || draft.drags_gradient() {
+                    if draft.drags_on_canvas() {
                         cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
                     }
                 }
@@ -386,6 +395,9 @@ impl StackDialog for HostedLayerStyle {
                     .gradient_presets(gradient_presets.as_slice());
                 if let Some(names) = blend_if_names.as_deref() {
                     body = body.blend_if_names(names);
+                }
+                if let Some(modes) = blending_options_modes.as_deref() {
+                    body = body.blending_options_modes(modes);
                 }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);

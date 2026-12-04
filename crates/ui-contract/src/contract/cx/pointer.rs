@@ -6,11 +6,43 @@ use crate::primitives::PartResult;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, DropOperation, PartKey, PartRef, PressCancel, PressState, Wheel};
-use egui::{Id, Pos2};
+use craft_behavior::{Cursor, CursorPriority, DropOperation, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel};
+use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
 use std::sync::Arc;
+
+/// How a drag this component started ended, read in the pass the release is reported.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct DragEnd<P> {
+    /// What the drop did; `None` when the drag was released with no taker.
+    pub op: Option<DropOperation>,
+    /// Where the pointer was released, in the source's layer space.
+    pub at: Pos2,
+    /// The payload the drag carried.
+    pub payload: P,
+    /// What the topmost target under a release with no taker refused, as its `DropTarget::refusal` named it.
+    pub refused: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl<P> DragEnd<P> {
+    /// The refusal, when it is an `R`.
+    pub fn refused_by<R: 'static>(&self) -> Option<&R> {
+        self.refused.as_deref()?.downcast_ref()
+    }
+}
+
+/// Two ends are equal when they carry the same refusal value, not merely equal ones.
+impl<P: PartialEq> PartialEq for DragEnd<P> {
+    fn eq(&self, other: &Self) -> bool {
+        let refused = match (&self.refused, &other.refused) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.op == other.op && self.at == other.at && self.payload == other.payload && refused
+    }
+}
 
 /// Pointer state and requests (chapter 8).
 pub trait Pointer {
@@ -21,9 +53,10 @@ pub trait Pointer {
     /// condition.
     fn part_if_declared(&self, part: impl Into<PartRef>) -> Option<&PartResult>;
     /// Where the pointer is over `part` this pass, in the component's layer space; `None` when `part` is not hovered.
-    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
-        self.part_if_declared(part).and_then(|result| result.hover_pos)
-    }
+    /// The read marks the part as following the pointer (`pointer::follows_pointer`): a memoized view around the
+    /// component runs on each move over the part, and the pointer-move gate runs a pass for it. A component that only
+    /// asks whether the part is hovered reads `PartResult::hovered`.
+    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2>;
     /// The component's own press.
     fn press(&self) -> &PressState;
     /// The pointer is over the component's own shapes.
@@ -37,14 +70,31 @@ pub trait Pointer {
     fn activated_member(&self) -> Option<Id>;
     /// This pass's wheel share, once, with the pointer it came at (`Wheel::at`) in this component's egui layer space (8.3).
     fn take_wheel(&mut self) -> Option<Wheel>;
+    /// This pass's tap, once, when it lies in this component's rect and this component (an arena root with its members)
+    /// wins a press there.
+    fn take_multi_tap(&mut self) -> Option<MultiTap>;
+    /// Marks the wheel gesture this component owns, while it runs, as moved (its view changed): later shares of the
+    /// gesture report `Wheel::moved`.
+    fn mark_wheel_moved(&mut self);
+    /// Feeds `pan`, the line pan this pass gave, to this component's wheel ease and returns the eased step for this
+    /// pass. `Vec2::ZERO` on a pass with no line pan lets owed motion keep paying.
+    fn ease_wheel(&mut self, pan: Vec2) -> Vec2;
+    /// Drops this component's wheel ease and the motion it owes.
+    fn stop_wheel_ease(&mut self);
     /// Requests `cursor` at `priority`; the highest priority of the pass wins.
     fn cursor(&mut self, cursor: impl Into<Cursor>, priority: CursorPriority);
     /// Ends every captured press of this viewport.
     fn cancel_press(&mut self, reason: PressCancel);
     /// Starts the drag session with `payload`; the context holds one session at a time, and a running one stays.
     fn start_drag<P: Clone + Send + Sync + 'static>(&mut self, payload: P, preview: DragPreview);
-    /// Starts the drag session with `payload`, which also carries `also`: targets of either type see the one drag.
-    fn start_drag_also<P: Clone + Send + Sync + 'static>(&mut self, payload: P, also: Arc<dyn std::any::Any + Send + Sync>, preview: DragPreview);
+    /// Starts the drag session with `payload`, which also carries the payloads `also`, one per type: targets of any of
+    /// these types see the one drag.
+    fn start_drag_also<P: Clone + Send + Sync + 'static>(
+        &mut self,
+        payload: P,
+        also: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+        preview: DragPreview,
+    );
     /// The active drag payload of type `P` and the pointer position in this component's egui layer space (8.3), from any
     /// viewport.
     fn dragging<P: Send + Sync + 'static>(&self) -> Option<(Arc<P>, Pos2)>;
@@ -52,13 +102,13 @@ pub trait Pointer {
     /// pass, when it was the topmost accepting target under the pointer last pass and accepts now.
     fn drop_target<P: Send + Sync + 'static, T: DropTarget<P>>(&mut self, target: &T) -> Option<T::Drop>;
     /// Registers `target` over the whole window of the running viewport for this pass, in `update`; a target over a
-    /// component beats it wherever that accepts. The payload is read without a pointer position, so files hovered
-    /// before the pointer has a position reach it. OS file drops (`OsFiles`) land on it wherever no other target
-    /// takes them.
+    /// component beats it wherever that accepts. By default the payload is read without a pointer position; a target
+    /// that requires one waits for it so the target at that position can take the drop.
     fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop>;
-    /// The operation of a drop of this component's payload, in the pass after the drop; `None` while dragging, when the
-    /// drag was cancelled and when no target took it.
-    fn drag_ended<P: Send + Sync + 'static>(&self) -> Option<DropOperation>;
+    /// How the drag of this component's payload ended, in the pass the release is reported: the operation (`None` when no
+    /// target took the drop), the release point in this component's layer space and the payload. `None` while dragging
+    /// and when the drag was cancelled.
+    fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>>;
     /// The visible range the scroll part `key` moved to this pass (thumb or end drag, page press, or an AccessKit click
     /// on the track, which pages toward the track's centre).
     fn scroll_moved(&self, key: PartKey) -> Option<Range<f64>>;
@@ -94,6 +144,13 @@ impl Pointer for CxCore<'_> {
         self.results.get(&(part.key, part.index))
     }
 
+    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
+        let result = self.part_if_declared(part)?;
+        let at = result.hover_pos?;
+        pointer::follows_part(&self.ctx, self.response.layer_id, result.rect);
+        Some(at)
+    }
+
     fn press(&self) -> &PressState {
         &self.press
     }
@@ -118,6 +175,26 @@ impl Pointer for CxCore<'_> {
         Some(wheel)
     }
 
+    fn take_multi_tap(&mut self) -> Option<MultiTap> {
+        let map = areas::layer_map(&self.ctx, self.response.layer_id);
+        let to_layer = |at: Pos2| map.as_ref().map_or(at, |map| map.to_layer(at));
+        let rect = self.response.rect;
+        let tap = pointer::take_multi_tap(&self.ctx, self.id, |at| rect.contains(to_layer(at)))?;
+        Some(MultiTap::new(tap.fingers, to_layer(tap.at)))
+    }
+
+    fn mark_wheel_moved(&mut self) {
+        wheel::mark_moved(&self.ctx, self.id);
+    }
+
+    fn ease_wheel(&mut self, pan: Vec2) -> Vec2 {
+        wheel::ease(&self.ctx, self.id, pan)
+    }
+
+    fn stop_wheel_ease(&mut self) {
+        wheel::stop_ease(&self.ctx, self.id);
+    }
+
     fn cursor(&mut self, cursor: impl Into<Cursor>, priority: CursorPriority) {
         if self.cursor.as_ref().is_none_or(|(_, held)| priority > *held) {
             self.cursor = Some((cursor.into(), priority));
@@ -131,11 +208,16 @@ impl Pointer for CxCore<'_> {
     }
 
     fn start_drag<P: Clone + Send + Sync + 'static>(&mut self, payload: P, preview: DragPreview) {
-        drag::start(&self.ctx, self.id, &self.env, Arc::new(payload), None, preview);
+        drag::start(&self.ctx, self.id, &self.env, Arc::new(payload), Vec::new(), preview);
     }
 
-    fn start_drag_also<P: Clone + Send + Sync + 'static>(&mut self, payload: P, also: Arc<dyn std::any::Any + Send + Sync>, preview: DragPreview) {
-        drag::start(&self.ctx, self.id, &self.env, Arc::new(payload), Some(also), preview);
+    fn start_drag_also<P: Clone + Send + Sync + 'static>(
+        &mut self,
+        payload: P,
+        also: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+        preview: DragPreview,
+    ) {
+        drag::start(&self.ctx, self.id, &self.env, Arc::new(payload), also, preview);
     }
 
     fn dragging<P: Send + Sync + 'static>(&self) -> Option<(Arc<P>, Pos2)> {
@@ -148,16 +230,23 @@ impl Pointer for CxCore<'_> {
     }
 
     fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop> {
-        let payload = drag::active::<P>(&self.ctx).filter(|_| !drag::moves_viewport(&self.ctx))?;
-        let op = drag::current_operation(&self.ctx);
+        if target.requires_pointer() && self.dragging::<P>().is_none() {
+            return None;
+        }
+        // A target under the pointer in another window takes the drop of a drag that left this one.
+        let payload = drag::active::<P>(&self.ctx).filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx))?;
+        let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let ordinal = drag::next_ordinal(&self.ctx, self.id);
-        drag::register(&self.ctx, self.id, self.response.layer_id, target.mark(&drop), self.env.shared_tokens(), true);
+        let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
+        drag::register(&self.ctx, self.id, self.response.layer_id, target.mark(&drop), op, self.env.shared_tokens(), reach);
         drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
     }
 
-    fn drag_ended<P: Send + Sync + 'static>(&self) -> Option<DropOperation> {
-        drag::ended::<P>(&self.ctx, self.id)
+    fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>> {
+        let (op, at, payload, refused) = drag::ended::<P>(&self.ctx, self.id)?;
+        let at = areas::layer_map(&self.ctx, self.response.layer_id).map_or(at, |map| map.to_layer(at));
+        Some(DragEnd { op, at, payload, refused })
     }
 
     fn scroll_moved(&self, key: PartKey) -> Option<Range<f64>> {
@@ -193,6 +282,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
         self.core.part_if_declared(part)
     }
 
+    fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
+        self.core.hover_pos(part)
+    }
+
     fn press(&self) -> &PressState {
         self.core.press()
     }
@@ -213,6 +306,22 @@ impl<C: Component> Pointer for Cx<'_, C> {
         self.core.take_wheel()
     }
 
+    fn take_multi_tap(&mut self) -> Option<MultiTap> {
+        self.core.take_multi_tap()
+    }
+
+    fn mark_wheel_moved(&mut self) {
+        self.core.mark_wheel_moved();
+    }
+
+    fn ease_wheel(&mut self, pan: Vec2) -> Vec2 {
+        self.core.ease_wheel(pan)
+    }
+
+    fn stop_wheel_ease(&mut self) {
+        self.core.stop_wheel_ease();
+    }
+
     fn cursor(&mut self, cursor: impl Into<Cursor>, priority: CursorPriority) {
         self.core.cursor(cursor, priority);
     }
@@ -225,7 +334,12 @@ impl<C: Component> Pointer for Cx<'_, C> {
         self.core.start_drag(payload, preview);
     }
 
-    fn start_drag_also<P: Clone + Send + Sync + 'static>(&mut self, payload: P, also: Arc<dyn std::any::Any + Send + Sync>, preview: DragPreview) {
+    fn start_drag_also<P: Clone + Send + Sync + 'static>(
+        &mut self,
+        payload: P,
+        also: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+        preview: DragPreview,
+    ) {
         self.core.start_drag_also(payload, also, preview);
     }
 
@@ -241,7 +355,7 @@ impl<C: Component> Pointer for Cx<'_, C> {
         self.core.window_drop_target(target)
     }
 
-    fn drag_ended<P: Send + Sync + 'static>(&self) -> Option<DropOperation> {
+    fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>> {
         self.core.drag_ended::<P>()
     }
 
@@ -253,6 +367,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 impl<C: Component> Cx<'_, C> {
     /// The value a primary-button sweep sets on this toggle. Only siblings in the same layout
     /// participate. A control that uses this must sense both clicks and drags.
+    ///
+    /// A drag that starts on this toggle sets it only once it is a sweep: the pointer has crossed another
+    /// toggle of the layout, or the button goes up over this one. A drag that does neither is a press released
+    /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
         let group = self.pointer_group?;
         let target = crate::runtime::toggle_sweep::ToggleTarget {

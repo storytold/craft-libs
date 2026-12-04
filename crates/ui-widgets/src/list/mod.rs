@@ -16,17 +16,18 @@ pub(crate) mod view_stories;
 mod view_words;
 mod words;
 
-pub use events::{EventLevel, EventList, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent};
+pub use events::{EventLevel, EventList, EventListLayout, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent};
 pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsSummary, FindingsSummaryStyle, Severity, summary_text};
 pub use predicate::{DropTest, RowTest, RowText};
 pub(crate) use row::RowThumb;
 pub use row::{
-    ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk, RowOutput, RowStyleCx, ThumbAspect, ThumbPaint, ThumbSize, ThumbTarget, ThumbTargets,
-    TrailingFace, TrailingPart, label_color_label, tree_steps,
+    CellStatus, CommandHighlight, HueTarget, LabelUnderline, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowRun,
+    RowStyleCx, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize, ThumbTarget, ThumbTargets, TrailingFace, TrailingPart, TreeIndent,
+    TreeLeaves, label_color_label, tree_steps,
 };
 pub use toggle::{ToggleCell, ToggleFace, ToggleState};
 pub use tree::OpenSet;
 pub use undo::{UndoList, UndoListStyle, UndoMark, UndoRows, footer_text, undo_count};
-pub use view::{List, ListStyle};
+pub use view::{DocumentRows, List, ListStyle};
 pub use view_words::{EventWords, FindingsWords, UndoWords};
 pub use words::ListWords;

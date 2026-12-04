@@ -601,6 +601,44 @@ fn a_straighten_line_fits_when_armed_turns_in_place_when_held_and_always_spends_
 /// A Straighten line drawn inside a frame levels the frame on the line as drawn: its ends snap as points, never by the
 /// offset that would snap the frame if the press moved it. Moved by the line's (277, 30), the frame's left edge would
 /// land 3 units from the guide at x = 300.
+/// A turned frame pending when its document turns upright (its mode changes, same document) levels: the next pass
+/// shows it upright as one box step, and a commit before that pass crops the upright frame too.
+#[trial]
+fn a_turned_frame_levels_when_its_document_turns_upright() {
+    let fall = 200.0 * 10f64.to_radians().tan();
+    let turned = || {
+        let mut rig = Rig::new(classic());
+        rig.drag((100.0, 80.0), (300.0, 220.0));
+        rig.fixture.hold(Modifiers::COMMAND);
+        rig.run();
+        rig.drag_with((100.0, 150.0), (300.0, 150.0 + fall), Modifiers::COMMAND);
+        let frame = rig.frame().expect("a frame");
+        assert!(frame.angle.abs() > 1.0, "the frame turned: {}", frame.angle);
+        let upright = rig.host.borrow().document.upright(true);
+        rig.host.borrow_mut().document = upright;
+        (rig, frame)
+    };
+
+    // A commit before the next pass.
+    let (rig, frame) = turned();
+    {
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *host;
+        let Some(CropEvent::Apply(commit)) = tool.apply(settings, document, &units()) else { panic!("the frame applies") };
+        assert_eq!(commit.frame, CropBox::upright(frame.rect), "the commit is upright");
+    }
+
+    // The next pass levels the frame as one box step.
+    let (mut rig, frame) = turned();
+    rig.host.borrow_mut().events.clear();
+    rig.run();
+    assert_eq!(rig.frame(), Some(CropBox::upright(frame.rect)));
+    let mut host = rig.host.borrow_mut();
+    assert!(host.events.iter().any(|event| matches!(event, CropEvent::Frame(_))), "the host mirrors the step");
+    assert!(host.tool.undo(), "levelling is a box step");
+    assert_eq!(host.tool.frame(), Some(frame));
+}
+
 #[trial]
 fn a_straighten_line_inside_the_frame_snaps_its_ends_as_points_not_as_a_frame_move() {
     use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
@@ -737,5 +775,50 @@ fn image_mode_moves_and_turns_the_view_and_classic_mode_the_frame() {
         }
         rig.run();
         assert!(rig.view_turn().is_some_and(|turn| turn.abs() < 1e-6), "the view is upright after {}", if leave { "leave" } else { "Apply" });
+    }
+}
+
+/// photocraft#16404: with the default settings (image mode, Auto Center Preview, Delete Cropped Pixels on), moving
+/// the image under an upright frame takes the frame past the canvas, where the crop grows the canvas.
+#[trial]
+fn a_move_takes_an_upright_frame_past_the_canvas_with_delete_cropped_pixels_on() {
+    use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTargets};
+    use std::sync::Arc;
+    // With and without snapping to the document's edges, as View > Snap To > Document Bounds sets it.
+    for snapping in [false, true] {
+        let start = upright(20.0, 50.0, 120.0, 150.0);
+        let mut rig = Rig::new(CropSettings::default());
+        if snapping {
+            let mut targets = SnapTargets::new();
+            targets.add_rect(Rect::new(0.0, 0.0, SIZE.width, SIZE.height), SnapKind::Bounds, SnapKind::Center);
+            rig.host.borrow_mut().snap = Some(Snap::new(Arc::new(targets), SnapOptions::default()));
+        }
+        rig.host.borrow_mut().tool.crop_to(start);
+        rig.run();
+        // At 31 %, as a large document fits the window.
+        {
+            let mut host = rig.host.borrow_mut();
+            let view = host.view.expect("the tool set the view");
+            let mut zoomed = view;
+            zoomed.zoom = 0.31;
+            host.view = Some(zoomed);
+        }
+        rig.run();
+        // The image moves right under the frame: the frame goes left, past the canvas's left edge at 0.
+        let (from, to) = {
+            let host = rig.host.borrow();
+            let view = host.view.expect("the view");
+            (view.to_screen(Point::new(70.0, 100.0)), view.to_screen(Point::new(70.0, 100.0)) + Vec2::new(150.0, 0.0))
+        };
+        rig.fixture.frame(vec![pointer::moved(from)]);
+        rig.fixture.frame(vec![pointer::press(from)]);
+        for step in 1..=30 {
+            rig.fixture.frame(vec![pointer::moved(from + (to - from) * (step as f32 / 30.0))]);
+        }
+        rig.fixture.frame(vec![pointer::release(to)]);
+        rig.run();
+        let moved = rig.frame().expect("the frame");
+        assert!(moved.rect.x0 < -1.0, "snapping {snapping}: the frame moved past the canvas's left edge: {:?}", moved.rect);
+        assert_eq!((moved.rect.width(), moved.rect.height()), (100.0, 100.0), "snapping {snapping}: a move keeps the frame's size");
     }
 }
