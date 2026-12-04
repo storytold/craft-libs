@@ -275,10 +275,20 @@ fn host_settings_update_preserves_panel_state_and_persists() {
     settings.size = 72.0;
     rig.panel.borrow_mut().set_settings(settings.clone());
     rig.fx.settle();
-    let panel = rig.panel.borrow();
-    assert_eq!(panel.settings(), &settings);
-    assert_eq!(panel.details_family().as_deref(), Some("Hack"));
-    assert_eq!(panel.results(), results);
+    {
+        let panel = rig.panel.borrow();
+        assert_eq!(panel.settings(), &settings);
+        assert_eq!(panel.details_family().as_deref(), Some("Hack"));
+        assert_eq!(panel.results(), results);
+    }
+    assert_eq!(host.setting::<FontsPanelSettings>(), settings);
+
+    // The host can change the persisted section while the panel is hidden.
+    let mut other = settings.clone();
+    other.size = 48.0;
+    host.set_setting(&other);
+    rig.panel.borrow_mut().set_settings(settings.clone());
+    rig.fx.settle();
     assert_eq!(host.setting::<FontsPanelSettings>(), settings);
 }
 

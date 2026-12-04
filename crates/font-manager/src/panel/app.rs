@@ -535,6 +535,8 @@ impl FontsPanel {
     /// and are saved to the Host's section on the next view pass.
     pub fn set_settings(&mut self, settings: FontsPanelSettings) {
         self.settings = settings;
+        // The host may have changed its stored section since our last view.
+        self.saved = None;
         self.settings_loaded = true;
     }
 
