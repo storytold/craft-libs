@@ -74,8 +74,8 @@ mod zoom_motion;
 
 pub use momentary::{Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
 pub use navigate::{
-    Autoscroll, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis, WheelAction,
-    WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
+    Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis,
+    WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
 pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
@@ -201,7 +201,7 @@ pub struct Canvas<'a> {
     /// the canvas runs them in this pass, in order and before the ones fired to it, as it runs those. A
     /// [`ViewRequest::Command`] eases as a fired command does; a [`ViewRequest::Place`] that moves the view makes the
     /// pass's view jump. A measuring run runs none. The app asks for them until a pass that is not a measuring run
-    /// showed the canvas, then drops them.
+    /// showed the canvas, then drops them. A captured Hand overview ignores view commands until the gesture ends.
     #[prop]
     queued: &'a [ViewRequest],
     /// The user's navigation options: how the wheel and a pinch move the view ([`WheelNavigation`]), whether a zoom
@@ -567,15 +567,19 @@ impl<'a> Canvas<'a> {
         let mut zoom_anchor = None;
         let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
+        // A captured overview owns the transform until its gesture ends. Consume the share and
+        // cancel any motion still owed so it cannot change the fitted view after the gesture.
+        let freeze_wheel = ToolHost::freezes_wheel(&ctx, id);
+        halt |= freeze_wheel;
         // A share of a gesture the body claimed (`CanvasSpace::claim_wheel`) goes to the body alone: the view stays, and
         // the motion the eased wheel and the eased wheel zoom still owe is dropped.
-        if crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
+        if freeze_wheel || crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
             motion.glide.stop();
             cx.stop_wheel_ease();
             motion.wheel_zoom.stop_if(true);
             motion.wheel = WheelNavigation::default();
         }
-        if let Some(wheel) = wheel.as_ref().filter(|wheel| !wheel.claimed) {
+        if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
             jumped |= read.jumped;
@@ -674,7 +678,10 @@ impl<'a> Canvas<'a> {
         }
         let before = view;
         let mut rotation_reset = false;
-        if let Some((next, motion, command_zoomed, fired, reset)) = self.view_commands(cx, Some(view)) {
+        // Publish view commands as disabled while the Hand overview owns this transform. Requests queued
+        // by the app and commands routed to the canvas must both leave the captured view alone.
+        let command_view = (!freeze_wheel).then_some(view);
+        if let Some((next, motion, command_zoomed, fired, reset)) = self.view_commands(cx, command_view) {
             rotation_reset = reset;
             zoomed |= command_zoomed;
             navigated |= fired;
