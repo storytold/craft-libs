@@ -5,10 +5,33 @@ use super::events::ListDrag;
 use crate::contract::{Notch, ScrollAnchor};
 pub use crate::runtime::env::RowPressed;
 use crate::runtime::env::{Counted, Label};
+pub use crate::runtime::keys::HoverKeys;
 use crate::style::StyleCx;
 use craft_behavior::{Axis, ColumnKey, CopyKeys, MiddleButton, ReorderKeys};
 use std::any::Any;
 use std::sync::Arc;
+
+/// Whether dragging an unselected row selects it at the initial drag start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DragSelection {
+    /// Keeps the current selection.
+    #[default]
+    Preserve,
+    /// Selects an unselected grabbed row with a normal selection event.
+    SelectUnselected,
+}
+
+/// Which rows a drag carries, without changing Delete or stacking targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DragScope {
+    /// Carries the selection.
+    #[default]
+    Selection,
+    /// Carries only the grabbed row.
+    Grabbed,
+}
 
 /// What a collection lets the user select.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
@@ -23,18 +46,6 @@ pub enum SelectMode {
     Multi,
     /// Cells of a sheet.
     Cells,
-}
-
-/// Where Delete and Backspace can target a deletable collection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum DeleteTarget {
-    /// Only while the collection has keyboard focus.
-    #[default]
-    Focus,
-    /// Also while the pointer is over the collection and no text editor or modal owns the keys. Delete acts on the
-    /// picked rows, or on the current row when none are picked, falling back to the lead.
-    FocusOrHover,
 }
 
 /// What a row drag shows while it runs. The text is the count word for the dragged items
@@ -65,12 +76,21 @@ pub struct ReorderRule {
     pub into_groups: bool,
     /// The key scheme that reorders the collection's items; default `Stacking`.
     pub keys: ReorderKeys,
+    /// Pointer drops stay between complete subtrees of the grabbed row's actual parent.
+    pub siblings_only: bool,
 }
 
 impl ReorderRule {
+    /// Restricts drops to gaps between complete sibling subtrees of the grabbed row.
+    #[must_use]
+    pub const fn siblings_only(mut self) -> Self {
+        self.siblings_only = true;
+        self
+    }
+
     /// A rule that only moves.
     pub const fn new() -> Self {
-        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking }
+        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false }
     }
 
     /// The key scheme that reorders the items.
@@ -207,6 +227,12 @@ pub struct CollectionProps {
     pub select: SelectMode,
     /// Whether and how items reorder.
     pub reorder: Option<ReorderRule>,
+    /// Whether an initial row drag selects an unselected grabbed row.
+    pub drag_selection: DragSelection,
+    /// Which rows the row drag carries; other selection actions are unaffected.
+    pub drag_scope: DragScope,
+    /// An optional host keyboard lead, containing an `Option<Key>`; absent, the collection retains its own lead.
+    pub keyboard_lead: Option<Arc<dyn Any + Send + Sync>>,
     /// The item step runs rename through `Collection::rename_editor`.
     pub rename: bool,
     /// A double click on this column of a renamable item opens its rename editor instead of activating it.
@@ -260,8 +286,8 @@ pub struct CollectionProps {
     pub marquee: bool,
     /// Delete and Backspace at the lead report `CollectionEvent::Delete`.
     pub deletable: bool,
-    /// Where a deletable collection takes Delete and Backspace.
-    pub delete_target: DeleteTarget,
+    /// The item keys the collection also takes while the pointer is over it.
+    pub hover_keys: HoverKeys,
     /// Map a row drag to the payloads that other drop targets take (8.4), one per type. A map starts row drags by
     /// itself, with or without a reorder rule.
     pub drag_payloads: Vec<DragPayload>,
@@ -357,11 +383,35 @@ impl Default for CollectionProps {
 }
 
 impl CollectionProps {
+    /// Chooses whether an unselected grabbed row is selected on the initial drag start.
+    #[must_use]
+    pub const fn drag_selection(mut self, selection: DragSelection) -> Self {
+        self.drag_selection = selection;
+        self
+    }
+
+    /// Chooses whether a drag carries the selection or just the grabbed row.
+    #[must_use]
+    pub const fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.drag_scope = scope;
+        self
+    }
+
+    /// Supplies the host's keyboard lead for this pass; `None` explicitly clears it.
+    #[must_use]
+    pub fn keyboard_lead<K: Send + Sync + 'static>(mut self, lead: Option<K>) -> Self {
+        self.keyboard_lead = Some(Arc::new(lead));
+        self
+    }
+
     /// Collection props with every setting at its default.
     pub const fn new() -> Self {
         CollectionProps {
             select: SelectMode::None,
             reorder: None,
+            drag_selection: DragSelection::Preserve,
+            drag_scope: DragScope::Selection,
+            keyboard_lead: None,
             rename: false,
             rename_column: None,
             slow_click_rename: false,
@@ -385,7 +435,7 @@ impl CollectionProps {
             item_keys: ItemKeys::Own,
             marquee: false,
             deletable: false,
-            delete_target: DeleteTarget::Focus,
+            hover_keys: HoverKeys::NONE,
             drag_payloads: Vec::new(),
             drag_count: None,
             drag_preview: RowPreview::Badge,
@@ -619,10 +669,10 @@ impl CollectionProps {
         self
     }
 
-    /// Sets where a deletable collection takes Delete and Backspace.
+    /// Sets the item keys the collection also takes while the pointer is over it ([`HoverKeys`]).
     #[must_use]
-    pub const fn delete_target(mut self, target: DeleteTarget) -> Self {
-        self.delete_target = target;
+    pub const fn hover_keys(mut self, keys: HoverKeys) -> Self {
+        self.hover_keys = keys;
         self
     }
 

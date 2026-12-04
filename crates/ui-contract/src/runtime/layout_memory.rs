@@ -528,6 +528,21 @@ pub(crate) fn note_typical(ctx: &Context, kind: Id, size: Vec2) {
     });
 }
 
+/// Stores `baseline`, the distance from the top of the control of the labeled row `row` to its first baseline, for the
+/// next pass's label placement. With the control's `size`, it also notes the baseline for the first appearance of
+/// later rows with a control of that size ([`control_baseline_kind`]).
+pub(crate) fn record_control_baseline(ctx: &Context, row: Id, size: Option<craft_theme::ControlSize>, baseline: f32) {
+    record(ctx, crate::runtime::memory::sub(row, "baseline"), Vec2::new(0.0, baseline));
+    if let Some(size) = size {
+        note_typical(ctx, control_baseline_kind(size), Vec2::new(0.0, baseline));
+    }
+}
+
+/// The key the baselines of the controls of `size` are noted under ([`typical`]).
+pub(crate) fn control_baseline_kind(size: craft_theme::ControlSize) -> Id {
+    crate::runtime::memory::unique(("label control baseline", size))
+}
+
 /// This pass placed the block `id` by `size`, which it took from elsewhere (a block of the same kind, [`typical`]),
 /// where the entry under `id` holds no size yet: [`record`] compares the real size with `size`, as it compares a size
 /// from the last pass, so a first appearance that measures what the placement assumed asks no discard pass. It
@@ -1066,6 +1081,28 @@ pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
 }
 
+/// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.
+pub(crate) fn run_key_matches<K: Send + Sync + 'static>(ctx: &Context, id: Id, matches: impl FnOnce(&K) -> bool) -> bool {
+    with(ctx, &Moment::of(ctx), |memory| memory.kept.get(&id).and_then(|kept| kept.transcript.key.downcast_ref::<K>()).is_some_and(matches))
+}
+
+/// The individual measurements in the body's transcript and its nested bodies, ordered by component id.
+pub(crate) fn content_measurements(ctx: &Context, body: Id) -> Vec<(Id, Vec<Vec2>)> {
+    with(ctx, &Moment::of(ctx), |memory| {
+        let mut content = Vec::new();
+        let mut pending = memory.kept.get(&body).map(|kept| kept.transcript.clone()).into_iter().collect::<Vec<_>>();
+        while let Some(transcript) = pending.pop() {
+            content.extend(transcript.leaves.iter().map(|(id, leaf)| (*id, leaf.calls.iter().map(|call| call.took).collect())));
+            pending.extend(transcript.items.iter().filter_map(|item| match item {
+                Item::Body(_, transcript) => Some(transcript.clone()),
+                _ => None,
+            }));
+        }
+        content.sort_unstable_by_key(|(id, _)| id.value());
+        content
+    })
+}
+
 /// Opens the measuring run of `body`: what it hands forward until `end_measure` becomes its transcript.
 pub(crate) fn begin_measure(ctx: &Context, body: Id) {
     let moment = Moment::of(ctx);
@@ -1401,6 +1438,7 @@ pub(crate) mod guard {
         ("runtime::env::system::Source", "OS appearance: read; written by install, the input hook and the host's reader"),
         ("runtime::frame::FrameState", "frame state: read"),
         ("runtime::frame::ViewportRecord", "viewport record: read"),
+        ("runtime::frame::Prunes", "per-viewport record prunes: cache; a record type registers the same prune whichever run first uses it"),
         ("runtime::windows::Shared", "window shells: read"),
         ("runtime::windows::Record", "window records: read"),
         ("runtime::windows::hit::Exclusive", "exclusive windows: read"),

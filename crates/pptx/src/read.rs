@@ -165,7 +165,12 @@ pub(crate) struct Src<'s, 'a>(pub &'s mut Imp<'a>, pub &'s Part);
 
 impl Source for Src<'_, '_> {
     fn rel(&self, id: &str) -> Option<part::Rel> {
-        self.1.rels.by_id(id).map(|r| part::Rel { target: r.target.clone(), external: r.external })
+        self.1.rels.by_id(id).map(|r| {
+            // A bare fragment (`#_ftn1`) names a place, not a part: keep it as written, since
+            // resolving it gives only this part's folder.
+            let fragment = !r.external && r.target_raw.starts_with('#');
+            part::Rel { target: if fragment { r.target_raw.clone() } else { r.target.clone() }, external: r.external }
+        })
     }
     fn media(&mut self, target: &str, external: bool) -> Option<MediaId> {
         if external { Some(self.0.media_link(target)) } else { self.0.media_for(target) }
@@ -575,6 +580,7 @@ fn read_presentation_settings(imp: &mut Imp, p: &mut Presentation, pres_part: &P
         p.notes_size = Size::new(sane_len(w, 540.0), sane_len(h, 720.0));
     }
     p.first_slide_number = pres_el.attr_local("firstSlideNum").and_then(value::to_u32_lossy).unwrap_or(1).min(9999);
+    p.save_subset_fonts = pres_el.attr_local("saveSubsetFonts").and_then(value::to_bool).unwrap_or(false);
     if let Some(dts) = pres_el.child(Local("defaultTextStyle")) {
         p.default_text_style = dml::list_style(&mut Src(imp, pres_part), dts);
     }

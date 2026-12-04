@@ -597,31 +597,36 @@ impl CropGuide {
     pub const ALL: [CropGuide; 6] = [Self::Thirds, Self::Grid, Self::Diagonal, Self::Triangle, Self::GoldenRatio, Self::GoldenSpiral];
 
     /// How many distinct orientations `next_orientation` steps through: the Triangle's diagonal runs either way, the
-    /// Golden Spiral winds into any of the four corners; the others are symmetric.
+    /// Golden Spiral starts in any of the four corners and winds either way round; the others are symmetric.
     pub fn orientations(self) -> u8 {
         match self {
             Self::Triangle => 2,
-            Self::GoldenSpiral => 4,
+            Self::GoldenSpiral => 8,
             _ => 1,
         }
     }
 
-    /// The next guide (O); the orientation starts over at 0.
+    /// How many values the orientation counter takes. Triangle and Golden Spiral share the one counter: it wraps after
+    /// the spiral's last orientation, and the Triangle reads it modulo its two (the reference application).
+    pub const ORIENTATIONS: u8 = 8;
+
+    /// The next guide (O); the orientation counter is the caller's and stays as it is.
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
         Self::ALL.get((i + 1) % Self::ALL.len()).copied().unwrap_or_default()
     }
 
-    /// The guide's next orientation (Shift+O) after `orientation`; a symmetric guide stays at 0 and a stray value
-    /// comes back in range.
+    /// The shared orientation counter after Shift+O on this guide: Triangle and Golden Spiral count it on, wrapping
+    /// after [`ORIENTATIONS`](Self::ORIENTATIONS) values; a symmetric guide leaves it as it is. A stray value comes
+    /// back in range.
     pub fn next_orientation(self, orientation: u8) -> u8 {
-        let n = self.orientations().max(1);
-        (orientation % n + 1) % n
+        let o = orientation % Self::ORIENTATIONS;
+        if self.orientations() > 1 { (o + 1) % Self::ORIENTATIONS } else { o }
     }
 
     /// The guide's polylines for a frame `w` x `h` screen points, in its unit square (0..1 along its top edge, 0..1
-    /// down its left edge), so one geometry maps onto an upright or a turned frame. The Grid guide has cells of
-    /// about `grid_step` points and at most `grid_max` lines per axis. `orientation` is taken modulo
+    /// down its left edge), so one geometry maps onto an upright or a turned frame. The Grid guide has square cells of
+    /// `grid_step` points centred in the frame as [`turn_grid`] lays them out, and at most `grid_max` lines per axis. `orientation` is taken modulo
     /// [`orientations`](Self::orientations). Sizes under 1 point or not finite give no lines.
     pub fn guides(self, orientation: u8, w: f64, h: f64, grid_step: f64, grid_max: usize) -> Vec<Vec<Point>> {
         if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 {
@@ -633,19 +638,13 @@ impl CropGuide {
             Self::Thirds => cross(&[1.0 / 3.0, 2.0 / 3.0]),
             Self::GoldenRatio => cross(&[1.0 - INV_PHI, INV_PHI]),
             Self::Grid => {
-                let axis = |len: f64, vertical: bool| -> Vec<Vec<[f64; 2]>> {
-                    // Square cells of about `grid_step` on screen, at most `grid_max` lines per axis.
-                    let n = ((len / grid_step.max(1.0)) as usize).clamp(2, grid_max.max(2));
-                    (1..n)
-                        .map(|i| {
-                            let f = i as f64 / n as f64;
-                            if vertical { seg([f, 0.0], [f, 1.0]) } else { seg([0.0, f], [1.0, f]) }
-                        })
-                        .collect()
-                };
-                let mut v = axis(w, true);
-                v.extend(axis(h, false));
-                v
+                // Square cells of `grid_step` on screen laid out as the turn grid's: counted from the frame's centre,
+                // none on the outline. A frame that would take more than `grid_max` lines on a side gets cells of a
+                // whole number of steps, the same on both axes so they stay square.
+                let step = grid_step.max(1.0);
+                let most = w.max(h) / step / grid_max.max(1) as f64;
+                let step = step * most.ceil().max(1.0);
+                turn_grid(w, h, step, Rect::new(0.0, 0.0, w, h)).into_iter().map(|l| l.into_iter().map(|p| [p.x, p.y]).collect()).collect()
             }
             Self::Diagonal => {
                 // 45 degrees on screen from each corner until the line meets the far edge.
@@ -666,21 +665,51 @@ impl CropGuide {
                 };
                 vec![seg([0.0, 0.0], [1.0, 1.0]), seg([1.0, 0.0], [t, t]), seg([0.0, 1.0], [s, s])]
             }
-            Self::GoldenSpiral => vec![golden_spiral()],
+            Self::GoldenSpiral => vec![golden_spiral(w, h)],
         };
         let o = orientation % self.orientations().max(1);
-        let (fx, fy) = (o & 1 != 0, o & 2 != 0);
+        // (swap x and y, mirror x, mirror y), applied in that order. The spiral's order is the reference
+        // application's: its transposed forms, whose big arc spans the frame's height, come between the base and its
+        // mirror images.
+        let (swap, fx, fy) = match (self, o) {
+            (Self::GoldenSpiral, 1) => (true, true, false),
+            (Self::GoldenSpiral, 2) => (true, false, false),
+            (Self::GoldenSpiral, 3) => (true, false, true),
+            (Self::GoldenSpiral, 4) => (true, true, true),
+            (Self::GoldenSpiral, 5) => (false, false, true),
+            (Self::GoldenSpiral, 6) => (false, true, true),
+            (Self::GoldenSpiral, 7) => (false, true, false),
+            _ => (false, o & 1 != 0, o & 2 != 0),
+        };
         lines
             .into_iter()
-            .map(|l| l.into_iter().map(|[x, y]| Point::new(if fx { 1.0 - x } else { x }, if fy { 1.0 - y } else { y })).collect())
+            .map(|l| {
+                l.into_iter()
+                    .map(|[x, y]| {
+                        let (x, y) = if swap { (y, x) } else { (x, y) };
+                        Point::new(if fx { 1.0 - x } else { x }, if fy { 1.0 - y } else { y })
+                    })
+                    .collect()
+            })
             .collect()
     }
 }
 
+/// How far, in screen points, a Golden Spiral chord may stray from its arc: a fraction of a pixel even on a high-density
+/// display, so the arcs read as smooth curves.
+const SPIRAL_SAG: f64 = 0.1;
+
+/// The most segments one Golden Spiral arc gets, so a frame zoomed far past the screen keeps a bounded path.
+const SPIRAL_MAX_STEPS: f64 = 1024.0;
+
 /// The golden spiral: quarter arcs through nested golden rectangles, squares cut off the left, top, right and bottom
-/// in turn, winding in towards the lower right. Stretched to the unit square.
-fn golden_spiral() -> Vec<[f64; 2]> {
-    const STEPS: usize = 12;
+/// in turn, winding in towards the lower right. Stretched to the unit square of a `w` x `h` point frame; each arc
+/// gets enough segments for its size on screen that no chord strays more than [`SPIRAL_SAG`] from the curve
+/// (photocraft#17674).
+fn golden_spiral(w: f64, h: f64) -> Vec<[f64; 2]> {
+    // An arc in this phi x 1 space is a quarter ellipse with radii s * w / phi and s * h on screen. A chord over an
+    // angle step d strays at most r * d^2 / 8 from it, r the larger radius.
+    let (sx, sy) = (w / PHI, h);
     // The remaining rectangle [x0, y0, x1, y1] in a phi x 1 space, and the spiral's current point.
     let mut r = [0.0f64, 0.0, PHI, 1.0];
     let mut p = [0.0f64, 1.0];
@@ -718,8 +747,12 @@ fn golden_spiral() -> Vec<[f64; 2]> {
         } else if da < -std::f64::consts::PI {
             da += std::f64::consts::TAU;
         }
-        for k in 1..=STEPS {
-            let a = a0 + da * k as f64 / STEPS as f64;
+        let radius = s * sx.max(sy);
+        let steps = (da.abs() / (8.0 * SPIRAL_SAG / radius).sqrt()).ceil().clamp(2.0, SPIRAL_MAX_STEPS);
+        // In range by the clamp; a NaN (an unbounded frame) takes the most.
+        let steps = if steps.is_nan() { SPIRAL_MAX_STEPS as usize } else { steps as usize };
+        for k in 1..=steps {
+            let a = a0 + da * k as f64 / steps as f64;
             pts.push([centre[0] + s * a.cos(), centre[1] + s * a.sin()]);
         }
         p = end;

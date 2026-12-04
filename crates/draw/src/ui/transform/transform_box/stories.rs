@@ -2,19 +2,26 @@
 //! Ellipse tool's centre mark, the rotate handle and the Line tool's live-line controls, with box or free ends, the
 //! corner-only and side-only handle sets, sides grabbed along an edge band, and the rotate knob.
 
-use super::{BOX, EDGE, LINE_END, LineEnd, LineEnds, LineLook, ROTATE_HANDLE, RotateZone, TransformBox, TransformBoxOutput, TransformReach};
+use super::{BOX, BoxLook, EDGE, LINE_END, LineEnd, LineEnds, LineLook, ROTATE_HANDLE, RotateZone, TransformBox, TransformBoxOutput, TransformReach};
 use craft_behavior::GesturePhase;
-use craft_behavior::geometry::quad::{BoxHandles, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
+use craft_behavior::geometry::quad::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::DataColor;
 use craft_ui::testing::canvas_story::{OUTLINE, StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document, show_quad};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Color32, Ui, vec2};
+
+#[story(TransformBox<'static>, covers = [Default], drive = Drive::Never)]
+fn locked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    on_canvas(ui, data, |state| {
+        free_box(state).enabled(false).rotate_zone(RotateZone::Knob).rules(BoxRules::default().with_allow(BoxAllow::new(false, false, false)))
+    })
+}
 
 /// The picture before any transform, in document units.
 const PICTURE: DocRect = DocRect::new(200.0, 120.0, 440.0, 280.0);
@@ -177,6 +184,19 @@ fn live_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TransformBox<'static>, covers = [Default], drive = Drive::Drag(Grip::part(ROTATE_HANDLE.at(0)).toward(vec2(1.0, 0.0))))]
 fn rotate_handle(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(ui, data, |state| free_box(state).reference_point(true).rotate_zone(RotateZone::Handle))
+}
+
+/// A slide editor's selection in the document look: round handles, a thin neutral frame and the circular-arrow rotate
+/// handle on its stem.
+#[story(TransformBox<'static>, covers = [Default], drive = Drive::Drag(Grip::part(ROTATE_HANDLE.at(0)).toward(vec2(1.0, 0.0))))]
+fn document_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    on_canvas(ui, data, |state| free_box(state).reference_point(false).rotate_zone(RotateZone::Handle).look(BoxLook::Document))
+}
+
+/// The document look of a text frame being edited: the frame in dashes, no rotate handle.
+#[story(TransformBox<'static>, covers = [Default])]
+fn document_look_editing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    on_canvas(ui, data, |state| TransformBox::text_frame("Text frame", state, PICTURE).look(BoxLook::DocumentEditing))
 }
 
 /// A live line whose ends are free points: dragging an end moves only that end, at any angle, and the story commits
