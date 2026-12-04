@@ -13,7 +13,7 @@ pub(crate) mod value;
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed, Value};
-use craft_theme::{ColorModel, ModelValues, Srgba, builtin_models};
+use craft_theme::{ColorModel, LabModel, ModelValues, Srgba, builtin_models};
 use craft_ui::contract::{Bind, BindMut, BodyCx, EditResponse, Outcome, Props as _, Remember as _, ShowContainer};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Label;
@@ -233,8 +233,10 @@ struct Pass<'a> {
     web: bool,
     /// The compare block's current half: the host's colour, or the colour at the first show.
     compare: Mixed<PickedColor>,
-    /// Whether the hex field takes the focus in this pass: the picker's first show.
-    focus_hex: bool,
+    /// Whether a field takes the initial focus in this pass.
+    initial_focus: bool,
+    /// Whether the Lab lightness field is the initial field instead of hex.
+    lab_lightness_first: bool,
 }
 
 impl Pass<'_> {
@@ -320,6 +322,9 @@ pub struct ColorPicker<'a> {
     /// The Compact rows' model, held by the host; kept per picker without it.
     #[prop]
     shown_model: Option<Bind<'a, Option<&'static str>>>,
+    /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
+    #[prop]
+    focus_lab_lightness: bool,
 }
 
 impl<'a> ColorPicker<'a> {
@@ -342,6 +347,7 @@ impl<'a> ColorPicker<'a> {
             constrain: None,
             sampled: None,
             shown_model: None,
+            focus_lab_lightness: false,
         }
     }
 
@@ -401,6 +407,7 @@ impl<'a> ColorPicker<'a> {
             constrain,
             sampled,
             mut shown_model,
+            focus_lab_lightness,
         } = self;
         let full = layout == ColorPickerLayout::Full;
         let models: Vec<&'a dyn ColorModel> = models
@@ -424,6 +431,7 @@ impl<'a> ColorPicker<'a> {
             mode: mode.as_mut().map(|held| held.reborrow()),
             web: web_colors.as_mut().map(|held| held.reborrow()),
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
+            focus_lab_lightness,
             constrain,
             sampled,
             compare,
@@ -450,6 +458,7 @@ struct Run<'s, 'a> {
     web: Option<BindMut<'s, bool>>,
     /// The host's model of the Compact rows; without it `Memo.model` holds it.
     shown_model: Option<BindMut<'s, Option<&'static str>>>,
+    focus_lab_lightness: bool,
     constrain: Option<ColorConstraint<'a>>,
     sampled: Option<Srgba>,
     /// The host's compare colour.
@@ -490,7 +499,8 @@ impl<'a> Run<'_, 'a> {
         let held_model = self.shown_model.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied()).flatten();
         let wanted = if self.shown_model.is_some() { held_model } else { memo.model };
         let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
-        let focus_hex = first_show && body.resolved.enabled;
+        let initial_focus = first_show && body.resolved.enabled;
+        let lab_lightness_first = self.full && self.focus_lab_lightness && self.models.iter().any(|model| model.id() == LabModel.id());
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
         let first = if first_show { held } else { memo.first };
         {
@@ -511,7 +521,7 @@ impl<'a> Run<'_, 'a> {
             self.set(body, next);
         }
 
-        let pass = Pass { shown: self.latest, empty, rules: rules.clone(), mode, model, web: held_web, compare, focus_hex };
+        let pass = Pass { shown: self.latest, empty, rules: rules.clone(), mode, model, web: held_web, compare, initial_focus, lab_lightness_first };
         let mut got = Collected { empty, ..Collected::default() };
         self.parts.run(ui, &pass, &mut got);
 

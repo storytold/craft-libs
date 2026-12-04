@@ -300,6 +300,7 @@ pub struct ColorPickerDialog {
     memory: ColorPickerMemory,
     pending_swatch: Option<PickedColor>,
     pending_screen: Option<ScreenPickGesture>,
+    focus_lab_lightness: bool,
     requests: HostRequests,
     sampling: bool,
     sample: Option<Srgba>,
@@ -483,6 +484,7 @@ impl ColorPickerDialog {
             memory: ColorPickerMemory::default(),
             pending_swatch: None,
             pending_screen: None,
+            focus_lab_lightness: false,
             requests: HostRequests::new(),
             sampling: false,
             sample: None,
@@ -650,6 +652,13 @@ impl ColorPickerDialog {
     #[must_use]
     pub fn canvas(mut self, canvas: Id) -> ColorPickerDialog {
         self.canvas = Some(canvas);
+        self
+    }
+
+    /// Opens the full picker with the Lab lightness field focused and selected instead of the hex field.
+    #[must_use]
+    pub fn focus_lab_lightness(mut self) -> Self {
+        self.focus_lab_lightness = true;
         self
     }
 
@@ -985,6 +994,7 @@ impl StackDialog for ColorPickerDialog {
             screen_busy,
             sample,
             pending_screen,
+            focus_lab_lightness,
             open,
             layout,
             standard,
@@ -1055,7 +1065,8 @@ impl StackDialog for ColorPickerDialog {
                     .web_colors(Bind::bound(&mut memory.web_colors))
                     .warnings(warnings)
                     .eyedropper(screen)
-                    .eyedropper_busy(busy);
+                    .eyedropper_busy(busy)
+                    .focus_lab_lightness(*focus_lab_lightness);
                 if let Some(sampled) = sampled {
                     picker = picker.sampled(sampled);
                     sample_processed = true;

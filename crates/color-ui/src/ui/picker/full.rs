@@ -1,7 +1,7 @@
 //! The Full layout of `ColorPicker`: the Color Picker dialog's fixed arrangement.
 
 use craft_behavior::{ColumnWidth, Mixed, NavShape};
-use craft_theme::{ColorModel, HsbModel, RgbModel};
+use craft_theme::{ColorModel, HsbModel, LabModel, RgbModel};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, FieldLayout, FooterSlot, Gap, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::display::{Shade, Text};
@@ -9,6 +9,7 @@ use craft_ui::form::Field;
 use craft_ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::text::{HexField, NumberField, UnitPlacement};
 use egui::Ui;
 
@@ -134,6 +135,7 @@ impl<'a> Body<'a> {
     fn model_rows(&self, ui: &mut Ui, pass: &Pass<'a>, model: &'a dyn ColorModel, choice: ModelChoice<'_>, got: &mut Collected) {
         let ModelChoice { visible, offered, words } = choice;
         let values = pass.shown.values_in(model);
+        let lab_lightness_first = pass.lab_lightness_first && model.id() == LabModel.id();
         for (i, channel) in model.channels().iter().enumerate() {
             let name = channel_name(model, i, visible);
             match offered.iter().find(|mode| mode.model().id() == model.id() && mode.strip() == i).copied() {
@@ -181,7 +183,13 @@ impl<'a> Body<'a> {
                         Some(kind) => field.unit_kind(kind),
                         None => field,
                     };
-                    field.show(ui).edit
+                    let select = lab_lightness_first && i == 0;
+                    let field = if select { field.select_on_focus() } else { field };
+                    let edit = field.show(ui).edit;
+                    if select && pass.initial_focus {
+                        focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+                    }
+                    edit
                 });
                 if let Some(unit) = &unit {
                     Text::new(Label::from(unit.clone())).shade(Shade::Muted).show(ui);

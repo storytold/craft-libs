@@ -142,7 +142,7 @@ impl<'a> Body<'a> {
             None => field,
         }
         .show(ui);
-        if pass.focus_hex {
+        if pass.initial_focus && !pass.lab_lightness_first {
             focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
         }
         got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_hex(*v, &pass.rules));
