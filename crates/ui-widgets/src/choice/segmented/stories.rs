@@ -128,6 +128,20 @@ fn segmented_pressed_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// The row of an app whose icon toggles take the pressed fill and whose labelled toggles a solid accent tile
+/// (`TextToggleLook`, FilmCraft's): a picked text segment is a labelled toggle and takes the tile.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Labelled toggle look")]
+fn segmented_labelled_toggle_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ActiveLook::Pressed);
+            overrides.values.set(crate::buttons::TextToggleLook::new(ActiveLook::Solid).flat());
+        },
+        |ui| text_row(ui, data, 3, 0, ControlSize::Md),
+    )
+}
+
 /// A strip sized to fill its width: one line, its two segments sharing the width in equal parts, a label too long for
 /// its part cut (with the label as its tooltip), as a source and sequence switcher over a narrow column.
 #[story(Segmented<'static, u8>, covers = [], drive = Drive::Never, group = "Text", title = "Fill width")]
