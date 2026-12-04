@@ -5,7 +5,7 @@ use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, Url, Window};
 pub use crate::pacer::Pacer;
 
 thread_local! {
-    static PACER: std::cell::RefCell<Pacer> = std::cell::RefCell::new(Pacer::new());
+    static PACER: std::cell::RefCell<Pacer> = const { std::cell::RefCell::new(Pacer::new()) };
 }
 
 /// Object-URL lifetime for a requested download; the default is 60 seconds.

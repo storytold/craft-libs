@@ -397,9 +397,9 @@ pub(super) fn close_record(dir: &Path, mode: Mode) {
 // ------------------------------------------------------------------------------- the choice
 
 /// Before this process loads a graphics driver (Windows), test `start`'s mode in a child process
-/// when [`need`] says so, and move `start` to the first mode that passes. `forced`
+/// when `need` says so, and move `start` to the first mode that passes. `forced`
 /// (`--graphics`) tests only that mode; `WGPU_BACKEND` skips the test. `child_args` follow the
-/// mode on the child's command line ([`child_command`]): what the app hands its child, such as
+/// mode on the child's command line (`child_command`): what the app hands its child, such as
 /// the launch profile it runs under; most apps pass none. The error contains the failed modes and
 /// their diagnostics.
 pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>, child_args: &[OsString]) -> Result<(), Vec<(Mode, String)>> {
