@@ -36,6 +36,12 @@ craft_ui::words! {
         midpoint_field: "gradient.midpointField" = "Midpoint";
         /// The Delete button's accessible name and tooltip: "Delete stop".
         delete: "gradient.deleteStop" = "Delete stop";
+        /// The location field's label under `StopFields::Transparency`.
+        position: "gradient.position" = "Position";
+        /// The transparency slider's label under `StopFields::Transparency`.
+        transparency: "gradient.transparency" = "Transparency";
+        /// The remove button's text under `StopFields::Transparency`.
+        remove_stop: "gradient.removeStop" = "Remove stop";
         /// The name of the selected stop's fields.
         stop_fields: "gradient.stopFields" = "Selected stop";
         /// The name of the colour popover.

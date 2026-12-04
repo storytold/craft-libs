@@ -20,7 +20,7 @@ pub(crate) mod shift_step_tests;
 pub(crate) mod stories;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) mod test_rig;
-mod value;
+pub(crate) mod value;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) mod web_hex_tests;
 
@@ -135,6 +135,8 @@ pub struct ColorPickerOutput {
     pub screen_pick: Option<ScreenPickGesture>,
     /// Input a field committed in this pass that was held to its range: the host shows the range alert.
     pub held: Option<HeldInput>,
+    /// The compare block's current half was activated this pass.
+    pub restored: bool,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -210,6 +212,7 @@ struct Collected {
     edits: EditEvents<PickedColor>,
     /// Colours the compare swatch and the warning chips set.
     clicks: Vec<PickedColor>,
+    restored: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
     /// The mode the "Field shows" group picked.
@@ -474,8 +477,8 @@ impl<'a> ColorPicker<'a> {
             events: EditEvents::new(),
         };
         let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, held) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, held }
+        let (events, screen_pick, held, restored) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, held, restored }
     }
 }
 
@@ -505,7 +508,7 @@ struct Run<'s, 'a> {
 }
 
 impl<'a> Run<'_, 'a> {
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, Option<HeldInput>) {
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, Option<HeldInput>, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -513,7 +516,9 @@ impl<'a> Run<'_, 'a> {
             Some(held) => held.read(&mut *body).and_then(|held| held.same().copied()).unwrap_or(false),
             None => memo.web,
         };
-        let rules = Rules { web: held_web, constrain: self.constrain.clone() };
+        let exact_rgb =
+            self.models.iter().copied().find(|model| model.id() == "rgb" && model.channel_precision() == craft_theme::ChannelPrecision::Float32);
+        let rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb };
 
         // The Full layout shows a mode its models offer.
         if self.full {
@@ -573,9 +578,9 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().web = on,
             }
             if on {
-                let snapped_rules = Rules { web: true, constrain: self.constrain.clone() };
+                let snapped_rules = Rules { web: true, constrain: self.constrain.clone(), exact_rgb };
                 let snapped = snapped_rules.apply(self.latest.color);
-                if !snapped.same_rgb8(self.latest.color) {
+                if !snapped_rules.same(snapped, self.latest.color) {
                     let next = self.latest.with_color(snapped, &snapped_rules);
                     self.set(body, next);
                 }
@@ -590,7 +595,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.held)
+        (std::mem::take(&mut self.events), got.screen_pick, got.held, got.restored)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the

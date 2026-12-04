@@ -549,9 +549,15 @@ impl Parser {
                         None => Some(ModePins::default()),
                     };
                     let shape = p.shape(app);
+                    let controls = p.choice(
+                        app,
+                        "controls",
+                        crate::values::ControlDerivation::Preserve,
+                        &[("distinct", crate::values::ControlDerivation::Distinct)],
+                    );
                     match (pins, high_contrast, shape) {
                         (Some(pins), Some(high_contrast), Some(shape)) => {
-                            out.insert(id, AppOverrides { pins, high_contrast, shape });
+                            out.insert(id, AppOverrides { controls, pins, high_contrast, shape });
                             true
                         }
                         _ => false,

@@ -311,6 +311,7 @@ pub struct PressState {
     /// Where a secondary press made during another open press came up on this part in this pass
     /// ([`PressStep::aside`]): a context request beside the running phase, which goes on.
     pub context: Option<Pos2>,
+    dragged: bool,
 }
 
 impl PressState {
@@ -319,7 +320,19 @@ impl PressState {
 
     /// A state in `phase` with no modifiers, sample, capture or aside context request.
     pub const fn new(phase: PressPhase) -> Self {
-        PressState { phase, mods: Mods::NONE, sample: None, captured: false, context: None }
+        PressState { phase, mods: Mods::NONE, sample: None, captured: false, context: None, dragged: false }
+    }
+
+    /// Whether the press has passed slop as a drag.
+    pub const fn with_dragged(mut self, dragged: bool) -> Self {
+        self.dragged = dragged;
+        self
+    }
+
+    /// Whether the press passed slop and began a drag: true from the drag's start until the press ends, a `Cancel`
+    /// of a press that dragged included, so a cancel reader tells it from a press that never moved.
+    pub const fn passed_slop(&self) -> bool {
+        self.dragged
     }
 
     /// The aside secondary press that came up on the part at `at` in this pass.
@@ -584,6 +597,23 @@ impl<T> Open<T> {
         !self.reported || (self.dragging && !self.drag_reported) || self.passing.is_some()
     }
 
+    /// The pointer reached `at`, by a move or by the button going up there: once past `slop` from the press, a target
+    /// that senses a drag starts one, one that clicks and passes its drag waits for its hand-over, and any other loses
+    /// its click. A release with no move before it (the pointer jumped) is judged where it went up, so only a release
+    /// within slop clicks.
+    fn reach(&mut self, at: Pos2, slop: f32) {
+        if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > slop {
+            if self.sense.contains(Sense::DRAG) {
+                self.dragging = true;
+                self.silent = false;
+            } else if self.sense.contains(Sense::CLICK | Sense::PASSES_DRAG) {
+                self.passing = Some(at);
+            } else {
+                self.abandoned = true;
+            }
+        }
+    }
+
     /// A release now is a click.
     fn clicks(&self) -> bool {
         !self.dragging && !self.abandoned && !self.left && self.passing.is_none() && self.sense.contains(Sense::CLICK)
@@ -596,18 +626,37 @@ pub struct PressMachine<T> {
     open: Option<Open<T>>,
     /// The secondary press held beside the open primary press, with its target and start.
     aside: Option<(T, PressStart)>,
+    /// A press [`remove`](Self::remove) ended, with whether it had dragged: the next pass reports its `Cancel`.
+    removed: Option<(T, PressStart, bool)>,
 }
 
 impl<T> Default for PressMachine<T> {
     fn default() -> Self {
-        PressMachine { open: None, aside: None }
+        PressMachine { open: None, aside: None, removed: None }
     }
 }
 
 impl<T: Copy> PressMachine<T> {
     /// A machine with no press.
     pub const fn new() -> Self {
-        PressMachine { open: None, aside: None }
+        PressMachine { open: None, aside: None, removed: None }
+    }
+
+    /// Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next
+    /// [`step`](Self::step), when the owner is shown again, reports its `Cancel` with [`PressCancel::Removed`] once, so
+    /// the owner ends what the press began. A silent press reports nothing.
+    pub fn remove(&mut self) {
+        if let Some(open) = self.open.take()
+            && !open.silent
+        {
+            self.removed = Some((open.target, open.start, open.dragging));
+        }
+        self.aside = None;
+    }
+
+    /// Whether a press [`remove`](Self::remove) ended still waits to report its `Cancel`.
+    pub fn removal_pending(&self) -> bool {
+        self.removed.is_some()
     }
 
     /// The target of the open press.
@@ -668,7 +717,7 @@ impl<T: Copy> PressMachine<T> {
         let mut pos = input.pos;
         // The press released or cancelled in this pass, and whether it was silent: one that ends silent reports nothing.
         let mut released: Option<(T, PressStart, Pos2, bool, bool, bool)> = None;
-        let mut cancelled: Option<(T, PressStart, PressCancel, bool)> = None;
+        let mut cancelled: Option<(T, PressStart, PressCancel, bool, bool)> = None;
         let mut aside: Option<PressAside<T>> = None;
         // A press passed in the last pass that no shape took is abandoned; that pass reported its `Down`.
         if let Some(open) = &mut self.open
@@ -685,29 +734,18 @@ impl<T: Copy> PressMachine<T> {
             released = Some((open.target, open.start, at, open.dragging, click, open.silent));
             self.open = None;
         }
-        if let (Some(reason), Some(open)) = (input.cancel, self.open) {
-            cancelled = Some((open.target, open.start, reason, open.silent));
+        if let Some((target, start, dragging)) = self.removed.take() {
+            cancelled = Some((target, start, PressCancel::Removed, false, dragging));
+        } else if let (Some(reason), Some(open)) = (input.cancel, self.open) {
+            cancelled = Some((open.target, open.start, reason, open.silent, open.dragging));
             self.open = None;
         }
         for event in input.events {
             match *event {
                 PointerEvent::Moved { at, .. } => {
                     pos = at;
-                    if let Some(open) = &mut self.open
-                        && open.released_at.is_none()
-                        && !open.dragging
-                        && !open.abandoned
-                        && open.passing.is_none()
-                        && at.distance(open.start.origin) > input.slop
-                    {
-                        if open.sense.contains(Sense::DRAG) {
-                            open.dragging = true;
-                            open.silent = false;
-                        } else if open.sense.contains(Sense::CLICK | Sense::PASSES_DRAG) {
-                            open.passing = Some(at);
-                        } else {
-                            open.abandoned = true;
-                        }
+                    if let Some(open) = &mut self.open {
+                        open.reach(at, input.slop);
                     }
                 }
                 PointerEvent::Gone => {
@@ -717,11 +755,14 @@ impl<T: Copy> PressMachine<T> {
                 }
                 PointerEvent::Pressed { button, pos: at, time, clicks } => {
                     pos = at;
-                    // A release held for the next pass gives way to a new press; it ends in this pass.
+                    // A release held for the next pass gives way to a new press; it ends in this pass. A drag whose
+                    // start that pass still owed was never reported, so the release is no drag either: every part reads
+                    // `Down`, a `Release`, or `DragStart` then `Drag`, never a drag's end that never began. The press's
+                    // target hears where the button went up in `Release::pos`, and no click is at that distance.
                     if let Some(open) = self.open
                         && let Some((up, click)) = open.released_at
                     {
-                        released = Some((open.target, open.start, up, open.dragging, click, open.silent));
+                        released = Some((open.target, open.start, up, open.drag_reported, click, open.silent));
                         self.open = None;
                     }
                     // A secondary press during an open primary press goes beside it, to the context target `pick` gives
@@ -788,6 +829,9 @@ impl<T: Copy> PressMachine<T> {
                     if self.open.is_some_and(|open| open.start.button != button || open.released_at.is_some()) {
                         continue;
                     }
+                    if let Some(open) = &mut self.open {
+                        open.reach(at, input.slop);
+                    }
                     if let Some(open) = &mut self.open
                         && open.owes_phase()
                     {
@@ -807,12 +851,12 @@ impl<T: Copy> PressMachine<T> {
             self.aside = None;
         }
         let quiet = PressStep { aside, ..PressStep::default() };
-        if let Some((target, start, reason, silent)) = cancelled {
+        if let Some((target, start, reason, silent, dragged)) = cancelled {
             if silent {
                 return quiet;
             }
             let phase = PressPhase::Cancel { start, reason };
-            return PressStep { target: Some(target), phase: Some(phase), ..quiet };
+            return PressStep { target: Some(target), phase: Some(phase), dragging: dragged, ..quiet };
         }
         if let Some((target, start, at, was_dragging, click, silent)) = released {
             if silent {
@@ -957,6 +1001,28 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// A cancelled press reports whether it had begun a drag, so a cancel reader tells a drag that is abandoned from a
+    /// press that never moved.
+    #[test]
+    fn a_cancel_reports_whether_the_press_had_dragged() {
+        let cancel = |moved: bool| {
+            let mut machine = PressMachine::new();
+            let at = pos2(0.0, 0.0);
+            let mut step = |events: &[PointerEvent], cancel| {
+                let input = PassInput::new(events, SLOP, at, true).cancel(cancel);
+                machine.step(input, |_, _| Some(PressPick::new(1u8, Sense::DRAG)))
+            };
+            step(&[press(0.0, 1.0)], None);
+            if moved {
+                step(&[PointerEvent::Moved { at: pos2(40.0, 0.0), sample: None }], None);
+            }
+            step(&[], Some(PressCancel::Escape))
+        };
+        let (dragged, still) = (cancel(true), cancel(false));
+        assert!(matches!(dragged.phase, Some(PressPhase::Cancel { .. })) && dragged.dragging);
+        assert!(matches!(still.phase, Some(PressPhase::Cancel { .. })) && !still.dragging);
     }
 
     /// A press of the held button, where nothing takes a press (a modal opened over the drag's target), leaves the open
@@ -1113,5 +1179,137 @@ mod tests {
         assert_eq!(end.target, Some(1));
         assert!(matches!(end.phase, Some(PressPhase::Release { click: false, .. })), "{:?}", end.phase);
         assert_eq!(end.activated, None);
+    }
+
+    /// A release past slop with no move before it (the pointer jumped while the button was down) reads as a move there
+    /// and a release: it does what a move past slop and a release in one pass do, for every sense. A target that drags
+    /// starts its drag and ends it, with no click.
+    #[test]
+    fn a_jump_release_past_slop_starts_and_ends_a_drag() {
+        let sense = Sense::CLICK | Sense::DRAG;
+        let (far, near) = (SLOP * 4.0, SLOP / 2.0);
+        let jumped = phases(&[&[press(0.0, 1.0)], &[up(far)], &[]], sense);
+        assert_eq!(jumped, phases(&[&[press(0.0, 1.0)], &[moved(far), up(far)], &[]], sense), "a jump is a move and a release");
+        assert_eq!(jumped, "D S R", "the drag starts where the button went up, then ends with no click");
+        assert_eq!(phases(&[&[press(0.0, 1.0)], &[up(near)]], sense), "D R!", "a jump within slop still clicks");
+
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], sense);
+        let start = pass(&mut machine, &[up(far)], sense);
+        assert!(matches!(start.phase, Some(PressPhase::DragStart { pos, .. }) if pos == pos2(far, 0.0)), "{:?}", start.phase);
+        assert!(machine.release_held(), "the release waits for the owed DragStart");
+        let end = pass(&mut machine, &[], sense);
+        assert!(matches!(end.phase, Some(PressPhase::Release { pos, click: false, .. }) if pos == pos2(far, 0.0)), "{:?}", end.phase);
+        assert!(end.dragging, "the release ends a drag");
+        assert_eq!(end.activated, None, "a jump release past slop is no click");
+    }
+
+    /// A jump release past slop on a target that clicks and passes its drag passes the press as a move past slop does:
+    /// the pass reports it in `passes`, a shape below that takes it drags and releases with no click, and a press no
+    /// shape takes is abandoned with no click.
+    #[test]
+    fn a_jump_release_past_slop_on_a_part_that_passes_its_drag_passes_the_press() {
+        let far = SLOP * 4.0;
+        let origin = pos2(0.0, 0.0);
+        for events in [&[up(far)][..], &[moved(far), up(far)][..]] {
+            // No shape takes the press: the next pass abandons it, and its release is no click.
+            let mut machine = PressMachine::new();
+            passing_pass(&mut machine, &[press(0.0, 1.0)]);
+            let passed = passing_pass(&mut machine, events);
+            assert_eq!(passed.passes.map(|start| start.origin), Some(origin), "{events:?}: {passed:?}");
+            assert!(matches!(passed.phase, Some(PressPhase::Held { .. })) && passed.activated.is_none(), "{events:?}: {passed:?}");
+            let end = passing_pass(&mut machine, &[]);
+            assert_eq!(end.target, Some(1));
+            assert!(matches!(end.phase, Some(PressPhase::Release { click: false, .. })), "{events:?}: {:?}", end.phase);
+            assert_eq!(end.activated, None, "{events:?}: a passed press no shape took is no click");
+
+            // The shape below takes it: it starts the drag where the button went up and ends it with no click.
+            let mut machine = PressMachine::new();
+            passing_pass(&mut machine, &[press(0.0, 1.0)]);
+            assert!(passing_pass(&mut machine, events).passes.is_some(), "{events:?}");
+            let handed = machine.hand_over(2, Sense::DRAG).expect("the shape below takes the drag");
+            assert_eq!(handed.target, Some(2));
+            assert!(
+                matches!(handed.phase, Some(PressPhase::DragStart { start, pos }) if start.origin == origin && pos == pos2(far, 0.0)),
+                "{events:?}: {:?}",
+                handed.phase
+            );
+            let end = passing_pass(&mut machine, &[]);
+            assert_eq!(end.target, Some(2));
+            assert!(matches!(end.phase, Some(PressPhase::Release { click: false, .. })), "{events:?}: {:?}", end.phase);
+            assert_eq!(end.activated, None, "{events:?}: a passed press is no click");
+        }
+        assert_eq!(phases(&[&[press(0.0, 1.0)], &[up(SLOP / 2.0)]], PASSES), "D R!", "a jump within slop is the shape's click");
+    }
+
+    /// A press whose button jumped far and came up in a batch that also pressed again: the release ends the press in
+    /// that pass, so the `DragStart` the jump owed never comes. The release is then no drag either, and the parts read
+    /// `Down` then a `Release` with no drag between them: a drag's end that never began would leave a part that tracks
+    /// a drag holding a press forever. The new press reports its `Down` in the next pass.
+    #[test]
+    fn a_jump_release_that_gives_way_to_a_new_press_reports_no_drag() {
+        let sense = Sense::CLICK | Sense::DRAG;
+        let far = SLOP * 4.0;
+        let jumped = [up(far), press(far, 1.1)];
+        assert_eq!(phases(&[&[press(0.0, 1.0)], &jumped[..], &[]], sense), "D R D", "the release ends the press with no drag of its own");
+
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], sense);
+        let end = pass(&mut machine, &jumped, sense);
+        assert!(
+            matches!(end.phase, Some(PressPhase::Release { start, pos, click: false }) if start.origin == pos2(0.0, 0.0) && pos == pos2(far, 0.0)),
+            "{:?}",
+            end.phase
+        );
+        assert!(!end.dragging, "the press never reported its drag's start, so its release claims none");
+        assert_eq!(end.activated, None, "a jump release past slop is no click");
+        assert!(!machine.dragging(), "the new press is no drag either");
+        pass(&mut machine, &[], sense);
+        let next = machine.open.map(|open| open.start.origin);
+        assert!(matches!(next, Some(place) if place == pos2(far, 0.0)), "the new press is open from where it went down");
+
+        // A press that did report its drag's start keeps its drag's end, whatever gives way to it.
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], sense);
+        assert!(matches!(pass(&mut machine, &[up(far)], sense).phase, Some(PressPhase::DragStart { .. })), "the jump starts the drag");
+        let end = pass(&mut machine, &[up(far), press(far, 1.3)], sense);
+        assert!(matches!(end.phase, Some(PressPhase::Release { click: false, .. })), "{:?}", end.phase);
+        assert!(end.dragging, "the release ends the drag the part saw start");
+    }
+
+    /// A jump release past slop on a part that clicks and passes its drag reads the same when a new press shares its
+    /// batch: the release ends the press before the move ever passes the drag on, so it reports no drag, and the new
+    /// press opens from where it went down.
+    #[test]
+    fn a_passed_jump_release_that_gives_way_to_a_new_press_reports_no_drag() {
+        let far = SLOP * 4.0;
+        let mut machine = PressMachine::new();
+        passing_pass(&mut machine, &[press(0.0, 1.0)]);
+        let end = passing_pass(&mut machine, &[up(far), press(far, 1.5)]);
+        assert!(matches!(end.phase, Some(PressPhase::Release { pos, click: false, .. }) if pos == pos2(far, 0.0)), "{:?}", end.phase);
+        assert!(!end.dragging, "no shape was ever told the drag started, so its release claims none");
+        assert_eq!(end.activated, None, "a jump release past slop is no click");
+        assert_eq!(machine.target(), Some(1), "the new press is open");
+        assert!(!machine.dragging(), "and it is no drag");
+    }
+
+    /// A jump release past slop on a target that only clicks abandons the click as a move past slop does: the release
+    /// is reported with no click and nothing activates.
+    #[test]
+    fn a_jump_release_past_slop_on_a_click_only_part_abandons_the_click() {
+        let (far, near) = (SLOP * 4.0, SLOP / 2.0);
+        let jumped = phases(&[&[press(0.0, 1.0)], &[up(far)]], Sense::CLICK);
+        assert_eq!(jumped, phases(&[&[press(0.0, 1.0)], &[moved(far), up(far)]], Sense::CLICK), "a jump is a move and a release");
+        assert_eq!(jumped, "D R", "the release is no click");
+        assert_eq!(phases(&[&[press(0.0, 1.0)], &[up(near)]], Sense::CLICK), "D R!", "a jump within slop still clicks");
+
+        let mut machine = PressMachine::new();
+        pass(&mut machine, &[press(0.0, 1.0)], Sense::CLICK);
+        let end = pass(&mut machine, &[up(far)], Sense::CLICK);
+        assert_eq!(end.target, Some(1));
+        assert!(matches!(end.phase, Some(PressPhase::Release { pos, click: false, .. }) if pos == pos2(far, 0.0)), "{:?}", end.phase);
+        assert!(!end.dragging, "a click-only part never drags");
+        assert_eq!(end.activated, None, "the abandoned click activates nothing");
+        assert!(machine.target().is_none(), "the release ends the press");
     }
 }

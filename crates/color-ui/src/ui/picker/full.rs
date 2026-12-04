@@ -99,6 +99,7 @@ impl<'a> Body<'a> {
         if shown.restore
             && let Mixed::Same(current) = pass.compare
         {
+            got.restored = true;
             got.clicks.push(current);
         }
         if let Some(warning) = shown.warning.and_then(|at| self.warnings.get(at)) {
@@ -154,7 +155,7 @@ impl<'a> Body<'a> {
             }
             let letter = words.grid_label.fill(&[("label", channel.label)]);
             let letter: &str = &letter;
-            let rule = ChannelRule::of(channel);
+            let rule = ChannelRule::in_model(model, channel);
             let value = f64::from(values.values[i]);
             let step = rule.step;
             // The unit is the field's kind (typed units, decimals) and its text stands after the field.
@@ -172,6 +173,7 @@ impl<'a> Body<'a> {
                 let edit = Field::new(name.clone()).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
                     let field = NumberField::new(name.clone(), Bind::given(pass.shows(Some(value))))
                         .range(rule.range.clone())
+                        .round_trip_f32(rule.round_trip_f32)
                         .step(rule.step)
                         .stepper(move |from: f64, notches: i32, scale: f64| from + f64::from(notches) * step * scale)
                         .snap_typed(true)

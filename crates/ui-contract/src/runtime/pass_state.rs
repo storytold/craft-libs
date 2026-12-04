@@ -17,6 +17,10 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+/// Identity of one context's pass state, without a reference back to egui's context.
+#[derive(Clone, Default)]
+pub(crate) struct ContextOwner(Arc<()>);
+
 /// A service the pipeline touches on every run: a field of [`PassState`].
 pub(crate) trait PassLocal: Sized + 'static {
     fn cell(state: &PassState) -> &RefCell<Self>;
@@ -31,6 +35,7 @@ macro_rules! pass_state {
         /// The pass-local services of one context, one cell each, so two of them may be borrowed at once.
         #[derive(Default)]
         pub(crate) struct PassState {
+            owner: ContextOwner,
             $($(#[$service_attr])* $service: RefCell<$service_ty>,)*
             $($record: RefCell<PerViewport<$record_ty>>,)*
             $($stamped: RefCell<PerViewport<Stamped<$stamped_ty>>>,)*
@@ -98,6 +103,7 @@ pass_state! {
         fill_leasts: crate::layout::body::FillLeasts,
         row_shortfalls: crate::layout::body::RowShortfalls,
         surface_frames: crate::primitives::SurfaceFrames,
+        held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
         view_fills: crate::layout::body::ViewFills,
         held_widths: crate::layout::body::HeldWidths,
@@ -217,6 +223,32 @@ fn bound(ctx: &Context) -> bool {
     RUNNING.is_set() && RUNNING.with(|entry| entry.ctx == *ctx)
 }
 
+/// Gives an environment its context's identity, not ownership of the context.
+pub(crate) fn context_owner(ctx: &Context) -> ContextOwner {
+    with_state(ctx, |state| state.owner.clone())
+}
+
+/// Routes a detached environment's read to its context on this thread, if held here. An unrelated nested context
+/// is never a substitute. The caller only records the read; it must not start or end a pass here.
+pub(crate) fn with_held_context(owner: &ContextOwner, read: impl FnOnce(&Context)) {
+    let ours = |entry: &Held| Arc::ptr_eq(&owner.0, &entry.state.owner.0);
+    if RUNNING.is_set() && RUNNING.with(ours) {
+        RUNNING.with(|entry| read(&entry.ctx));
+    } else {
+        HELD.with(|held| {
+            if let Some(entry) = held.borrow().entries.iter().find(|entry| ours(entry)) {
+                read(&entry.ctx);
+            }
+        });
+    }
+}
+
+/// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
+/// server or agent link thread never may.
+pub(crate) fn in_pass_here(ctx: &Context) -> bool {
+    bound(ctx) || crate::runtime::frame::running(ctx).is_some()
+}
+
 pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
     let entry = HELD.with(|held| held.try_borrow_mut().ok()?.take(ctx));
     let Some(entry) = entry else { return run() };
@@ -317,20 +349,32 @@ fn with_entry<R>(ctx: &Context, f: impl FnOnce(&Held) -> R) -> Option<R> {
 /// Runs `f` on the context's pass state: inside its component tree, straight from the binding.
 fn with_state<R>(ctx: &Context, f: impl FnOnce(&PassState) -> R) -> R {
     let mut call = Some(f);
-    if RUNNING.is_set()
-        && let Some(out) = RUNNING.with(|entry| if entry.ctx == *ctx { call.take().map(|f| f(&entry.state)) } else { None })
-    {
-        return out;
-    }
-    note_unbound();
     let mut out = None;
-    visit(ctx, &mut |state| {
+    with_state_dyn(ctx, &mut |state| {
         if let Some(f) = call.take() {
             out = Some(f(state));
         }
     });
-    #[expect(clippy::expect_used, reason = "visit calls its callback once on both the held and parked paths")]
+    #[expect(clippy::expect_used, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
     out.expect("the pass state was visited")
+}
+
+/// The body of `with_state` over a callback that is not generic, so it compiles once: calls `f` once on the context's
+/// pass state, straight from the binding inside its component tree.
+fn with_state_dyn(ctx: &Context, f: &mut dyn FnMut(&PassState)) {
+    if RUNNING.is_set()
+        && RUNNING.with(|entry| {
+            let ours = entry.ctx == *ctx;
+            if ours {
+                f(&entry.state);
+            }
+            ours
+        })
+    {
+        return;
+    }
+    note_unbound();
+    visit(ctx, f);
 }
 
 #[cfg(feature = "testing")]
@@ -418,8 +462,10 @@ fn park(held: Held) {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod binding_tests {
-    use super::{PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
+    use super::{Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
+    use crate::runtime::egui::memory::Service;
     use crate::runtime::frame::PassFacts;
+    use crate::runtime::windows::WindowHost;
     use crate::testing::trial;
     use egui::{Context, ViewportId};
 
@@ -486,5 +532,21 @@ pub(crate) mod binding_tests {
         end_running(&outer);
         release(&outer);
         assert!(running(&outer).is_none());
+    }
+
+    /// A timed wake from a thread that runs no pass of the context (the control server's `WindowHost::repaint_in`, as
+    /// an app starts) leaves the context's state with the pass that holds it: the runtime's records live in the pass
+    /// state, so only the pass's thread may touch them.
+    #[trial]
+    fn a_record_first_used_off_the_pass_thread_leaves_the_state_with_the_pass() {
+        let ctx = Context::default();
+        hold(&ctx);
+        let held = address(&ctx);
+        let other = ctx.clone();
+        let woke = std::thread::spawn(move || WindowHost::of(&other).repaint_in(ViewportId::ROOT, 0.5)).join();
+        assert!(woke.is_ok(), "the other thread's wake returns");
+        assert!(Service::<Parked>::run(&ctx, |parked| parked.0.is_none()), "nothing went back to the context meanwhile");
+        assert_eq!(address(&ctx), held, "the pass's thread still holds its state");
+        release(&ctx);
     }
 }
