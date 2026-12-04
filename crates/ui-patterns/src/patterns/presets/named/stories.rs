@@ -1,11 +1,11 @@
 //! Stories of `NamedPresetRow`.
 
-use super::{NameCheck, NamedPresetRow, NamedPresetStyle, PresetError};
+use super::{BuiltInMark, NameCheck, NamedPresetRow, NamedPresetStyle, PresetError};
 use crate::contract::FieldLayout;
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{PickerField, PresetExport, PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState};
 use crate::primitives::FacePaint;
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, with_env};
 use crate::testing::pictures::paint_contour;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -116,4 +116,22 @@ fn named_preset_row_label_above(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
         .built_in(|key| *key == 1)
         .show(ui)
         .into()
+}
+
+/// The sound preset row in a scope whose built-in presets go untagged ([`BuiltInMark::Untagged`]): the built-in pick
+/// reads its name alone, and Delete stays off for it.
+#[story(NamedPresetRow<'static, u32>, covers = [], drive = Drive::Never)]
+fn named_preset_row_untagged(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(trace_rows));
+    let ((preset, state), preset_at) = data.value_at("preset", (Some(1_u32), PresetState::<u32>::new()));
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(BuiltInMark::Untagged);
+        },
+        |ui| {
+            let picker = PresetPicker::new("Preset", preset_at.bind(preset), &rows, preset_at.bind(state)).field(PickerField::Name);
+            NamedPresetRow::new("Preset", picker).style(NamedPresetStyle::Icons).layout(FieldLayout::Above).built_in(|key| *key == 1).show(ui).into()
+        },
+    )
 }
