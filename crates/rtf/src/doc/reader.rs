@@ -36,6 +36,9 @@ pub(super) struct Reader {
     /// The cell border side being described (`\clbrdrt`, `l`, `b`, `r`): its line style, width
     /// and colour follow.
     pub(super) cell_side: Option<char>,
+    /// The cell border sides that a `\pgbrdr` word took the place of, each with the depth of the group it
+    /// did so in: that group's end gives the side back. At most one a group, the first.
+    pub(super) cell_resume: Vec<(usize, char)>,
     /// Page borders read inside a header, footer or note, which are dropped like the rest of its section words.
     pgb_scratch: craft_wordmodel::props::Borders,
     /// Each table row's cell right edges (`\cellx`, twips), for the table's column grid.
@@ -157,8 +160,11 @@ impl Reader {
     /// A page border side is being described: the cell side gives way to it until the group ends.
     pub(super) fn page_border_side(&mut self, side: Option<char>) {
         self.st.page_side = side;
-        if self.cell_side.is_some() {
-            self.st.cell_resume = self.cell_side.take();
+        let depth = self.depth();
+        if let Some(cell) = self.cell_side.take()
+            && self.cell_resume.last().is_none_or(|(d, _)| *d < depth)
+        {
+            self.cell_resume.push((depth, cell));
         }
     }
 
@@ -434,11 +440,11 @@ impl Reader {
             }
         }
         // A page border side in the group took the cell side's place: the cell's is back with the group's end.
-        let resume = self.st.cell_resume.filter(|c| prev.cell_resume != Some(*c));
-        self.st = prev;
-        if resume.is_some() {
-            self.cell_side = resume;
+        let depth = self.depth();
+        if let Some((_, cell)) = self.cell_resume.pop_if(|(d, _)| *d > depth) {
+            self.cell_side = Some(cell);
         }
+        self.st = prev;
         self.after_shape_group();
         if self.hf.as_ref().is_some_and(|(d, _, _)| self.depth() < *d) {
             self.end_header_footer();

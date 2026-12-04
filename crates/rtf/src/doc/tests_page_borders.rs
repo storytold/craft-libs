@@ -42,3 +42,13 @@ fn a_page_border_in_a_group_gives_the_cell_border_side_back() {
     let cell = &d.body.iter().find_map(|x| x.as_table()).expect("a table").rows[0].cells[0];
     assert_eq!(cell.props.borders.and_then(|b| b.top).map(|b| b.width), Some(2.0), "{cell:?}");
 }
+
+#[test]
+fn a_cell_border_side_comes_back_from_nested_groups_and_past_a_paragraph_reset() {
+    for group in [r"{\pgbrdrb\brdrdb\clbrdrt{\pgbrdrr\brdrs}\brdrw40}", r"{\pgbrdrb\brdrdb\pard}\brdrw40"] {
+        let rtf = format!(r"{{\rtf1\ansi\sectd\trowd\clbrdrt\brdrs{group}\cellx2000\pard\intbl A\cell\row\pard\par}}");
+        let d = import(rtf.as_bytes()).unwrap();
+        let cell = &d.body.iter().find_map(|x| x.as_table()).expect("a table").rows[0].cells[0];
+        assert_eq!(cell.props.borders.and_then(|b| b.top).map(|b| b.width), Some(2.0), "{group}: {cell:?}");
+    }
+}

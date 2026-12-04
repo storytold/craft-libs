@@ -291,6 +291,7 @@ impl Reader {
             _ if self.section_word(w, p) => {}
             "cellx" => {
                 self.cell_side = None;
+                self.cell_resume.clear();
                 let mut d = std::mem::take(&mut self.def_cur);
                 d.right = pv;
                 if self.defs.len() < 63 {
