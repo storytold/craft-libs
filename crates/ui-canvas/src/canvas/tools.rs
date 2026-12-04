@@ -92,6 +92,9 @@ pub struct ViewTarget {
     /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
     /// canvas.
     pub(crate) fit_margin: f64,
+    pub(crate) fit_margin_override: Option<f64>,
+    /// The rect fitted for a document with no edges.
+    extent: Option<Rect>,
 }
 
 impl ViewTarget {
@@ -113,6 +116,8 @@ impl ViewTarget {
             fit: ViewFit::Editor,
             scroll: ScrollBounds::Document,
             fit_margin: FIT_MARGIN,
+            fit_margin_override: None,
+            extent: None,
         }
     }
 
@@ -135,6 +140,16 @@ impl ViewTarget {
             }
             _ => (0.0, 0.0),
         }
+    }
+
+    /// A document with no edges: fitting frames the extent, with no overscroll clamp.
+    pub fn unbounded(extent: Rect) -> ViewTarget {
+        ViewTarget { extent: Some(extent), ..Self::new(Size::ZERO) }
+    }
+
+    /// Whether the document has no edges.
+    pub(crate) fn is_unbounded(&self) -> bool {
+        self.extent.is_some()
     }
 
     /// The artboard Fit Artboard on Screen shows.
@@ -162,6 +177,14 @@ impl ViewTarget {
     #[must_use]
     pub fn fit_ceiling(mut self, device: f64) -> Self {
         self.fit_ceiling = device;
+        self
+    }
+
+    /// The room Fit on Screen leaves around the document on each side, in points.
+    #[must_use]
+    pub fn fit_margin(mut self, margin: f64) -> Self {
+        self.fit_margin = margin;
+        self.fit_margin_override = Some(margin);
         self
     }
 
@@ -282,11 +305,21 @@ impl ViewCommands {
                     ViewFit::Editor => (target.fit_ceiling, target.fit_margin),
                     ViewFit::EdgeToEdge => (scheme.max_device(), 0.0),
                 };
-                zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
+                if target.is_unbounded() {
+                    if let Some(extent) = with_area(target.extent) {
+                        zoom::fit_rect_up_to(view, extent, size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                    }
+                } else {
+                    zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
+                }
             }
+            // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
+            ViewCommands::FillScreen if target.is_unbounded() => {}
             ViewCommands::FillScreen => zoom::fill(view, size, pixels_per_point, scheme),
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
+            // A document with no edges has no print size and no artboard.
+            ViewCommands::PrintSize | ViewCommands::FitArtboard if target.is_unbounded() => {}
             ViewCommands::PrintSize => {
                 if let Some(device) = target.print_zoom() {
                     zoom_about_centre(view, device);
@@ -299,7 +332,10 @@ impl ViewCommands {
             }
             ViewCommands::FitLayers => {
                 if let Some(bounds) = with_area(layers.and_then(|layers| layers())) {
-                    zoom::fit_rect(view, bounds, size, pixels_per_point, LAYERS_MARGIN, scheme);
+                    // A graph's layers are capped by the fit ceiling: the scheme's greatest zoom would let one node
+                    // fill the canvas.
+                    let ceiling = if target.is_unbounded() { target.fit_ceiling } else { scheme.max_device() };
+                    zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, LAYERS_MARGIN, scheme);
                 }
             }
             ViewCommands::RotateClockwise => view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(ROTATE_STEP_DEG, view.flip_x)),
@@ -324,8 +360,9 @@ impl ViewCommands {
     ) -> bool {
         match self {
             ViewCommands::ZoomIn | ViewCommands::ZoomOut => self.apply(&mut view.clone(), target, None, pixels_per_point, scheme),
-            ViewCommands::PrintSize => target.print_zoom().is_some(),
-            ViewCommands::FitArtboard => with_area(target.artboard).is_some(),
+            ViewCommands::FillScreen => !target.is_unbounded(),
+            ViewCommands::PrintSize => !target.is_unbounded() && target.print_zoom().is_some(),
+            ViewCommands::FitArtboard => !target.is_unbounded() && with_area(target.artboard).is_some(),
             ViewCommands::FitLayers => layers.is_some(),
             _ => true,
         }
@@ -628,8 +665,14 @@ impl ZoomTool {
     }
 }
 
-/// The view after a Zoom tool click at `screen`: one rung of `scheme` in (or `out`) about the point, or centred on it
-/// with Zoom Clicked Point to Center. `None` at a zoom limit.
+/// The result of a valid click, kept separate from an invalid or unavailable click.
+enum ZoomClick {
+    Changed(CanvasView),
+    AtLimit,
+}
+
+/// A click steps once using the current scheme. A real directional bound is an eligible click;
+/// malformed input or a scheme with no applicable step is not a bound and reports nothing.
 fn click_step(
     view: &CanvasView,
     screen: Pos2,
@@ -638,15 +681,54 @@ fn click_step(
     options: &NavigationOptions,
     pixels_per_point: f32,
     scheme: &ZoomScheme,
-) -> Option<CanvasView> {
+) -> Option<ZoomClick> {
     let current = zoom::device(view, pixels_per_point);
+    let (minimum, maximum) = (scheme.min(size), scheme.max_device());
+    let valid_floor = match scheme.floor {
+        craft_behavior::ZoomFloor::ShorterSide(value) | craft_behavior::ZoomFloor::Fixed(value) => value.is_finite() && value > 0.0,
+        _ => false,
+    };
+    if !pixels_per_point.is_finite()
+        || pixels_per_point <= 0.0
+        || !current.is_finite()
+        || current <= 0.0
+        || !view.rect.is_finite()
+        || !view.rect.size().is_finite()
+        || !view.rect.is_positive()
+        || !view.center.x.is_finite()
+        || !view.center.y.is_finite()
+        || !screen.is_finite()
+        || !size.width.is_finite()
+        || size.width <= 0.0
+        || !size.height.is_finite()
+        || size.height <= 0.0
+        || !scheme.hundred.is_finite()
+        || scheme.hundred <= 0.0
+        || !valid_floor
+        || !minimum.is_finite()
+        || minimum <= 0.0
+        || !maximum.is_finite()
+        || maximum < minimum
+        || !scheme.rungs.iter().all(|rung| rung.is_finite() && *rung > 0.0)
+    {
+        return None;
+    }
+    let limit = if out { minimum } else { maximum };
+    let at_limit = (if out { current <= limit } else { current >= limit }) || (current / limit - 1.0).abs() <= 1e-9;
+    if at_limit {
+        return Some(ZoomClick::AtLimit);
+    }
     let next = scheme.step(current, if out { -1 } else { 1 }, size);
-    if !next.is_finite() || (next / current - 1.0).abs() <= 1e-9 {
+    if !next.is_finite() || next <= 0.0 {
+        return None;
+    }
+    if (next / current - 1.0).abs() <= 1e-9 {
         return None;
     }
     let mut stepped = *view;
     zoom::about(&mut stepped, screen, next, options.zoom_clicked_point_to_center, pixels_per_point);
-    Some(stepped)
+    (stepped.zoom.is_finite() && stepped.zoom > 0.0 && stepped.center.x.is_finite() && stepped.center.y.is_finite())
+        .then_some(ZoomClick::Changed(stepped))
 }
 
 impl CanvasTool for ZoomTool {
@@ -708,13 +790,18 @@ impl CanvasTool for ZoomTool {
         }
         if !self.dragged {
             // A click steps from the view the press found.
-            match click_step(&start, anchor, out, size, &self.options, ppp, &scheme) {
-                Some(next) if self.options.animated_zoom => {
+            let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
+            let report = step.is_some();
+            match step {
+                Some(ZoomClick::Changed(next)) if self.options.animated_zoom => {
                     let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (start.to_doc(anchor), anchor));
                     cx.ease_view(next, anchored);
                 }
-                Some(next) => cx.set_view(next),
-                None => cx.set_view(start),
+                Some(ZoomClick::Changed(next)) => cx.set_view(next),
+                Some(ZoomClick::AtLimit) | None => cx.set_view(start),
+            }
+            if report && !self.lent {
+                cx.zoom_step(out);
             }
             return;
         }
@@ -761,6 +848,12 @@ pub struct RotateViewTool {
 }
 
 impl CanvasTool for RotateViewTool {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if cx.space().is_some_and(|space| space.rotation_reset()) {
+            self.drag = None;
+        }
+    }
+
     fn view_only(&self) -> bool {
         true
     }
@@ -804,7 +897,10 @@ impl CanvasTool for RotateViewTool {
         }
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        super::rotate::paint_drag_compass(draw, style, &space.view);
+    }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
         PaintedCursor::Hand.into()
