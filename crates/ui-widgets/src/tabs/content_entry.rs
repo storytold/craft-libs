@@ -3,6 +3,7 @@ use egui::Id;
 /// The new page's entry progress. Applications translate/clip their child UI and set its opacity
 /// using this value. It describes only the new content; no outgoing content is retained.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ContentEntryFrame {
     /// Eased 0..1, with 1 meaning fully settled.
     pub progress: f32,
