@@ -91,7 +91,7 @@ pub enum AreaShape {
 
 #[cfg(all(test, feature = "screen-testing"))]
 #[path = "area_escape_drag_tests.rs"]
-mod area_escape_drag_tests;
+pub(crate) mod area_escape_drag_tests;
 
 impl<'a> ColorArea<'a> {
     /// An area named `label` ("Saturation and brightness") showing `values`, values of `mode`'s model.
