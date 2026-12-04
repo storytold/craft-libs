@@ -71,7 +71,7 @@ fn page_keys_and_their_shift_variants_stop_at_the_retained_strip_at_every_zoom()
                     view.set(near);
                     let mut modifiers = Modifiers::NONE;
                     if sideways {
-                        modifiers |= Modifiers::CTRL | Modifiers::COMMAND;
+                        modifiers |= Modifiers::COMMAND;
                     }
                     if shift {
                         modifiers |= Modifiers::SHIFT;
