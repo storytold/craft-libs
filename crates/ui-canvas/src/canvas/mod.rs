@@ -201,7 +201,7 @@ pub struct Canvas<'a> {
     /// the canvas runs them in this pass, in order and before the ones fired to it, as it runs those. A
     /// [`ViewRequest::Command`] eases as a fired command does; a [`ViewRequest::Place`] that moves the view makes the
     /// pass's view jump. A measuring run runs none. The app asks for them until a pass that is not a measuring run
-    /// showed the canvas, then drops them.
+    /// showed the canvas, then drops them. A captured Hand overview ignores view commands until the gesture ends.
     #[prop]
     queued: &'a [ViewRequest],
     /// The user's navigation options: how the wheel and a pinch move the view ([`WheelNavigation`]), whether a zoom
@@ -678,7 +678,10 @@ impl<'a> Canvas<'a> {
         }
         let before = view;
         let mut rotation_reset = false;
-        if let Some((next, motion, command_zoomed, fired, reset)) = self.view_commands(cx, Some(view)) {
+        // Publish view commands as disabled while the Hand overview owns this transform. Requests queued
+        // by the app and commands routed to the canvas must both leave the captured view alone.
+        let command_view = (!freeze_wheel).then_some(view);
+        if let Some((next, motion, command_zoomed, fired, reset)) = self.view_commands(cx, command_view) {
             rotation_reset = reset;
             zoomed |= command_zoomed;
             navigated |= fired;

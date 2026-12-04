@@ -1,8 +1,9 @@
 //! H held before the mouse enters the temporary overview without editing the document.
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Size};
-use craft_ui::canvas::{Canvas, HandTool, NavigationOptions, ToolHost, tool_pass};
+use craft_ui::canvas::{Canvas, HandTool, NavigationOptions, ToolHost, ViewCommands, ViewRequest, tool_pass};
 use craft_ui::contract::ShowContainer as _;
+use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Event, Modifiers};
 use std::cell::{Cell, RefCell};
@@ -16,25 +17,29 @@ struct Rig {
     fixture: Fixture,
     view: Rc<Cell<Option<CanvasView>>>,
     hand: Rc<RefCell<HandTool>>,
+    request: Rc<Cell<Option<ViewRequest>>>,
 }
 impl Rig {
     fn new(zoom: f64, rotation: f64) -> Self {
         let view = Rc::new(Cell::new(None::<CanvasView>));
         let hand = Rc::new(RefCell::new(HandTool::new(NavigationOptions::default())));
-        let (shown_view, shown_hand) = (view.clone(), hand.clone());
+        let request = Rc::new(Cell::new(None::<ViewRequest>));
+        let (shown_view, shown_hand, asked) = (view.clone(), hand.clone(), request.clone());
         let mut fixture = Fixture::new(move |ui| {
             let room = ui.available_rect_before_wrap();
             let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(1500.0, 1000.0), zoom).rotation(rotation));
             let mut response = None;
-            let shown = Canvas::new("Overview document").document(Size::new(3000.0, 2000.0)).view(current).show(ui, |ui, body| {
-                if let Some(pass) = tool_pass(&body.env) {
-                    response = Some(ToolHost::new().run(ui, &pass, &mut *shown_hand.borrow_mut()));
-                }
-            });
+            let request = asked.get();
+            let shown =
+                Canvas::new("Overview document").document(Size::new(3000.0, 2000.0)).view(current).queued(request.as_slice()).show(ui, |ui, body| {
+                    if let Some(pass) = tool_pass(&body.env) {
+                        response = Some(ToolHost::new().run(ui, &pass, &mut *shown_hand.borrow_mut()));
+                    }
+                });
             shown_view.set(Some(response.and_then(|r| r.view).or(shown.output.view).unwrap_or(current)));
         });
         fixture.record_paint().settle();
-        Self { fixture, view, hand }
+        Self { fixture, view, hand, request }
     }
     fn view(&self) -> CanvasView {
         self.view.get().expect("canvas shown")
@@ -88,6 +93,29 @@ fn wheel_during_overview_keeps_the_captured_view_and_release_target() {
     assert!((rig.view().center.x - original.center.x - 100.0 / fitted.zoom).abs() < 1.0);
     rig.fixture.frame(vec![notch()]);
     assert!(rig.view().zoom > original.zoom, "wheel navigation returns after release");
+}
+
+#[trial]
+fn view_commands_during_overview_keep_the_captured_rotation() {
+    let mut rig = Rig::new(1.0, 0.4);
+    let original = rig.view();
+    let at = original.rect.center();
+    rig.press(at, true);
+
+    let reset = ViewCommands::ResetRotation;
+    rig.request.set(Some(ViewRequest::Place(reset)));
+    rig.fixture.frame_held(vec![]);
+    rig.request.set(None);
+    assert_eq!(rig.view().rotation, original.rotation);
+    assert!(!commands::fire(rig.fixture.ctx(), reset, FireSource::Menu));
+
+    rig.fixture.frame(vec![pointer::release(at)]);
+    assert_eq!(rig.view().rotation, original.rotation);
+    assert_eq!(rig.view().zoom, original.zoom);
+    rig.fixture.frame(vec![]);
+    assert!(commands::fire(rig.fixture.ctx(), reset, FireSource::Menu));
+    rig.fixture.frame(vec![]);
+    assert_eq!(rig.view().rotation, 0.0);
 }
 
 #[trial]
