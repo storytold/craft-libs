@@ -550,19 +550,30 @@ fn named_color_space<'a>(
     defaults: &DefaultColorSpaces<'_, '_>,
     context: &mut Context<'a>,
 ) -> Option<ColorSpace> {
+    named_color_space_and_default(name, resources, defaults, context).map(|(space, _)| space)
+}
+
+/// Craft patch (default spaces): [`named_color_space`], with the cache key of the default it
+/// substituted for a device space, if it did.
+fn named_color_space_and_default<'a>(
+    name: &hayro_syntax::object::Name<'_>,
+    resources: &Resources<'a>,
+    defaults: &DefaultColorSpaces<'_, '_>,
+    context: &mut Context<'a>,
+) -> Option<(ColorSpace, Option<u128>)> {
     if let Some(named) = ColorSpace::new_from_name(name) {
         let default = DeviceFamily::of_name(name).and_then(|family| defaults.get(family));
-        return Some(default.map_or(named, |(space, _)| space));
+        return Some(default.map_or((named, None), |(space, key)| (space, Some(key))));
     }
     let resource = resources.get_color_space(name);
-    if let Some((space, _)) = resource
+    if let Some((space, key)) = resource
         .as_ref()
         .and_then(DeviceFamily::of_object)
         .and_then(|family| defaults.get(family))
     {
-        return Some(space);
+        return Some((space, Some(key)));
     }
-    context.get_color_space(resources, name)
+    context.get_color_space(resources, name).map(|space| (space, None))
 }
 
 /// Interprets the instructions that `ops` yields, until they run out or the caller cancels. It runs
@@ -638,6 +649,12 @@ fn interpret_window<'a>(
                 )
                 .to_path(0.1);
                 context.path_mut().extend(rect);
+                // Craft patch (re start): `re` is `x y m`, three `l` and `h` (ISO 32000-2 Table
+                // 59), so a segment after it begins a new subpath at (x, y). PdfCraft patch (61)'s
+                // `begin_subpath_after_close` starts it from `last_point`.
+                let start = Point::new(r.0.as_f64(), r.1.as_f64());
+                *(context.last_point_mut()) = start;
+                *(context.sub_path_start_mut()) = start;
             }
             TypedInstruction::MoveTo(m) => {
                 let p = Point::new(m.0.as_f64(), m.1.as_f64());
@@ -930,8 +947,8 @@ fn interpret_window<'a>(
             TypedInstruction::EndText(_) => {
                 let pending = std::mem::take(&mut context.text_clip);
                 let has_outline = pending.path.segments().next().is_some();
-                let empty_clip = pending.shown && !pending.unsupported;
-                if has_outline || empty_clip {
+                // No outlines means no clipping, even if outline-less glyphs were shown.
+                if has_outline {
                     context.push_clip_path(pending.path, FillRule::NonZero, device);
                 }
             }
@@ -1079,7 +1096,7 @@ fn interpret_window<'a>(
                 // resource, draws in its default.
                 if let Some(x_object) = ImageXObject::new(
                     i.0,
-                    |name| named_color_space(name, resources, &defaults, context),
+                    |name| named_color_space_and_default(name, resources, &defaults, context),
                     &warning_sink,
                     Some(&extended_warning_sink),
                     &cache,
