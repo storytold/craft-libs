@@ -241,6 +241,7 @@ craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
+craft-checkpoint = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -386,6 +387,8 @@ cdr = ["dep:craft-cdr"]
 cdr-synth = ["cdr", "craft-cdr/synth"]
 
 cfb = ["dep:craft-cfb"]
+
+checkpoint = ["dep:craft-checkpoint"]
 
 cloud = ["dep:craft-cloud"]
 

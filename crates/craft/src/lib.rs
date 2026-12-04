@@ -41,6 +41,8 @@ pub use craft_captions as captions;
 pub use craft_cdr as cdr;
 #[cfg(feature = "cfb")]
 pub use craft_cfb as cfb;
+#[cfg(feature = "checkpoint")]
+pub use craft_checkpoint as checkpoint;
 #[cfg(feature = "cloud")]
 pub use craft_cloud as cloud;
 #[cfg(feature = "cloud-local")]
