@@ -1821,13 +1821,20 @@ impl Lane<'_> {
             }
             Grab::Edge { clip, edge, kind, .. } => Some(ClipEdit::Trim { clip, edge, kind, delta: Tick::ZERO, linked: pressed.linked }),
             // The host fills the clips a Track Select drag moves from the press time it was told.
-            Grab::Track => Some(ClipEdit::Move { clips: Vec::new(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false }),
+            Grab::Track => {
+                Some(ClipEdit::Move { clips: Vec::new(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false, insert: false })
+            }
             Grab::Body(clip) => match self.tool {
                 TimelineTool::Slip => Some(ClipEdit::Slip { clip, delta: Tick::ZERO }),
                 TimelineTool::Slide => Some(ClipEdit::Slide { clip, delta: Tick::ZERO }),
-                tool if tool.moves() => {
-                    Some(ClipEdit::Move { clips: pressed.moving.clone(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false })
-                }
+                tool if tool.moves() => Some(ClipEdit::Move {
+                    clips: pressed.moving.clone(),
+                    delta: Tick::ZERO,
+                    track_delta: 0,
+                    new_track: false,
+                    copy: false,
+                    insert: false,
+                }),
                 _ => None,
             },
         }
@@ -1851,7 +1858,14 @@ impl Lane<'_> {
         match pressed.grab {
             Grab::Empty => None,
             Grab::Track => {
-                let edit = ClipEdit::Move { clips: Vec::new(), delta: self.rate_snap(moved), track_delta: 0, new_track: false, copy: mods.alt };
+                let edit = ClipEdit::Move {
+                    clips: Vec::new(),
+                    delta: self.rate_snap(moved),
+                    track_delta: 0,
+                    new_track: false,
+                    copy: mods.alt,
+                    insert: mods.cmd,
+                };
                 Some((edit, None))
             }
             Grab::Body(clip) => match self.tool {
@@ -1879,7 +1893,8 @@ impl Lane<'_> {
                         (end - last, end_hit)
                     };
                     let delta = offset.max(-first);
-                    let edit = ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt };
+                    let edit =
+                        ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
                     Some((edit, hit))
                 }
                 _ => None,

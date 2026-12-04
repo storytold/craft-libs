@@ -597,6 +597,8 @@ pub struct TrackEvent {
     pub label_menu: bool,
     /// A drag of the row's edge, or a double click on the header.
     pub height: Option<DragEvent<f32>>,
+    /// The row's height before the `height` gesture began, which a cancelled drag goes back to.
+    pub height_from: f32,
     /// Where a clip move drag's pointer is over this row.
     pub pointer: Option<MovePointer>,
     /// Where a lane drag snapped.
@@ -1077,17 +1079,20 @@ impl Component for TrackRow<'_> {
                 PressPhase::DragStart { .. } => {
                     *cx.press_slot::<f32>() = Some(height);
                     self.event.height = Some(DragEvent::Begin(height));
+                    self.event.height_from = height;
                 }
                 PressPhase::Drag { start, pos, .. } => {
                     let held = cx.press_slot::<f32>().unwrap_or(height);
                     self.event.height = Some(DragEvent::Update(height_at(held, start.origin.y, pos.y)));
+                    self.event.height_from = held;
                 }
                 PressPhase::Release { start, pos, click: false, .. } => {
                     let held = cx.press_slot::<f32>().take().unwrap_or(height);
                     self.event.height = Some(DragEvent::Commit(height_at(held, start.origin.y, pos.y)));
+                    self.event.height_from = held;
                 }
                 PressPhase::Cancel { .. } => {
-                    *cx.press_slot::<f32>() = None;
+                    self.event.height_from = cx.press_slot::<f32>().take().unwrap_or(height);
                     self.event.height = Some(DragEvent::Cancel);
                 }
                 _ => {}
@@ -1112,6 +1117,7 @@ impl Component for TrackRow<'_> {
         let double = matches!(cx.part(HEADER).press.phase, PressPhase::Release { start, click: true, .. } if start.clicks == 2);
         if double || matches!(cx.part_activated(HEADER), Some(FireSource::Access)) {
             self.event.height = Some(DragEvent::Set(sizes.toggled(height)));
+            self.event.height_from = height;
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             let look = cx.style.clip.clone();
