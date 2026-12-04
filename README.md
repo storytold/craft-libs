@@ -55,6 +55,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 
 ## Libraries
 
+- [`craft-dcl`](crates/dcl/README.md): bounded parser for DCL dialog definition text,
+  with source locations. From CADCraft. File lookup, dialog handles and rendering stay in the app.
 - [`craft-platform`](crates/platform/README.md): optional native dialog lifecycle, Linux/BSD desktop appearance observation and browser download ownership; application policy stays in the apps.
 - [`craft-aep`](crates/aep/README.md): After Effects projects: the `.aep` (RIFX) and `.aepx`
   container as a lossless chunk tree that writes back byte for byte, and a typed, read-only view

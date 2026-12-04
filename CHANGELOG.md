@@ -25,6 +25,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
 
+### craft-dcl
+
+- New: a bounded parser for DCL dialog definition text, extracted from CADCraft
+  (storytold/cadcraft#3565) with its limits and tests.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
