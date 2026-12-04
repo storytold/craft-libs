@@ -53,10 +53,29 @@ fn a_fader_unit_caption_keeps_the_scale_whole() {
     }
 }
 
+/// The painted glyphs of the scale labels of a fader `height` tall: where their ink stands, not their lines.
+fn label_glyphs(height: f32) -> Vec<Rect> {
+    let mut fixture = Fixture::story(&Story::new("fader", fader));
+    fixture.room(Vec2::new(300.0, height)).settle();
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => {
+                let label = text.galley.text();
+                (label == "-∞" || label.parse::<i32>().is_ok()).then(|| text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A short fader thins its marks until no two labels' glyphs overlap; their lines' leading may (a printed scale's
+/// labels stand that close, as production's did).
 #[trial]
 fn a_short_fader_thins_its_marks_so_no_labels_overlap() {
-    let tall = labels(900.0);
-    let short = labels(180.0);
+    let tall = label_glyphs(900.0);
+    let short = label_glyphs(180.0);
     assert!(short.len() < tall.len(), "the shorter track has fewer labels");
     for labels in [&tall, &short] {
         for (index, rect) in labels.iter().enumerate() {
@@ -65,6 +84,17 @@ fn a_short_fader_thins_its_marks_so_no_labels_overlap() {
             }
         }
     }
+}
+
+/// Two labels whose lines overlap only in their leading both stand: the fader keeps a label production's scale shows
+/// where the lines, but not the glyphs, meet.
+#[trial]
+fn a_fader_keeps_labels_whose_lines_overlap_only_in_their_leading() {
+    let close = (120..=600).step_by(10).find(|&height| {
+        let lines = labels(height as f32);
+        lines.iter().enumerate().any(|(index, rect)| lines[index + 1..].iter().any(|other| rect.intersects(*other)))
+    });
+    assert!(close.is_some(), "at some height two kept labels' lines overlap in their leading");
 }
 
 /// Where only some labels collide, the fader drops just those: it keeps the thin list and the other labels that still

@@ -84,6 +84,20 @@ fn a_reopened_menu_shows_no_submenu_left_open_when_it_closed() {
     assert!(fixture.by_label("Report.txt").is_none(), "the reopened menu shows no submenu");
 }
 
+/// Escape closes a submenu the pointer opened, and the row the pointer still rests on does not open it again, so a
+/// second Escape closes the menu.
+#[trial]
+fn escape_closes_a_menu_whose_submenu_the_pointer_opened() {
+    let mut fixture = open_menu();
+    let recent = fixture.by_label("Recent").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(recent)]).idle(1);
+    assert!(fixture.by_label("Report.txt").is_some(), "premise: the submenu is open");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Report.txt").is_none(), "the first Escape closes the submenu");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Recent").is_none(), "the second Escape closes the menu");
+}
+
 /// The filled rects a frame painted over most of `row`: a lit row's highlight.
 fn fills_in(shapes: &[egui::Shape], row: egui::Rect) -> usize {
     shapes

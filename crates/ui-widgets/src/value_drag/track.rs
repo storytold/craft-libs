@@ -200,8 +200,15 @@ pub(crate) struct Marks {
     labels: Vec<(f64, Label)>,
     /// Evenly spaced ticks: one more than this, none for 0.
     pub ticks: usize,
-    /// The labels resolved and measured by the last `lay_out`.
-    shaped: Vec<(f64, String, Vec2)>,
+    /// The labels resolved and measured by the last `lay_out`: each label's size and its glyphs' extent down it.
+    shaped: Vec<(f64, String, Vec2, Rangef)>,
+}
+
+/// A mark label's measure for [`Marks::lay_out`]: its laid-out size and its glyphs' extent down it, from its top.
+pub(crate) fn label_measure(layout: &crate::primitives::TextLayout) -> (Vec2, Rangef) {
+    let ink = layout.galley.mesh_bounds;
+    let size = layout.size();
+    (size, if ink.is_finite() && ink.height() > 0.0 { ink.y_range() } else { Rangef::new(0.0, size.y) })
 }
 
 impl Marks {
@@ -214,25 +221,34 @@ impl Marks {
         self.values = self.labels.iter().map(|(value, _)| *value).collect();
     }
 
-    /// Resolves and measures the labels in the caption role.
-    pub fn lay_out(&mut self, look: &TextLook, space: MarkSpace, resolve: impl Fn(&Label) -> Label, measure: impl Fn(&TextRun<'_>) -> Vec2) {
+    /// Resolves and measures the labels in the caption role; `measure` gives a label's size and its glyphs' extent down
+    /// it ([`label_measure`]).
+    pub fn lay_out(
+        &mut self,
+        look: &TextLook,
+        space: MarkSpace,
+        resolve: impl Fn(&Label) -> Label,
+        measure: impl Fn(&TextRun<'_>) -> (Vec2, Rangef),
+    ) {
         self.space = space;
         self.shaped = self
             .labels
             .iter()
             .map(|(value, label)| {
                 let text = resolve(label).as_str().to_owned();
-                let size = measure(&TextRun::new(text.clone()).role(look.role));
-                (*value, text, size)
+                let (size, ink) = measure(&TextRun::new(text.clone()).role(look.role));
+                (*value, text, size, ink)
             })
             .collect();
     }
 
-    /// The span a measured label takes along the track, kept inside `whole`.
-    fn span(scale: &Scale, along: Along, whole: Rect, value: f64, size: Vec2) -> (f32, f32) {
+    /// The span a measured label takes along the track, kept inside `whole`. Down a vertical track that is its glyphs'
+    /// extent, not its line's: the line's leading is room no glyph paints, so two labels whose lines overlap there both
+    /// stand, as a printed scale's do.
+    fn span(scale: &Scale, along: Along, whole: Rect, value: f64, size: Vec2, ink: Rangef) -> (f32, f32) {
         let (start, end, extent) = if along.axis == Axis::X { (whole.left(), whole.right(), size.x) } else { (whole.top(), whole.bottom(), size.y) };
         let at = (along.at(scale.position(value)) - extent / 2.0).clamp(start, (end - extent).max(start));
-        (at, at + extent)
+        if along.axis == Axis::X { (at, at + extent) } else { (at + ink.min, at + ink.max) }
     }
 
     /// Whether any measured label spans overlap along the track.
@@ -240,8 +256,8 @@ impl Marks {
         let mut spans: Vec<(f32, f32)> = self
             .shaped
             .iter()
-            .filter(|(value, _, _)| (scale.min..=scale.max).contains(value))
-            .map(|(value, _, size)| Self::span(scale, along, whole, *value, *size))
+            .filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value))
+            .map(|(value, _, size, ink)| Self::span(scale, along, whole, *value, *size, *ink))
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         spans.windows(2).any(|pair| pair[0].1 > pair[1].0)
@@ -250,15 +266,15 @@ impl Marks {
     /// These marks less each label that would overlap one kept before it: `first`'s values are tried first, then the
     /// rest in order. A mark keeps its tick and snap only with its label.
     pub fn thinned(&self, first: &Marks, scale: &Scale, along: Along, whole: Rect) -> Marks {
-        let firsts = first.values.iter().filter_map(|value| self.shaped.iter().position(|(own, _, _)| own.total_cmp(value).is_eq()));
+        let firsts = first.values.iter().filter_map(|value| self.shaped.iter().position(|(own, _, _, _)| own.total_cmp(value).is_eq()));
         let mut kept: Vec<(f32, f32)> = Vec::new();
         let mut keep = vec![false; self.shaped.len()];
         for index in firsts.chain(0..self.shaped.len()) {
-            let Some((value, _, size)) = self.shaped.get(index) else { continue };
+            let Some((value, _, size, ink)) = self.shaped.get(index) else { continue };
             if keep[index] || !(scale.min..=scale.max).contains(value) {
                 continue;
             }
-            let span = Self::span(scale, along, whole, *value, *size);
+            let span = Self::span(scale, along, whole, *value, *size, *ink);
             if kept.iter().all(|other| other.1 <= span.0 || span.1 <= other.0) {
                 kept.push(span);
                 keep[index] = true;
@@ -267,7 +283,7 @@ impl Marks {
         let shaped: Vec<_> = self.shaped.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(shaped, _)| shaped.clone()).collect();
         Marks {
             space: self.space,
-            values: shaped.iter().map(|(value, _, _)| *value).collect(),
+            values: shaped.iter().map(|(value, _, _, _)| *value).collect(),
             labels: self.labels.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(label, _)| label.clone()).collect(),
             ticks: self.ticks,
             shaped,
@@ -276,7 +292,7 @@ impl Marks {
 
     /// The room the labels take below the track: their tallest line and the gaps around it; none without labels.
     pub fn below(&self, look: &TrackLook, axis: Axis) -> f32 {
-        let extent = self.shaped.iter().map(|(_, _, size)| if axis == Axis::X { size.y } else { size.x }).fold(0.0, f32::max);
+        let extent = self.shaped.iter().map(|(_, _, size, _)| if axis == Axis::X { size.y } else { size.x }).fold(0.0, f32::max);
         if self.shaped.is_empty() { 0.0 } else { extent + look.mark_length + self.space.label_gap }
     }
 
@@ -284,7 +300,7 @@ impl Marks {
     /// at which [`paint_marks`] keeps them all apart; none without labels.
     pub fn least_width(&self, scale: &Scale) -> f32 {
         let widths: Vec<f32> =
-            self.shaped.iter().filter(|(value, _, _)| (scale.min..=scale.max).contains(value)).map(|(_, _, size)| size.x).collect();
+            self.shaped.iter().filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value)).map(|(_, _, size, _)| size.x).collect();
         let gaps = widths.len().saturating_sub(1) as f32 * self.space.label_gap;
         widths.iter().sum::<f32>() + gaps
     }
@@ -397,7 +413,7 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
             let line = Rect::from_min_size(Pos2::new(x, along.at(position) - look.mark_width / 2.0), Vec2::new(look.mark_length, look.mark_width));
             draw.fill(&PaintShape::Rect(line, CornerRadius::ZERO), ink.marks);
         }
-        for (value, text, size) in &marks.shaped {
+        for (value, text, size, _) in &marks.shaped {
             if !(scale.min..=scale.max).contains(value) {
                 continue;
             }
@@ -433,8 +449,8 @@ fn label_lefts<'m>(marks: &'m Marks, scale: &Scale, along: Along, whole: Rect) -
     let mut labels: Vec<(f32, &str, Vec2)> = marks
         .shaped
         .iter()
-        .filter(|(value, _, _)| (scale.min..=scale.max).contains(value))
-        .map(|(value, text, size)| (along.at(scale.position(*value)), text.as_str(), *size))
+        .filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value))
+        .map(|(value, text, size, _)| (along.at(scale.position(*value)), text.as_str(), *size))
         .collect();
     // In the order of the marks across the track, so a label never passes the label of a neighboring mark.
     labels.sort_by(|a, b| a.0.total_cmp(&b.0));

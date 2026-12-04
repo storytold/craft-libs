@@ -280,7 +280,7 @@ impl Component for RangeSlider<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon() };
         let labels = self.marks.least_width(&self.track_scale());
         Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track, craft_behavior::Axis::X))
@@ -297,7 +297,7 @@ impl Component for RangeSlider<'_> {
         if self.form == RangeSliderForm::Axis {
             return;
         }
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let scale = self.track_scale();
         let along = self.along(rect, cx.style, cx.flow);
         let pair = cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed));

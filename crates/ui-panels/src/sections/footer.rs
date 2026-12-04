@@ -810,7 +810,8 @@ impl FooterBar {
     /// Shows a bar of actions or buttons with the host's `leading` controls at its start edge, before the actions
     /// placed there by [`at_start`](FooterBar::at_start), under the same rule: a preset panel's size slider, a filter
     /// dialog's Preview box. `leading` gets the bar's body context. Returns what `leading` returned on its last run.
-    /// The end group moves below the leading controls when they cannot fit beside its wrapped members.
+    /// The end group moves below the leading controls when they cannot fit beside its wrapped members, or when its
+    /// wrapped members would take three lines or more beside them.
     pub fn show_footer_leading<R>(self, ui: &mut Ui, leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> (FooterOutput, Option<R>) {
         self.show_footer_with(ui, Some(leading))
     }
@@ -1161,10 +1162,15 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
         }
         EndGroup::WrappedProbe(ran_past, _) => {
             let room = ui.max_rect();
+            // A group wrapped beside the leading controls onto three lines or more stands narrower than its members in a
+            // row, a column down the bar's end; below the leading controls it takes fewer lines.
+            let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
+            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
             Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
                 body(ui);
                 let rect = ui.min_rect();
-                ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
+                let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
+                ran_past.set(Some(past || (line.y > 0.0 && rect.height() >= 3.0 * line.y)));
             });
         }
         EndGroup::Show { wraps } => {
