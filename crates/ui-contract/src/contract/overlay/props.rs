@@ -23,8 +23,29 @@ pub enum Outside {
     Close,
     /// Nothing.
     Keep,
-    /// Closes the layer and the press reaches nothing below.
+    /// Closes the layer. A primary press reaches nothing below; a secondary or middle press goes on to the widget
+    /// below, so a right-click elsewhere closes a menu and opens the menu there.
     Absorb,
+}
+
+/// What an untaken Escape at a popup's explicit registered opener does. This does not make the opener a member
+/// of the popup's focus scope or change its Tab order; the focus policy's `CancelRule::Ignore` still wins.
+///
+/// `Default` is the focus policy's own eligibility: an untaken Escape reaches the top layer while the focus is in its
+/// scope, in no layer at all, or on the opener of a scope that opens with `Initial::KeepAnchor`
+/// (`focus::focus_in_layer` counts that opener). [`Overlay::popover`] normally opens with `Initial::First`. If a
+/// popover opts into `Initial::Keep` and leaves focus on its opener in another layer, `Default` does not make that
+/// opener eligible for dismissal. `Close` and `CloseAndBlur` opt into dismissal from that opener.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OpenerEscape {
+    /// Use the existing focus-policy eligibility; no additional opener rule.
+    #[default]
+    Default,
+    /// Close from the exact registered opener, without an extra focus change.
+    Close,
+    /// Close from that opener and leave its key focus, without focusing or clearing any other stop.
+    CloseAndBlur,
 }
 
 /// When a layer closes by itself. Escape goes through the focus policy's `CancelRule`.
@@ -37,6 +58,8 @@ pub struct Dismiss {
     pub enter: bool,
     /// Focus moved out of the layer's scope.
     pub focus_left: bool,
+    /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
+    pub opener_escape: OpenerEscape,
     /// A component inside was activated. An opener whose activation toggled its popup (a trigger, `Popup::toggle`) and
     /// a row that keeps the chain open (`Cx::keep_open`) do not count.
     pub on_activate: bool,
@@ -44,6 +67,10 @@ pub struct Dismiss {
     pub anchor_gone: bool,
     /// A command a key, a native menu pick or the palette ran, from outside the layer and the layers opened from it.
     pub commands: bool,
+    /// A modal layer opened above it: a popup closes in the pass the modal first shows. Off, it stays open under the
+    /// modal, and the presses and the focus the modal takes do not close it either (a picker whose field raised a
+    /// range alert, open again for the next value after OK).
+    pub modal: bool,
     /// Seconds after opening.
     pub timeout: Option<f32>,
 }
@@ -51,7 +78,17 @@ pub struct Dismiss {
 impl Dismiss {
     /// An outside press or a command closes; nothing else does.
     pub const fn new() -> Self {
-        Dismiss { outside: Outside::Close, enter: false, focus_left: false, on_activate: false, anchor_gone: true, commands: true, timeout: None }
+        Dismiss {
+            outside: Outside::Close,
+            enter: false,
+            focus_left: false,
+            opener_escape: OpenerEscape::Default,
+            on_activate: false,
+            anchor_gone: true,
+            commands: true,
+            modal: true,
+            timeout: None,
+        }
     }
 
     /// Sets what an outside press does.
@@ -72,6 +109,13 @@ impl Dismiss {
         self
     }
 
+    /// Chooses what an untaken Escape at a popup's explicit registered opener does, independently of traversal
+    /// and the usual restoration policy. Only that exact root stop qualifies, never another stop of its parent.
+    pub const fn opener_escape(mut self, policy: OpenerEscape) -> Self {
+        self.opener_escape = policy;
+        self
+    }
+
     /// Closes when a component inside is activated, except an opener toggling its popup.
     pub const fn on_activate(mut self, on: bool) -> Self {
         self.on_activate = on;
@@ -82,6 +126,12 @@ impl Dismiss {
     /// opens and closes, as a dock panel's flyout.
     pub const fn commands(mut self, on: bool) -> Self {
         self.commands = on;
+        self
+    }
+
+    /// Closes when a modal layer opens above it; off, it stays open under the modal ([`Dismiss::modal`]).
+    pub const fn modal(mut self, on: bool) -> Self {
+        self.modal = on;
         self
     }
 
@@ -272,7 +322,7 @@ impl Overlay {
         overlay
     }
 
-    /// A menu: a popup the arrow keys move through. A press outside closes it and goes no further.
+    /// A menu: a popup the arrow keys move through. A press outside closes it, and a primary one goes no further.
     pub fn menu() -> Overlay {
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::Content, OwnerClass::Menu, FocusPolicy::MENU);
         overlay.dismiss = Dismiss::new().outside(Outside::Absorb);
