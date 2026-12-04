@@ -11,7 +11,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{Glyph, IconSpec};
-use craft_ui::runtime::env::{Label, UnitKind, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::style::UiTokens;
 use craft_ui::text::{NamedOr, NumberField, NumberPick};
 use egui::{Color32, Painter, Rect, Shape, Stroke, Ui, vec2};
@@ -327,7 +327,7 @@ impl<C> Toggle<C> {
 }
 
 /// A row of icon toggle buttons, each its own Tab stop; a clicked one reports its change. `label` names the row as a
-/// group (Alignment).
+/// group (Alignment). Disabled buttons expose the same reason on hover and to assistive technology.
 pub(crate) fn toggle_row<C>(ui: &mut Ui, label: Option<&Label>, toggles: &[Toggle<C>]) -> Vec<EditEvent<C>> {
     let mut edits = Vec::new();
     let row = match label {
@@ -338,7 +338,12 @@ pub(crate) fn toggle_row<C>(ui: &mut Ui, label: Option<&Label>, toggles: &[Toggl
         for toggle in toggles {
             let bind = Bind::given(mixed(toggle.on));
             let button = ToggleButton::new(toggle.name.clone(), bind).icon(IconId::new(toggle.icon)).icon_only();
-            let out = disabled_for(button, &toggle.name, toggle.disabled.as_ref()).show(ui);
+            let button = disabled_for(button, &toggle.name, toggle.disabled.as_ref());
+            let button = match &toggle.disabled {
+                Some(reason) => button.description(Env::of(ui).view().resolve(reason).as_str()),
+                None => button,
+            };
+            let out = button.show(ui);
             edits.extend(out.edit.events.map(&toggle.change));
         }
     });
