@@ -4,7 +4,7 @@ use craft_behavior::geometry::{
     ConstrainStyle, Constraint, MarqueeGesture, MarqueeRect, SelectionOperation, SnapKind, SnapKinds, fixed_size_pixels, marquee_pixels,
     square_pixels,
 };
-use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, PaintedCursor};
+use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, EditEvent, PaintedCursor};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::primitives::Draw;
@@ -270,6 +270,10 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
             Some(press) => press.operation.badge(),
             None if cx.mods.cmd => None,
             None => SelectionOperation::hover_badge(tool.bar, cx.mods, probe.has_selection()),
+        };
+        let badge = match badge {
+            Some(CursorBadge::Intersect) if tool.kind == MarqueeKind::Rectangle && cx.precise() => Some(CursorBadge::IntersectStar),
+            other => other,
         };
         badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into())
     }
