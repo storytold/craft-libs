@@ -500,10 +500,17 @@ fn shapes_of_second_page(
     let tile = fixture.by_label("Page 2").expect("second page").rect;
     let shapes = fixture.frame_shapes();
     // Nothing painted anywhere is NaN or infinite (checked before the tile filter below, which a NaN rect never passes).
-    // A shape with nothing to show has no bounds, which is not NaN.
+    // Rects and meshes are checked on their raw numbers: visual bounds skip a NaN vertex and an invisible rect. Every
+    // other shape is checked by its bounds, where an empty shape has none (not NaN).
     for shape in &shapes {
-        let bounds = shape.visual_bounding_rect();
-        assert!(bounds == egui::Rect::NOTHING || (bounds.min.is_finite() && bounds.max.is_finite()), "a shape is finite: {shape:?}");
+        match shape {
+            egui::Shape::Rect(rect) => assert!(rect.rect.min.is_finite() && rect.rect.max.is_finite(), "a rect is finite: {rect:?}"),
+            egui::Shape::Mesh(mesh) => assert!(mesh.vertices.iter().all(|vertex| vertex.pos.is_finite()), "a mesh is finite"),
+            other => {
+                let bounds = other.visual_bounding_rect();
+                assert!(bounds == egui::Rect::NOTHING || (bounds.min.is_finite() && bounds.max.is_finite()), "a shape is finite: {other:?}");
+            }
+        }
     }
     let rects: Vec<_> = shapes
         .iter()
@@ -526,11 +533,12 @@ fn frame_of_second_page(
 ) -> (egui::epaint::RectShape, egui::epaint::RectShape, egui::Color32) {
     let (rects, panel) = rects_of_second_page(pages, arrangement);
     // The picture is the biggest painted fill in the tile; the frame is a visible line stroked round it (not a
-    // check box's edge or the selection border, which is clear at rest).
+    // check box's edge or the selection border, which is clear at rest). The picture is snapped to whole pixels, so a
+    // sliver's frame may be a fraction of a pixel inside it.
     let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned().expect("the picture");
     let frame = rects
         .iter()
-        .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.contains_rect(paper.rect))
+        .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.expand(1.0).contains_rect(paper.rect))
         .cloned()
         .expect("a visible line round the picture");
     (frame, paper, panel)
@@ -561,7 +569,7 @@ fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrange
     let off = off_by(placeholder, first);
     assert!(off.iter().all(|gap| gap.abs() <= 1.0), "{label}: the placeholder {placeholder:?} fills the frame {first:?} (off by {off:?})");
     let warning = meshes.iter().find(|mesh| mesh.width() < placeholder.width() && (mesh.center() - placeholder.center()).length() <= 1.0);
-    // A sliver of a page (65535:1) leaves no room for an icon; every other placeholder carries it.
+    // A sliver of a page leaves no room for an icon; every other placeholder carries it.
     assert!(
         placeholder.height().min(placeholder.width()) < 8.0 || warning.is_some(),
         "{label}: the page failed, so the warning icon is painted at the placeholder's centre ({meshes:?})"
@@ -591,23 +599,28 @@ fn the_strip_placeholder_fills_the_cell_frame() {
     );
 }
 
-/// The frame's width and height agree with `ratio` (width over height) to the whole pixel each side is rounded to.
+/// The frame's width and height agree with `ratio` (width over height): within 3% where the shorter side is
+/// several pixels, else (a sliver) the frame is thin: its shorter side is under 4 pixels and its longer one spans the cell.
 fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
     let (wide, high) = (f64::from(frame.width()), f64::from(frame.height()));
-    let off = if ratio >= 1.0 { (wide / ratio - high).abs() } else { (wide - high * ratio).abs() };
-    assert!(off <= 2.5, "{label}: the frame {frame:?} has the page's ratio {ratio} within rounding (off by {off})");
+    let (long, short) = (wide.max(high), wide.min(high));
+    if ratio.max(1.0 / ratio) * 8.0 > long {
+        assert!(short < 4.0 && long > 40.0, "{label}: the frame {frame:?} is a thin sliver for the page's ratio {ratio}");
+    } else {
+        let shown = wide / high;
+        assert!((shown - ratio).abs() <= 0.03 * ratio, "{label}: the frame {frame:?} has the page's ratio {ratio} (is {shown})");
+    }
 }
 
 /// A page size that is tiny, huge, zero or not a number still gives a placeholder the frame agrees with, and nothing
-/// painted is NaN or infinite. The page's ratio is kept, clamped to 1/64..64 (a 1e39 x 1 sliver is 64:1, 1 x 1e39
-/// is 1:64), so 0.4 x 0.3 is 4:3, 2.4 x 0.6 is 4:1 and 200000 x 100000 is 2:1; a size that is not finite and
-/// positive is square.
+/// painted is NaN or infinite. The frame has the page's true ratio (0.4 x 0.3 is 4:3, 2.4 x 0.6 is 4:1, 200000 x 100000
+/// is 2:1), a sliver stays a thin frame, and a size that is not finite and positive is square.
 #[trial]
 fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
     let cases = [
-        (1e39, 1.0, 64.0),
-        (1.0, 1e39, 1.0 / 64.0),
-        (1e-6, 0.4, 1.0 / 64.0),
+        (1e39, 1.0, 1e39),
+        (1.0, 1e39, 1e-39),
+        (1e-6, 0.4, 2.5e-6),
         (f64::NAN, f64::NAN, 1.0),
         (f64::INFINITY, 1.0, 1.0),
         (0.0, 0.0, 1.0),
@@ -616,6 +629,7 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
         (2.4, 0.6, 4.0),
         (200_000.0, 100_000.0, 2.0),
         (3e-3, 1e-3, 3.0),
+        (612.0, 60000.0, 612.0 / 60000.0),
     ];
     for (width, height, ratio) in cases {
         let label = format!("{width} x {height}");
@@ -626,24 +640,45 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
     }
 }
 
+/// A page far longer than it is wide (1:98) still gets a frame with its own shape, not a flatter one: the frame is as
+/// thin as the page, so it hugs the picture fitted to the page's true ratio.
+#[trial]
+fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
+    for (width, height) in [(612.0, 60000.0), (60000.0, 612.0)] {
+        let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), kurbo::Size::new(width, height)]);
+        let frame = one_outline_filled_by_the_placeholder(&format!("{width} x {height}"), pages, ThumbnailArrangement::Organize);
+        let (long, short) = (frame.width().max(frame.height()), frame.width().min(frame.height()));
+        let page = (width.min(height) / width.max(height)) as f32;
+        assert!((short - long * page).abs() <= 0.25, "{width} x {height}: the frame {frame:?} is as thin as the page ({page})");
+    }
+}
+
+/// The height of the strip's first card when the first page is `first` (the second page is a normal one).
+fn first_card_height(first: kurbo::Size) -> f32 {
+    let pages = SizedPages::failing_sizes([first, kurbo::Size::new(595.0, 842.0)]);
+    let mut picked = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(ThumbnailArrangement::Strip).show(ui);
+    });
+    fixture.room(vec2(300.0, 800.0)).settle();
+    let tile = fixture.by_label("Page 1").expect("first page").rect;
+    assert!(tile.min.is_finite() && tile.max.is_finite(), "{first:?}: the card {tile:?} is finite");
+    tile.height()
+}
+
 /// The strip's cards take the first page's shape, so a hostile first page must not make every card millions of points
-/// tall: the first card's tile is finite and no taller than 64 times its width (plus its caption), and a normal first
-/// page of the same pages is far shorter.
+/// tall: a thin first page makes a taller card than a normal one, but all the thin ones (however thin) make the same
+/// bounded card.
 #[trial]
 fn a_hostile_first_page_keeps_the_strip_cards_bounded() {
-    let normal = kurbo::Size::new(595.0, 842.0);
-    for (width, height) in [(1e-6, 0.4), (1.0, 1e39), (f64::NAN, 1.0)] {
-        let label = format!("first page {width} x {height}");
-        let pages = SizedPages::failing_sizes([kurbo::Size::new(width, height), normal]);
-        let mut picked = Selection::default();
-        let mut fixture = Fixture::new(move |ui| {
-            let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(ThumbnailArrangement::Strip).show(ui);
-        });
-        fixture.room(vec2(300.0, 800.0)).settle();
-        let tile = fixture.by_label("Page 1").expect("first page").rect;
-        assert!(tile.min.is_finite() && tile.max.is_finite(), "{label}: the card {tile:?} is finite");
-        assert!(tile.height() <= 64.0 * tile.width() + 100.0, "{label}: the card {tile:?} is no taller than 64 times its width");
+    let normal = first_card_height(kurbo::Size::new(595.0, 842.0));
+    let thin = [(1e-6, 0.4), (1.0, 1e39), (1.0, 1e5), (1.0, 1e3)].map(|(width, height)| first_card_height(kurbo::Size::new(width, height)));
+    assert!(thin[0] > normal, "a thin page's card {} is taller than a normal one's {normal}", thin[0]);
+    for height in thin {
+        assert!((height - thin[0]).abs() <= 1.0, "every thin first page gives one bounded card height: {thin:?}");
     }
+    let square = first_card_height(kurbo::Size::new(f64::NAN, 1.0));
+    assert!(square <= normal, "an unreadable size is square, no taller than a portrait card: {square} vs {normal}");
 }
 
 /// An unselected thumbnail is framed at rest: a line is stroked round its picture that shows against the panel and
@@ -662,7 +697,7 @@ fn an_unselected_thumbnail_is_framed_at_rest() {
 /// hugs that page on all four sides, for a tall page (A4) and a wide one, with no empty band between line and paper.
 #[trial]
 fn the_organize_frame_hugs_the_page_it_frames() {
-    for (width, height) in [(595, 842), (842, 595)] {
+    for (width, height) in [(595, 842), (842, 595), (612, 60000), (60000, 612)] {
         let (frame, paper, _) = frame_of_second_page(SizedPages::new(width, height), ThumbnailArrangement::Organize);
         let off = [
             frame.rect.left() - paper.rect.left(),

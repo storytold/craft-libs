@@ -510,8 +510,10 @@ impl<'a> PageThumbnails<'a> {
                     };
                 }
             }
+            // Organize's tile has its page's own shape (the frame hugs the page); a strip card is the first page's shape.
+            let tile_aspect = if organize { page_aspect(source, page) } else { ThumbAspect::from_ratio(aspect) };
             let thumbs = &thumbnails;
-            tile.accessible_name(accessible.join(", ")).thumb(page_aspect(source, page), move |cx, rect| {
+            tile.accessible_name(accessible.join(", ")).thumb(tile_aspect, move |cx, rect| {
                 let ctx = cx.painter.ctx().clone();
                 let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.painter.pixels_per_point());
                 let state = thumbs.state(&ctx, source, &page, &request, Priority::VISIBLE);
@@ -585,7 +587,7 @@ fn grid_aspect(source: &dyn PageSource, organize: bool) -> f32 {
     } else if source.page_count() == 0 {
         1.0
     } else {
-        aspect_of(source, 0)
+        aspect_of(source, 0).clamp((1.0 / MAX_CARD_RATIO) as f32, MAX_CARD_RATIO as f32)
     }
 }
 
@@ -612,18 +614,23 @@ fn editing<'g>(
     }
 }
 
-/// The widest a page's shape is taken to be over its height; the narrowest is one over it. Long receipts and banners
-/// stay within 64:1, while a hostile size (1e-6 x 0.4, or past 65535 a side) would make a strip card, which takes the
-/// first page's shape, millions of points tall.
-const MAX_PAGE_RATIO: f64 = 64.0;
+/// The widest a strip card is over its height (and the narrowest is one over it). A strip's cards all take the first
+/// page's shape, so a hostile first page (1e-6 x 0.4) would make every card millions of points tall; long receipts and
+/// banners stay within 64:1.
+const MAX_CARD_RATIO: f64 = 64.0;
 
-/// Page `at`'s width over its height: the one shape the tile's frame and the placeholder are both drawn from, so they
-/// cannot disagree. Square when the size is not finite and positive, else kept within 1/64 to 64.
+/// The widest a page's own tile is over its height (and the narrowest is one over it); far past any real page.
+const MAX_TILE_RATIO: f64 = 128.0;
+
+/// Page `at`'s true width over its height: the one shape the tile's frame and the placeholder are both drawn from, so
+/// they cannot disagree, and the shape the picture fits itself to. Square when the size is not finite and positive;
+/// otherwise kept within 1/MAX_TILE_RATIO to MAX_TILE_RATIO, wide enough for any real page, so a hostile size cannot
+/// make a tile (which measures itself from this shape) millions of points tall.
 fn aspect_of(source: &dyn PageSource, at: usize) -> f32 {
     let size = source.page_size(at);
     let sane = size.width.is_finite() && size.height.is_finite() && size.width > 0.0 && size.height > 0.0;
     let ratio = if sane { size.width / size.height } else { 1.0 };
-    ratio.clamp(1.0 / MAX_PAGE_RATIO, MAX_PAGE_RATIO) as f32
+    ratio.clamp(1.0 / MAX_TILE_RATIO, MAX_TILE_RATIO) as f32
 }
 
 /// Page `at`'s picture shape as the tile takes it.
