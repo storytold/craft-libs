@@ -337,6 +337,10 @@ pub enum DialogFit {
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String> + Send + Sync>;
 
+/// A rule an app applies after an edit of one command: `keymap` as the edit left it, the command, and the keymap from
+/// before the edit. It runs inside the edit, so Undo takes both back.
+pub type AfterEdit = Box<dyn Fn(&mut Keymap, &CommandRef, &Keymap) + Send + Sync>;
+
 /// The app's own controls under the set row ([`ShortcutsDialog::under_sets`]).
 type UnderSets<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
@@ -404,6 +408,9 @@ pub struct Options {
     pub summary: bool,
     /// The app's extra rule for which bindings a command may get.
     pub accept: Option<Accept>,
+    /// The app's rule after each edit of one command (a recorded or typed key, Remove, Clear, Use Default): a command
+    /// that shares a shortcut with its twin takes the twin's along.
+    pub after_edit: Option<AfterEdit>,
     /// [`Layout::Table`]: how the body is arranged. The keymap, the `accept` rule, the conflict mode
     /// and undo are the same in every layout.
     pub layout: Layout,
@@ -444,6 +451,7 @@ impl Default for Options {
             export_formats: Vec::new(),
             summary: true,
             accept: None,
+            after_edit: None,
             layout: Layout::Table,
             undo: UndoButtons::History,
             cell_edit: CellEdit::Immediate,

@@ -1018,12 +1018,11 @@ impl DialogState {
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
         let chord = env.chord_text(&binding.trigger);
-        let km = &mut *env.keymap;
-        let session = self.session.get_or_insert_with(|| EditSession::begin(km));
-        let result = match &old {
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| match &old {
             Some(o) => session.replace(km, command, o, binding, policy),
             None => session.assign(km, command, binding, policy),
-        };
+        });
         match result {
             Ok(a) => {
                 self.edited(env);
@@ -1147,11 +1146,22 @@ impl DialogState {
         done
     }
 
+    /// Runs one session edit of `command` alone, with the app's rule for it; true when it changed something.
+    fn edit_command(&mut self, env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut EditSession, &mut Keymap) -> bool) -> bool {
+        self.message = None;
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let done = of_command(env, command, |km| f(session, km));
+        if done {
+            self.edited(env);
+        }
+        done
+    }
+
     /// × on a chip, or Remove.
     pub(crate) fn remove(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding) {
         self.message = None;
-        let km = &mut *env.keymap;
-        let result = self.session.get_or_insert_with(|| EditSession::begin(km)).edit(km, |km| km.try_remove(command, binding));
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| session.edit(km, |km| km.try_remove(command, binding)));
         match result {
             Ok(true) => self.edited(env),
             Ok(false) => {}
@@ -1169,12 +1179,12 @@ impl DialogState {
 
     /// Clear: no shortcut.
     pub(crate) fn clear(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.clear(km, command));
+        self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
     /// Use Default, ↺.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.reset(km, command));
+        self.edit_command(env, command, |s, km| s.reset(km, command));
     }
 
     /// Whether Use Default does anything.
@@ -1717,6 +1727,19 @@ impl DialogState {
     pub(crate) fn close_review(&mut self) {
         self.review = None;
     }
+}
+
+/// Runs `f`, an edit of `command` alone, then the app's rule for such an edit ([`Options::after_edit`]) when the edit
+/// changed the keymap. The rule's change joins the edit's undo step: an undo step holds the overrides from before
+/// the edit, and the redo step the overrides undo leaves.
+fn of_command<R>(env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut Keymap) -> R) -> R {
+    let Some(rule) = &env.options.after_edit else { return f(env.keymap) };
+    let before = env.keymap.clone();
+    let out = f(env.keymap);
+    if env.keymap.overrides() != before.overrides() {
+        rule(env.keymap, command, &before);
+    }
+    out
 }
 
 fn assign_error(env: &Env, e: &AssignError) -> String {
