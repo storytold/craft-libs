@@ -403,6 +403,8 @@ impl Component for Wrapping<'_> {
 thread_local! {
     /// The rects the two `Wrapping` leaves of `two_wrapping` took in their last run.
     static TWO_WRAPPING: [RefCell<Seen>; 2] = Default::default();
+    /// The fill weights of the two `Wrapping` leaves of `two_wrapping`.
+    static TWO_WRAPPING_WEIGHTS: Cell<[f32; 2]> = const { Cell::new([1.0, 1.0]) };
 }
 
 /// A view whose content is the two leaves of `two_wrapping`.
@@ -415,11 +417,12 @@ fn two_wrapping_view(_: &mut TwoWrapping, ui: &mut egui::Ui) {
     two_wrapping(ui);
 }
 
-/// Two `Wrapping` leaves that fill the width.
+/// Two `Wrapping` leaves that fill the width, with the weights in `TWO_WRAPPING_WEIGHTS`.
 fn two_wrapping(ui: &mut egui::Ui) {
+    let weights = TWO_WRAPPING_WEIGHTS.with(Cell::get);
     TWO_WRAPPING.with(|seen| {
-        for (seen, salt) in seen.iter().zip(LEAVES) {
-            Wrapping { common: Common::new(), seen }.sizing(Sizing::FillWidth).id_salt(salt).show(ui);
+        for ((seen, salt), weight) in seen.iter().zip(LEAVES).zip(weights) {
+            Wrapping { common: Common::new(), seen }.sizing(Sizing::FillWidth).fill_weight(weight).id_salt(salt).show(ui);
         }
     });
 }
@@ -427,6 +430,12 @@ fn two_wrapping(ui: &mut egui::Ui) {
 /// The row and the two `Wrapping` leaves in a 400-wide row that fills its width, the leaves shown directly or through a
 /// memoized view (`memo`), after the frames settle.
 fn wrapping_row(memo: bool) -> [Rect; 3] {
+    weighted_wrapping_row(memo, [1.0, 1.0])
+}
+
+/// `wrapping_row` with the leaves' fill weights set to `weights`.
+fn weighted_wrapping_row(memo: bool, weights: [f32; 2]) -> [Rect; 3] {
+    TWO_WRAPPING_WEIGHTS.with(|cell| cell.set(weights));
     let row = Rc::new(Cell::new(Rect::NOTHING));
     let shown_row = Rc::clone(&row);
     let mut fixture = Fixture::new(move |ui| {
@@ -450,6 +459,20 @@ fn wrapping_row(memo: bool) -> [Rect; 3] {
 fn wrapping_leaves_inside_a_memoized_view_keep_the_rows_height() {
     let direct = wrapping_row(false);
     let memo = wrapping_row(true);
+    for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
+        let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
+        assert!(close, "rect {index} (the row, then the two leaves) is {memo:?} in the view, {direct:?} without it");
+    }
+}
+
+/// A filling leaf in a memoized view whose weighted share is less than its least keeps its least, as it does shown
+/// directly.
+#[trial]
+fn a_memoized_filling_leaf_keeps_its_least_when_its_share_is_smaller() {
+    let weights = [1.0, 19.0];
+    let direct = weighted_wrapping_row(false, weights);
+    let memo = weighted_wrapping_row(true, weights);
+    assert!(direct[1].width() >= LEAST - 0.5, "shown directly the leaf keeps its least: {direct:?}");
     for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate() {
         let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
         assert!(close, "rect {index} (the row, then the two leaves) is {memo:?} in the view, {direct:?} without it");

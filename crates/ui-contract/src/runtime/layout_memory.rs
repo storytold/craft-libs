@@ -141,6 +141,8 @@ struct Transcript {
     key: Box<dyn Any + Send + Sync>,
     items: Vec<Item>,
     leaves: IdMap<Leaf>,
+    /// The `Proposal::Min` answers of the leaves that measured inside a memoized view in the body (`note_least`).
+    least: IdMap<Vec2>,
     /// What the real run of the pass that measured found for the body's regions and its rows that run lazily: the
     /// backstop for content that allocates without a component.
     real: Mutex<Option<IdMap<Vec2>>>,
@@ -189,6 +191,8 @@ enum Undo {
     Alias(Id),
     /// A component's entry in the transcript open at the place, before the draft added to it.
     Leaf(usize, Id, Option<Leaf>),
+    /// A leaf's least in the body open at the place, before the draft noted it (`note_least`).
+    Least(usize, Id, Option<Vec2>),
     /// An input the entry open at the place read, before the draft read it.
     Input(usize, Id, Option<f32>),
     Contribution(TakeBack),
@@ -210,6 +214,8 @@ enum Open {
         id: Id,
         items: Vec<Item>,
         leaves: IdMap<Leaf>,
+        /// The `Proposal::Min` answers of the leaves that measured behind a boundary inside the body (`note_least`).
+        least: IdMap<Vec2>,
         inputs: Inputs,
     },
     Boundary,
@@ -332,6 +338,18 @@ impl Entries {
         Some(leaves.entry(id).or_default())
     }
 
+    /// Notes `took`, the `Proposal::Min` answer of the leaf `id` that measured where no body's transcript is open (behind
+    /// a memoized view's boundary), in the innermost body open around it: `fill_least` reads it there.
+    fn note_least(&mut self, id: Id, took: Vec2) {
+        let Some(at) = self.measuring.iter().rposition(|open| matches!(open, Open::Body { .. })) else { return };
+        let outside = self.drafts.last().is_some_and(|draft| at < draft.floor);
+        let Open::Body { least, .. } = &mut self.measuring[at] else { return };
+        let last = least.insert(id, took);
+        if outside && let Some(draft) = self.drafts.last_mut() {
+            draft.undo.push(Undo::Least(at, id, last));
+        }
+    }
+
     /// Keeps a draft that ended: its changes stand, and an open draft around it takes them back with its own. The
     /// outermost one finds the records it replaced from a kept transcript at the same room changed, as each emit
     /// outside a draft does.
@@ -339,7 +357,7 @@ impl Entries {
         if let Some(outer) = self.drafts.last_mut() {
             let floor = outer.floor;
             outer.undo.extend(draft.undo.into_iter().filter(|undo| match undo {
-                Undo::Leaf(at, ..) | Undo::Input(at, ..) => *at < floor,
+                Undo::Leaf(at, ..) | Undo::Least(at, ..) | Undo::Input(at, ..) => *at < floor,
                 _ => true,
             }));
             return;
@@ -388,6 +406,18 @@ impl Entries {
                         match leaf {
                             Some(leaf) => drop(leaves.insert(id, leaf)),
                             None => drop(leaves.remove(&id)),
+                        }
+                    }
+                }
+                Undo::Least(at, id, last) => {
+                    if let Some(Open::Body { least, .. }) = self.measuring.get_mut(at) {
+                        match last {
+                            Some(last) => {
+                                least.insert(id, last);
+                            }
+                            None => {
+                                least.remove(&id);
+                            }
                         }
                     }
                 }
@@ -950,6 +980,8 @@ pub(crate) fn leaf_call(ctx: &Context, id: Id, calls: &mut [Call], ask: impl FnM
                         kept.push(Call { proposal: call.proposal, room: call.room, inputs, took: call.took });
                     }
                 }
+            } else if let Some(min) = calls.iter().find(|call| call.proposal == Proposal::Min) {
+                memory.note_least(id, min.took);
             }
         });
         return;
@@ -1046,7 +1078,20 @@ pub(crate) fn fill_least(ctx: &Context, id: Id, axis: Axis) -> f32 {
             let transcript = scope.and_then(|scope| scope.served.as_ref().or(scope.fresh.as_ref()));
             transcript.and_then(|transcript| transcript.leaves.get(&id)).and_then(|leaf| least_of(leaf, axis))
         };
-        least.unwrap_or(0.0)
+        // A leaf inside a memoized view measures behind the view's boundary: the innermost body around the view holds
+        // its least apart from its components' entries (`note_least`).
+        let in_view = || {
+            let took = if measuring {
+                memory.measuring.iter().rev().find_map(|open| match open {
+                    Open::Body { least, .. } => Some(least.get(&id).copied()),
+                    _ => None,
+                })?
+            } else {
+                memory.scopes.iter().rev().find_map(|scope| scope.served.as_ref().or(scope.fresh.as_ref()))?.least.get(&id).copied()
+            }?;
+            Some(if axis == Axis::X { took.x } else { took.y })
+        };
+        least.or_else(in_view).unwrap_or(0.0)
     })
 }
 
@@ -1137,7 +1182,13 @@ pub(crate) fn content_measurements(ctx: &Context, body: Id) -> Vec<(Id, Vec<Vec2
 pub(crate) fn begin_measure(ctx: &Context, body: Id) {
     let moment = Moment::of(ctx);
     with(ctx, &moment, |memory| {
-        memory.measuring.push(Open::Body { id: body, items: Vec::new(), leaves: IdMap::default(), inputs: Inputs::default() })
+        memory.measuring.push(Open::Body {
+            id: body,
+            items: Vec::new(),
+            leaves: IdMap::default(),
+            least: IdMap::default(),
+            inputs: Inputs::default(),
+        })
     });
 }
 
@@ -1147,8 +1198,8 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
     let moment = Moment::of(ctx);
     with(ctx, &moment, |memory| {
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
-        let Open::Body { items, leaves, .. } = memory.measuring.remove(at) else { return };
-        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, real: Mutex::new(None) });
+        let Open::Body { items, leaves, least, .. } = memory.measuring.remove(at) else { return };
+        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, least, real: Mutex::new(None) });
         let served = memory.served.remove(&body);
         let last = memory.kept.remove(&body);
         let moved = last.as_ref().and_then(|last| last.moved);
