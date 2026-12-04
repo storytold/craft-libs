@@ -1187,3 +1187,39 @@ fn a_marquee_outline_drag_shows_the_plain_arrow() {
     drag_to(&mut lasso, (170.0, 160.0), NONE);
     assert_eq!(cursor_now(&mut lasso), Some(Cursor::System(CursorIcon::Move)), "the Lasso's outline drag");
 }
+
+// While the Lasso draws straight segments (Alt held, the button up) the pointer shows the Polygonal Lasso's icon, as
+// the reference application measured; with the button down, in a plain freehand drag and once releasing Alt closes the
+// outline, the lasso icon. The badge there: none with nothing selected, a plus after a drag begun with Shift, and the
+// intersect mark over a selection with a drag begun without keys, though closing still replaces (photocraft#19881).
+#[trial]
+fn the_lasso_shows_the_polygonal_icon_between_straight_segment_clicks() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    for (probe, at_press, badge, what) in [
+        (Fake::empty(), Modifiers::NONE, None, "nothing selected"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), "a drag begun with Shift"),
+        (Fake::selected(away), Modifiers::NONE, Some(CursorBadge::Intersect), "a selection, no keys"),
+    ] {
+        let mut rig = rig("Lasso", LassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, at_press);
+        rig.press_at(at((100.0, 100.0))).move_to(at((140.0, 100.0)));
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: a plain freehand drag");
+        hold(&mut rig, at_press | Modifiers::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: Alt with the button down");
+        rig.release_at(at((140.0, 100.0)));
+        assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: straight segments are on");
+        assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::PolygonalLasso.icon(), badge), "{what}: Alt with the button up");
+        hold(&mut rig, Modifiers::NONE);
+        assert_eq!(rig.tool().phase(), SelectPhase::Idle, "{what}: releasing Alt closes");
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: the lasso icon is back");
+    }
+}
