@@ -391,3 +391,184 @@ fn preceding_adjacent_directory_preserves_conversion() {
         assert_picture(&preceding_directory_fixture(rle, false), &STRAIGHT);
     }
 }
+
+// Truevision TGA 2.0, extension fields 21–27.
+// Test declared table extents, rather than only their start offsets.
+// The decoder need not interpret the optional table contents.
+
+fn preceding_referenced_table(rle: bool, field: usize, overlap: bool) -> Vec<u8> {
+    let mut file = fixture(rle, None, &STORED);
+    let table = file.len();
+
+    let length = match field {
+        482 => 2048,
+        486 => 2 + 2 * 2 * 4,
+        490 => usize::from(u16::from_le_bytes([file[14], file[15]])) * 4,
+        _ => unreachable!(),
+    };
+
+    let extension = table + length - usize::from(overlap);
+
+    file.resize(extension, 0);
+
+    if field == 486 {
+        // Uncompressed 2 × 2 BGRA32 postage stamp.
+        file[table] = 2;
+        file[table + 1] = 2;
+    }
+
+    let mut record = type4_record();
+
+    record[field..field + 4].copy_from_slice(&(table as u32).to_le_bytes());
+
+    file.extend_from_slice(&record);
+
+    append_metadata_footer(&mut file, extension, 0);
+
+    file
+}
+
+#[test]
+fn preceding_colour_correction_overlap_preserves_stored_colours() {
+    for rle in [false, true] {
+        assert_picture(&preceding_referenced_table(rle, 482, true), &STORED);
+    }
+}
+
+#[test]
+fn preceding_colour_correction_adjacency_preserves_conversion() {
+    for rle in [false, true] {
+        assert_picture(&preceding_referenced_table(rle, 482, false), &STRAIGHT);
+    }
+}
+
+#[test]
+fn preceding_postage_stamp_overlap_preserves_stored_colours() {
+    for rle in [false, true] {
+        assert_picture(&preceding_referenced_table(rle, 486, true), &STORED);
+    }
+}
+
+#[test]
+fn preceding_postage_stamp_adjacency_preserves_conversion() {
+    for rle in [false, true] {
+        assert_picture(&preceding_referenced_table(rle, 486, false), &STRAIGHT);
+    }
+}
+
+#[test]
+fn preceding_scan_line_table_overlap_preserves_stored_colours() {
+    for rle in [false, true] {
+        assert_picture(&preceding_referenced_table(rle, 490, true), &STORED);
+    }
+}
+
+#[test]
+fn preceding_scan_line_table_adjacency_preserves_conversion() {
+    for rle in [false, true] {
+        assert_picture(&preceding_referenced_table(rle, 490, false), &STRAIGHT);
+    }
+}
+
+// The postage stamp stores image samples, not decoded
+// RGBA pixels or expanded colour-map entries.
+#[test]
+fn preceding_postage_stamp_uses_stored_index_width() {
+    for depth in [8u8, 16] {
+        for rle in [false, true] {
+            for overlap in [false, true] {
+                let mut file = vec![0u8; 18];
+
+                file[1] = 1;
+                file[2] = if rle { 9 } else { 1 };
+                file[5] = 2;
+                file[7] = 32;
+                file[12] = 2;
+                file[14] = 1;
+                file[16] = depth;
+                file[17] = 0x20;
+
+                file.extend_from_slice(&[10, 30, 85, 85, 20, 60, 170, 170]);
+
+                if rle {
+                    file.push(1);
+                }
+
+                if depth == 8 {
+                    file.extend_from_slice(&[0, 1]);
+                } else {
+                    file.extend_from_slice(&[0, 0, 1, 0]);
+                }
+
+                let table = file.len();
+                let sample_bytes = usize::from(depth) / 8;
+                let length = 2 + 2 * 2 * sample_bytes;
+                let extension = table + length - usize::from(overlap);
+
+                file.resize(extension, 0);
+
+                file[table] = 2;
+                file[table + 1] = 2;
+
+                let mut record = type4_record();
+
+                record[486..490].copy_from_slice(&(table as u32).to_le_bytes());
+
+                file.extend_from_slice(&record);
+
+                append_metadata_footer(&mut file, extension, 0);
+
+                let expected = if overlap { &STORED[..2] } else { &STRAIGHT[..2] };
+
+                assert_picture(&file, expected);
+            }
+        }
+    }
+}
+
+// Scan-line table size depends on image height, not width
+// or the number of compressed packets.
+#[test]
+fn preceding_scan_line_table_uses_image_height() {
+    for rle in [false, true] {
+        for overlap in [false, true] {
+            let mut file = fixture(false, None, &STORED);
+
+            file[12..14].copy_from_slice(&1u16.to_le_bytes());
+            file[14..16].copy_from_slice(&4u16.to_le_bytes());
+
+            if rle {
+                file[2] = 10;
+
+                // Four raw packets, each holding one row.
+                for at in [30, 26, 22, 18] {
+                    file.insert(at, 0);
+                }
+            }
+
+            let table = file.len();
+            let extension = table + 16 - usize::from(overlap);
+
+            file.resize(extension, 0);
+
+            let mut record = type4_record();
+
+            record[490..494].copy_from_slice(&(table as u32).to_le_bytes());
+
+            file.extend_from_slice(&record);
+
+            append_metadata_footer(&mut file, extension, 0);
+
+            let picture = decode(&file, &Limits::default()).unwrap();
+
+            assert_eq!((picture.width, picture.height), (1, 4));
+
+            assert_eq!(picture.layout, Layout::Rgba);
+            assert!(picture.has_alpha);
+
+            let expected = if overlap { &STORED } else { &STRAIGHT };
+
+            assert_eq!(picture.rgba, expected.concat());
+        }
+    }
+}

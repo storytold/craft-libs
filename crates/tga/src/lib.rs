@@ -270,7 +270,21 @@ fn image_data_info(bytes: &[u8], first_pixel: usize) -> Result<(usize, bool)> {
                     && let Some(table) = metadata_offset(body, u32::from_le_bytes(*value) as usize, first_pixel)
                 {
                     end = end.min(table);
-                    if table >= offset && table < offset + area.len() {
+                    // TGA 2.0 fields 25–27: scan-line offsets,
+                    // uncompressed postage stamp and colour correction.
+                    // The stamp uses the stored sample width, including
+                    // colour-map indices, rather than decoded RGBA.
+                    let length = match field {
+                        482 => 256 * 4 * 2,
+                        486 => {
+                            let sample_bytes = usize::from(body[16]).div_ceil(8);
+                            body.get(table..table.saturating_add(2))
+                                .and_then(|v| v.first_chunk::<2>())
+                                .map_or(2, |&[w, h]| 2 + usize::from(w) * usize::from(h) * sample_bytes)
+                        }
+                        _ => usize::from(u16::from_le_bytes([body[14], body[15]])) * 4,
+                    };
+                    if table < offset + area.len() && offset < table.saturating_add(length) {
                         premultiplied = false;
                     }
                 }
