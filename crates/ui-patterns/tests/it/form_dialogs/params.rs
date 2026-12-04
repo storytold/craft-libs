@@ -1489,7 +1489,9 @@ fn a_popup_range_row_reads_with_its_codec() {
         fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
     }
     let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
-    assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
+    // Equality, not ordering: a coded row that rejected the text keeps its default, which is above the plain row too.
+    assert_eq!(plain, Some(3.0), "the plain row read the typed number");
+    assert_eq!(coded, plain.map(|plain| plain * 2.0), "the codec read the typed text");
 }
 
 /// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
