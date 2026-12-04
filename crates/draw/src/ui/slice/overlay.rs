@@ -665,7 +665,8 @@ pub(crate) mod tests {
     #[trial]
     fn a_subpixel_pan_preserves_axis_aligned_slice_dot_phase_at_2x() {
         let mut frames = Frames::new();
-        frames.pixels_per_point(2.0);
+        let pixels_per_point = 2.0;
+        frames.pixels_per_point(pixels_per_point);
         let tokens = tokens(Mode::Light, Contrast::Standard);
         let color = Color32::from(Srgba::rgb(0.2, 0.4, 0.6));
         let dot_color = DataColor::new(color);
@@ -676,13 +677,13 @@ pub(crate) mod tests {
             for (left, right) in [(0.1, 20.35), (0.13, 20.38), (0.24, 20.35), (0.26, 20.37)] {
                 // The last pair snaps the left edge's endpoint by one pixel while the right edge stays put.
                 let quad = [Pos2::new(left, 8.0), Pos2::new(right, 8.0), Pos2::new(right, 18.0), Pos2::new(left, 18.0)];
-                let paint = |draw: &Draw<'_>| dotted_outline(draw, &quad, clip, 2.0, dot_color);
+                let paint = |draw: &Draw<'_>| dotted_outline(draw, &quad, clip, pixels_per_point, dot_color);
                 let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::OnPanel, paint);
                 let mut right_dots: Vec<_> = colored_dots(&shapes, color)
                     .into_iter()
                     .filter(|dot| dot.left() == 20.0 && dot.top() > 8.0 && dot.top() >= clip_top && dot.top() < 18.0)
                     .map(|dot| {
-                        assert_eq!(dot.size(), Vec2::splat(0.5));
+                        assert_eq!(dot.size(), Vec2::splat(pixels_per_point.recip()));
                         dot.top()
                     })
                     .collect();
