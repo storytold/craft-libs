@@ -133,7 +133,8 @@ impl Component for BalanceWheel<'_> {
             most: t.size.plot.width,
             cross_size: t.size.icon.sm,
             well: cx.color(t.color.surface.sunken),
-            cross: cx.color(t.color.line.divider),
+            // The cross is a mark to aim by, in the faint ink: a divider's line would sink into the dark well.
+            cross: cx.color(t.color.text.faint),
             knob: cx.marker(),
         }
     }
