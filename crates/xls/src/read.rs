@@ -891,8 +891,8 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
         }
         0x023E => {
-            // Scl and Pane follow their own Window2: a later window does not inherit them, even a truncated one.
-            (st.scl, st.pane) = (None, None);
+            // Scl, Pane and the frozen flag are their own Window2's: a later window does not inherit them, even a truncated one.
+            (st.scl, st.pane, st.win_frozen) = (None, None, false);
             let flags = if c.remaining() >= WINDOW2_MIN_LEN { c.u16().ok() } else { None };
             let Some(flags) = flags else { return Ok(()) };
             let on = |bit: u16| flags & bit != 0;
