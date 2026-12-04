@@ -715,6 +715,8 @@ pub struct ToolClaims {
     /// Decrement on the tool's node and turns them into [`ToolKey::Nudge`], so a tool that claims the nudges
     /// describes what they move in [`CanvasTool::access`]. The arrows reach [`CanvasTool::key`] either way.
     pub nudges: bool,
+    /// An active gesture owns the view and suppresses canvas wheel navigation.
+    pub(crate) freeze_wheel: bool,
     /// The tool takes a lone Alt tap, delivered as [`ToolKey::AltTap`].
     pub alt_tap: bool,
     /// Single chords the tool takes while the rest of the keyboard stays the app's, delivered as [`ToolKey::Kept`].
@@ -723,7 +725,7 @@ pub struct ToolClaims {
 
 impl ToolClaims {
     /// No keys: every key stays the app's.
-    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, keys: &[] };
+    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, freeze_wheel: false, keys: &[] };
 
     /// The same claims with the single chords `keys`.
     #[must_use]

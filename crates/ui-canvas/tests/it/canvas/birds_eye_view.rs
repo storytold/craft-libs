@@ -63,6 +63,51 @@ fn h_before_mouse_fits_then_release_restores_zoom_and_center() {
 }
 
 #[trial]
+fn wheel_during_overview_keeps_the_captured_view_and_release_target() {
+    let mut rig = Rig::new(1.0, 0.0);
+    let original = rig.view();
+    let at = original.rect.center();
+    rig.press(at, true);
+    let fitted = rig.hand.borrow().birds_eye_view().expect("overview captured").fitted();
+    let notch = || Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 60.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::COMMAND,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    rig.fixture.frame_held(vec![notch()]);
+    assert_eq!(rig.view().zoom, fitted.zoom, "the first wheel share must not zoom the fitted view");
+    assert!((rig.view().center - fitted.center).hypot() < 0.01);
+    rig.fixture.frame(vec![key(egui::Key::H, false)]);
+    let target = at + egui::vec2(100.0, 0.0);
+    rig.fixture.frame_held(vec![pointer::moved(target), notch()]);
+    assert_eq!(rig.view().zoom, fitted.zoom, "releasing H does not end the mouse gesture");
+    rig.fixture.frame(vec![pointer::release(target)]);
+    assert_eq!(rig.view().zoom, original.zoom);
+    assert!((rig.view().center.x - original.center.x - 100.0 / fitted.zoom).abs() < 1.0);
+    rig.fixture.frame(vec![notch()]);
+    assert!(rig.view().zoom > original.zoom, "wheel navigation returns after release");
+}
+
+#[trial]
+fn cancelling_overview_releases_wheel_navigation() {
+    let mut rig = Rig::new(1.0, 0.0);
+    let at = rig.view().rect.center();
+    rig.press(at, true);
+    rig.fixture.frame(vec![key(egui::Key::Escape, true)]);
+    let fitted = rig.view();
+    rig.fixture.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 60.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::COMMAND,
+        source: egui::MouseWheelSource::Wheel,
+    }]);
+    assert!(rig.view().zoom > fitted.zoom, "cancel ends the wheel claim");
+}
+
+#[trial]
 fn mouse_before_h_and_below_fit_are_plain_pan() {
     for (zoom, h) in [(1.0, false), (0.05, true)] {
         let mut rig = Rig::new(zoom, 0.0);

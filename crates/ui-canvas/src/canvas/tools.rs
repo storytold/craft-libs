@@ -494,6 +494,12 @@ impl CanvasTool for HandTool {
         ToolAction::Claimed
     }
 
+    fn claims(&self) -> super::ToolClaims {
+        let mut claims = super::ToolClaims::NONE;
+        claims.freeze_wheel = self.birds_eye.is_some();
+        claims
+    }
+
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if let Some(overview) = self.birds_eye.as_mut() {
             overview.move_to(pointer.pos);

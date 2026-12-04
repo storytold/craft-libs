@@ -892,6 +892,11 @@ impl<'m> ToolHost<'m> {
         with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some())
     }
 
+    /// Whether the active tool gesture owns the view's wheel navigation.
+    pub(crate) fn freezes_wheel(ctx: &Context, canvas: Id) -> bool {
+        with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some() && state.claims.freeze_wheel)
+    }
+
     /// Whether a control the body of the canvas `canvas` shows (a canvas control, a box, a handle set) has a gesture
     /// in progress: a drag of one of them, not the tool's (that is [`in_gesture`](Self::in_gesture)). It reads the
     /// controls' own gesture records in the viewport the canvas last ran in; false before the canvas's first pass.
