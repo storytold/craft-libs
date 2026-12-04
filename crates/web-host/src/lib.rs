@@ -107,9 +107,10 @@ pub enum FontsProblem {
     /// mode one from the app page's own realm). A field
     /// that is `undefined` or `null` counts as absent.
     BadEntry,
-    /// `bytes` that are empty or were transferred away (a detached buffer reads as empty).
+    /// `bytes` that are empty, were transferred away (a detached buffer reads as empty), or can no
+    /// longer be read when the app copies them (a view its resizable buffer shrank past).
     NoBytes,
-    /// `bytes` over [`MAX_FONT_INDEX_BYTES`].
+    /// `bytes` over [`MAX_FONT_INDEX_BYTES`], or more than the app's memory can hold.
     TooLarge,
     /// A `url` that is not a string, is not lowercase `https://` with something after it, is over
     /// [`MAX_FONT_INDEX_URL_BYTES`], or holds a control character, whitespace or `\`. The bridge does

@@ -136,11 +136,7 @@ fn new_view(args: &js_sys::Array) -> Option<js_sys::Uint8Array> {
 /// made to pass as one, or a `size` it defined, is not what is read. Infinite when it throws.
 fn blob_size(blob: &web_sys::Blob) -> f64 {
     let Ok(fresh) = web_sys::Blob::new() else { return f64::INFINITY };
-    let descriptor = js_sys::Object::get_own_property_descriptor(&js_sys::Object::get_prototype_of(&fresh), &JsValue::from_str("size"));
-    js_sys::Reflect::get(&descriptor, &JsValue::from_str("get"))
-        .ok()
-        .and_then(|getter| getter.dyn_into::<js_sys::Function>().ok())
-        .and_then(|getter| getter.call0(blob).ok())
+    prototype_getter(&js_sys::Object::get_prototype_of(&fresh), "size", blob)
         .and_then(|size| size.as_f64())
         .filter(|size| *size >= 0.0)
         .unwrap_or(f64::INFINITY)
@@ -162,22 +158,17 @@ pub enum FontIndexView {
 }
 
 impl FontIndexView {
-    /// The contract's [`FontIndex`]. The bytes' length is checked again, as a view's buffer may have
-    /// been transferred since the message was read, and only then are they copied through a view of
-    /// that fixed length (a growing buffer cannot change it): at most [`crate::MAX_FONT_INDEX_BYTES`]
-    /// per index and 16 times that for a set.
+    /// The contract's [`FontIndex`]. The bytes are copied by [`copy_bytes`], which measures them
+    /// again (a view's buffer may have been transferred or resized since the message was read):
+    /// at most [`crate::MAX_FONT_INDEX_BYTES`] per index and 16 times that for a set. Bytes that
+    /// can no longer be read are [`FontsProblem::NoBytes`]; more than the limit, or than the
+    /// app's memory can hold, [`FontsProblem::TooLarge`].
     pub fn copy(&self) -> Result<FontIndex, FontsProblem> {
         match self {
-            Self::Bytes(view) => {
-                let len = byte_length(view)?;
-                let fixed = view.subarray(0, len as u32);
-                if fixed.length() as usize != len {
-                    return Err(FontsProblem::NoBytes);
-                }
-                let mut bytes = vec![0; len];
-                fixed.copy_to(&mut bytes);
-                FontIndex::from_bytes(bytes)
-            }
+            Self::Bytes(view) => FontIndex::from_bytes(copy_bytes(view, crate::MAX_FONT_INDEX_BYTES).map_err(|refused| match refused {
+                BytesRefused::TooLarge { .. } | BytesRefused::NoMemory { .. } => FontsProblem::TooLarge,
+                _ => FontsProblem::NoBytes,
+            })?),
             Self::Url { url, sha256 } => FontIndex::from_url(url, sha256),
         }
     }
@@ -198,9 +189,15 @@ pub fn byte_count(bytes: &js_sys::Uint8Array) -> f64 {
 /// `None` when the getter throws, which it does for any object that isn't a typed array.
 fn typed_array_field(array: &JsValue, field: &str) -> Option<JsValue> {
     let typed_array = js_sys::Object::get_prototype_of(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0)));
-    let descriptor = js_sys::Object::get_own_property_descriptor(&typed_array, &JsValue::from_str(field));
+    prototype_getter(&typed_array, field, array)
+}
+
+/// `object`'s `field`, read by the getter `prototype` itself defines for it; `None` when there is
+/// none or it throws (as a built-in getter does for an object it doesn't belong to).
+fn prototype_getter(prototype: &js_sys::Object, field: &str, object: &JsValue) -> Option<JsValue> {
+    let descriptor = js_sys::Object::get_own_property_descriptor(prototype, &JsValue::from_str(field));
     let getter: js_sys::Function = js_sys::Reflect::get(&descriptor, &JsValue::from_str("get")).ok()?.dyn_into().ok()?;
-    getter.call0(array).ok()
+    getter.call0(object).ok()
 }
 
 /// A message from the host.
@@ -490,24 +487,28 @@ fn font_index(entry: &JsValue) -> Result<FontIndexView, FontsProblem> {
     }
 }
 
-/// `bytes` as a view, not copied: a `Uint8Array` as it is, an `ArrayBuffer` after its length is read
-/// (a detached one reads 0 and never reaches the constructor).
+/// `bytes` as a view, not copied: a `Uint8Array` as it is, an `ArrayBuffer` viewed by this module's
+/// own constructor, each after its length is checked (a detached one reads 0, so it is
+/// [`FontsProblem::NoBytes`]). The length is read by the built-in `byteLength` getter, not the
+/// page's object, and an object that only claims one of the two prototypes is a
+/// [`FontsProblem::BadEntry`].
 fn font_bytes(bytes: &JsValue) -> Result<js_sys::Uint8Array, FontsProblem> {
-    if let Some(array) = bytes.dyn_ref::<js_sys::Uint8Array>() {
-        byte_length(array)?;
-        Ok(array.clone())
-    } else if let Some(buffer) = bytes.dyn_ref::<js_sys::ArrayBuffer>() {
-        byte_length(buffer)?;
-        Ok(js_sys::Uint8Array::new(buffer))
+    if bytes.is_instance_of::<js_sys::Uint8Array>() {
+        font_index_len(typed_array_field(bytes, "byteLength"))?;
+        Ok(bytes.clone().unchecked_into())
+    } else if bytes.is_instance_of::<js_sys::ArrayBuffer>() {
+        let array_buffer = js_sys::Object::get_prototype_of(&js_sys::ArrayBuffer::new(0));
+        font_index_len(prototype_getter(&array_buffer, "byteLength", bytes))?;
+        new_view(&js_sys::Array::of1(bytes)).ok_or(FontsProblem::NoBytes)
     } else {
         Err(FontsProblem::BadEntry)
     }
 }
 
-/// The length of an `ArrayBuffer` or `Uint8Array`, checked: `byteLength` is read as a float, since
-/// the `u32` getter wraps a buffer of 4 GiB or more to a small length.
-fn byte_length(bytes: &JsValue) -> Result<usize, FontsProblem> {
-    let length = get(bytes, "byteLength").as_f64().unwrap_or(0.0);
+/// A font index's length in bytes (`None`: unreadable), checked: read as a float, since the `u32`
+/// getters wrap a buffer of 4 GiB or more to a small length.
+fn font_index_len(length: Option<JsValue>) -> Result<usize, FontsProblem> {
+    let length = length.and_then(|length| length.as_f64()).ok_or(FontsProblem::BadEntry)?;
     if length > crate::MAX_FONT_INDEX_BYTES as f64 {
         return Err(FontsProblem::TooLarge);
     }
@@ -732,6 +733,39 @@ mod tests {
         assert_eq!(indexes[0].copy(), Ok(FontIndex::Bytes(vec![7; 4])));
         detach(&buffer);
         assert_eq!(indexes[0].copy(), Err(FontsProblem::NoBytes), "transferred away before the app took it");
+    }
+
+    #[wasm_bindgen_test]
+    fn font_bytes_are_measured_and_copied_as_the_view_holds_them() {
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&counting(8), 2, 3);
+        define(&view, "byteLength", (crate::MAX_FONT_INDEX_BYTES as f64 + 1.0).into());
+        define(&view, "buffer", buffer(8).into());
+        define(&view, "subarray", js_sys::Function::new_no_args("throw new Error('subarray')").into());
+        assert_eq!(fonts(&index_list(&[obj(&[("bytes", view.into())])])), Ok(vec![FontIndex::Bytes(vec![2, 3, 4])]));
+    }
+
+    #[wasm_bindgen_test]
+    fn an_object_posing_as_font_bytes_is_a_bad_entry() {
+        for prototype in [js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0)), js_sys::Object::get_prototype_of(&buffer(0))] {
+            let posing: JsValue = js_sys::Object::create(&prototype).into();
+            assert_eq!(fonts(&index_list(&[obj(&[("bytes", posing)])])), Err(FontsProblem::BadEntry));
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn font_bytes_whose_resizable_buffer_shrank_past_them_are_no_bytes() {
+        let options = obj(&[("maxByteLength", 8.into())]);
+        let buffer: js_sys::ArrayBuffer =
+            js_sys::Reflect::construct(&js_sys::ArrayBuffer::new(0).constructor(), &js_sys::Array::of2(&8.into(), &options))
+                .unwrap()
+                .unchecked_into();
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, 4, 4);
+        let Some(Message::Fonts { indexes: Ok(indexes) }) = read(Incoming::Fonts, &index_list(&[obj(&[("bytes", view.into())])])) else {
+            panic!("a valid list is read");
+        };
+        let resize: js_sys::Function = js_sys::Reflect::get(&buffer, &JsValue::from_str("resize")).unwrap().unchecked_into();
+        resize.call1(&buffer, &2.into()).unwrap();
+        assert_eq!(indexes[0].copy(), Err(FontsProblem::NoBytes));
     }
 
     #[wasm_bindgen_test]
