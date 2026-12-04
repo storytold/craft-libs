@@ -51,6 +51,11 @@ pub trait DocumentSettings: Clone + PartialEq + Debug + Default + Serialize + De
     fn open(&mut self, setup: &Self::Setup, untitled: &str);
     /// The card of a built-in `preset`.
     fn preset_card(preset: &Self::Preset, cx: &CardCx<'_, Self>) -> DocumentCard<Self>;
+    /// Whether these settings are the ones the preset card holding `card` applies. While no card is picked, the grid
+    /// shows that card selected, so the dialog opens on the current preset. Default: none is.
+    fn shows_card(&self, _card: &Self) -> bool {
+        false
+    }
     /// The cards of the Recent tab.
     fn recent_cards(cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>>;
     /// The card of the saved preset `name` with the settings `saved`.
@@ -75,12 +80,21 @@ pub struct DocumentCard<S> {
     pub settings: S,
     /// Where the card comes from.
     pub source: CardSource,
+    /// The name of the picture the card shows in place of its page outline.
+    pub picture: Option<String>,
 }
 
 impl<S> DocumentCard<S> {
     /// A card titled `title` with the second `line`, applying `settings`.
     pub fn new(title: impl Into<Label>, line: impl Into<String>, settings: S, source: CardSource) -> Self {
-        DocumentCard { title: title.into(), line: line.into(), tooltip: None, settings, source }
+        DocumentCard { title: title.into(), line: line.into(), tooltip: None, settings, source, picture: None }
+    }
+
+    /// The picture the card shows, named for the dialog's thumbnails.
+    #[must_use]
+    pub fn picture(mut self, key: impl Into<String>) -> Self {
+        self.picture = Some(key.into());
+        self
     }
 
     /// The card's hover text.
