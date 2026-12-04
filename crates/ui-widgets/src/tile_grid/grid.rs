@@ -243,7 +243,16 @@ impl GridSizes {
         GridSizes {
             card: cx.tokens.size.thumb.card,
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(cx, card, grid.card_text, grid.caption_type, grid.regular_card_padding, grid.action_place, grid.name_lines),
+            around: Tile::around(
+                cx,
+                card,
+                grid.card_text,
+                grid.caption_type,
+                grid.regular_card_padding,
+                grid.action_place,
+                grid.name_lines,
+                grid.picture_edge,
+            ),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },

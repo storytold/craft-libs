@@ -429,14 +429,17 @@ fn strip_picks_stay_beside_the_current_page() {
     assert_eq!(current.get(), 1, "a Shift-click does not go to the page");
 }
 
-/// An unselected thumbnail is framed at rest: a visible line is stroked round its picture, so a white page stays
-/// outlined on a light panel instead of fading into it.
-#[trial]
-fn an_unselected_thumbnail_is_framed_at_rest() {
+/// The frame of the unselected second page of a two-page grid in `arrangement`, and the colour of
+/// the panel the grid lies on.
+fn frame_of_second_page(arrangement: ThumbnailArrangement) -> (egui::epaint::RectShape, egui::Color32) {
     let pages = DemoPages::new(2);
     let mut picked = Selection::default();
+    let panel = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
+    let seen = Rc::clone(&panel);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).show(ui);
+        let [r, g, b, a] = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color.surface.panel.0;
+        seen.set(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(arrangement).show(ui);
     });
     fixture.room(vec2(300.0, 800.0)).settle();
     // Page 2 is neither current nor picked, and the pointer is away.
@@ -447,8 +450,54 @@ fn an_unselected_thumbnail_is_framed_at_rest() {
         .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
         .filter(|rect| tile.contains_rect(rect.rect))
         .collect();
-    let paper = rects.iter().filter(|rect| rect.fill.a() > 0).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).expect("the paper");
-    let frame = rects.iter().find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).expect("a visible line round the picture");
-    assert!(frame.rect.contains_rect(paper.rect), "the line lies round the picture: {frame:?} / {paper:?}");
-    assert!(frame.stroke.color != paper.fill, "the line differs from the paper it frames");
+    // The picture is the biggest painted fill in the tile; the frame is a visible line stroked round it (not a
+    // check box's edge or the selection border, which is clear at rest).
+    let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).expect("the picture");
+    let frame = rects
+        .iter()
+        .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.contains_rect(paper.rect))
+        .cloned()
+        .expect("a visible line round the picture");
+    (frame, panel.get())
+}
+
+/// An unselected thumbnail is framed at rest: a line is stroked round its picture that shows against the panel, so a
+/// white page stays outlined on a light panel instead of fading into it. Both the strip and Organize.
+#[trial]
+fn an_unselected_thumbnail_is_framed_at_rest() {
+    for arrangement in [ThumbnailArrangement::Strip, ThumbnailArrangement::Organize] {
+        let (frame, panel) = frame_of_second_page(arrangement);
+        assert!(frame.stroke.color != panel, "{arrangement:?}: the line differs from the panel it lies on: {frame:?} / {panel:?}");
+    }
+}
+
+/// The accent ring of the current page stands off its picture, and the caption under the picture starts below the
+/// ring, so the ring does not run into the page's label.
+#[trial]
+fn the_current_pages_ring_clears_its_caption() {
+    let pages = DemoPages::new(2);
+    let mut picked = Selection::default();
+    let accent = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
+    let seen = Rc::clone(&accent);
+    let mut fixture = Fixture::new(move |ui| {
+        let [r, g, b, a] = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color.accent.solid.0;
+        seen.set(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).show(ui);
+    });
+    fixture.room(vec2(300.0, 800.0)).settle();
+    let tile = fixture.by_label("Page 1").expect("first page").rect;
+    let shapes = fixture.frame_shapes();
+    let ring = shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
+        .find(|rect| rect.stroke.color == accent.get() && rect.stroke.width > 0.0 && tile.contains_rect(rect.rect))
+        .expect("the current page's accent ring");
+    let caption = fixture.texts().iter().filter(|text| tile.contains_rect(text.rect)).map(|text| text.rect).next().expect("the page's label");
+    let outer = ring.rect.bottom()
+        + match ring.stroke_kind {
+            egui::StrokeKind::Outside => ring.stroke.width,
+            egui::StrokeKind::Middle => ring.stroke.width / 2.0,
+            egui::StrokeKind::Inside => 0.0,
+        };
+    assert!(outer <= caption.top(), "the ring ({outer}) clears the label ({caption:?})");
 }
