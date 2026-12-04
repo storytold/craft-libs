@@ -688,8 +688,10 @@ impl Component for PaintChip<'_> {
             // A popover left open when the chip stopped opening one is closed, so it does not come back on its own.
             let popup = cx.popup("picker");
             if popup.is_open(cx) {
+                cx.cancel(craft_behavior::CancelReason::Dismissed);
                 popup.close(cx);
             }
+            cx.memory::<LastPickerColor>().0 = None;
             self.clicked = activation.map(|activation| activation.mods);
             return;
         }
