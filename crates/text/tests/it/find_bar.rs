@@ -146,7 +146,7 @@ fn press_release(fixture: &mut Fixture, target: &craft_ui::testing::Target) {
 
 /// The Previous and Next buttons step through the matches like Enter and the step chords do.
 #[trial]
-fn the_next_button_steps_to_the_next_match() {
+fn the_previous_and_next_buttons_step_one_match() {
     let current = Rc::new(Cell::new(None::<usize>));
     let seen = Rc::clone(&current);
     let mut query = "the".to_owned();
@@ -165,11 +165,14 @@ fn the_next_button_steps_to_the_next_match() {
         fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some(name)).expect("the button shows")
     };
     let start = current.get();
+    let count = 3;
+    let at = |offset: usize| start.map(|start| (start + offset) % count);
     let next = button(&fixture, "Find Next");
     press_release(&mut fixture, &next);
-    assert_ne!(current.get(), start, "Find Next moved the current match");
-    let after_next = current.get();
+    assert_eq!(current.get(), at(1), "Find Next moved exactly one match on");
     let previous = button(&fixture, "Find Previous");
     press_release(&mut fixture, &previous);
-    assert_eq!(current.get(), start, "Find Previous moved it back (was {after_next:?})");
+    assert_eq!(current.get(), start, "Find Previous moved exactly one match back");
+    press_release(&mut fixture, &previous);
+    assert_eq!(current.get(), at(count - 1), "Find Previous from the start wraps to the last match");
 }

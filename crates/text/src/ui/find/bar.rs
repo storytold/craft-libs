@@ -34,7 +34,7 @@ pub enum FindStep {
 pub struct FindBarOutput {
     /// The query or an option changed: search again ([`FindMatches::new`] from the current page).
     pub search: bool,
-    /// Enter, Shift+Enter, the arrows or the [`FindStep`] chords: step through the matches (the bar already called
+    /// Enter, Shift+Enter, the arrows, the [`FindStep`] chords or the Previous and Next buttons: step through the matches (the bar already called
     /// [`FindMatches::step`]); the app shows the current match.
     pub stepped: bool,
     /// Esc in the field or the close button.
@@ -112,7 +112,8 @@ enum BarOption {
 ///   in `{more}` when a page hit its match limit).
 /// - Previous and Next are `IconButton`s bound to the [`FindStep`] commands, so their tooltips show the chords; the
 ///   options button opens a `Menu` of the options (check rows) and shows pressed while an option is on; changing an
-///   option searches again.
+///   option searches again. The [`FindStep`] commands reach the bar only when an app-scope command container (such
+///   as the app shell's root) sits above it.
 /// - With [`replace`](Self::replace), a toggle before the options button shows a second row: the Replace with field
 ///   (Enter presses Replace), Replace (while a match is current) and Replace All (while the query has text). Either
 ///   reports a [`FindRequest`] in [`FindBarOutput::request`].
@@ -205,12 +206,9 @@ impl<'a> FindBar<'a> {
                 if !text.is_empty() {
                     Text::new(text).show(ui);
                 }
-                if clicked(&IconButton::command(IconId::new("chevron_up"), FindStep::Previous).show(ui)) {
-                    step = Some(true);
-                }
-                if clicked(&IconButton::command(IconId::new("chevron_down"), FindStep::Next).show(ui)) {
-                    step = Some(false);
-                }
+                // A press fires the command, which the take below the row turns into a step.
+                IconButton::command(IconId::new("chevron_up"), FindStep::Previous).show(ui);
+                IconButton::command(IconId::new("chevron_down"), FindStep::Next).show(ui);
                 if let Some(open) = open.as_deref_mut()
                     && clicked(&IconButton::new(IconId::new("swap_horizontal")).label(words.show_replace.clone()).selected(*open).show(ui))
                 {
