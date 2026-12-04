@@ -101,7 +101,8 @@ impl<'a> Body<'a> {
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let mut area = ColorArea::new(Label::from(mode.name()), mode, Bind::given(values))
                 .names([channel_name(model, across, visible), channel_name(model, down, visible)])
-                .shape(shape);
+                .shape(shape)
+                .hide_marker_while_pressed(self.layout == ColorPickerLayout::Full);
             let mut strip = ColorStrip::new(channel_name(model, mode.strip(), visible), mode, Bind::given(values));
             if let Some(levels) = levels {
                 area = area.quantize(levels);
