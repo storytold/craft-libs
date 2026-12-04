@@ -192,6 +192,17 @@ impl<const N: usize> From<[ThumbTarget; N]> for ThumbTargets {
     }
 }
 
+/// How a row frames the thumbnails its editing is aimed at ([`ListRow::thumb_target`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ThumbTargetLook {
+    /// Four corner brackets just outside the thumbnails.
+    #[default]
+    Brackets,
+    /// A thin continuous line all round, a small gap outside the thumbnails' frame (a Layers panel's targeted layer).
+    Ring,
+}
+
 /// Paints into a thumbnail's rect through the content painter, which is clipped to it.
 pub type ThumbPaint<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
 
