@@ -10,12 +10,15 @@ use crate::contract::{
 use crate::primitives::{ContentPainterCx, Marker, PaintShape};
 use crate::runtime::access::Name;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use crate::runtime::keys;
 use crate::style::{ComponentStyle, FocusLook, MarkerLook, StyleCx};
+use craft_behavior::GesturePhase;
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_until_changed, step_value};
 use craft_behavior::{
     AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, Sense, ValueDrag, Wheel, decimals_for_step,
     wheel_step,
 };
+use craft_keymap::{Chord, Key};
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::ops::RangeInclusive;
 
@@ -105,6 +108,9 @@ pub struct PointPicker<'a> {
     #[common]
     common: Common,
     value: Bind<'a, [Mixed<f64>; 2]>,
+    /// Keeps an ongoing primary point edit when bare Escape is pressed. The release still commits the picked point.
+    #[prop]
+    keep_primary_drag_on_escape: bool,
     /// Each axis's range with its smaller bound first.
     x: RangeInclusive<f64>,
     y: RangeInclusive<f64>,
@@ -162,6 +168,7 @@ impl<'a> PointPicker<'a> {
         PointPicker {
             common: Common::new(),
             value,
+            keep_primary_drag_on_escape: false,
             x,
             y,
             flipped: [flip_x, flip_y],
@@ -392,7 +399,19 @@ impl Component for PointPicker<'_> {
         for key in [THUMB, Self::WELL] {
             cx.follow_press(key, |pos| self.value_at(rect, pos).map(Mixed::each));
         }
-        let running = cx.gesture().is_some();
+        let phase = cx.gesture();
+        let running = phase.is_some();
+        if self.keep_primary_drag_on_escape {
+            // Claimed Escapes belong to the held field and have no action of their own.
+            while cx.take_claimed(Chord::plain(Key::Escape)) {}
+            let held = [THUMB, Self::WELL].into_iter().filter_map(|part| cx.part_if_declared(part)).any(|part| {
+                let phase = part.press.phase;
+                phase.button_down() && phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary)
+            });
+            if matches!(phase, Some(GesturePhase::Begin | GesturePhase::Update)) && held {
+                keys::claim_primary_drag_escape(&cx.ctx, cx.id);
+            }
+        }
         let mut now = cx.value().cloned().unwrap_or(ALL_MIXED);
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
         while let Some((mv, mods)) = cx.intents().take_move() {

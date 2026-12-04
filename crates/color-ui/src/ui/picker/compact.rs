@@ -100,6 +100,7 @@ impl<'a> Body<'a> {
         let levels = pass.rules.web.then_some(WEB_LEVELS);
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let mut area = ColorArea::new(Label::from(mode.name()), mode, Bind::given(values))
+                .keep_primary_drag_on_escape(self.layout == ColorPickerLayout::Full)
                 .names([channel_name(model, across, visible), channel_name(model, down, visible)])
                 .shape(shape);
             let mut strip = ColorStrip::new(channel_name(model, mode.strip(), visible), mode, Bind::given(values));

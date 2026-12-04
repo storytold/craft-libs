@@ -56,6 +56,9 @@ pub struct ColorArea<'a> {
     common: Common,
     mode: AreaMode,
     values: Bind<'a, ModelValues>,
+    /// Keeps the field's primary edit through bare Escape until its release.
+    #[prop]
+    keep_primary_drag_on_escape: bool,
     /// Puts the colour the area reports on this many levels (at least two) per red, green and blue channel, whatever
     /// the mode: a web-safe field has 6. The pointer takes the nearest such colour to the point on the channels'
     /// steps, and a key or wheel step goes on by the channel's step until the colour is a different one. The field
@@ -86,10 +89,25 @@ pub enum AreaShape {
     Square,
 }
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_escape_drag_tests.rs"]
+mod area_escape_drag_tests;
+
 impl<'a> ColorArea<'a> {
     /// An area named `label` ("Saturation and brightness") showing `values`, values of `mode`'s model.
     pub fn new(label: impl Into<Label>, mode: AreaMode, values: Bind<'a, ModelValues>) -> Self {
-        ColorArea { common: Common::new(), mode, values, quantize: None, names: None, shape: AreaShape::Plot, gamut: None }.label(label).ltr_axis()
+        ColorArea {
+            common: Common::new(),
+            mode,
+            values,
+            keep_primary_drag_on_escape: false,
+            quantize: None,
+            names: None,
+            shape: AreaShape::Plot,
+            gamut: None,
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     /// The across and down channels of the mode's model.
@@ -181,7 +199,9 @@ impl<'a> ColorArea<'a> {
             picker = picker.same(move |from, to| color(from) == color(to));
         }
         if field {
-            picker.backdrop(move |painter: &ContentPainterCx, plot: Rect| paint_field(painter, plot, mode, &base, levels, shading))
+            picker
+                .keep_primary_drag_on_escape(self.keep_primary_drag_on_escape)
+                .backdrop(move |painter: &ContentPainterCx, plot: Rect| paint_field(painter, plot, mode, &base, levels, shading))
         } else {
             picker
         }
