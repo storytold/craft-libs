@@ -38,6 +38,9 @@ pub enum GlyphRole {
     ToolRail,
     /// A list row's trailing icon button: the control glyph, resting in `text.faint` and in the variant's ink under the pointer.
     PanelRail,
+    /// A stack of small arrow buttons (a gallery's scroll arrows): `size.icon.glyph_sm` whatever the control size, and
+    /// a ribbon's small icon side does not widen it.
+    Compact,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.
@@ -58,6 +61,8 @@ pub struct StyleCx<'a> {
     pub os: Os,
     /// Whether the window is active, so selection and focus looks dim in an inactive window.
     pub active: bool,
+    /// The inherited surface ink, for controls that read against their containing surface.
+    pub surface_ink: Ink,
     /// The key of everything above that the style cache depends on.
     pub key: EnvKey,
     /// The glyph role of the scope; the key folds it in when it is not `Control`.
@@ -165,6 +170,7 @@ impl<'a> StyleCx<'a> {
             scale,
             os,
             active,
+            surface_ink: Ink::default(),
             key,
             glyphs: GlyphRole::Control,
             host: None,
@@ -175,6 +181,12 @@ impl<'a> StyleCx<'a> {
             owner: None,
             measuring: None,
         }
+    }
+
+    /// Supplies the inherited surface ink and includes it in the style cache key.
+    pub fn surface_ink(self, ink: Ink) -> Self {
+        let key = self.key.folded(ink as u64);
+        StyleCx { surface_ink: ink, key, ..self }
     }
 
     /// The style context of the scope `env` describes, in the secondary variant: for code outside a style function
@@ -207,12 +219,12 @@ impl<'a> StyleCx<'a> {
         f(&StyleCx::of_env(ctx, &env))
     }
 
-    /// The one link look: body role, underlined, `accent.solid` (`accent.text` at high contrast), `text.disabled` when
-    /// not `enabled`.
+    /// The one link look: body role, underlined, `accent.text`, `text.disabled` when not `enabled`.
+    ///
+    /// The theme holds `accent.text` to the text minimum on the panel, raised and sunken surfaces at every contrast.
     pub fn link_look(&self, enabled: bool) -> super::look::TextLook {
         let colors = &self.tokens.color;
-        let accent = if self.contrast() == Contrast::High { colors.accent.text } else { colors.accent.solid };
-        let (ink, off) = (self.color(accent), self.color(colors.text.disabled));
+        let (ink, off) = (self.color(colors.accent.text), self.color(colors.text.disabled));
         let rest = if enabled { ink } else { off };
         super::look::TextLook::new(craft_theme::TypeRole::Body, Stateful::new(rest).off(States::new(rest, rest, rest, off)))
     }
@@ -289,8 +301,10 @@ impl<'a> StyleCx<'a> {
         self.color(craft_theme::ensure_contrast(start, fill, craft_theme::text_contrast_min(self.contrast())))
     }
 
-    /// The ink for icons and non-text on a user colour: the higher-contrast of `text.normal` and `text.on_strong` on the fill,
-    /// pushed to the non-text contrast it needs (3.0 in standard, 4.5 in high contrast).
+    /// The ink for icons and non-text on a user colour, pushed to the non-text contrast it needs.
+    ///
+    /// The fill picks the higher-contrast of `text.normal` and `text.on_strong`, and that colour is adjusted to the
+    /// non-text minimum: 3.0 in standard contrast, 4.5 in high contrast.
     pub fn icon_ink_on(&self, fill: DataColor) -> StyleColor {
         let fill = Rgba::from(fill.0);
         let text = &self.tokens.color.text;
@@ -363,6 +377,11 @@ impl<'a> StyleCx<'a> {
         ))
     }
 
+    /// A track fill keeps its base colour while hovered or pressed and uses disabled text ink when disabled.
+    pub fn track_fill(&self, base: StyleColor) -> Stateful<StyleColor> {
+        Stateful::new(base).off(States::new(base, base, base, self.color(self.tokens.color.text.disabled)))
+    }
+
     /// The look of a value track: a groove of `size.groove` with the part a value fills over it, in the scope's
     /// [`TrackFill`], and its marks.
     pub fn track(&self) -> TrackLook {
@@ -374,7 +393,7 @@ impl<'a> StyleCx<'a> {
         let (groove, fill) = (self.color(groove), self.color(fill));
         TrackLook {
             unfilled: Stateful::new(groove),
-            filled: Stateful::new(fill).off(States::new(fill, fill, fill, self.color(colors.text.disabled))),
+            filled: self.track_fill(fill),
             edge: Stateful::new(self.color(colors.line.control_edge)),
             edge_width: self.tokens.stroke.thin,
             thickness: self.tokens.size.groove,
@@ -394,6 +413,7 @@ impl<'a> StyleCx<'a> {
             Ink::OnPanel => c.normal,
             Ink::OnDark => c.on_strong,
             Ink::Accent => self.tokens.color.accent.text,
+            Ink::Muted => c.muted,
         })
     }
 
@@ -467,6 +487,14 @@ impl<'a> StyleCx<'a> {
         surface_style(self.tokens, kind)
     }
 
+    /// The surface of content over a picture: a pill scrim, shared by `BarLook::OverPicture` bars and hints painted
+    /// with `Draw::surface_look`. Its Scrim kind resolves on-dark ink for what it holds.
+    pub fn over_picture_surface(&self) -> SurfaceLook {
+        SurfaceLook::new(Stateful::new(self.color(self.tokens.color.surface.scrim)))
+            .kind(SurfaceKind::Scrim)
+            .radius(UiTokens::corner(self.tokens.shape.radius.pill))
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so
@@ -496,6 +524,44 @@ impl<'a> StyleCx<'a> {
             edge.when.push((Flags::INVALID.into(), bad));
             let clear = self.color(Rgba::TRANSPARENT);
             look.inner = Some(Stateful::new(clear).when(Flags::INVALID | Flags::FOCUSED, bad));
+        }
+        look
+    }
+
+    /// The look of a field that sits in a bar (a title bar's search box,
+    /// [`FieldLook::Quiet`](crate::style::FieldLook::Quiet)): [`field`](Self::field) filled with the window background
+    /// (`surface.background`) at rest and with the field fill under the pointer and while it holds focus, and with
+    /// the quieter `line.border` edge at rest. The focus and invalid edges are the field's own. A bevelled well keeps
+    /// its bevel; only its fill changes. At high contrast, and in a theme whose `line.border` is the window background
+    /// itself, the field keeps its own edge, so it still shows at rest.
+    pub fn quiet_field(&self) -> SurfaceLook {
+        let mut look = self.field();
+        let (surface, line) = (&self.tokens.color.surface, &self.tokens.color.line);
+        let (bar, sunken) = (self.color(surface.background), self.color(surface.sunken));
+        let off = self.color(self.tokens.color.state.disabled_fill);
+        look.fill = Stateful::new(bar).off(States::new(bar, sunken, sunken, off)).when(Flags::FOCUSED, sunken);
+        let quiet_edge_shows = self.contrast() == Contrast::Standard && line.border != surface.background;
+        if let Some(edge) = &mut look.border
+            && edge.off.rest != self.color(Rgba::TRANSPARENT)
+            && quiet_edge_shows
+        {
+            let (rest, disabled) = (self.color(line.border), self.color(line.divider));
+            edge.off = States::new(rest, rest, rest, disabled);
+        }
+        look
+    }
+
+    /// The look of a field set in running text ([`FieldLook::Inline`](crate::style::FieldLook::Inline)): no fill and
+    /// no edge at rest, so its text reads as the text around it; the hover fill under the pointer; the field fill and
+    /// the field's focus and invalid edges while it holds focus or its value is invalid. No well bevel.
+    pub fn inline_field(&self) -> SurfaceLook {
+        let mut look = self.field();
+        let clear = self.color(Rgba::TRANSPARENT);
+        let (hover, fill) = (self.color(self.tokens.color.state.hover), look.fill.off.rest);
+        look.kind = None;
+        look.fill = Stateful::new(clear).off(States::new(clear, hover, hover, clear)).when(Flags::FOCUSED, fill);
+        if let Some(edge) = &mut look.border {
+            edge.off = States::new(clear, clear, clear, clear);
         }
         look
     }
@@ -562,6 +628,7 @@ impl<'a> StyleCx<'a> {
         let px = match look.radius {
             RadiusStep::Button => radius.button,
             RadiusStep::Pill => radius.pill,
+            RadiusStep::Full => craft_theme::Radius::Full.px(),
             _ => radius.control,
         };
         VariantParts {

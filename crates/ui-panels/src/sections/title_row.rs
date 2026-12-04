@@ -14,10 +14,10 @@ use crate::menu::Menu;
 use crate::primitives::{IconSpec, Span, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
-use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleCx, TextLook, TypeRole};
 use craft_behavior::{CursorIcon, Flow, IconId, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
-use craft_theme::{ControlSize, Stateful, States};
+use craft_theme::{ControlSize, Stateful, States, Variant};
 use egui::{Id, Rect, Response, Ui, Vec2};
 
 #[cfg(feature = "suite")]
@@ -48,13 +48,19 @@ pub enum HeaderStrength {
     /// A small overline over a group of controls: the caption role, faint, in capitals, with no rule. A document
     /// dialog's group names ("PAGES TO PRINT").
     Overline,
+    /// A section heading on a filled band across the section's width: the caption role in capitals, in the normal
+    /// ink, a small control high, with no rule. A node inspector's sections ("PARAMETERS").
+    Band,
 }
 
 impl HeaderStrength {
     /// Whether a header of this weight stands with a rule beside it: every weight but the quiet ones over a group
-    /// of controls (`Caption`, `Subheading`, `Quiet`, `Overline`).
+    /// of controls (`Caption`, `Subheading`, `Quiet`, `Overline`) and the band, whose fill marks the boundary.
     pub(crate) const fn ruled(self) -> bool {
-        !matches!(self, HeaderStrength::Caption | HeaderStrength::Subheading | HeaderStrength::Quiet | HeaderStrength::Overline)
+        !matches!(
+            self,
+            HeaderStrength::Caption | HeaderStrength::Subheading | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band
+        )
     }
 }
 
@@ -186,6 +192,9 @@ pub struct TitleRowStyle {
     icon: IconLook,
     /// The kind at the band's end: caption text in the faint text colour.
     subtitle: TextLook,
+    /// The ring around the lead, command or action part that has keyboard focus.
+    #[style(focus)]
+    focus: FocusLook,
     /// The side of an action part: the control height, which is below a tall header's height.
     action: f32,
     /// Whether the row is a quiet title's text row (`QuietTitleRow::Text`), as tall as it must be to hold its title
@@ -242,6 +251,10 @@ pub struct TitleRow<'a> {
     /// Whether the gate's value is mixed: the check box lead shows the mixed face.
     #[prop]
     gate_mixed: bool,
+    /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
+    /// shows its edge at rest. A dialog's title row frames its close action.
+    #[prop]
+    framed_actions: bool,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
@@ -277,6 +290,7 @@ impl<'a> TitleRow<'a> {
             handle: false,
             lead: Lead::None,
             gate_mixed: false,
+            framed_actions: false,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
@@ -374,7 +388,7 @@ impl Component for TitleRow<'_> {
 
     fn style(cx: &StyleCx<'_>, key: TitleRowStyleKey) -> TitleRowStyle {
         let text = &cx.tokens.color.text;
-        let text_row = !key.strength.ruled() && cx.env::<QuietTitleRow>() == QuietTitleRow::Text;
+        let text_row = !key.strength.ruled() && key.strength != HeaderStrength::Band && cx.env::<QuietTitleRow>() == QuietTitleRow::Text;
         let quiet = if text_row { cx.tokens.size.row.text } else { cx.control().height };
         let (height, role, shade) = match key.strength {
             HeaderStrength::Normal => (cx.control().height, TypeRole::Label, text.normal),
@@ -386,6 +400,7 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Quiet => (quiet, TypeRole::Caption, text.muted),
             HeaderStrength::Bar => (cx.tokens.size.row.text, TypeRole::Label, text.normal),
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
+            HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };
         let shade = key.tone.map_or_else(|| cx.color(shade), |tone| cx.tone_on_fill(tone));
         let (ink, disabled) = (cx.ink(key.icon_ink), cx.color(text.disabled));
@@ -397,6 +412,7 @@ impl Component for TitleRow<'_> {
                 let faint = cx.color(text.faint);
                 TextLook::new(TypeRole::Caption, Stateful::new(faint).off(States::new(faint, faint, faint, disabled)))
             },
+            focus: cx.focus_look(),
             action: cx.control().height,
             text_row,
         }
@@ -445,7 +461,10 @@ impl Component for TitleRow<'_> {
         let mut rects = Vec::new();
         for _ in 0..commands + self.actions.len() {
             let (part, rest) = flow.take_end(cx.style.action.min(side));
-            rects.push(part);
+            // A framed action part is a square centered on the row, so its edge reads as a square on a tall header. The
+            // first parts taken from the end edge are the actions; command parts keep the row's height.
+            let framed = self.framed_actions && rects.len() < self.actions.len();
+            rects.push(if framed { Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height()))) } else { part });
             flow = rest;
         }
         self.menu_rect = None;
@@ -528,7 +547,9 @@ impl Component for TitleRow<'_> {
                 HeaderAction::Menu => ("more", words.menu.clone()),
                 HeaderAction::Float => ("float", words.float.clone()),
             };
-            ui.face(ACTION.at(at as u64), IconButton::new(IconId::new(icon)).size(ControlSize::Sm).label(label));
+            let button = IconButton::new(IconId::new(icon)).label(label);
+            let button = if self.framed_actions { button.size(ControlSize::Md).variant(Variant::SECONDARY) } else { button.size(ControlSize::Sm) };
+            ui.face(ACTION.at(at as u64), button);
         }
         let Some(placed) = self.placed else { return };
         let role = cx.style.text.role;
@@ -545,10 +566,9 @@ impl Component for TitleRow<'_> {
             }
             ui.draw().icon(rect, icon);
         }
-        let overline = self.strength == HeaderStrength::Overline;
-        let capitals = overline.then(|| cx.resolved.label.to_uppercase());
+        let capitals = matches!(self.strength, HeaderStrength::Overline | HeaderStrength::Band).then(|| cx.resolved.label.to_uppercase());
         let mut title = TextRun::new(capitals.as_deref().unwrap_or(cx.resolved.label)).role(role).elide();
-        if matches!(self.strength, HeaderStrength::Caption | HeaderStrength::Quiet | HeaderStrength::Overline) {
+        if matches!(self.strength, HeaderStrength::Caption | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band) {
             title = title.color(cx.resolve(&cx.style.text.color));
         }
         ui.draw().text_on_centre_line(placed.title, &title);

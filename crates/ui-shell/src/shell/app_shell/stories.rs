@@ -1,6 +1,7 @@
 //! Stories of `AppShell` and `ShellRegion`.
 
-use super::{AppShell, ShellRegion};
+use super::{AppShell, PageKind, ShellRegion};
+use crate::buttons::Button;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::Dialog;
@@ -17,18 +18,33 @@ use egui::Ui;
 fn app_shell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let room = stage(ui);
     AppShell::new(WindowKey::main())
-        .title_bar(|ui, _, _| {
-            Text::new("Title").show(ui);
-        })
-        .top(Slot::new("options").reveal().label("Options"), |ui, _, _| {
-            Text::new("Options").show(ui);
-        })
-        .bottom(Slot::new("status").label("Status"), |ui, _, _| {
-            Text::new("Status").show(ui);
-        })
-        .start(Slot::new("tools").reveal().label("Tools"), |ui, _, _| {
-            Text::new("Tools").show(ui);
-        })
+        .title_bar(
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Title").show(ui);
+            },
+        )
+        .top(
+            Slot::new("options").reveal().label("Options"),
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Options").show(ui);
+            },
+        )
+        .bottom(
+            Slot::new("status").label("Status"),
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Status").show(ui);
+            },
+        )
+        .start(
+            Slot::new("tools").reveal().label("Tools"),
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Tools").show(ui);
+            },
+        )
         .body(|ui, _, _| {
             Text::new("Document").show(ui);
         })
@@ -40,15 +56,27 @@ fn app_shell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn app_shell_canvas(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let room = stage(ui);
     AppShell::new(WindowKey::main())
-        .title_bar_if(true, |ui, _, _| {
-            Text::new("Title").show(ui);
-        })
-        .options_bar(true, |ui, _, _| {
-            Text::new("Options").show(ui);
-        })
-        .status(true, |ui, _, _| {
-            Text::new("Status").show(ui);
-        })
+        .title_bar_if(
+            true,
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Title").show(ui);
+            },
+        )
+        .options_bar(
+            true,
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Options").show(ui);
+            },
+        )
+        .status(
+            true,
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Status").show(ui);
+            },
+        )
         .body(|ui, _, _| {
             CanvasPanel::new()
                 .tabs(|ui, _| {
@@ -70,19 +98,34 @@ fn document_shell(ui: &mut Ui, mode: ScreenMode, dropped: &mut bool) -> StoryOut
         .mode_set(ScreenModeSet::Document)
         .screen_mode(Bind::given(mode))
         .dropped(Bind::bound(dropped))
-        .title_bar(|ui, _, _| {
-            Text::new("Title").show(ui);
-        })
-        .top(Slot::new("screen").screen_bar().label("Screen"), |ui, _, _| {
-            Text::new("Page 1 of 3").show(ui);
-            let _ = ScreenModeButton::new(mode).show(ui);
-        })
-        .top(Slot::new("ribbon").drops().label("Ribbon"), |ui, _, _| {
-            Text::new("Ribbon").show(ui);
-        })
-        .start(Slot::new("tools").reveal().label("Tools"), |ui, _, _| {
-            Text::new("Tools").show(ui);
-        })
+        .title_bar(
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Title").show(ui);
+            },
+        )
+        .top(
+            Slot::new("screen").screen_bar().label("Screen"),
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Page 1 of 3").show(ui);
+                let _ = ScreenModeButton::new(mode).show(ui);
+            },
+        )
+        .top(
+            Slot::new("ribbon").drops().label("Ribbon"),
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Ribbon").show(ui);
+            },
+        )
+        .start(
+            Slot::new("tools").reveal().label("Tools"),
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Tools").show(ui);
+            },
+        )
         .body(|ui, _, _| {
             Text::new("Document").show(ui);
         })
@@ -112,18 +155,30 @@ fn app_shell_immersive(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn app_shell_page(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let room = stage(ui);
     AppShell::embedded(WindowKey::new("page"))
-        .title_bar(|ui, _, _| {
-            Text::new("Title").show(ui);
-        })
-        .start(Slot::new("tools").reveal().label("Tools"), |ui, _, _| {
-            Text::new("Tools").show(ui);
-        })
+        .title_bar(
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Title").show(ui);
+            },
+        )
+        .start(
+            Slot::new("tools").reveal().label("Tools"),
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Tools").show(ui);
+            },
+        )
         .body(|ui, _, _| {
             Text::new("Document").show(ui);
         })
-        .page(true, CommandScope::APP, |ui, _, _| {
-            Text::new("Print").show(ui);
-        })
+        .page(
+            true,
+            CommandScope::APP,
+            |_| Some(0),
+            |ui, _, _| {
+                Text::new("Print").show(ui);
+            },
+        )
         .show_at(ui, room, &mut ())
         .into()
 }
@@ -192,10 +247,14 @@ fn options_shell(ui: &mut Ui, data: &mut StoryData, key: &'static str, home: Opt
     let mut place = *data.value(key, home);
     let shown = AppShell::embedded(WindowKey::new(key.to_owned()))
         .options_place(Bind::bound(&mut place))
-        .options_bar(true, |ui, _, _| {
-            BarGrip::new().show(ui);
-            Text::new("Options").show(ui);
-        })
+        .options_bar(
+            true,
+            |_| Some(0),
+            |ui, _, _| {
+                BarGrip::new().show(ui);
+                Text::new("Options").show(ui);
+            },
+        )
         .body(|ui, _, _| {
             Text::new("Document").show(ui);
         })
@@ -217,4 +276,49 @@ fn app_shell_options_bottom(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
 fn app_shell_options_floating(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     options_shell(ui, data, "options_floating", OptionsBarPlace::new(false, true, Some([24.0, 40.0])))
+}
+
+/// A button opens a page below the title.
+#[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
+fn app_shell_page_below_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    page_kind_story(ui, data, PageKind::BelowTitle)
+}
+
+/// A shown presentation page holds the window in full screen until hidden.
+#[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
+fn app_shell_presentation_page(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    page_kind_story(ui, data, PageKind::Presentation)
+}
+
+fn page_kind_story(ui: &mut Ui, data: &mut StoryData, kind: PageKind) -> StoryOutput {
+    let room = stage(ui);
+    let mut open = *data.value("page-open", false);
+    let shown = open;
+    let out = AppShell::embedded(WindowKey::new(format!("{kind:?}")))
+        .title_bar(
+            |_| None,
+            |ui, _, _| {
+                Text::new("Title").show(ui);
+            },
+        )
+        .body(|ui, _, open: &mut bool| {
+            if crate::contract::clicked(&Button::new("Open page").show(ui).response) {
+                *open = true;
+            }
+        })
+        .page(
+            shown,
+            CommandScope::APP,
+            |_| None,
+            |ui, _, open| {
+                Text::new("Page").show(ui);
+                if crate::contract::clicked(&Button::new("Back").show(ui).response) {
+                    *open = false;
+                }
+            },
+        )
+        .page_kind(kind)
+        .show_at(ui, room, &mut open);
+    *data.value("page-open", false) = open;
+    out.into()
 }

@@ -4,6 +4,9 @@
 //! list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
 
 pub(crate) mod banner;
+#[cfg(feature = "suite")]
+#[path = "picker/empty_text_tests.rs"]
+pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
 mod rows;
 #[cfg(feature = "suite")]
@@ -16,7 +19,6 @@ use craft_behavior::{Codec, EditEvent, IconId, Mixed, NotAValue, PartKey, Sense,
 use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
 use craft_font_catalog::Catalog;
 use craft_host::Section;
-use craft_theme::variant::Tone;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
@@ -29,12 +31,12 @@ use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::memory::StageAccess;
-use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceLook};
+use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::missing::{DocumentFont, FontStatus, MissingFontsWords, document_fonts};
+use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
@@ -58,7 +60,7 @@ craft_ui::words! {
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
-        no_match: "fontPicker.noMatch" = "No fonts match";
+        no_match: "fontPicker.noMatch" = "No matches found.";
         /// The name of a row's star, with `{row}` for the row's label.
         favorite: template "fontPicker.favorite" = "Favorite {row}";
         list: "fontPicker.list" = "Fonts";
@@ -66,7 +68,7 @@ craft_ui::words! {
         show_classes: "fontPicker.showClasses" = "Show Font Classes";
         no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
-        no_match_filters: "fontPicker.noMatchFilters" = "No fonts match these filters.";
+        no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
         serif: "fontPicker.classSerif" = "Serif";
         slab_serif: "fontPicker.classSlabSerif" = "Slab Serif";
         sans_serif: "fontPicker.classSansSerif" = "Sans Serif";
@@ -82,15 +84,28 @@ craft_ui::words! {
         format_variable: "fontPicker.formatVariable" = "Variable";
         served: "fontPicker.served" = "Not installed";
         all_scripts: "fontPicker.allScripts" = "All Scripts";
+        script_filter: "fontPicker.scriptFilter" = "Script";
         script_latin: "fontPicker.scriptLatin" = "Latin";
+        script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
         script_japanese: "fontPicker.scriptJapanese" = "Japanese";
         script_thai: "fontPicker.scriptThai" = "Thai";
+        script_devanagari: "fontPicker.scriptDevanagari" = "Devanagari";
+        script_bengali: "fontPicker.scriptBengali" = "Bengali";
+        script_gurmukhi: "fontPicker.scriptGurmukhi" = "Gurmukhi";
+        script_gujarati: "fontPicker.scriptGujarati" = "Gujarati";
+        script_odia: "fontPicker.scriptOdia" = "Odia";
+        script_tamil: "fontPicker.scriptTamil" = "Tamil";
+        script_telugu: "fontPicker.scriptTelugu" = "Telugu";
+        script_kannada: "fontPicker.scriptKannada" = "Kannada";
+        script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
         preview_small: "fontPicker.previewSmall" = "Small";
         preview_medium: "fontPicker.previewMedium" = "Medium";
         preview_large: "fontPicker.previewLarge" = "Large";
+        /// The dropdown of the host's sample texts, beside the preview size.
+        sample_text: "fontPicker.sampleText" = "Sample Text";
         /// The similar-fonts chip, with `{family}` for the reference family.
         similar_to: template "fontPicker.similarTo" = "≈ {family}";
         clear_similar: "fontPicker.clearSimilar" = "Clear Similar Fonts";
@@ -178,23 +193,80 @@ impl FontPreviewSize {
     }
 }
 
-/// Coverage from the face: Latin, the basic Latin letters in the cmap; Japanese, the OS/2 kana or CJK unicode-range
-/// bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01 and U+0E32 in the cmap. Read lazily like the
-/// class.
+/// A sample text the host offers in the Sample Text dropdown: the key the settings keep, its name in the dropdown and
+/// the text every sample shows while it is chosen.
+#[derive(Clone, Debug)]
+pub struct SampleText<'a> {
+    key: &'a str,
+    label: Label,
+    text: &'a str,
+}
+
+impl<'a> SampleText<'a> {
+    /// The sample text `key` named `label`, showing `text`.
+    pub fn new(key: &'a str, label: impl Into<Label>, text: &'a str) -> Self {
+        SampleText { key, label: label.into(), text }
+    }
+}
+
+/// The sample text the settings keep the key of, else the first of `texts`; `None` when the host offers none.
+fn chosen_sample<'s, 'a>(texts: &'s [SampleText<'a>], settings: Option<&FontPickerSettings>) -> Option<&'s SampleText<'a>> {
+    let key = settings.and_then(|s| s.sample_text.as_deref());
+    texts.iter().find(|text| Some(text.key) == key).or_else(|| texts.first())
+}
+
+/// Coverage from the face: Latin, the basic Latin letters in the cmap; East Asian, the CJK Windows code pages
+/// (JIS, Simplified/Traditional Chinese, Wansung, Johab) or CJK ideographs/kana/Hangul when no code pages are declared;
+/// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01
+/// and U+0E32 in the cmap; an Indic script, its letter KA and vowel sign AA in the cmap. Read lazily like the class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FontScript {
     /// The basic Latin letters.
     Latin,
+    /// Chinese, Japanese or Korean fonts.
+    EastAsian,
     /// Japanese kana and CJK.
     Japanese,
     /// Thai.
     Thai,
+    /// Devanagari.
+    Devanagari,
+    /// Bengali.
+    Bengali,
+    /// Gurmukhi.
+    Gurmukhi,
+    /// Gujarati.
+    Gujarati,
+    /// Odia.
+    Odia,
+    /// Tamil.
+    Tamil,
+    /// Telugu.
+    Telugu,
+    /// Kannada.
+    Kannada,
+    /// Malayalam.
+    Malayalam,
 }
 
 impl FontScript {
     /// Every script the script row can offer, in order.
-    pub const ALL: [FontScript; 3] = [FontScript::Latin, FontScript::Japanese, FontScript::Thai];
+    pub const ALL: [FontScript; 13] = [
+        FontScript::Latin,
+        FontScript::EastAsian,
+        FontScript::Japanese,
+        FontScript::Thai,
+        FontScript::Devanagari,
+        FontScript::Bengali,
+        FontScript::Gurmukhi,
+        FontScript::Gujarati,
+        FontScript::Odia,
+        FontScript::Tamil,
+        FontScript::Telugu,
+        FontScript::Kannada,
+        FontScript::Malayalam,
+    ];
 }
 
 /// A family set the host gives (VectorCraft: Document, Recently Added), one filter toggle each. An `ordered` set that
@@ -302,6 +374,9 @@ pub struct FontPickerSettings {
     pub names_in_english: bool,
     /// Row samples and the banner paint black type on a white paper fill, in every theme.
     pub samples_on_white: bool,
+    /// The key of the sample text chosen in the Sample Text dropdown; without one, or with a key the host no longer
+    /// offers, the first of the host's sample texts.
+    pub sample_text: Option<String>,
 }
 
 impl Default for FontPickerSettings {
@@ -313,6 +388,7 @@ impl Default for FontPickerSettings {
             preview: FontPreviewSize::default(),
             names_in_english: false,
             samples_on_white: false,
+            sample_text: None,
         }
     }
 }
@@ -416,6 +492,20 @@ pub enum FontPickerKind {
     Library,
     /// Word's plain font box: recent fonts, actions and all fonts.
     Plain,
+}
+
+/// What a click on the name of a closed [`FontPicker`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameClick {
+    /// The kind's own: the library picker opens the list on every family and selects the name; the `Plain` box
+    /// selects the name on the click that focuses the field, without opening the list, and later clicks place the
+    /// caret.
+    #[default]
+    ByKind,
+    /// Opens the list on every family and selects the name in either kind, so typing still replaces it (a slide
+    /// editor's font box, which opens on a click).
+    OpensList,
 }
 
 /// What the note of a shown font that is not installed advises.
@@ -669,7 +759,7 @@ enum Stop {
 /// The font family field. Typing filters the list to the families whose name (in any language) matches, the best
 /// match first, and opens it; in the library picker a click on the name while the list is closed opens it on every
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
-/// the list (subsequent clicks place the caret). The chevron and Alt+Down open the list on every family, and Alt+Up
+/// the list (subsequent clicks place the caret), unless [`NameClick::OpensList`] opens it there too. The chevron and Alt+Down open the list on every family, and Alt+Up
 /// closes it. Rows: a star, the
 /// family name in the interface face, the sample text (the preview text, else "Sample") in the family's own face at the
 /// preview size and the class mark.
@@ -700,6 +790,10 @@ pub struct FontPicker<'a> {
     /// The preview banner's text and every row's sample (the sample word when not given).
     #[prop]
     preview_text: Option<&'a str>,
+    /// The sample texts the Sample Text dropdown offers, beside the preview size in the `Chips` layout; the chosen one
+    /// takes the place of `preview_text`. Empty: no dropdown.
+    #[prop]
+    sample_texts: &'a [SampleText<'a>],
     /// Families the host can fetch but that are not installed, listed with the served mark.
     #[prop]
     served: &'a [String],
@@ -715,6 +809,9 @@ pub struct FontPicker<'a> {
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
+    /// What a click on the closed field's name does.
+    #[prop]
+    name_click: NameClick,
     /// Action rows after the families (the `Plain` box), reported through `FontPickerOutput::action`.
     #[prop]
     actions: &'a [Label],
@@ -770,11 +867,13 @@ impl<'a> FontPicker<'a> {
             rested: None,
             preview: Preview::Unchanged,
             preview_text: None,
+            sample_texts: &[],
             served: &[],
             sets: &[],
             scripts: &[],
             filter_layout: FilterLayout::default(),
             kind: FontPickerKind::default(),
+            name_click: NameClick::default(),
             actions: &[],
             shown_as: None,
             advice: MissingAdvice::default(),
@@ -799,15 +898,17 @@ impl<'a> FontPicker<'a> {
         all
     }
 
+    /// The replacement face when `family` is missing from the ready catalog and no host row is shown.
+    fn missing_face(&self, family: &str) -> Option<&'a str> {
+        let face = self.shown_as.filter(|_| !family.is_empty() && self.catalog.is_ready() && self.host_name().is_none())?;
+        self.catalog.resolve(family, "").is_none().then_some(face)
+    }
+
     /// The note for `family` when it is shown in another face because the catalog lacks it, by the rule the Missing
     /// Fonts dialog uses: the missing-font sentence, then the advice the host chose. A host row shown as the value
     /// has none.
     fn missing_note(&self, family: &str, words: &MissingFontsWords) -> Option<Label> {
-        let face = self.shown_as.filter(|_| self.catalog.is_ready() && self.host_name().is_none())?;
-        let status = document_fonts(self.catalog, &[DocumentFont::new(family, "", None)]).into_iter().next()?.status;
-        if status != FontStatus::Missing {
-            return None;
-        }
+        let face = self.missing_face(family)?;
         let mut note = words.shown_as.fill(&[("family", family), ("face", face)]);
         if self.advice == MissingAdvice::AddFont {
             note.push(' ');
@@ -867,7 +968,7 @@ pub struct FontPickerStyle {
     metrics: Metrics,
     /// The field look the adornments are placed by; `surface` and `metrics` are its own.
     field: FieldStyle,
-    /// The ink of the missing-font warning icon (`status.warn.fg`), dimmed to `text.disabled` while disabled.
+    /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
     warning: Stateful<StyleColor>,
     /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
     /// (`size.thumb.*`) and the height of a list row holding one.
@@ -910,7 +1011,9 @@ impl Component for FontPicker<'_> {
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
         let field = if key.compact || ribbon || in_bar { field.held_at(cx.tokens.size.length.field.sm) } else { field };
-        let warn = cx.tone(Tone::Warn);
+        // The solid warning ink, pushed to the non-text minimum on the field: light themes' solids are paler than 3:1.
+        let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
+        let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
         let off = cx.color(cx.tokens.color.text.disabled);
         let thumb = &cx.tokens.size.thumb;
         let sample = |size: ThumbSize, side: f32| Sample { side, row: ListRow::row_height(cx, size, false) };
@@ -938,12 +1041,16 @@ impl Component for FontPicker<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
-        let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
-        let widest = if compact { Vec2::new(cx.tokens.size.length.short, widest.y) } else { widest };
+        let widest = if compact {
+            let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
+            Vec2::new(cx.tokens.size.length.short, height)
+        } else {
+            [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max)
+        };
         let name = cx.words::<FontPickerWords>().list.clone();
-        let note = self.missing_note(current, &cx.words::<MissingFontsWords>());
-        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, note.is_some(), cx.env.get())), widest.y)
+        let has_note = self.missing_face(current).is_some();
+        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get())), widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1010,7 +1117,7 @@ impl Component for FontPicker<'_> {
         // auto-opening the popup list so the user can immediately type a replacement family. Subsequent clicks on
         // an already-focused plain field place the caret rather than re-selecting all text.
         if !list.is_open(cx) && cx.text(&text_key()).is_some_and(|outcome| outcome.clicked) {
-            if self.kind == FontPickerKind::Plain {
+            if self.kind == FontPickerKind::Plain && self.name_click == NameClick::ByKind {
                 if !was_focused {
                     cx.select_all_text();
                 }
@@ -1109,7 +1216,7 @@ impl Component for FontPicker<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let name = cx.words::<FontPickerWords>().list.clone();
         let family = cx.value().cloned().unwrap_or_default();
-        let missing = self.missing_note(&family, &cx.words::<MissingFontsWords>()).is_some();
+        let missing = self.missing_face(&family).is_some();
         let trailing = Self::trailing(name.clone(), missing, cx.env.get());
         let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.env.direction().is_rtl());
         if let (true, Some(at)) = (missing, placed.trailing.first()) {

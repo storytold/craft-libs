@@ -15,7 +15,7 @@ use craft_cms::convert::CmykConverter;
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, PopupMark};
-use craft_ui::choice::{ChoiceWords, RING_SHARE, Segmented, Swatch, SwatchStyle, paint_ring};
+use craft_ui::choice::{ChoiceWords, Segmented, Swatch, SwatchStyle, paint_ring, ring_band};
 use craft_ui::contract::{
     Access, Activation, Bind, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Entry, Meta as _, Outcome, Overlay, OverlayUi,
     Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, WordSetCx as _,
@@ -42,7 +42,7 @@ pub use paint_list::{PaintLink, PaintLinkKind, PaintList, PaintListEvent, PaintL
 
 /// A regular chip is this many control heights wide.
 const CHIP_WIDTH_IN_HEIGHTS: f32 = 1.5;
-/// A swatch chip's side is a rail button's over this, so three to a row fill a one-column rail's cell.
+/// A one-column rail's cell holds this many swatch chips to a row, a tight gap apart.
 const SWATCHES_PER_RAIL_BUTTON: f32 = 3.0;
 /// The most tiles a pattern chip draws; a tile so small that more would fit is drawn as one stretched image.
 const MAX_TILES: f32 = 4096.0;
@@ -215,8 +215,8 @@ pub enum PaintChipSize {
     /// A square well of `size.icon.md` in a slot a control high and `space.gap.item` wider than the well: a chip among
     /// a bar's buttons, as a contextual task bar's Fill and Stroke.
     Compact,
-    /// A square a third of `size.rail.button` on a side that opens no popover: a tool rail's Color, Gradient and None,
-    /// three to a row.
+    /// A square that opens no popover, sized so that three of them a `space.gap.tight` apart fill a one-column tool
+    /// rail's cell (`size.rail.button` less `space.gap.tight`): a tool rail's Color, Gradient and None, three to a row.
     Swatch,
 }
 
@@ -280,6 +280,7 @@ struct Shown {
     picture: Option<ImagePreview>,
     /// A recent colour or a swatch was picked: its colour, before the paint's alpha is applied.
     picked: Option<Srgba>,
+    swatch_color: Option<SwatchColor>,
     /// The Color Picker… button was pressed.
     full_picker: bool,
 }
@@ -297,6 +298,8 @@ pub struct PaintChipOutput {
     pub pick_color: Option<ColorRequest>,
     /// A click, Enter or Space on a chip without a popover: the modifiers held.
     pub clicked: Option<Mods>,
+    /// Original palette colour when a library swatch was picked.
+    pub swatch_color: Option<SwatchColor>,
 }
 
 impl Outcome for PaintChipOutput {
@@ -372,7 +375,7 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
     if style.ring {
         let ground =
             ui.with_style(cx.resolved.variant, |scope| SurfaceStyle { edge: SurfaceEdge::None, shadow: None, ..scope.surface(cx.env.surface()) });
-        ui.draw().surface_styled(well.shrink(well.width() * RING_SHARE), &ground);
+        ui.draw().surface_styled(well.shrink(ring_band(well)), &ground);
     } else {
         ui.draw().stroke(&shape, StrokeWidth::Thin, style.edge);
     }
@@ -440,6 +443,7 @@ pub struct PaintChip<'a> {
     pick_color: Option<ColorRequest>,
     /// The modifiers of this pass's click on a chip without a popover.
     clicked: Option<Mods>,
+    swatch_color: Option<SwatchColor>,
 }
 
 impl<'a> PaintChip<'a> {
@@ -466,6 +470,7 @@ impl<'a> PaintChip<'a> {
             chip_size: PaintChipSize::Regular,
             pick_color: None,
             clicked: None,
+            swatch_color: None,
         }
         .label(label)
     }
@@ -603,7 +608,11 @@ impl Component for PaintChip<'_> {
                 (well, vec2(well.x + cx.tokens.space.gap.item, metrics.side))
             }
             PaintChipSize::Swatch => {
-                let well = egui::Vec2::splat(cx.tokens.size.rail.button / SWATCHES_PER_RAIL_BUTTON);
+                // The cell is `rail.button` less one tight gap, and the row between the chips takes two more. At least
+                // one point, as a theme's tight gap can reach a third of a small rail button.
+                let gap = cx.tokens.space.gap.tight;
+                let side = ((cx.tokens.size.rail.button - (SWATCHES_PER_RAIL_BUTTON * gap)) / SWATCHES_PER_RAIL_BUTTON).max(1.0);
+                let well = egui::Vec2::splat(side);
                 (well, well)
             }
         };
@@ -729,6 +738,7 @@ impl Component for PaintChip<'_> {
                                     && let Some(color) = colors.get(name.as_str())
                                 {
                                     shown.picked = Some(color.to_srgb(cmyk));
+                                    shown.swatch_color = Some(**color);
                                 }
                             }
                         }
@@ -753,6 +763,7 @@ impl Component for PaintChip<'_> {
             let next = self.switched(kind, solid);
             cx.set(next);
         } else if let (Some(rgb), Some(current)) = (shown.picked, solid_now) {
+            self.swatch_color = shown.swatch_color;
             // A recent colour or a swatch keeps the paint's alpha.
             cx.set(Paint::Solid(Srgba { a: current.a, ..rgb }));
         } else {
@@ -797,7 +808,13 @@ impl Component for PaintChip<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PaintChipOutput {
-        PaintChipOutput { edit: cx.edit_response(), screen_pick: self.screen_pick, pick_color: self.pick_color, clicked: self.clicked }
+        PaintChipOutput {
+            edit: cx.edit_response(),
+            screen_pick: self.screen_pick,
+            pick_color: self.pick_color,
+            clicked: self.clicked,
+            swatch_color: self.swatch_color,
+        }
     }
 }
 

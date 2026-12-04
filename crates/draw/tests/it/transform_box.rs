@@ -7,7 +7,7 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, S
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
+    BoxLook, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
     TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
@@ -59,7 +59,9 @@ struct Config {
     /// The host keeps the box in f32, as a text layer keeps its box, and gives it back with its centre as the pivot.
     f32_host: bool,
     centre_mark: bool,
-    round_handles: bool,
+    look: BoxLook,
+    /// The host's handle side, `None` for the theme's.
+    handle_side: Option<f32>,
     line: Option<LineLook>,
     /// Snap targets beside the guides at [`SNAP_XS`].
     targets: Vec<SnapTarget>,
@@ -71,6 +73,7 @@ struct Config {
     reach: TransformReach,
     /// Whether Enter and Escape from the canvas session are the box's.
     session_commit: bool,
+    enabled: bool,
 }
 
 /// What the host keeps of the box and what the passes reported.
@@ -118,13 +121,15 @@ fn defaults() -> Config {
         rulers: None,
         f32_host: false,
         centre_mark: false,
-        round_handles: false,
+        look: BoxLook::Standard,
+        handle_side: None,
         line: None,
         targets: Vec::new(),
         suspend: SnapSuspend::Control,
         twice: false,
         reach: TransformReach::Box,
         session_commit: true,
+        enabled: true,
     }
 }
 
@@ -210,7 +215,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                     .inside_moves(config.inside_moves)
                     .reference_point(config.reference_point)
                     .centre_mark(config.centre_mark)
-                    .round_handles(config.round_handles)
+                    .look(config.look)
             };
             if let Some(mods) = config.mods {
                 control = control.mods(mods);
@@ -218,7 +223,10 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
             if let Some(line) = config.line {
                 control = control.line(line);
             }
-            control = control.reach(config.reach).session_commit(config.session_commit);
+            if let Some(side) = config.handle_side {
+                control = control.handle_side(side);
+            }
+            control = control.reach(config.reach).session_commit(config.session_commit).enabled(config.enabled);
             if config.hover_frame {
                 control = control.id(frame_id);
             }
@@ -1639,13 +1647,181 @@ fn a_linked_corner_dragged_inward_along_one_axis_shrinks_both_sides() {
     // the box); production scaled by the larger axis share (0.6, the 40 % the app test asserted). The rule is left as it is.
 }
 
-/// Round handles draw the eight corner and side handles as circles, where the default draws squares.
+/// The document look draws the eight corner and side handles as circles, where the default draws squares.
 #[trial]
-fn round_handles_are_circles() {
-    let circles = |round: bool| {
-        let mut h = harness(BoxState::from_rect(RECT), |config| config.round_handles = round);
+fn document_look_handles_are_circles() {
+    let circles = |look: BoxLook| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.look = look);
         h.fixture.frame_shapes().iter().filter(|shape| matches!(shape, egui::Shape::Circle(_))).count()
     };
     // Each handle is a filled circle and its stroke.
-    assert_eq!(circles(true), circles(false) + 16, "the four corners and four sides are circles");
+    assert_eq!(circles(BoxLook::Document), circles(BoxLook::Standard) + 16, "the four corners and four sides are circles");
+}
+
+/// A path stroke's colour when it is one colour.
+fn solid(color: &egui::epaint::ColorMode) -> Option<egui::Color32> {
+    match color {
+        egui::epaint::ColorMode::Solid(color) => Some(*color),
+        _ => None,
+    }
+}
+
+/// The colours of every stroke the box paints.
+fn stroke_colors(shapes: &[Shape]) -> Vec<egui::Color32> {
+    let mut colors = Vec::new();
+    for shape in shapes {
+        match shape {
+            Shape::Path(path) => colors.extend(solid(&path.stroke.color)),
+            Shape::Circle(circle) => colors.push(circle.stroke.color),
+            Shape::Rect(rect) => colors.push(rect.stroke.color),
+            Shape::LineSegment { stroke, .. } => colors.push(stroke.color),
+            Shape::Vec(inner) => colors.extend(stroke_colors(inner)),
+            _ => {}
+        }
+    }
+    colors.into_iter().filter(|color| color.a() > 0).collect()
+}
+
+/// The document look (a slide editor's selection) rims its handles and draws its frame and rotate handle in a neutral
+/// colour: none of its strokes is the colour the standard look draws its frame in.
+#[trial]
+fn the_document_look_strokes_nothing_in_the_standard_frame_colour() {
+    let shapes = |look: BoxLook| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.look = look;
+            config.zone = RotateZone::Handle;
+            config.reference_point = false;
+        });
+        h.fixture.frame_shapes()
+    };
+    let opaque_frame = |shape: &Shape| match shape {
+        Shape::Path(path) if path.closed && path.points.len() == 4 => solid(&path.stroke.color).filter(|color| color.a() == 255),
+        _ => None,
+    };
+    let frame: Vec<egui::Color32> = shapes(BoxLook::Standard).iter().filter_map(opaque_frame).collect();
+    assert!(!frame.is_empty(), "the standard look paints its frame");
+    let document = stroke_colors(&shapes(BoxLook::Document));
+    assert!(!document.is_empty(), "the document look paints strokes");
+    assert!(document.iter().all(|color| !frame.contains(color)), "no document stroke is the standard frame's colour: {document:?} {frame:?}");
+}
+
+/// A point a host draws beside a box in the document look (a connector's site) takes the rim the box's own handles
+/// take, not the standard handle's.
+#[trial]
+fn a_host_point_in_the_document_look_takes_the_box_handles_rim() {
+    let ctx = egui::Context::default();
+    let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard);
+    let rims = craft_ui::testing::style::with_cx(&ctx, &tokens, craft_theme::Variant::SECONDARY, craft_theme::ControlSize::Md, |cx| {
+        (BoxLook::Document.handle_look(cx).stroke.egui(), BoxLook::Standard.handle_look(cx).stroke.egui())
+    });
+    let (document, standard) = rims;
+    assert_ne!(document, standard, "the document look's points are not rimmed as the standard look's");
+    let mut h = harness(BoxState::from_rect(RECT), |config| config.look = BoxLook::Document);
+    let painted = stroke_colors(&h.fixture.frame_shapes());
+    assert!(painted.contains(&document), "the box's own handles take the same rim: {document:?} in {painted:?}");
+}
+
+/// A disabled box in the document look (a locked shape) fills its handles with their rim's ink, where an enabled one
+/// fills them light: the lock shows on the handles.
+#[trial]
+fn a_disabled_document_box_fills_its_handles_with_their_rim() {
+    let fills = |enabled: bool| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.look = BoxLook::Document;
+            config.enabled = enabled;
+        });
+        let shapes = h.fixture.frame_shapes();
+        let fills: Vec<egui::Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(circle) if circle.fill.a() > 0 => Some(circle.fill),
+                _ => None,
+            })
+            .collect();
+        (fills, stroke_colors(&shapes))
+    };
+    let ((enabled, enabled_rims), (locked, locked_rims)) = (fills(true), fills(false));
+    assert!(!enabled.is_empty() && !locked.is_empty(), "both boxes paint filled handles");
+    assert!(enabled.iter().all(|fill| !enabled_rims.contains(fill)), "an enabled box's handles are light: {enabled:?} {enabled_rims:?}");
+    assert!(locked.iter().all(|fill| locked_rims.contains(fill)), "a locked box's handles take their rim's ink: {locked:?} {locked_rims:?}");
+}
+
+/// A host's handle side draws the corner and side handles at that side: a larger side draws a larger square.
+#[trial]
+fn a_host_handle_side_sets_the_drawn_handle_square() {
+    let corner_side = |side: Option<f32>| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.handle_side = side);
+        let corner = h.screen(Point::new(RECT.x1, RECT.y1));
+        let sides: Vec<f32> = h
+            .fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(square) if (square.rect.center() - corner).length() < 0.5 => Some(square.rect.width()),
+                _ => None,
+            })
+            .collect();
+        sides.into_iter().fold(0.0, f32::max)
+    };
+    let (small, large) = (corner_side(Some(4.0)), corner_side(Some(12.0)));
+    assert!(small > 0.0, "the corner handle is drawn as a square");
+    assert!(large > small, "a larger side draws a larger square: {large} against {small}");
+}
+
+/// A host handle side that is zero, negative or not finite draws the theme's handle and keeps the theme's reach.
+#[trial]
+fn an_unusable_host_handle_side_uses_the_themes() {
+    let corner_side = |side: Option<f32>| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.handle_side = side);
+        let corner = h.screen(Point::new(RECT.x1, RECT.y1));
+        h.fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(square) if (square.rect.center() - corner).length() < 0.5 => Some(square.rect.width()),
+                _ => None,
+            })
+            .collect::<Vec<f32>>()
+    };
+    let theme = corner_side(None);
+    assert!(!theme.is_empty(), "the theme's corner handle is drawn");
+    // 3 points in from the bottom right corner on both axes: inside the theme's handle reach.
+    let near = Point::new(RECT.x1 - 3.0, RECT.y1 - 3.0);
+    for side in [0.0, -6.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(corner_side(Some(side)), theme, "a side of {side} draws the theme's corner handle");
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.rules = free_rules();
+            config.handle_side = Some(side);
+        });
+        hover(&mut h, near);
+        assert_eq!(h.host.borrow().hovered, Some(BoxPart::Corner(2)), "a side of {side} keeps the theme's reach");
+        // Far outside the theme's reach: an infinite side must not widen the reach to the whole canvas.
+        let mut far = harness(BoxState::from_rect(RECT), |config| {
+            config.rules = free_rules();
+            config.handle_side = Some(side);
+        });
+        hover(&mut far, Point::new(RECT.x1 + 60.0, RECT.y1 + 60.0));
+        assert_ne!(far.host.borrow().hovered, Some(BoxPart::Corner(2)), "a side of {side} does not widen the reach");
+    }
+}
+
+/// A large host handle takes a press anywhere on its square, also past the theme's reach, and the press drags it.
+#[trial]
+fn a_press_just_inside_a_large_handles_edge_grabs_it() {
+    // 7 points in from the bottom right corner on both axes: inside a 16 point square, about 9.9 from its centre.
+    let near_edge = Point::new(RECT.x1 - 7.0, RECT.y1 - 7.0);
+    let mut theme = harness(BoxState::from_rect(RECT), |config| config.rules = free_rules());
+    hover(&mut theme, near_edge);
+    assert_ne!(theme.host.borrow().hovered, Some(BoxPart::Corner(2)), "past the theme's handle reach");
+
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.rules = free_rules();
+        config.handle_side = Some(16.0);
+    });
+    hover(&mut h, near_edge);
+    assert_eq!(h.host.borrow().hovered, Some(BoxPart::Corner(2)), "on the large handle's square");
+    drag(&mut h, near_edge, Point::new(RECT.x1 + 13.0, RECT.y1 + 13.0));
+    let quad = h.state().quad;
+    assert!(quad[2].x > RECT.x1 + 1.0 && quad[2].y > RECT.y1 + 1.0, "the corner moved with the drag: {quad:?}");
+    assert_eq!(quad[0], Point::new(RECT.x0, RECT.y0), "the opposite corner stayed: {quad:?}");
 }
