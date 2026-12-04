@@ -510,10 +510,8 @@ impl<'a> PageThumbnails<'a> {
                     };
                 }
             }
-            // Organize's tile has its page's own shape (the frame hugs the page); a strip card is the first page's shape.
-            let tile_aspect = if organize { page_aspect(source, page) } else { ThumbAspect::from_ratio(aspect) };
             let thumbs = &thumbnails;
-            tile.accessible_name(accessible.join(", ")).thumb(tile_aspect, move |cx, rect| {
+            tile.accessible_name(accessible.join(", ")).thumb(page_aspect(source, page), move |cx, rect| {
                 let ctx = cx.painter.ctx().clone();
                 let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.painter.pixels_per_point());
                 let state = thumbs.state(&ctx, source, &page, &request, Priority::VISIBLE);
@@ -619,13 +617,16 @@ fn editing<'g>(
 /// banners stay within 64:1.
 const MAX_CARD_RATIO: f64 = 64.0;
 
-/// The widest a page's own tile is over its height (and the narrowest is one over it); far past any real page.
+/// The widest a page's own tile is over its height (and the narrowest is one over it). It covers every ordinary page and
+/// long receipts, but not the whole PDF range (14400 x 3 pt is 4800:1): a tile measures itself from this shape, and a
+/// wider one is too tall to be laid out in a room. Beyond it Organize's frame is that wide at most and no longer hugs
+/// the page's picture, which is fitted at the page's true shape.
 const MAX_TILE_RATIO: f64 = 128.0;
 
 /// Page `at`'s true width over its height: the one shape the tile's frame and the placeholder are both drawn from, so
 /// they cannot disagree, and the shape the picture fits itself to. Square when the size is not finite and positive;
-/// otherwise kept within 1/MAX_TILE_RATIO to MAX_TILE_RATIO, wide enough for any real page, so a hostile size cannot
-/// make a tile (which measures itself from this shape) millions of points tall.
+/// otherwise kept within 1/MAX_TILE_RATIO to MAX_TILE_RATIO, so a hostile size cannot make a tile (which measures itself
+/// from this shape) millions of points tall.
 fn aspect_of(source: &dyn PageSource, at: usize) -> f32 {
     let size = source.page_size(at);
     let sane = size.width.is_finite() && size.height.is_finite() && size.width > 0.0 && size.height > 0.0;

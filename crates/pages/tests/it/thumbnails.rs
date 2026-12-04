@@ -533,12 +533,13 @@ fn frame_of_second_page(
 ) -> (egui::epaint::RectShape, egui::epaint::RectShape, egui::Color32) {
     let (rects, panel) = rects_of_second_page(pages, arrangement);
     // The picture is the biggest painted fill in the tile; the frame is a visible line stroked round it (not a
-    // check box's edge or the selection border, which is clear at rest). The picture is snapped to whole pixels, so a
-    // sliver's frame may be a fraction of a pixel inside it.
+    // check box's edge or the selection border, which is clear at rest). A sliver's picture is snapped to whole
+    // pixels, so its frame may be a fraction of a pixel inside it; every other page's frame contains it.
     let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned().expect("the picture");
+    let slack = if paper.rect.size().min_elem() < 4.0 { 1.0 } else { 0.0 };
     let frame = rects
         .iter()
-        .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.expand(1.0).contains_rect(paper.rect))
+        .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.expand(slack).contains_rect(paper.rect))
         .cloned()
         .expect("a visible line round the picture");
     (frame, paper, panel)
@@ -604,6 +605,7 @@ fn the_strip_placeholder_fills_the_cell_frame() {
 fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
     let (wide, high) = (f64::from(frame.width()), f64::from(frame.height()));
     let (long, short) = (wide.max(high), wide.min(high));
+    assert!((wide > high) == (ratio > 1.0), "{label}: the frame {frame:?} leans the way the page's ratio {ratio} does");
     if ratio.max(1.0 / ratio) * 8.0 > long {
         assert!(short < 4.0 && long > 40.0, "{label}: the frame {frame:?} is a thin sliver for the page's ratio {ratio}");
     } else {
@@ -614,7 +616,8 @@ fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
 
 /// A page size that is tiny, huge, zero or not a number still gives a placeholder the frame agrees with, and nothing
 /// painted is NaN or infinite. The frame has the page's true ratio (0.4 x 0.3 is 4:3, 2.4 x 0.6 is 4:1, 200000 x 100000
-/// is 2:1), a sliver stays a thin frame, and a size that is not finite and positive is square.
+/// is 2:1), a sliver stays a thin frame leaning the page's way (the ratios of the 1e39 sizes only give that way), and a
+/// size that is not finite and positive is square.
 #[trial]
 fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
     let cases = [
@@ -650,6 +653,7 @@ fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
         let (long, short) = (frame.width().max(frame.height()), frame.width().min(frame.height()));
         let page = (width.min(height) / width.max(height)) as f32;
         assert!((short - long * page).abs() <= 0.25, "{width} x {height}: the frame {frame:?} is as thin as the page ({page})");
+        assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
     }
 }
 
@@ -672,7 +676,9 @@ fn first_card_height(first: kurbo::Size) -> f32 {
 #[trial]
 fn a_hostile_first_page_keeps_the_strip_cards_bounded() {
     let normal = first_card_height(kurbo::Size::new(595.0, 842.0));
-    let thin = [(1e-6, 0.4), (1.0, 1e39), (1.0, 1e5), (1.0, 1e3)].map(|(width, height)| first_card_height(kurbo::Size::new(width, height)));
+    // 1 x 100 is thinner than the card clamp but within the tile's own clamp, so only the card clamp bounds it.
+    let thin =
+        [(1e-6, 0.4), (1.0, 1e39), (1.0, 1e5), (1.0, 1e3), (1.0, 100.0)].map(|(width, height)| first_card_height(kurbo::Size::new(width, height)));
     assert!(thin[0] > normal, "a thin page's card {} is taller than a normal one's {normal}", thin[0]);
     for height in thin {
         assert!((height - thin[0]).abs() <= 1.0, "every thin first page gives one bounded card height: {thin:?}");
@@ -697,6 +703,8 @@ fn an_unselected_thumbnail_is_framed_at_rest() {
 /// hugs that page on all four sides, for a tall page (A4) and a wide one, with no empty band between line and paper.
 #[trial]
 fn the_organize_frame_hugs_the_page_it_frames() {
+    // The 1:98 pages only check that the frame and picture coincide to a pixel (on a 1.5 pt picture that is loose);
+    // `the_organize_frame_of_a_very_long_page_has_the_pages_own_shape` checks their shape.
     for (width, height) in [(595, 842), (842, 595), (612, 60000), (60000, 612)] {
         let (frame, paper, _) = frame_of_second_page(SizedPages::new(width, height), ThumbnailArrangement::Organize);
         let off = [
