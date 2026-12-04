@@ -154,7 +154,7 @@ impl<'a> Body<'a> {
         // A draft applies through the host's constraint only: snapped as typed, the colour the field applied would come
         // back moved and the field would drop the draft. The commit goes through Only Web Colors' snap as well, so a
         // typed 123456 commits as 003366.
-        let typing = Rules { web: false, constrain: pass.rules.constrain.clone() };
+        let typing = Rules { web: false, ..pass.rules.clone() };
         got.adopt_typed(edit, pass.shown, &|v, mine| *mine = mine.with_hex(*v, &typing), &|v, mine| {
             // The typed draft already shows unsnapped: its commit goes through the rules even when it is that colour.
             // Either way the rules apply once, so a host constraint that is not idempotent does not apply twice.
