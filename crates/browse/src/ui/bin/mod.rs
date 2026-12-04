@@ -36,8 +36,8 @@ use craft_theme::{Srgba, TypeRole};
 use craft_ui::bars::{Bar, BarKind, BreadcrumbBar};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, DragSelection, Entry, ListDrag, NoValue,
-    OpenChange, Outcome, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing, clicked,
+    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, DragSelection, Entry, ListDrag,
+    NoValue, OpenChange, Outcome, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};

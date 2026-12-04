@@ -2,11 +2,11 @@
 //! and the picture spans the width a wider sibling sets. In a panel narrower than the plot's least width, it takes
 //! the panel's room.
 
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::docking::{DockGroup, PanelKey, PanelTitle, Titles};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::form_dialogs::{PreviewPane, PreviewState, PreviewView};
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Fixture, trial};
@@ -70,4 +70,39 @@ fn a_preview_in_a_dialog_sized_from_its_content_sets_no_width() {
     let (wide_dialog, wide_preview) = shown(small, true);
     assert!(wide_preview.width() > preview.width() + 1.0, "the preview spans the wider column: {wide_preview:?} vs {preview:?}");
     assert_eq!(wide_dialog.width(), shown(large, true).0.width());
+}
+
+/// The preview's rect and the list's beside it in a row of a window `width` wide; `content` sizes the preview to its
+/// content.
+fn beside_a_list(width: f32, content: bool) -> (Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| {
+                Text::new("Candidates").show(ui);
+            });
+            let pane = PreviewPane::state("Preview", PreviewState::Pending(None), &PreviewView::fitting());
+            if content { pane.sizing(Sizing::Content) } else { pane }.show(ui);
+        });
+    });
+    fixture.room(vec2(width, 600.0));
+    fixture.settle();
+    (fixture.by_label("Preview").expect("the preview").rect, fixture.by_label("Candidates").expect("the list's text").rect)
+}
+
+// A preview the host sizes to its content keeps its least width beside a filling list, however wide the row, and the
+// list takes the rest (row 1587: Link Media's candidates). Without it, the preview takes a share of the row's room it
+// does not fill, and stands short of the row's end.
+#[trial]
+fn a_content_sized_preview_leaves_the_rest_of_its_row_to_the_list_beside_it() {
+    let (narrow, wide) = (500.0, 900.0);
+    let (preview, _) = beside_a_list(narrow, true);
+    let (wide_preview, wide_list) = beside_a_list(wide, true);
+    assert!((wide_preview.width() - preview.width()).abs() <= 0.5, "the preview keeps its width in a wider row: {wide_preview:?} vs {preview:?}");
+    assert!(wide_preview.right() >= wide * 0.9, "the preview stands at the row's end: {wide_preview:?}");
+    assert!(wide_list.left() < wide_preview.left(), "the list stands before the preview: {wide_list:?}");
+    let (shared, _) = beside_a_list(wide, false);
+    assert!(
+        shared.right() < wide_preview.right() - 1.0,
+        "a preview not sized to its content stands short of the row's end: {shared:?} vs {wide_preview:?}"
+    );
 }

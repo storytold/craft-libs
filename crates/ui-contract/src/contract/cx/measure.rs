@@ -97,9 +97,12 @@ impl<C: Component> MeasureCx<'_, C> {
     /// column that sizes its width from its content (which offers no room), it is `least`: a picture needs no width of
     /// its own, so it never sets that column's width, and the real run shows it across the width the column settles
     /// on. Offered less room than `least` (a panel at its narrowest width), it takes that room, down to the plot's
-    /// least height (`size.plot.height`, or `least` when that is smaller), so it stays inside its container.
+    /// least height (`size.plot.height`, or `least` when that is smaller), so it stays inside its container. A picture
+    /// the host sized to its content (`Sizing::Content`) is `least` whatever the room, so the units beside it in a row
+    /// take the rest.
     pub fn picture_width(&self, least: f32, most: f32) -> f32 {
-        match self.room.filter(|_| self.proposal != Proposal::Min) {
+        let content = self.resolved.sizing() == Some(crate::contract::Sizing::Content);
+        match self.room.filter(|_| self.proposal != Proposal::Min && !content) {
             Some(room) => room.clamp(least.min(self.tokens.size.plot.height), most.max(least)),
             None => least,
         }

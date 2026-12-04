@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use craft_browse::ui::relink::{RelinkDialog, RelinkLayout, RelinkOptions, RelinkOutcome, RelinkRow};
-use craft_docpath::links::{FakeLinkFiles, Link, identity_of};
+use craft_browse::ui::relink::{RelinkDialog, RelinkFlow, RelinkLayout, RelinkOptions, RelinkOutcome, RelinkRequest, RelinkRow};
+use craft_docpath::links::{Candidate, FakeLinkFiles, Link, identity_of};
 use craft_host::{Jobs, ManualJobs};
 use craft_ui::dialog::{DialogResult, DialogStack, StackDialog as _};
 use craft_ui::testing::{Fixture, trial};
@@ -137,6 +137,56 @@ fn layout_rig(layout: RelinkLayout) -> (Fixture, Rc<RefCell<App>>) {
     });
     fx.room(room_of(900.0, 900.0)).settle();
     (fx, app)
+}
+
+/// A host-run dialog over `rows`: the fixture and the app it shows.
+fn host_rig(rows: Vec<RelinkRow<u32>>) -> (Fixture, Rc<RefCell<App>>) {
+    let options = RelinkOptions::default().flow(RelinkFlow::Host).folder("/new");
+    let dialog = RelinkDialog::new(rows, files(&[]), options);
+    let mut stack = DialogStack::default();
+    stack.push(dialog.id(), None);
+    let app = Rc::new(RefCell::new(App { dialog, stack, result: None }));
+    let shown = Rc::clone(&app);
+    let mut fx = Fixture::new(move |ui| {
+        let mut app = shown.borrow_mut();
+        let App { dialog, stack, result } = &mut *app;
+        if let Some(answer) = dialog.show(ui, stack) {
+            *result = Some(answer);
+        }
+    });
+    fx.room(room_of(900.0, 900.0)).settle();
+    (fx, app)
+}
+
+/// In the host's flow the dialog searches, links and finishes nothing itself: each button files its action for the
+/// selected row, and the rows the host gives back move the selection off a row it resolved.
+#[trial]
+fn a_host_run_dialog_files_each_action_and_follows_the_rows_it_is_given() {
+    let (mut fx, app) = host_rig(vec![row(1, "Clip A", "/old/a.mov"), row(2, "Clip B", "/old/b.mov")]);
+    assert!(fx.by_label("Done").is_none(), "there is no Done: each action applies at once");
+    let search = fx.by_label("Search").expect("Search is shown");
+    fx.click(&search).settle();
+    let request = app.borrow_mut().dialog.take_request();
+    assert_eq!(
+        request,
+        Some(RelinkRequest::Search { key: 1, folder: "/new".into(), exact_names: false }),
+        "Search files a search of the selected row"
+    );
+
+    let found = Candidate { path: "/new/a.mov".into(), ok: true, same_file: Some(true), problems: Vec::new(), identity: None, score: 0 };
+    app.borrow_mut().dialog.set_candidates(vec![found], Some(0));
+    fx.settle();
+    let link = fx.by_label("Link").expect("Link is shown");
+    fx.click(&link).settle();
+    let request = app.borrow_mut().dialog.take_request();
+    assert_eq!(request, Some(RelinkRequest::Link { key: 1, path: "/new/a.mov".into() }), "Link files the selected candidate");
+    assert!(app.borrow().result.is_none(), "the dialog stays open after Link");
+
+    app.borrow_mut().dialog.set_rows(vec![row(2, "Clip B", "/old/b.mov")]);
+    fx.settle();
+    let dialog = &app.borrow().dialog;
+    assert_eq!(dialog.selected_row().map(|at| dialog.rows()[at].link.key), Some(2), "the selection moves to a row still missing");
+    assert!(dialog.candidates().is_empty(), "the resolved row's candidates go with it");
 }
 
 /// The sort chosen in one dialog is in its layout after Cancel, and a dialog opened with that layout sorts by it.
