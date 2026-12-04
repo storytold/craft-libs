@@ -471,3 +471,43 @@ fn a_smart_guide_extension_takes_the_themes_dash_pattern() {
     assert!(smart.len() > 2 && theme.len() > 2, "both lines are dashed: {smart:?} {theme:?}");
     assert!((pitch(&smart) - pitch(&theme)).abs() < 0.5, "the extension repeats as the theme's dashes: {smart:?} against {theme:?}");
 }
+
+// A selected guide is drawn in the theme's selected-guide colour, which stands apart from the guide colour and is not
+// the theme's accent; the guide beside it keeps the guide colour (photocraft#19592).
+#[trial]
+fn a_selected_guide_is_drawn_in_the_selected_guide_colour_not_the_accent() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::testing::style::tokens;
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0), guide(2, Axis::Y, 400.0)]));
+    let shown = Rc::clone(&guides);
+    let selected = [GuideKey::new(1)];
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let mut list = shown.borrow_mut();
+        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true).selected_guides(&selected).show_at(ui, cx.rect);
+    });
+    let shapes = fixture.fixture().frame_shapes();
+    let upright_at = |x: f32| -> Vec<egui::Color32> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points: [a, b], stroke } if (a.x - x).abs() < 1.5 && (b.x - x).abs() < 1.5 && (a.y - b.y).abs() > 50.0 => {
+                    Some(stroke.color)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let rgba = |color: craft_theme::Rgba| {
+        let [r, g, b, a] = color.0;
+        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+    };
+    for mode in [Mode::Dark, Mode::Light] {
+        let overlay = tokens(mode, Contrast::Standard).color;
+        let (chosen, line, accent) = (overlay.overlay.guide_selected, overlay.overlay.guide, overlay.accent.solid);
+        assert!(chosen != line && chosen != accent, "{mode:?}: the selected-guide colour is its own: {chosen:?} {line:?} {accent:?}");
+    }
+    let theme = tokens(Mode::Dark, Contrast::Standard).color;
+    let (selected_line, other_line) = (upright_at(200.0), upright_at(400.0));
+    assert_eq!(selected_line, vec![rgba(theme.overlay.guide_selected)], "the selected guide takes the selected-guide colour");
+    assert_eq!(other_line, vec![rgba(theme.overlay.guide)], "the other guide keeps the guide colour");
+}

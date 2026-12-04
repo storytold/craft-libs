@@ -346,6 +346,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::OverlayMarquee => Fixed(Rgba::WHITE),
         // Guides sit on the document, not the panel, so they keep one colour in both modes.
         T::OverlayGuide => Fixed(Rgba::rgb(0x4a, 0xff, 0xff)),
+        // A selected guide is pure blue in both modes, as in PhotoCraft, not the theme's accent (photocraft#19592).
+        T::OverlayGuideSelected => Fixed(Rgba::rgb(0x00, 0x00, 0xff)),
         // Drawn over the document, not the panel, so one colour in both modes (PhotoCraft's default).
         T::OverlayGrid => Fixed(Rgba::rgb(0x8c, 0x8c, 0x8c)),
         T::OverlayCheckerLight => Fixed(Rgba::rgb(0xfa, 0xfa, 0xfa)),
