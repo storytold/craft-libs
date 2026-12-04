@@ -6,7 +6,7 @@ use craft_behavior::geometry::axis_or_diagonal;
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::canvas_controls::path_runs;
+use craft_ui::canvas_controls::{line_run, path_runs};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use kurbo::{Point, Vec2};
@@ -360,7 +360,7 @@ impl CanvasTool for ShapeDragTool {
         let overlay = &style.tokens.color.overlay;
         let (halo, line) = (style.color(overlay.halo), style.color(overlay.line));
         let tolerance = space.view.doc_len(OUTLINE_TOLERANCE);
-        let runs = path_runs(&space.view, &shape.to_path(tolerance));
+        let runs: Vec<_> = path_runs(&space.view, &shape.to_path(tolerance)).into_iter().map(|(points, closed)| line_run(points, closed)).collect();
         for (width, color) in [(StrokeWidth::Thick, halo), (StrokeWidth::Medium, line)] {
             for (points, closed) in &runs {
                 let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };

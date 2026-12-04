@@ -306,7 +306,7 @@ fn grip(track: Rect, axis: Axis, slop: f32) -> Pos2 {
 }
 
 #[trial]
-fn a_track_press_pages_one_screen_and_a_press_beside_the_bar_does_not() {
+fn a_track_press_pages_with_overlap_and_a_press_beside_the_bar_does_not() {
     let (mut fixture, view, dragging) = bars_rig(None);
     let start = view.get();
     let bar = track(&fixture, Axis::Y);
@@ -315,8 +315,8 @@ fn a_track_press_pages_one_screen_and_a_press_beside_the_bar_does_not() {
     dragging.borrow_mut().clear();
     fixture.click_at(below_thumb);
     let paged = view.get();
-    let screen = f64::from(VIEW.height()) / start.zoom;
-    assert!((paged.center.y - start.center.y - screen).abs() < 0.5, "a track press pages one screen down: {start:?} -> {paged:?}");
+    let page = f64::from(VIEW.height() - 16.0) / start.zoom;
+    assert!((paged.center.y - start.center.y - page).abs() < 0.5, "a track press pages down with overlap: {start:?} -> {paged:?}");
     assert_eq!(paged.center.x, start.center.x, "and not sideways");
     assert!(dragging.borrow().iter().all(Option::is_none), "a page press is no thumb drag");
 

@@ -61,6 +61,49 @@ fn the_every_item_menu_lists_the_items_on_the_strip_too() {
     assert_eq!(fixture.by_role(Role::MENU_ITEM).len(), 5, "the menu lists every item");
 }
 
+/// A text item with painted short text shows that text on its face; the command's label stays its accessible name.
+#[trial]
+fn a_painted_item_shows_its_short_text_and_keeps_the_commands_name() {
+    let mut fixture = Fixture::new(|ui| {
+        BarItems::new(vec![BarItem::new(EditCommands::Undo).display(ItemDisplay::Text).painted("Z")]).show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 80.0)).settle();
+    assert!(fixture.by_label("Undo").is_some(), "the item is named by its command");
+    let texts: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text == "Z"), "the face paints the short text: {texts:?}");
+    assert!(!texts.iter().any(|text| text.contains("Undo")), "and not the label: {texts:?}");
+    // A short painted label packs as an icon button does: about as wide as it is high
+    let item = fixture.by_label("Undo").expect("the item").rect;
+    assert!(item.width() <= item.height() * 1.25, "a one-letter painted item is about square: {item:?}");
+}
+
+/// Toggle and icon-and-text faces keep the command name while painting their short label.
+#[trial]
+fn every_text_bar_face_can_paint_a_short_label() {
+    use craft_ui::runtime::commands::CommandState;
+    for display in [ItemDisplay::Text, ItemDisplay::IconText] {
+        for toggle in [false, true] {
+            let mut fixture = Fixture::new(move |ui| {
+                BarItems::new(vec![BarItem::new(EditCommands::Undo).display(display).icon(IconId::new("undo")).painted("Z")]).show(ui);
+            });
+            if toggle {
+                fixture.command_state(EditCommands::Undo, CommandState::new().checked(false));
+            }
+            fixture.room(Vec2::new(300.0, 80.0)).settle();
+            assert!(fixture.by_label("Undo").is_some(), "the accessible command name stays");
+            assert!(fixture.texts().iter().any(|run| run.text == "Z"), "{display:?}, toggle {toggle}: short label painted");
+            assert!(!fixture.texts().iter().any(|run| run.text == "Undo"), "the long command label is not painted");
+        }
+    }
+}
+
 /// A context request identifies the part, survives input-free passes while its menu is open, and expires on close.
 #[trial]
 fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {

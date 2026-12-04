@@ -1,7 +1,7 @@
 //! `TextRun`, the one description of UI text for measure, layout and paint, and `TextLayout`, its laid-out form.
 
 use crate::fonts::StackFacts;
-use crate::runtime::egui::memory;
+use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::text_layout;
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
@@ -12,7 +12,6 @@ use egui::epaint::text::FontCacheRevision;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
@@ -83,6 +82,8 @@ pub struct TextRun<'a> {
     pub rotation: f32,
     /// The colour of the link spans; `None` takes the link look's.
     pub link_color: Option<Color32>,
+    /// The factor on the role's size the run is set at: 1 but in a zoomed view that holds a text's size on screen.
+    pub size_scale: f32,
 }
 
 impl<'a> TextRun<'a> {
@@ -102,12 +103,13 @@ impl<'a> TextRun<'a> {
             align: HAlign::Start,
             rotation: 0.0,
             link_color: None,
+            size_scale: 1.0,
         }
     }
 
     /// A run of `spans`.
     pub fn spans(spans: Vec<Span<'a>>) -> Self {
-        TextRun { spans, role: TypeRole::Label, color: None, wrap: Wrap::Line, ltr: false, align: HAlign::Start, rotation: 0.0, link_color: None }
+        TextRun { spans, ..TextRun::new("") }
     }
 
     /// `text` with its character `at` underlined, as a mnemonic shows while it is in use; all of `text` plain when
@@ -168,6 +170,13 @@ impl<'a> TextRun<'a> {
         self
     }
 
+    /// Sets the run at `scale` times its role's size: a zoomed view's text that keeps a readable size on screen
+    /// draws at the zoom's inverse within its bounds.
+    pub fn size_scale(mut self, scale: f32) -> Self {
+        self.size_scale = scale;
+        self
+    }
+
     /// Cuts the run with an ellipsis at the end.
     pub fn elide(self) -> Self {
         self.wrap(Wrap::Elide)
@@ -221,6 +230,47 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
     galley
 }
 
+/// `galley` laid out again at `scale` times its sizes, for a layer that shows its points `scale` times larger (a zoomed
+/// canvas body): egui rasterises glyphs at the layout's size and the layer transform only stretches the mesh, so the
+/// text is drawn at the size it shows at and the caller shrinks it back by `1 / scale`. The rows keep the places the
+/// first layout gave them (its alignment), scaled. `None` when the two layouts break into different rows, so the caller
+/// paints `galley` itself.
+pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Option<Arc<Galley>> {
+    let mut job = (*galley.job).clone();
+    for section in &mut job.sections {
+        section.leading_space *= scale;
+        let format = &mut section.format;
+        format.font_id.size *= scale;
+        format.extra_letter_spacing *= scale;
+        format.line_height = format.line_height.map(|height| height * scale);
+        format.expand_bg *= scale;
+        format.underline.width *= scale;
+        format.strikethrough.width *= scale;
+    }
+    job.first_row_min_height *= scale;
+    // Glyph advances do not scale exactly (hinting snaps them), so the room scaled alone can break the text elsewhere:
+    // the nearest room that keeps every row's glyph count is taken, and none keeps the unzoomed layout.
+    let width = job.wrap.max_width * scale;
+    let same_rows =
+        |laid: &Galley| laid.rows.len() == galley.rows.len() && laid.rows.iter().zip(&galley.rows).all(|(a, b)| a.glyphs.len() == b.glyphs.len());
+    let mut scaled = None;
+    for slack in [1.0_f32, 1.02, 0.98, 1.05, 0.95, 1.1, 0.9] {
+        let mut tried = job.clone();
+        tried.wrap.max_width = width * slack;
+        let laid = text_layout::layout(ctx, tried);
+        if same_rows(&laid) {
+            scaled = Some(laid);
+            break;
+        }
+    }
+    let mut scaled = scaled?;
+    let rows = &mut Arc::make_mut(&mut scaled).rows;
+    for (row, first) in rows.iter_mut().zip(&galley.rows) {
+        row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
+    }
+    Some(scaled)
+}
+
 /// The share of the free room that sits before text aligned by `align`: 0 at the left edge, 1 at the right. The one
 /// rule for rows within a run and for a laid-out block within its rect.
 pub(super) fn free_room_before(align: HAlign, rtl: bool) -> f32 {
@@ -266,6 +316,8 @@ struct LayoutKey {
 
 /// A lookup borrows the spans; only a new cache entry copies their text.
 struct LayoutQuery<'a> {
+    /// [`LayoutQuery::content_hash`], computed once when the query is built.
+    hash: u64,
     run: &'a TextRun<'a>,
     tokens: u64,
     token_values: &'a UiTokens,
@@ -274,6 +326,9 @@ struct LayoutQuery<'a> {
     fonts: StackFacts,
     width: u32,
     scale: u32,
+    /// How many times [`LayoutQuery::content_hash`] has hashed this query.
+    #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+    hashes: std::cell::Cell<u32>,
 }
 
 struct CachedText {
@@ -298,7 +353,8 @@ const EVICT_TO_BYTES: usize = BUDGET_BYTES / 4 * 3;
 
 #[derive(Default)]
 struct TextMemo {
-    entries: HashMap<u64, Vec<CachedText>>,
+    /// Keyed by [`LayoutQuery::content_hash`], which is a hash already.
+    entries: FastMap<u64, Vec<CachedText>>,
     /// The sum of the entries' `bytes`.
     bytes: usize,
     /// The current pass, as of the last access.
@@ -348,7 +404,9 @@ fn retained_bytes(key: &LayoutKey, layout: Option<&TextLayout>) -> usize {
 
 impl LayoutQuery<'_> {
     // Hash the text and the common discriminators. Equality checks the remaining fields and resolves collisions.
-    fn hash(&self) -> u64 {
+    fn content_hash(&self) -> u64 {
+        #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+        self.hashes.set(self.hashes.get() + 1);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         for span in &self.run.spans {
             span.text.hash(&mut hash);
@@ -402,6 +460,7 @@ impl LayoutQuery<'_> {
                 align: self.run.align,
                 rotation: self.run.rotation,
                 link_color: self.run.link_color,
+                size_scale: self.run.size_scale,
             },
             tokens: self.tokens,
             token_values: self.token_values.clone(),
@@ -418,7 +477,7 @@ impl TextMemo {
     /// The entry for `key`, marked as used in this pass.
     fn get(&mut self, key: &LayoutQuery<'_>) -> Option<&CachedText> {
         let pass = self.pass;
-        let entry = self.entries.get_mut(&key.hash())?.iter_mut().find(|entry| key.matches(&entry.key))?;
+        let entry = self.entries.get_mut(&key.hash)?.iter_mut().find(|entry| key.matches(&entry.key))?;
         entry.used = pass;
         Some(entry)
     }
@@ -428,7 +487,7 @@ impl TextMemo {
         if key.run.spans.len() > 1024 || key.run.spans.iter().fold(0usize, |len, span| len.saturating_add(span.text.len())) > 16 * 1024 {
             return;
         }
-        let hash = key.hash();
+        let hash = key.hash;
         let pass = self.pass;
         if let Some(entry) = self.entries.get_mut(&hash).and_then(|bucket| bucket.iter_mut().find(|entry| key.matches(&entry.key))) {
             if layout.is_some() {
@@ -489,7 +548,8 @@ impl TextMemo {
 impl TextRun<'_> {
     /// All inputs read by `job`, the cutting and row-alignment steps.
     fn layout_key<'a>(&'a self, ctx: &Context, env: &'a TextEnv<'_>, max_width: f32) -> LayoutQuery<'a> {
-        LayoutQuery {
+        let mut query = LayoutQuery {
+            hash: 0,
             run: self,
             tokens: env.tokens.key(),
             token_values: env.tokens,
@@ -499,7 +559,11 @@ impl TextRun<'_> {
             // A `Line` run lays out at infinite width whatever the room (`job`), so every room shares one entry.
             width: if self.wrap == Wrap::Line { f32::INFINITY } else { max_width }.to_bits(),
             scale: ctx.pixels_per_point().to_bits(),
-        }
+            #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+            hashes: std::cell::Cell::new(0),
+        };
+        query.hash = query.content_hash();
+        query
     }
 
     /// The one text layout behind `MeasureCx::layout`, `PartsCx::layout`, `TextParts::layout` and `Draw::text`: the
@@ -638,6 +702,7 @@ impl TextRun<'_> {
             };
             let background = if span.highlight { to_color(env.tokens.color.state.r#match) } else { Color32::TRANSPARENT };
             let mut format = span_format(env.tokens, env.fonts, self.role, span, color, background);
+            format.font_id.size *= self.size_scale;
             if span.underline {
                 format.underline = egui::Stroke::new(env.tokens.stroke.thin, color);
             }
@@ -1025,6 +1090,24 @@ pub(crate) mod memo_tests {
     }
 
     #[trial]
+    fn a_query_hashes_its_text_once_for_a_miss_a_store_and_a_hit() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        let run = TextRun::new("a label hashed once per layout");
+        pass(&ctx, |ctx| {
+            let key = run.layout_key(ctx, &env, 100.0);
+            assert_eq!(key.hashes.get(), 1, "building the query hashes its text");
+            with_memo(ctx, |memo| {
+                assert!(memo.get(&key).is_none(), "the memo starts without the run");
+                memo.put(&key, None, Some(1.0));
+                assert!(memo.get(&key).is_some_and(|entry| entry.least.is_some()), "the stored entry is found again");
+            });
+            assert_eq!(key.hashes.get(), 1, "the lookups and the store reuse the query's hash");
+        });
+    }
+
+    #[trial]
     fn layouts_reuse_equal_inputs_and_font_updates_invalidate_them() {
         let tokens = tokens();
         let env = env(&tokens);
@@ -1130,6 +1213,7 @@ pub(crate) mod memo_tests {
             let styled = TextEnv { tokens: &changed_tokens, ..env };
             let mut collision = run.layout_key(ctx, &styled, 80.0);
             collision.tokens = tokens.key();
+            collision.hash = collision.content_hash();
             with_memo(ctx, |memo| assert!(memo.get(&collision).is_none(), "a token-hash collision must not reuse a different token set"));
             let before = entries(ctx);
             let _ = run.layout(ctx, &styled, 80.0);
@@ -1238,6 +1322,32 @@ pub(crate) mod memo_tests {
                 });
                 assert!(Arc::ptr_eq(&run.layout(ctx, &env, room).galley, &layout.galley), "the newest layout is kept");
                 room += 7.0;
+            }
+        });
+    }
+
+    /// Guards sharp text on a zoomed layer (a canvas body): the text is laid out again at the zoomed size, so the glyphs
+    /// are rasterised at the size they show at, and keeps its rows and their alignment at that size.
+    #[trial]
+    fn a_layout_at_a_zoom_draws_larger_glyphs_in_the_same_rows_and_places() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        pass(&ctx, |ctx| {
+            let run = TextRun::new("a centred caption that wraps onto a second row").wrap(Wrap::Wrap).align(HAlign::Center);
+            let first = run.layout(ctx, &env, 120.0).galley;
+            assert!(first.rows.len() > 1, "the caption wraps");
+            for zoom in [0.5_f32, 2.5] {
+                let scaled = super::galley_at_scale(ctx, &first, zoom);
+                assert!(scaled.is_some(), "the zoomed layout breaks into the same rows");
+                let Some(scaled) = scaled else { return };
+                let size = |galley: &egui::Galley| galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);
+                assert_eq!(size(&scaled), size(&first) * zoom, "the glyphs are laid out at the zoomed size");
+                let (larger, wider) = (size(&scaled) > size(&first), scaled.rect.width() > first.rect.width());
+                assert_eq!(larger, wider, "the zoomed text grows or shrinks with its glyphs");
+                for (row, unzoomed) in scaled.rows.iter().zip(&first.rows) {
+                    assert!(row.pos.x == unzoomed.pos.x * zoom, "each row keeps its alignment");
+                }
             }
         });
     }
