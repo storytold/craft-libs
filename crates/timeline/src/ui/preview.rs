@@ -69,8 +69,9 @@ pub enum OutlineAround {
     /// The fitted frame, just inside it: the side of a trim that the keys move.
     #[default]
     Picture,
-    /// The whole view, just inside its edge, at a hairline: a view that follows another (a monitor ganged to the
-    /// Program monitor), whatever the picture's aspect leaves round it.
+    /// The whole view, just inside its edge, at a hairline in the quiet focus line (`line.focus_weak`) whatever the
+    /// tone: a view that follows another (a monitor ganged to the Program monitor), whatever the picture's aspect
+    /// leaves round it.
     View,
 }
 
@@ -111,7 +112,8 @@ pub struct FramePreview<'a> {
     /// of this size, as it fits a frame, with the status centred in it.
     #[prop(quantity = "pixels")]
     blank: Option<Vec2>,
-    /// Strokes the outline [`outline_around`](Self::outline_around) gives, in this tone's ink.
+    /// Strokes the outline [`outline_around`](Self::outline_around) gives: round the picture in this tone's ink, round
+    /// the view in the quiet focus line.
     #[style_key]
     #[prop]
     outline: Option<Tone>,
@@ -164,7 +166,10 @@ impl Component for FramePreview<'_> {
         PreviewStyle {
             metrics: Metrics::new(),
             status: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
-            outline: key.outline.map(|tone| cx.tone(tone)),
+            outline: key.outline.map(|tone| match key.outline_around {
+                OutlineAround::Picture => cx.tone(tone),
+                OutlineAround::View => cx.color(cx.tokens.color.line.focus_weak),
+            }),
             around: key.outline_around,
             letterbox: cx.env::<Letterbox>(),
         }

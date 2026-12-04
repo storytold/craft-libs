@@ -31,6 +31,7 @@ line.frame = #c3c9d3ff
 line.mark = #757678ff
 line.grip = #9aa1adff
 line.focus = #d9472fff
+line.focus_weak = #d9472f80
 accent.solid = #d9472fff
 accent.hover = #d1412aff
 accent.pressed = #cb4832ff

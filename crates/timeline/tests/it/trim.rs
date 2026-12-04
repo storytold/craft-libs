@@ -128,8 +128,9 @@ fn the_trim_readouts_are_set_larger_than_the_button_captions() {
     }
 }
 
-/// The outline of `around` on a 4:3 frame in a wide preview: the bounds of every stroked rect the preview paints.
-fn outlines(around: OutlineAround) -> (egui::Rect, Vec<egui::Rect>) {
+/// The outline of `around` on a 4:3 frame in a wide preview: the bounds and the stroke's alpha of every stroked rect
+/// the preview paints.
+fn outlines(around: OutlineAround) -> (egui::Rect, Vec<(egui::Rect, u8)>) {
     let mut fixture = Fixture::new(move |ui| {
         let frame = Some((egui::TextureId::default(), vec2(640.0, 480.0)));
         FramePreview::new("Reference", frame).outline(Tone::Accent).outline_around(around).show(ui);
@@ -140,7 +141,7 @@ fn outlines(around: OutlineAround) -> (egui::Rect, Vec<egui::Rect>) {
         .frame_shapes()
         .iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0 => Some(shape.visual_bounding_rect()),
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0 => Some((shape.visual_bounding_rect(), r.stroke.color.a())),
             _ => None,
         })
         .collect();
@@ -148,15 +149,17 @@ fn outlines(around: OutlineAround) -> (egui::Rect, Vec<egui::Rect>) {
 }
 
 /// A ganged view is outlined round the whole view, past the room a narrower picture leaves beside it; a trim side's
-/// outline stays round its picture, narrower than the view.
+/// outline stays round its picture, narrower than the view. The view's outline, a mark that the view follows another,
+/// is quieter than the picture's (half-strength focus line against the tone's full ink).
 #[trial]
 fn a_view_outline_runs_round_the_whole_view_and_a_picture_outline_round_the_picture() {
     let (view, round_view) = outlines(OutlineAround::View);
-    assert!(
-        round_view.iter().any(|r| view.expand(0.5).contains_rect(*r) && r.width() > view.width() - 1.0),
-        "the outline spans the view {view:?}: {round_view:?}"
-    );
+    let spanning: Vec<u8> =
+        round_view.iter().filter(|(r, _)| view.expand(0.5).contains_rect(*r) && r.width() > view.width() - 1.0).map(|(_, a)| *a).collect();
+    assert!(!spanning.is_empty(), "the outline spans the view {view:?}: {round_view:?}");
     let (view, round_picture) = outlines(OutlineAround::Picture);
     assert!(!round_picture.is_empty(), "the picture is outlined");
-    assert!(round_picture.iter().all(|r| r.width() < view.width() - 1.0), "the outline stays round the narrower picture: {round_picture:?}");
+    assert!(round_picture.iter().all(|(r, _)| r.width() < view.width() - 1.0), "the outline stays round the narrower picture: {round_picture:?}");
+    let loudest_picture = round_picture.iter().map(|(_, a)| *a).max().unwrap_or_default();
+    assert!(spanning.iter().all(|a| *a < loudest_picture), "the view's outline {spanning:?} is quieter than the picture's {loudest_picture}");
 }

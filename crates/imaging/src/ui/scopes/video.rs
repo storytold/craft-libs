@@ -162,8 +162,8 @@ pub struct VideoScopes<'a> {
     /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
-    /// Strokes the scopes' whole area just inside its edge in this tone's ink, at a hairline, as a ganged monitor's view
-    /// outline does.
+    /// With a tone, strokes the scopes' whole area just inside its edge at a hairline in the quiet focus line
+    /// (`line.focus_weak`), as a ganged monitor's view outline does.
     #[prop]
     outline: Option<Tone>,
 }
@@ -367,7 +367,7 @@ impl Component for ScopeWell {
     }
 }
 
-/// The scopes' outline: the area's edge stroked inside in a tone's ink. Not interactive, and no node of its own.
+/// The scopes' outline: the area's edge stroked inside in the quiet focus line. Not interactive, and no node of its own.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(sample = ScopesOutline::sample)]
 struct ScopesOutline {
@@ -378,7 +378,7 @@ struct ScopesOutline {
 }
 
 impl ScopesOutline {
-    /// The outline of a ganged monitor's scopes, in the accent's ink.
+    /// The outline of a ganged monitor's scopes.
     fn sample() -> Self {
         ScopesOutline { common: Common::new(), tone: Some(Tone::Accent) }
     }
@@ -402,7 +402,8 @@ impl Component for ScopesOutline {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: ScopesOutlineStyleKey) -> ScopesOutlineStyle {
-        ScopesOutlineStyle { metrics: Metrics::new(), ink: key.tone.map(|tone| cx.tone(tone)) }
+        // The mark of a view that follows another, as FramePreview's view outline: the quiet focus line whatever the tone.
+        ScopesOutlineStyle { metrics: Metrics::new(), ink: key.tone.map(|_| cx.color(cx.tokens.color.line.focus_weak)) }
     }
 
     fn sense(&self) -> Sense {

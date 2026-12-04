@@ -135,6 +135,9 @@ pub struct LineColors {
     pub grip: Rgba,
     /// Keyboard focus ring.
     pub focus: Rgba,
+    /// A quiet outline in the focus colour that marks a state rather than keyboard focus (a view ganged to another):
+    /// `line.focus` at half strength unless pinned.
+    pub focus_weak: Rgba,
 }
 
 /// The accent family.
@@ -354,7 +357,7 @@ impl ColorTokens {
                 shadow: c,
             },
             text: TextColors { normal: c, muted: c, faint: c, disabled: c, on_accent: c, on_strong: c, on_status: c, on_selected: c, on_inverse: c },
-            line: LineColors { divider: c, border: c, control_edge: c, outline: c, knob_edge: c, frame: c, mark: c, grip: c, focus: c },
+            line: LineColors { divider: c, border: c, control_edge: c, outline: c, knob_edge: c, frame: c, mark: c, grip: c, focus: c, focus_weak: c },
             accent: AccentColors {
                 solid: c,
                 hover: c,
@@ -520,6 +523,8 @@ color_tokens! {
     LineGrip = "line.grip" => line.grip;
     /// `line.focus`
     LineFocus = "line.focus" => line.focus;
+    /// `line.focus_weak`
+    LineFocusWeak = "line.focus_weak" => line.focus_weak;
     /// `accent.solid`
     AccentSolid = "accent.solid" => accent.solid;
     /// `accent.hover`
