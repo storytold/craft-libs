@@ -30,6 +30,7 @@ pub use claims::claim;
 pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_first_claimed;
+pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};
@@ -59,6 +60,42 @@ pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events};
+
+/// A key release and the dismissal inputs that arrived before it in this pass.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct KeyRelease {
+    /// The pointer position when the key was released.
+    pub pointer: Option<egui::Pos2>,
+    /// A nonrepeating Escape press arrived before the release.
+    pub escape_before: bool,
+    /// The positions of pointer button presses that arrived before the release.
+    pub presses_before: Vec<egui::Pos2>,
+}
+
+/// Reads the first recorded release of `key` in this pass, regardless of its focus target.
+pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease> {
+    current(ctx, |stage| stage.releases.iter().find(|(up, _)| *up == key).map(|(_, release)| release.clone()))
+}
+
+/// The key and pointer events applied in this pass, with their places shared by routed intents and claimed chords.
+#[doc(hidden)]
+pub fn pass_events(ctx: &Context) -> Vec<(usize, Event)> {
+    current(ctx, |stage| stage.events.clone())
+}
+
+/// Whether the key event at `place` among this pass's events went down without Alt, Ctrl or Command; `None` when no
+/// recorded key press has that place, which includes key events the pass applied without recording a press, such as a
+/// claimed Tab. A key step reads its own event's modifiers, so a modifier change later in the pass does
+/// not change it.
+pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
+    current(ctx, |stage| stage.key_plain.iter().find(|(at, _)| *at == place).map(|(_, plain)| *plain))
+}
+
+/// The places among this pass's events of the Escape presses that are not repeats, in arrival order.
+pub fn escape_places(ctx: &Context) -> Vec<usize> {
+    current(ctx, |stage| stage.escape_places.clone())
+}
 
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,7 +240,9 @@ struct LeftClip {
 /// What the input hook recorded for the next pass's begin hook.
 #[derive(Default)]
 struct Batch {
+    events: Vec<(usize, Event)>,
     presses: Vec<Press>,
+    pointer_presses: Vec<(usize, egui::Pos2)>,
     /// How many key presses the strip left in egui's input.
     egui_presses: usize,
     shortcuts: Vec<Shortcut>,
@@ -233,6 +272,8 @@ struct Batch {
     access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
     claimed: Vec<Chord>,
+    /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
+    claimed_places: Vec<usize>,
     nav: NavKeys,
     menu: Vec<MenuKey>,
     /// A lone Alt tap ended in this pass and a tool claimed it.
@@ -340,6 +381,10 @@ struct Routed {
     whole_reset: bool,
 }
 
+/// The part an item row's own access node stands for in a collection: AccessKit requests on the row's node reach the
+/// collection under this part, the index being the row's item hash.
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+
 #[derive(Clone, Copy)]
 struct Node {
     owner: Id,
@@ -368,8 +413,15 @@ struct AltTrack {
 #[derive(Default)]
 pub(crate) struct Stage {
     batch: Batch,
+    events: Vec<(usize, Event)>,
+    /// Each key press's place among the frame's events, and whether it went down without Alt, Ctrl or Command.
+    key_plain: Vec<(usize, bool)>,
+    /// The places of this pass's Escape presses that are not repeats.
+    escape_places: Vec<usize>,
+    releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
-    claimed: Vec<(Id, Chord)>,
+    /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
+    claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
     /// The tool hosts that claim the next lone Alt tap, from the pass that registered them.
     alt_claims: Vec<Id>,

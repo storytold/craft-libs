@@ -15,5 +15,7 @@ craft_ui::words! {
         panel_expand: "menu.panelExpand" = "Expand";
         panel_collapse_to_icons: "menu.panelCollapseToIcons" = "Collapse to Icons";
         panel_expand_panels: "menu.panelExpandPanels" = "Expand Panels";
+        radial_menu: "menu.radialMenu" = "Commands";
+        radial_close: "menu.radialClose" = "Close";
     }
 }
