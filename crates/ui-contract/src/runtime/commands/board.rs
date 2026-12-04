@@ -1258,11 +1258,13 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
 /// Tells the app of a key press `hit` that ran nothing because its command `resolved` is disabled, when the app's own
 /// state of an app-scope command (`app`) is all that disables it, so the app can say why nothing ran
 /// (`FrameOutput::declined`). A refusal by the gate, the modal rule or a declaring instance's state is not the app's to
-/// explain.
-fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time: f64) {
+/// explain. A declined Paste carries the pass's `pasted` content, as a fired one does, for an app that answers the key
+/// with a paste of its own.
+fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time: f64, pasted: Option<&super::ClipContent>) {
     if resolved.enabled || !app || resolved.instance.is_some() || resolved.refused {
         return;
     }
+    let pasted = pasted.filter(|_| with(ctx, |board| board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste))).cloned();
     let declined = Fired {
         command: hit.command,
         target: None,
@@ -1273,7 +1275,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
         mods: hit.trigger.chord.mods,
         time,
         place: None,
-        pasted: None,
+        pasted,
         paste_at: None,
     };
     with(ctx, |board| board.declined.push(declined));
@@ -2328,7 +2330,7 @@ pub(crate) fn begin(ctx: &Context) {
         let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
         let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
         if !resolved.enabled {
-            decline(ctx, hit, app, &resolved, time);
+            decline(ctx, hit, app, &resolved, time, shortcuts.pasted.as_ref());
             return None;
         }
         // An app-scope command a modal layer's instance declares is delivered to that instance.
@@ -2456,7 +2458,7 @@ pub(crate) fn begin(ctx: &Context) {
                         if let Some(hit) = tapped.or(disabled) {
                             let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
                             let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
-                            decline(ctx, hit.clone(), app, &resolved, time);
+                            decline(ctx, hit.clone(), app, &resolved, time, shortcuts.pasted.as_ref());
                             dimmed.push(key_fired(hit, instance, time, Some(shortcut.place)));
                         }
                     }
