@@ -1753,6 +1753,7 @@ dependencies = [
  "craft-captions",
  "craft-cdr",
  "craft-cfb",
+ "craft-checkpoint",
  "craft-cloud",
  "craft-cloud-local",
  "craft-cloud-ui",
