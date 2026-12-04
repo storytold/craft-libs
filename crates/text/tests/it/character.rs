@@ -109,6 +109,42 @@ fn character_fields_line_up_in_their_columns_at_every_width_and_text_size() {
     }
 }
 
+/// A container measured around the controls and then shown at the measured width, as a pop-out shows its body: the
+/// controls' group spans the room, so the fields that fill it are inside the group and not cut at its edge.
+#[trial]
+fn character_fields_stay_inside_the_controls_in_a_measured_container() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::{Props as _, ShowContainer as _};
+    use craft_ui::layout_components::Stack;
+
+    const WIDTH: f32 = 290.0;
+    let families = vec!["Inter".to_owned()];
+    let styles = vec!["Regular".to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues {
+            family: Some("Inter".to_owned()),
+            style: Some("Regular".to_owned()),
+            size: Some(12.0),
+            leading: Some(Leading::Auto),
+            kerning: Some(Kerning::Metrics),
+            ..CharacterValues::default()
+        };
+        let controls = |ui: &mut egui::Ui| {
+            CharacterControls::new("Character", &values, &families, &styles).show(ui);
+        };
+        let _ = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| controls(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, vec2(WIDTH, 2000.0));
+        Stack::new().id_salt("measured").fill_width().show_at(ui, room, |ui, _| controls(ui));
+    });
+    fixture.room(vec2(800.0, 2000.0)).settle();
+    let group = fixture.by_label("Character").expect("the controls' group is shown").rect;
+    assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
+    for label in ["Font family", "Style", "Font size", "Leading", "Kerning", "Tracking", "Horizontal scale"] {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
+    }
+}
+
 /// The Digits select shows only for an app that passes its digit styles, and a pick reports the app's tag.
 #[trial]
 fn the_digits_select_reports_the_picked_tag() {

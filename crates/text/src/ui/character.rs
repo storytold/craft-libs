@@ -990,7 +990,8 @@ impl<'a> CharacterControls<'a> {
         let field_width = tokens.size.length.short + 2.0 * tokens.size.icon.md;
         let pair_width = 2.0 * field_width + tokens.space.gap.row;
         let columns = if ui.available_width() < pair_width { &TWO_COLUMNS[..1] } else { &TWO_COLUMNS };
-        let shown = Stack::new().label(self.label).show(ui, |ui, _| {
+        // The controls are as wide as the room their fill-width fields lay out in.
+        let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             #[cfg(feature = "font-picker")]
             let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth), picker.as_mut());
             #[cfg(not(feature = "font-picker"))]
