@@ -1419,41 +1419,49 @@ fn secondary_click_on_a_library_style_commits_the_family_and_style_once() {
     assert!(!present(&fx, "SemiBold"), "the style pick closes the list");
 }
 
+fn clipped_names_below_banner(fx: &mut Fixture, banner_bottom: f32) -> Vec<(String, egui::Rect)> {
+    fx.frame_clipped_shapes()
+        .into_iter()
+        .filter_map(|(clip, shape)| {
+            let egui::Shape::Text(text) = shape else { return None };
+            let ink = text.visual_bounding_rect();
+            let center = ink.center();
+            (center.y >= banner_bottom && clip.contains(center)).then(|| (text.galley.job.text.clone(), ink))
+        })
+        .collect()
+}
+
 fn assert_library_reopens_at_recents(with_host_row: bool) {
     let served = (0..60).map(|i| format!("Zulu Fixture {i:02}")).collect();
     let host = if with_host_row { vec![HostFontRow::action("load", "Load document font")] } else { Vec::new() };
     let (mut fx, state) = library_rig_with_host(served, host);
-    let fonts = fx.by_label("Fonts").expect("the scrollable font list").rect;
-    let recent = fx.by_label("Hack").expect("the recent font starts in view");
-    assert!(fonts.contains(recent.rect.center()), "the recent row starts in the list viewport");
-    fx.frame(vec![moved(fonts.center())]);
+    let banner = fx.by_label("Font preview: Inter").expect("the preview above the rows").rect;
+    let rows = clipped_names_below_banner(&mut fx, banner.bottom());
+    assert!(rows.iter().any(|(name, _)| name == "Hack"), "the recent row starts in view below the banner");
+    let inter = rows.iter().find(|(name, _)| name == "Inter").expect("an initially visible family row").1;
+    fx.frame(vec![moved(inter.center())]);
     for _ in 0..5 {
         fx.frame(vec![wheel_lines(-6.0)]);
     }
     fx.settle();
-    let fonts = fx.by_label("Fonts").expect("the font list remains open").rect;
-    assert!(
-        fx.by_label("Hack").is_none_or(|row| !fonts.contains(row.rect.center())),
-        "the open list stays scrolled past its recent group even if its preview is still painted"
-    );
-    assert!(
-        fx.texts().iter().any(|text| text.text.starts_with("Zulu Fixture ") && fonts.contains(text.rect.center())),
-        "the list shows later families after scrolling"
-    );
+    let rows = clipped_names_below_banner(&mut fx, banner.bottom());
+    assert!(rows.iter().all(|(name, _)| name != "Hack" && name != "Inter"), "the open list stays scrolled past its top rows: {rows:?}");
+    assert!(rows.iter().any(|(name, _)| name.starts_with("Zulu Fixture ")), "the list shows later families after scrolling");
 
     fx.key(Key::Escape, Modifiers::NONE);
     fx.settle();
     let field = fx.by_label("Font family").expect("the family field");
     fx.click(&field);
     fx.settle();
-    let hack = fx.by_label("Hack").expect("reopening brings the recent font back into view").rect;
-    let inter = fx.by_label("Inter").expect("the current font is still in the regular list").rect;
-    let fonts = fx.by_label("Fonts").expect("the reopened font list").rect;
-    assert!(fonts.contains(hack.center()) && fonts.contains(inter.center()), "both rows are in the reopened list viewport");
-    assert!(hack.top() < inter.top(), "the recent group is above the regular list");
+    let banner = fx.by_label("Font preview: Inter").expect("the reopened preview").rect;
+    let rows = clipped_names_below_banner(&mut fx, banner.bottom());
+    let hack =
+        rows.iter().filter(|(name, _)| name == "Hack").map(|(_, rect)| rect.top()).min_by(f32::total_cmp).expect("the recent font paints again");
+    let inter = rows.iter().find(|(name, _)| name == "Inter").expect("the current font paints in the regular list").1;
+    assert!(hack < inter.top(), "the recent group is above the regular list");
     if with_host_row {
-        let host = fx.by_label("Load document font").expect("the host row is still visible").rect;
-        assert!(host.top() < hack.top(), "the host row still precedes the recent group");
+        let host = rows.iter().find(|(name, _)| name == "Load document font").expect("the host row still paints").1;
+        assert!(host.top() < hack, "the host row still precedes the recent group");
     }
 
     fx.key(Key::Enter, Modifiers::NONE);
