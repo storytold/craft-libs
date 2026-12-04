@@ -1293,6 +1293,35 @@ fn a_recovery_offer_shows_its_note_and_location_and_escape_answers_nothing() {
 }
 
 #[trial]
+fn the_session_list_answers_for_the_chosen_row_and_not_now_keeps_every_copy() {
+    let dialog = || {
+        let documents = ["first", "second"].map(|key| RecoveredDocument::new(key, key, Duration::from_secs(30)));
+        RecoveryDialog::sessions(documents).expect("documents to offer")
+    };
+    assert!(RecoveryDialog::sessions([]).is_none());
+    let (host, mut fixture) = hosted(dialog());
+    let later = fixture.by_label("Not Now").expect("Not Now answer");
+    fixture.click(&later).idle(2);
+    assert!(matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Cancel)));
+    for (label, expected) in [("Discard", RecoveryAnswer::Discard), ("Recover", RecoveryAnswer::Recover)] {
+        let (host, mut fixture) = hosted(dialog());
+        let rows = fixture.by_role(Role::RADIO_BUTTON);
+        assert_eq!(rows.len(), 2, "one row per session");
+        fixture.click(&rows[1]).idle(2);
+        assert!(host.borrow_mut().get_mut::<RecoveryDialog>().is_some_and(|dialog| dialog.document().key == "second"));
+        let button = fixture.by_label(label).expect("recovery answer button");
+        fixture.click(&button).idle(2);
+        let taken = host.borrow_mut().take::<RecoveryDialog>();
+        assert!(matches!(taken, Some(DialogResult::Ok(answer)) if answer.answer == expected && answer.document == 1 && !answer.apply_to_all));
+    }
+    let (host, fixture) = hosted(RecoveryDialog::sessions([RecoveredDocument::new("only", "only", Duration::from_secs(30))]).expect("a document"));
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "a single session lists no rows");
+    let mut host = host.borrow_mut();
+    let dialog = host.get_mut::<RecoveryDialog>().expect("open dialog");
+    assert!(dialog.set_json_field(fixture.ctx(), "document", serde_json::json!("missing")).is_err());
+}
+
+#[trial]
 fn unsaved_dialog_exposes_its_stable_automation_key() {
     let mut fixture = Fixture::new(|ui| {
         UnsavedChangesDialog::new(CloseScope::Close, "Document").automation_key("unsaved").show(ui);

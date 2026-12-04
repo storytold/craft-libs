@@ -186,3 +186,19 @@ fn recovery_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     }
     StoryOutput::default()
 }
+
+/// The session-list variant: every autosaved session in one dialog, with Not Now.
+#[story(RecoveryDialog, covers = [], drive = Drive::Never)]
+fn recovery_dialog_session_list(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let several = *data.value("several_sessions", true);
+    let names: &[&str] = if several { &["Wedding cut", "Documentary rough cut", "Trailer"] } else { &["Wedding cut"] };
+    let documents = names.iter().enumerate().map(|(at, name)| {
+        let age = Duration::from_secs(300 * (u64::try_from(at).unwrap_or(0) + 1));
+        RecoveredDocument::new(*name, *name, age).note("The previous session ended unexpectedly.").location("Recovery folder")
+    });
+    let open = opener(ui, data, "Show session list…");
+    if *open && RecoveryDialog::sessions(documents).is_some_and(|dialog| dialog.show(ui).closed.is_some()) {
+        *open = false;
+    }
+    StoryOutput::default()
+}
