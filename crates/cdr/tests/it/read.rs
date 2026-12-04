@@ -2510,6 +2510,23 @@ fn wide_characters_from_version_12_read_as_utf16() {
     }
 }
 
+/// The units of a surrogate pair that name two character styles of different looks still read
+/// as one character, in the look of the first unit.
+#[test]
+fn a_surrogate_pair_across_a_style_boundary_reads_as_one_character() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    for version in [1200, 1500] {
+        let v = V(version);
+        let chars = vec![(0, TxChar::Wide(0xD83D)), (1, TxChar::Wide(0xDE00)), (1, TxChar::Byte(b'b'))];
+        let styles = vec![CharStyle { size: Some(10.0), ..CharStyle::default() }, CharStyle { size: Some(20.0), ..CharStyle::default() }];
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+        let d = read(&text_drawing(version, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default())
+            .unwrap();
+        let runs: Vec<(&str, Option<f64>)> = texts(&d)[0].paragraphs[0].runs.iter().map(|r| (r.text.as_str(), r.size.map(f64::round))).collect();
+        assert_eq!(runs, [("😀", Some(10.0)), ("b", Some(20.0))], "{version}");
+    }
+}
+
 /// A `txsm` chunk cut short is damage and its text is left out; a paragraph text without its
 /// frame is damage too. Text past the characters a read takes is left out with the limit warning.
 #[test]
@@ -2540,6 +2557,12 @@ fn damaged_text_and_text_past_the_limit_are_left_out() {
     assert_eq!(d.warnings, [Warning::TooDeep]);
     let d = read(&file, Limits { text: 5, ..Limits::default() }).unwrap();
     assert_eq!(texts(&d).len(), 1);
+    // A paragraph text without its frame is damage before its characters are read, so the
+    // character limit is not reached.
+    let frameless = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &TxText { artistic: false, ..t });
+    let d = read(&text_drawing(1100, vec![frameless]), Limits { text: 4, ..Limits::default() }).unwrap();
+    assert!(texts(&d).is_empty());
+    assert_eq!(d.warnings, [Warning::Damaged]);
 }
 
 /// Every run of text counts its outline's dashes toward the read's dashes; past them its outline

@@ -71,6 +71,51 @@ struct Ctx<'a, 'b> {
     /// Font family names by `font` record id and character set, and by id alone (R82).
     font_names: HashMap<(u16, u16), String>,
     font_ids: HashMap<u16, String>,
+    /// Whether two text outlines are equal, found once for each pair a read compares.
+    outline_eq: OutlineEq,
+}
+
+/// Text outlines by value: each outline a read compares gets the number of the first equal
+/// outline seen, found by comparing values once. Past [`MAX_OUTLINE_VALUES`] distinct values, a
+/// new outline takes a number of its own without comparing, and equal runs then join when their
+/// text is flushed. Every outline numbered is kept, so that its address is never taken by another.
+#[derive(Default)]
+struct OutlineEq {
+    numbers: HashMap<*const Outline, usize>,
+    values: Vec<Rc<Outline>>,
+    kept: Vec<Rc<Outline>>,
+}
+
+/// The most distinct text outline values compared by value: VectorCraft's own limit.
+const MAX_OUTLINE_VALUES: usize = 256;
+
+impl OutlineEq {
+    /// Whether `a` and `b` are equal.
+    fn equal(&mut self, a: &Rc<Outline>, b: &Rc<Outline>) -> bool {
+        Rc::ptr_eq(a, b) || self.number(a) == self.number(b)
+    }
+
+    fn number(&mut self, o: &Rc<Outline>) -> usize {
+        if let Some(&n) = self.numbers.get(&Rc::as_ptr(o)) {
+            return n;
+        }
+        let found = self.values.iter().position(|v| {
+            #[cfg(test)]
+            OUTLINES_COMPARED.with(|count| count.set(count.get().saturating_add(1)));
+            v == o
+        });
+        let n = match found {
+            Some(n) => n,
+            None if self.values.len() < MAX_OUTLINE_VALUES => {
+                self.values.push(o.clone());
+                self.values.len() - 1
+            }
+            None => MAX_OUTLINE_VALUES + self.kept.len(),
+        };
+        self.numbers.insert(Rc::as_ptr(o), n);
+        self.kept.push(o.clone());
+        n
+    }
 }
 
 /// The resolved appearance of characters, sharing an outline until a run needs its own copy.
@@ -149,6 +194,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         trfds: HashMap::new(),
         font_names: HashMap::new(),
         font_ids: HashMap::new(),
+        outline_eq: OutlineEq::default(),
     };
     // Text is read from version 7 (R78), whose `font` records name its fonts (R82); a record that
     // doesn't parse is damage, and the text that names it has no font.
@@ -737,6 +783,17 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::UnsupportedObjects);
             return None;
         };
+        // The frame is checked before the characters are read, so that a paragraph text without
+        // one is not read at all.
+        let frame = if loda.kind == text::PARAGRAPH {
+            let Some(f) = loda.arg(ARG_COORDS).and_then(|b| self.frame(b)) else {
+                push(self.warn, Warning::Damaged);
+                return None;
+            };
+            Some(f)
+        } else {
+            None
+        };
         let t = match text::txsm(self.ix.data(c), self.ix.version(), self.budget.text_left()) {
             Ok(t) => t,
             Err(text::Refused::Damaged) => {
@@ -747,15 +804,6 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 push(self.warn, Warning::TooDeep);
                 return None;
             }
-        };
-        let frame = if loda.kind == text::PARAGRAPH {
-            let Some(f) = loda.arg(ARG_COORDS).and_then(|b| self.frame(b)) else {
-                push(self.warn, Warning::Damaged);
-                return None;
-            };
-            Some(f)
-        } else {
-            None
         };
         if !self.budget.take_text(t.taken) {
             push(self.warn, Warning::TooDeep);
@@ -781,7 +829,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// form one run; a carriage return becomes a line break. A character that names a character
     /// style the paragraph doesn't have takes its paragraph's look, and is damage.
     fn paragraph(&mut self, p: &text::Para, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Paragraph {
-        self.paragraph_with(p, fill, outline, same_look)
+        let mut eq = std::mem::take(&mut self.outline_eq);
+        let paragraph = self.paragraph_with(p, fill, outline, |a, b| same_look(a, b, &mut eq));
+        self.outline_eq = eq;
+        paragraph
     }
 
     /// Builds a paragraph using `equal` to compare each newly resolved look with earlier looks.
@@ -851,7 +902,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
             };
             // A character in another look ends the run; one in a style that looks the same goes on
             // with it, so that the two units of a surrogate pair stay together.
-            if last != Some(at) {
+            // The low unit of a surrogate pair stays in the run of its high unit, whatever its
+            // style, so that the pair decodes as one character.
+            let low_of_pair = matches!(unit, text::Unit::Wide(0xdc00..=0xdfff)) && units.last().is_some_and(|u| (0xd800..=0xdbff).contains(u));
+            if last != Some(at) && !low_of_pair {
                 let look = |i: Option<usize>| i.and_then(|i| looks.get(i)).and_then(|l| l.as_ref());
                 if !look(last).zip(look(Some(at))).is_some_and(|(a, b)| a.2 == b.2) {
                     flush(&mut runs, &mut units, look(last).map(|l| &l.0), self.budget, self.warn);
@@ -1115,15 +1169,16 @@ fn flush(runs: &mut Vec<Run>, units: &mut Vec<u16>, look: Option<&Look>, budget:
     }
 }
 
-/// Whether two resolved looks match, checking shared outlines before comparing their values.
-fn same_look(a: &Look, b: &Look) -> bool {
+/// Whether two resolved looks match. Outlines are compared through `eq`, which compares each
+/// pair's values once in a read.
+fn same_look(a: &Look, b: &Look, eq: &mut OutlineEq) -> bool {
     a.font == b.font
         && a.size == b.size
         && a.weight == b.weight
         && a.italic == b.italic
         && a.fill == b.fill
         && match (&a.outline, &b.outline) {
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Some(a), Some(b)) => eq.equal(a, b),
             (None, None) => true,
             _ => false,
         }
@@ -1142,6 +1197,7 @@ fn same_run_look(a: &Run, b: &Look) -> bool {
 #[cfg(test)]
 std::thread_local! {
     static DASHES_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OUTLINES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Copies an outline, including its dashes only when the budget allows them.
@@ -1190,6 +1246,7 @@ mod tests {
             trfds: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
         };
         let outline = Rc::new(Outline {
             width: 1.0,
@@ -1206,9 +1263,10 @@ mod tests {
             chars: (0..300).flat_map(|_| [(0, text::Unit::Wide(0xd83d)), (1, text::Unit::Wide(0xde00))]).collect(),
         };
         let mut comparisons = 0;
+        let mut eq = OutlineEq::default();
         let paragraph = cx.paragraph_with(&para, None, Some(&outline), |a, b| {
             comparisons += 1;
-            same_look(a, b)
+            same_look(a, b, &mut eq)
         });
         assert!(comparisons > 0);
         assert!(comparisons <= para.styles.len(), "{comparisons} look comparisons for {} styles", para.styles.len());
@@ -1216,6 +1274,64 @@ mod tests {
         assert_eq!(paragraph.runs[0].text, "\u{1f600}".repeat(300));
         assert_eq!(paragraph.runs[0].outline.as_ref(), Some(outline.as_ref()));
         assert!(cx.warn.is_empty());
+    }
+
+    /// Two outline records that differ only in their last dash are compared by value once in a
+    /// read, however many paragraphs set them side by side.
+    #[test]
+    fn outlines_are_compared_once_across_paragraphs() {
+        use crate::model::{Cap, Join};
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let outline = |last: f64| {
+            let mut dashes = vec![1.0; 1_000];
+            dashes.push(last);
+            Rc::new(Outline { width: 1.0, color: Color::Gray(0.0), cap: Cap::Round, join: Join::Bevel, dashes, behind_fill: false, scale_with: true })
+        };
+        let object = outline(1.0);
+        cx.outlines.insert(7, Some(outline(2.0)));
+        let para = text::Para {
+            style: 0,
+            styles: vec![text::CharStyle::default(), text::CharStyle { outline: Some(7), ..text::CharStyle::default() }],
+            chars: vec![(0, text::Unit::Byte(b'a')), (1, text::Unit::Byte(b'b'))],
+        };
+        OUTLINES_COMPARED.with(|count| count.set(0));
+        for _ in 0..100 {
+            let paragraph = cx.paragraph(&para, None, Some(&object));
+            assert_eq!(paragraph.runs.len(), 2);
+        }
+        assert_eq!(OUTLINES_COMPARED.with(|count| count.get()), 1);
+    }
+
+    /// The style table of a [`crate::synth::stlt_text`] without styles reads.
+    #[test]
+    fn an_empty_text_style_table_reads() {
+        let crate::synth::Node::Chunk(_, data) = crate::synth::stlt_text(crate::synth::V(1100), &[], &[], &[], &[]) else {
+            panic!("not a chunk");
+        };
+        let mut budget = Budget::new(crate::Limits::default());
+        assert!(matches!(Styles::read(&data[4..], 1100, &mut budget), Ok(Some(_))));
     }
 
     /// Styles sharing an object outline copy its dashes once, and none after the budget is spent.
@@ -1243,6 +1359,7 @@ mod tests {
             trfds: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
         };
         let outline = Rc::new(Outline {
             width: 1.0,
@@ -1372,6 +1489,7 @@ mod tests {
             trfds: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
         };
         assert_eq!(cx.outline(1).map(|o| o.dashes.len()), Some(3));
         for _ in 0..3 {

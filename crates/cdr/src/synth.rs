@@ -616,6 +616,10 @@ pub struct TextStyle {
 pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    // A table without styles is its style count alone.
+    if styles.is_empty() {
+        return Node::Chunk(*b"LIST", [b"stlt".to_vec(), u32s(&[0])].concat());
+    }
     let mut b = u32s(&[styles.len() as u32, fills.len() as u32]);
     for (entry, record) in fills {
         let mut e = u32s(&[*entry, 0, *record]);
