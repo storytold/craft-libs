@@ -600,7 +600,8 @@ impl NodeEditor {
 
         let size = ui.available_size();
         let want = Vec2::new(size.x.max(200.0), (size.y - 24.0).max(140.0));
-        let rect = ui.layout().align_size_within_rect(want, ui.allocate_space(want).1);
+        let space = ui.allocate_space(want).1;
+        let rect = ui.layout().align_size_within_rect(want, space);
         // The canvas answers to the id `part_id` gives it, so a host can focus it by that id.
         let canvas = ui.interact(rect, id(Part::Canvas), Sense::click_and_drag());
         if open_browser {
