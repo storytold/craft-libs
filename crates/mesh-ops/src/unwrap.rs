@@ -409,6 +409,11 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             return Err(GeomError::Invalid(format!("unwrapping would produce more than {MAX_UNWRAP_VERTICES} vertices")));
         }
     }
+    if let Some(c) = collapsed_chart(&indices, &chart_of, &uvs, &chart_area) {
+        return Err(GeomError::Invalid(format!(
+            "UV chart {c} is too small next to the others to keep its area in the stored UVs at this resolution"
+        )));
+    }
     let charts = charts.len();
     // The new arrays replace the mesh's only once the tangents and the final check have passed.
     let old = (
@@ -425,6 +430,21 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
         return Err(e);
     }
     Ok(charts)
+}
+
+/// Returns the first chart whose `area` entry is true and whose stored UVs all fall on one point.
+/// `pack` keeps such a chart larger than its padding in `f64` texels, but after division by the
+/// resolution its UVs can still lie within one `f32` step of each other.
+fn collapsed_chart(indices: &[u32], chart_of: &[u32], uvs: &[Vec2], area: &[bool]) -> Option<usize> {
+    let mut extent = vec![(Vec2::MAX, Vec2::MIN); area.len()];
+    for (face, &c) in indices.as_chunks::<3>().0.iter().zip(chart_of) {
+        if let Some((lo, hi)) = extent.get_mut(c as usize) {
+            for uv in face.iter().filter_map(|v| uvs.get(*v as usize)) {
+                (*lo, *hi) = (lo.min(*uv), hi.max(*uv));
+            }
+        }
+    }
+    extent.iter().zip(area).position(|((lo, hi), area)| *area && hi.x <= lo.x && hi.y <= lo.y)
 }
 
 /// Moves faces that overlap others of their chart in its projection to new charts, and returns
@@ -774,6 +794,30 @@ mod tests {
         assert!(pack(&[DVec2::ONE, DVec2::splat(1e-3)], &[true, true], 256.0, 4.0).is_ok());
         // A group whose charts all lack area is packed as before.
         assert!(pack(&[DVec2::new(1.0, 0.0); 4], &[false; 4], 16.0, 4.0).is_ok());
+    }
+
+    #[test]
+    fn a_small_chart_whose_stored_uvs_round_away_is_refused() {
+        // At this scale a 1e-10-unit chart still adds to its padding in f64 texels, but its
+        // UVs differ by less than one f32 step and its face would collapse to a point.
+        let mut positions = quad().positions;
+        positions.extend([Vec3::ZERO, Vec3::X * 1e-10, Vec3::Y * 1e-10].map(|p| p + Vec3::Z * 5.0));
+        let mut mesh = Mesh::from_parts(positions, Some(vec![Vec3::Z; 7]), Vec::new(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6], "m").unwrap();
+        let before = mesh.clone();
+        match auto_unwrap(&mut mesh, 4.0, 256) {
+            Err(err) => {
+                assert!(err.to_string().contains("too small"), "{err}");
+                assert_eq!(mesh, before);
+            }
+            Ok(_) => {
+                for t in 0..3 {
+                    let tri = mesh.tri(t).unwrap();
+                    if face_has_area(tri.map(|v| mesh.positions[v])) {
+                        assert!(face_has_area(tri.map(|v| mesh.uvs[v].extend(0.0))), "face {t} has no UV area");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
