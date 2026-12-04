@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_text::ui::spelling::{CheckSpellingDialog, SpellingAction, SpellingItem};
+use craft_text::ui::spelling::{CheckSpellingDialog, SpellingAction, SpellingItem, SpellingScope};
 use craft_ui::contract::Role;
 use craft_ui::dialog::StackDialog as _;
 use craft_ui::testing::{Fixture, trial};
@@ -15,6 +15,23 @@ fn items() -> Vec<SpellingItem> {
         SpellingItem::new(1, 0..3, "teh", vec!["the".to_owned(), "tea".to_owned()]),
         SpellingItem::new(1, 4..11, "recieve", vec!["receive".to_owned()]),
     ]
+}
+
+#[trial]
+fn only_the_current_item_with_a_language_shows_its_label() {
+    for scope in [SpellingScope::Layers, SpellingScope::Document] {
+        let mut listed = items();
+        listed[0] = listed[0].clone().language_label("Language: German");
+        let mut dialog = CheckSpellingDialog::new(listed).scope(scope);
+        let mut fixture = Fixture::new(move |ui| {
+            dialog.show(ui);
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Language: German").is_some());
+        let ignore = fixture.by_label("Ignore").expect("the Ignore button");
+        fixture.click(&ignore).settle();
+        assert!(fixture.by_label("Language: German").is_none(), "the next item has no language label");
+    }
 }
 
 #[trial]

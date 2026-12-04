@@ -10,7 +10,7 @@ pub(crate) mod stories;
 
 use super::form::{read_bind, write_bind};
 use super::{FormCx, FormDialog, HostRequests};
-use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
+use crate::contract::{Bind, Gap, MemoProps, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 
 use crate::dialog::{
@@ -28,8 +28,9 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
 
+use crate::primitives::{ContentPainterCx, TextureKey, ThumbSource, Thumbnails};
 use craft_theme::Srgba;
-use egui::{Context, Response, Ui};
+use egui::{Context, Rect, Response, Ui};
 use std::cell::RefCell;
 
 pub use cards::PresetCardLook;
@@ -142,8 +143,14 @@ craft_ui::words! {
     }
 }
 
-/// What the columns read besides the session: the setup, the categories, the remembered lists, the words and the units.
+/// Paints the picture a card names into a rect: what [`NewDocumentDialog::thumbnails`] keeps.
+type PicturePainter<'a> = dyn Fn(&str, &ContentPainterCx<'_>, Rect) + 'a;
+
+/// What the columns read besides the session: the setup, the categories, the remembered lists, the words, the units,
+/// the tabs shown and the card pictures.
 struct Read<'a, S: DocumentSettings> {
+    tabs: DocumentTabs,
+    pictures: Option<&'a PicturePainter<'a>>,
     setup: &'a S::Setup,
     saved_after_recent: bool,
     categories: &'a [PresetCategory<S::Preset>],
@@ -171,9 +178,12 @@ struct Bound<'a, S: DocumentSettings> {
     actions: &'a RefCell<Vec<String>>,
 }
 
-/// What the body reads besides its form: the setup, the categories, the recent documents, the words and the units.
+/// What the body reads besides its form: the setup, the categories, the recent documents, the words, the units, the
+/// tabs shown and the card pictures.
 struct Shared<'a, S: DocumentSettings> {
     bound: Bound<'a, S>,
+    tabs: DocumentTabs,
+    pictures: Option<&'a PicturePainter<'a>>,
     setup: &'a S::Setup,
     saved_after_recent: bool,
     grey_create_on_empty_saved: bool,
@@ -364,9 +374,13 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     if form.first() && !shared.host_opened {
         values.open(setup, shared.untitled);
     }
+    // A fresh session holds Recent, which a `Presets` dialog does not show.
+    if form.first() && !TabId::shown(shared.tabs, shared.categories.len(), shared.saved_after_recent).contains(&session.tab) {
+        session.tab = TabId::first(shared.tabs);
+    }
     let mut answers = form.take_answers();
     if let Some(cell) = bound.tab
-        && let Some(tab) = TabId::from_key(cell.borrow().as_str(), shared.categories)
+        && let Some(tab) = TabId::from_key(cell.borrow().as_str(), shared.tabs, shared.categories)
         && tab != session.tab
     {
         session.tab = tab;
@@ -380,6 +394,8 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     let mut changed = false;
 
     let read = Read {
+        tabs: shared.tabs,
+        pictures: shared.pictures,
         setup,
         saved_after_recent: shared.saved_after_recent,
         categories: shared.categories,
@@ -464,7 +480,7 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         }
     }
     if let Some(cell) = bound.tab {
-        let key = session.tab.key(shared.categories);
+        let key = session.tab.key(shared.tabs, shared.categories);
         if *cell.borrow() != key {
             *cell.borrow_mut() = key;
         }
@@ -476,6 +492,17 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     !empty_saved
 }
 
+/// Which tabs the dialog shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, MemoProps)]
+#[non_exhaustive]
+pub enum DocumentTabs {
+    /// Recent, the category tabs and Saved, with Save Document Preset.
+    #[default]
+    RecentPresetsSaved,
+    /// Only the category tabs: no Recent, no Saved, no Save Document Preset. The first tab is the first category.
+    Presets,
+}
+
 /// File > New: category tabs over a grid of preset cards, a details column and Create and Close.
 ///
 /// - Tabs: Recent, the categories and Saved. [`saved_after_recent`](NewDocumentDialog::saved_after_recent) lists Saved
@@ -484,7 +511,10 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
 ///   among them. With [`recent_items`](NewDocumentDialog::recent_items), defaults only appear when there are no
 ///   recent documents, and "Your Recent Items (n)" shows four cards to a row. Delete removes the picked saved presets.
 ///   When none are shown, Saved says "No saved presets yet." and
-///   [`grey_create_on_empty_saved`](NewDocumentDialog::grey_create_on_empty_saved) disables Create.
+///   [`grey_create_on_empty_saved`](NewDocumentDialog::grey_create_on_empty_saved) disables Create. With
+///   [`DocumentTabs::Presets`] only the categories show, the first one open, and there is no Save Document Preset.
+/// - Pictures: a card that names a picture (`DocumentCard::picture`) shows it square from the store given to
+///   [`thumbnails`](NewDocumentDialog::thumbnails).
 /// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
@@ -532,7 +562,8 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// only reads it: the app adds the created document itself.
     #[prop]
     recent: Option<Bind<'a, Vec<S>>>,
-    /// Binds the shown tab's id (`recent`, `saved` or a category's id) to `tab`.
+    /// Binds the shown tab's id (`recent`, `saved` or a category's id; `all` for the one tab of a
+    /// [`DocumentTabs::Presets`] dialog without categories) to `tab`. An id the dialog does not show is ignored.
     #[prop]
     tab: Option<Bind<'a, String>>,
     /// Recent is headed "Your Recent Items (n)" over four cards to a row, and lists the app's default sizes only while
@@ -569,6 +600,14 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// The resolution screen presets open at, in pixels per inch, over the setup's.
     #[prop(quantity = "resolution in pixels per inch")]
     screen_resolution: Option<f64>,
+    /// Which tabs the dialog shows.
+    #[prop]
+    tabs: DocumentTabs,
+    /// The dialog's title, in place of the word `newDocument.title`.
+    #[prop(into)]
+    title: Option<Label>,
+    /// Paints a card's picture from the borrowed thumbnail store; see [`NewDocumentDialog::thumbnails`].
+    pictures: Option<Box<PicturePainter<'a>>>,
 }
 
 impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
@@ -592,7 +631,21 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             setup: S::Setup::default(),
             print_resolution: None,
             screen_resolution: None,
+            tabs: DocumentTabs::default(),
+            title: None,
+            pictures: None,
         }
+    }
+
+    /// Paints the picture of each card that has one (`DocumentCard::picture`) from `thumbnails`, which loads it from
+    /// `source` under the key `key` maps the picture's name to. A card without a picture, or a dialog without
+    /// thumbnails, keeps its `PresetCardLook`.
+    pub fn thumbnails<K: TextureKey>(mut self, thumbnails: &'a Thumbnails<K>, source: &'a dyn ThumbSource<K>, key: impl Fn(&str) -> K + 'a) -> Self {
+        self.pictures = Some(Box::new(move |picture: &str, cx: &ContentPainterCx<'_>, rect: Rect| {
+            // The card's tile has its own surface, so a picture the store does not paint needs no stand-in here.
+            let _ = thumbnails.paint_cell(cx, rect, source, &key(picture), None);
+        }));
+        self
     }
 }
 
@@ -672,6 +725,9 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             mut setup,
             print_resolution,
             screen_resolution,
+            tabs,
+            title,
+            pictures,
         } = self;
         S::set_resolutions(&mut setup, print_resolution, screen_resolution);
         let recent_is_bound = recent_bound.is_some();
@@ -692,6 +748,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         let untitled = words.untitled.as_str().to_owned();
         let shared = Shared {
             bound: Bound { saved: saved_cell.as_ref(), tab: tab_cell.as_ref(), memory: memory_cell.as_ref(), events: &events, actions: &actions },
+            tabs,
+            pictures: pictures.as_deref(),
             setup: &setup,
             saved_after_recent,
             grey_create_on_empty_saved,
@@ -706,7 +764,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             host_opened: opening.is_some(),
         };
 
-        let mut dialog = FormDialog::new(words.title.clone(), bound)
+        let mut dialog = FormDialog::new(title.unwrap_or_else(|| words.title.clone()), bound)
             .ok_label(words.create.clone())
             .cancel_label(words.close.clone())
             .collection_body(true)
@@ -859,7 +917,12 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
     /// A hosted dialog opening on `options`; `build` makes the dialog over them (the clipboard, the profiles, the
     /// app's name). The settings open at once (the clipboard's size, the default name from the root's words), so
     /// automation lists and sets them before the first pass.
-    pub fn new(ctx: &egui::Context, options: S, build: impl for<'b> Fn(&'b mut S) -> NewDocumentDialog<'b, S> + Send + 'static) -> Self {
+    pub fn new(ctx: &egui::Context, mut options: S, build: impl for<'b> Fn(&'b mut S) -> NewDocumentDialog<'b, S> + Send + 'static) -> Self {
+        // Automation reads `tab` before the first pass, so it names the tab the built dialog opens on.
+        let tab = {
+            let built = build(&mut options);
+            TabId::first(built.tabs).key(built.tabs, &built.categories)
+        };
         let mut hosted = HostedNewDocument {
             id: dialog_id("new-document"),
             opening: S::default(),
@@ -869,7 +932,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
             open: true,
             saved: PresetLibrary::new(),
             recent: Vec::new(),
-            tab: TabId::Recent.key::<S::Preset>(&[]),
+            tab,
             events: Vec::new(),
             hold: false,
             held: HeldAnswer::new(),
@@ -982,8 +1045,11 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
         match field {
             "tab" => {
                 let key = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-                let categories = (self.build)(&mut self.options).categories;
-                if TabId::from_key(key, &categories).is_none() {
+                let known = {
+                    let built = (self.build)(&mut self.options);
+                    TabId::from_key(key, built.tabs, &built.categories).is_some()
+                };
+                if !known {
                     return Err(FieldRefusal::Rejects(&value).message(field));
                 }
                 self.tab = key.to_owned();
