@@ -2,7 +2,7 @@
 
 use super::fill::{Held, scrolled_fixture};
 use craft_behavior::ColumnWidth;
-use craft_ui::contract::{ContainerProps, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{ContainerProps, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::frame;
 use craft_ui::testing::layout::{Block, body, measured_block};
@@ -121,4 +121,25 @@ fn a_discard_asked_by_a_block_shows_in_will_rerun_in_the_same_pass() {
     }
     assert_eq!(run(20.0), (1, vec![(false, false)]), "a settled block asks nothing");
     assert_eq!(run(300.0), (2, vec![(true, false), (false, false)]), "a change after a settled frame asks in its first pass");
+}
+
+/// Non-overflowing horizontal scroll bars and overlay scroll bars do not discard and re-run their measuring sweep.
+#[trial]
+fn fitting_horizontal_or_overlay_scroll_runs_no_duplicate_measure_sweep() {
+    for scroll in [Scroll::horizontal(), Scroll::vertical().overlay(), Scroll::both().overlay()] {
+        let mut frames = Frames::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = runs.clone();
+        frames.frame(vec![], move |ui| {
+            let at = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+            let props = ContainerProps::new().sizing(Sizing::FillWidth).scroll(scroll);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                Slab::new(props).id_salt("scroller").show(ui, |ui, _| {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    Block::new(Vec2::new(120.0, 40.0)).show(ui);
+                });
+            });
+        });
+        assert_eq!(runs.load(Ordering::Relaxed), 2, "expected 1 measure + 1 real run without a discarded resweep for {scroll:?}");
+    }
 }
