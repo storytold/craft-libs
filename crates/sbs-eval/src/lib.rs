@@ -464,7 +464,7 @@ impl Builder<'_, '_, '_> {
             "gradient" => {
                 n.kind = "colorize".into();
                 link(&mut n, "input1", "in");
-                let stops = gradient_stops(p);
+                let stops = gradient_stops(p, uid)?;
                 if stops.is_empty() {
                     return Err(bad(uid, "a gradient map without colours"));
                 }
@@ -526,14 +526,29 @@ impl Builder<'_, '_, '_> {
 }
 
 /// The width and height a PNG's header chunk states: the signature is followed by the 13-byte
-/// `IHDR` chunk, whose data starts with the width and the height as big-endian `u32`s.
+/// `IHDR` chunk, whose data starts with the width and the height as big-endian `u32`s. Every
+/// chunk up to `IEND` is walked (length, type, data, CRC), and a file with another `IHDR` is
+/// refused (`None`): the format allows exactly one, and a decoder that took a later one would
+/// otherwise allocate for a size this check never saw.
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let head = bytes.get(8..24)?;
-    if head[0..4] != 13u32.to_be_bytes() || &head[4..8] != b"IHDR" {
+    if head.get(0..4)? != 13u32.to_be_bytes() || head.get(4..8)? != b"IHDR" {
         return None;
     }
     let be = |b: &[u8]| -> Option<u32> { Some(u32::from_be_bytes(b.try_into().ok()?)) };
-    Some((be(&head[8..12])?, be(&head[12..16])?))
+    let size = (be(head.get(8..12)?)?, be(head.get(12..16)?)?);
+    // The header chunk is 8 + 13 + 4 bytes long, after the 8-byte signature.
+    let mut pos: usize = 8 + 25;
+    while let Some(chunk) = bytes.get(pos..pos.checked_add(8)?) {
+        let len = be(chunk.get(0..4)?)? as usize;
+        match chunk.get(4..8)? {
+            b"IHDR" => return None,
+            b"IEND" => break,
+            _ => {}
+        }
+        pos = pos.checked_add(12)?.checked_add(len)?;
+    }
+    Some(size)
 }
 
 /// At most `limit` items, or an error when there are more: refusing, rather than reading only
@@ -593,7 +608,32 @@ fn read_parameters(list: XmlNode, prefix: &str, uid: &str, out: &mut HashMap<Str
             return Err(Error::Unsupported { what: format!("node {uid}: the parameter `{name}` set by a function") });
         }
         let v = sbs_constant(holder).ok_or_else(|| Error::Unsupported { what: format!("node {uid}: the value of the parameter `{name}`") })?;
+        check_numbers(holder, name, uid)?;
         out.insert(format!("{prefix}{name}"), v);
+    }
+    Ok(())
+}
+
+/// A numeric constant (`constantValueFloat…`, `constantValueInt…`) must state 1 to 16 numbers, each
+/// finite: the shared reader would read a missing or unreadable one as 0.
+fn check_numbers(holder: XmlNode, name: &str, uid: &str) -> Result<(), Error> {
+    let Some(element) = holder.children().find(|c| c.is_element()) else { return Ok(()) };
+    let tag = element.tag_name().name();
+    let int = tag.starts_with("constantValueInt");
+    if !int && !tag.starts_with("constantValueFloat") {
+        return Ok(());
+    }
+    let text = element.attribute("v").ok_or_else(|| bad(uid, &format!("the parameter `{name}` has no numbers")))?;
+    let numbers: Vec<&str> = text.split_whitespace().collect();
+    if numbers.is_empty() || numbers.len() > 16 {
+        return Err(bad(uid, &format!("the parameter `{name}` has {} numbers", numbers.len())));
+    }
+    for n in numbers {
+        let ok =
+            if int { n.parse::<i64>().is_ok() || n.parse::<f64>().is_ok_and(f64::is_finite) } else { n.parse::<f32>().is_ok_and(f32::is_finite) };
+        if !ok {
+            return Err(bad(uid, &format!("the parameter `{name}` has the unreadable number `{n}`")));
+        }
     }
     Ok(())
 }
@@ -624,19 +664,29 @@ struct Stop {
     value: [f32; 4],
 }
 
-/// The cells of a gradient map's `gradientrgba` array, at most 64 of them.
-fn gradient_stops(p: &HashMap<String, SbsValue>) -> Vec<Stop> {
+/// Most colours of a gradient map the evaluator takes.
+const MAX_GRADIENT_STOPS: usize = 64;
+
+/// The cells of a gradient map's `gradientrgba` array. More cells than the evaluator takes, or a
+/// cell without a position or a colour, is refused rather than left out.
+fn gradient_stops(p: &HashMap<String, SbsValue>, uid: &str) -> Result<Vec<Stop>, Error> {
+    let cells = p.keys().filter_map(|k| k.strip_prefix("gradientrgba.")?.split('.').next()?.parse::<usize>().ok()).max().map_or(0, |last| last + 1);
+    if cells > MAX_GRADIENT_STOPS {
+        return Err(Error::Unsupported { what: format!("node {uid}: a gradient map with more than {MAX_GRADIENT_STOPS} colours") });
+    }
     let mut stops = Vec::new();
-    for i in 0..64 {
+    for i in 0..cells {
         let get = |k: &str| p.get(&format!("gradientrgba.{i}.{k}"));
-        let (Some(pos), Some(val)) = (get("position"), get("value")) else { break };
+        let (Some(pos), Some(val)) = (get("position"), get("value")) else {
+            return Err(bad(uid, &format!("gradient colour {i} has no position or no value")));
+        };
         stops.push(Stop {
             position: pos.float(0),
             midpoint: get("midpoint").map_or(0.0, |m| m.float(0)),
             value: [val.float(0), val.float(1), val.float(2), if val.component_count() >= 4 { val.float(3) } else { 1.0 }],
         });
     }
-    stops
+    Ok(stops)
 }
 
 /// The evaluator's blend mode for an SBS `blendingmode`. Add, subtract, add-sub, divide and soft

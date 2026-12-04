@@ -327,3 +327,63 @@ fn every_bitmap_node_counts_its_decode_and_resources_are_found_by_identifier() {
     let graph = build(&doc, &res, &Limits::default()).unwrap();
     assert_eq!(graph.resources.len(), 1);
 }
+
+#[test]
+fn a_second_header_chunk_is_refused_so_the_decoder_never_sees_another_size() {
+    let bitmap = package(
+        2,
+        &[("90", "baseColor")],
+        &[filter("10", "bitmap", &[param("bitmapresourcepath", "String", "pkg:///Resources/asset_1")], &[]), output("11", "10", "90")],
+        &resource_group("asset_1", "resources/a.png"),
+    );
+    let png = craft_material_graph::png::encode(2, 2, &[[0.5; 4]; 4], 8);
+    // A small first header, then a second claiming 16384 × 16384 before the image data.
+    let mut ihdr = b"\0\0\0\x0dIHDR".to_vec();
+    ihdr.extend_from_slice(&16384u32.to_be_bytes());
+    ihdr.extend_from_slice(&16384u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let mut two = png[..33].to_vec();
+    two.extend_from_slice(&ihdr);
+    two.extend_from_slice(&png[33..]);
+    let res = BTreeMap::from([("resources/a.png".to_string(), two)]);
+    assert!(matches!(evaluate(&bitmap, &res, &Limits::default()), Err(Error::BadNode { .. })));
+    // The same picture with its one header still evaluates.
+    let res = BTreeMap::from([("resources/a.png".to_string(), png)]);
+    assert!(evaluate(&bitmap, &res, &Limits::default()).is_ok());
+}
+
+#[test]
+fn a_colour_with_missing_or_unreadable_numbers_is_refused() {
+    let one = |p: &str| package(2, &[("90", "baseColor")], &[filter("10", "uniform", &[p.to_string()], &[]), output("11", "10", "90")], "");
+    let colour = |v: &str| format!(r#"<parameter><name v="outputcolor"/><paramValue><constantValueFloat4{v}/></paramValue></parameter>"#);
+    let refused = |p: String| matches!(evaluate(&one(&p), &none(), &Limits::default()), Err(Error::BadNode { .. }));
+    assert!(refused(colour("")), "no numbers");
+    assert!(refused(colour(r#" v="1 invalid 0 1""#)), "an unreadable component");
+    assert!(refused(colour(r#" v="1 NaN 0 1""#)), "a component that is not finite");
+    assert!(refused(r#"<parameter><name v="blendingmode"/><paramValue><constantValueInt1 v="x"/></paramValue></parameter>"#.to_string()));
+    let ok = evaluate(&one(&colour(r#" v="0.25 0.5 0.75 1""#)), &none(), &Limits::default()).unwrap();
+    assert!(close(ok[&Usage::BaseColor].pixels[0], [0.25, 0.5, 0.75, 1.0], 1e-6));
+}
+
+#[test]
+fn a_gradient_map_with_more_colours_than_are_taken_is_refused() {
+    let gradient = |n: usize| {
+        let cells: String = (0..n)
+            .map(|i| {
+                format!(
+                    "<paramsArrayCell><parameters>{}{}</parameters></paramsArrayCell>",
+                    param("position", "Float1", &format!("{}", i as f32 / n as f32)),
+                    param("value", "Float4", "0.5 0.5 0.5 1")
+                )
+            })
+            .collect();
+        let node = format!(
+            r#"<compNode><uid v="20"/>{}<compImplementation><compFilter><filter v="gradient"/><parameters/><paramsArrays><paramsArray><name v="gradientrgba"/><paramsArrayCells>{cells}</paramsArrayCells></paramsArray></paramsArrays></compFilter></compImplementation></compNode>"#,
+            connections(&[("input1", "10")])
+        );
+        package(1, &[("90", "baseColor")], &[filter("10", "uniform", &[], &[]), node, output("30", "20", "90")], "")
+    };
+    assert!(evaluate(&gradient(64), &none(), &Limits::default()).is_ok());
+    let err = evaluate(&gradient(65), &none(), &Limits::default()).unwrap_err();
+    assert!(matches!(&err, Error::Unsupported { what } if what.contains("64")), "{err}");
+}
