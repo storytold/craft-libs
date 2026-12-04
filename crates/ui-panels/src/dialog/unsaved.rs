@@ -2,7 +2,7 @@
 //! `Prompt`.
 
 use super::host::{DialogResult, FieldRefusal, StackDialog};
-use super::prompt::{Prompt, Reply, apply_to_all, buttons};
+use super::prompt::{Prompt, PromptLook, Reply, apply_to_all, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
 use super::words::DialogWords;
 use crate::contract::{Bind, NoValue, Outcome};
@@ -17,6 +17,21 @@ use craft_quit::{CloseAnswer, CloseScope};
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
 use serde_json::{Value, json};
+
+/// How the unsaved-changes question looks. An app sets it once at its root (`RootEnv::values`); the default is the
+/// app's prompt look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SaveQuestionLook {
+    /// As the app's other prompts ([`PromptLook`]).
+    #[default]
+    Prompt,
+    /// As one of the app's form dialogs ([`PromptLook::Dialog`]: their title alignment, frame margin and line
+    /// spacing), where its other prompts are message boxes apart from them. FilmCraft's, whose save question was one
+    /// of its dialogs.
+    Dialog,
+}
 
 /// The answer for one document, with whether it applies to the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -327,7 +342,16 @@ impl Question {
         if let Some(open) = open {
             prompt = prompt.opened(open);
         }
-        let shown = prompt.show(ui);
+        let shown = match Env::of(ui).get::<SaveQuestionLook>() {
+            SaveQuestionLook::Prompt => prompt.show(ui),
+            SaveQuestionLook::Dialog => crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(PromptLook::Dialog);
+                },
+                |ui| prompt.show(ui),
+            ),
+        };
         let answer = shown.picked.map(|at| UnsavedAnswer { answer: answers[at], apply_to_all: ticked && self.remaining > 1 });
         UnsavedChangesOutput { response: shown.response, closed: shown.closed, answer }
     }
