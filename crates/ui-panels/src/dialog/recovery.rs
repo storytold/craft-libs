@@ -10,6 +10,7 @@ use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _, ShowContain
 use crate::display::{Shade, Text};
 use crate::layout_components::Stack;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::memory;
 use crate::runtime::overlay::CloseReason;
 use crate::sections::DialogRole;
 use craft_i18n::AgeStyle;
@@ -216,9 +217,10 @@ impl RecoveryDialog {
     fn present(&mut self, ui: &mut Ui, hosted: bool) -> RecoveryOutput {
         let env = Env::of(ui);
         let words = env.words::<DialogWords>();
-        let chosen_memory = self.id.with("chosen");
+        // Unhosted, the chosen row is a shown slot of the dialog: it goes when the dialog stops showing.
+        let chosen_memory = memory::sub(self.id, "chosen");
         if !hosted {
-            self.chosen = ui.data(|data| data.get_temp(chosen_memory)).unwrap_or(self.chosen);
+            self.chosen = memory::with_shown(ui.ctx(), self.id, chosen_memory, |kept: &mut Option<usize>| *kept).unwrap_or(self.chosen);
         }
         self.chosen = self.chosen.min(self.more.len());
         let document = self.at(self.chosen).clone();
@@ -266,7 +268,7 @@ impl RecoveryDialog {
         // A row picked this pass shows its message from the next, which the pick requests.
         self.chosen = picked;
         if !hosted {
-            ui.data_mut(|data| data.insert_temp(chosen_memory, picked));
+            memory::with_shown(ui.ctx(), self.id, chosen_memory, |kept: &mut Option<usize>| *kept = Some(picked));
         }
         let answer = shown.picked.and_then(|at| match at {
             0 => Some(RecoveryAnswer::Discard),

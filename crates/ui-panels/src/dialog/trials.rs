@@ -1321,6 +1321,28 @@ fn the_session_list_answers_for_the_chosen_row_and_not_now_keeps_every_copy() {
     assert!(dialog.set_json_field(fixture.ctx(), "document", serde_json::json!("missing")).is_err());
 }
 
+/// Shown without a host, the session list keeps the chosen row across passes itself, so Recover answers for it.
+#[trial]
+fn an_unhosted_session_list_keeps_the_chosen_row_until_the_answer() {
+    let answered = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&answered);
+    let mut fixture = Fixture::new(move |ui| {
+        let documents = ["first", "second"].map(|key| RecoveredDocument::new(key, key, Duration::from_secs(30)));
+        let shown = RecoveryDialog::sessions(documents).expect("documents to offer").show(ui);
+        if let Some(choice) = shown.answer {
+            *seen.borrow_mut() = Some(choice);
+        }
+    });
+    fixture.settle();
+    let rows = fixture.by_role(Role::RADIO_BUTTON);
+    assert_eq!(rows.len(), 2, "one row per session");
+    fixture.click(&rows[1]).idle(2);
+    let recover = fixture.by_label("Recover").expect("Recover answer");
+    fixture.click(&recover).idle(2);
+    let choice = answered.borrow_mut().take().expect("Recover answers");
+    assert!(choice.answer == RecoveryAnswer::Recover && choice.document == 1, "the answer is for the chosen row");
+}
+
 #[trial]
 fn unsaved_dialog_exposes_its_stable_automation_key() {
     let mut fixture = Fixture::new(|ui| {
