@@ -110,7 +110,7 @@ fn labels_fall_on_ticks_at_every_rate_and_zoom_even_damaged_ones() {
         let mut labelled = false;
         for frame_points in [0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 8.0, 20.0, 400.0] {
             let points_per_second = frame_points * rate.sane().as_f64();
-            let axis = TimeAxis { view: TimeView::new(secs(7.3), points_per_second), format: TimeFormat::timecode(rate), end: secs(3600.0) };
+            let axis = TimeAxis::new(TimeView::new(secs(7.3), points_per_second), TimeFormat::timecode(rate), secs(3600.0));
             let ticks = ruler_ticks(&axis, WIDTH, ruler_ladder(rate.sane().timecode_base(), line));
             let what = format!("{rate:?} at {frame_points} pt a frame");
             assert!(ticks.len() >= 2, "{what}: the view holds ticks");
@@ -136,7 +136,7 @@ fn labels_fall_on_ticks_at_every_rate_and_zoom_even_damaged_ones() {
     }
     // A damaged zoom draws no ticks rather than a ruler of nonsense.
     for points_per_second in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
-        let axis = TimeAxis { view: TimeView::new(secs(1.0), points_per_second), format: TimeFormat::timecode(FrameRate::FPS_24), end: secs(60.0) };
+        let axis = TimeAxis::new(TimeView::new(secs(1.0), points_per_second), TimeFormat::timecode(FrameRate::FPS_24), secs(60.0));
         assert!(ruler_ticks(&axis, WIDTH, ruler_ladder(24, line)).is_empty(), "{points_per_second} pt a second gives no ticks");
     }
     // A rate the ladder cannot multiply still gives strides that divide.

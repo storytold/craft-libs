@@ -1749,6 +1749,35 @@ fn a_compact_clip_face_gives_the_picture_the_whole_body_and_a_tall_one_the_part_
     assert!(face.picture.height() > 0.0, "a tall picture has room: {face:?}");
 }
 
+/// While a zoom eases, a clip's face reports the picture's width at the zoom the view settled at before the ease, so
+/// thumbnails laid out there stretch with the clip; once the zoom settles it is the picture's own width again.
+#[trial]
+fn a_clip_face_keeps_the_settled_zooms_width_while_a_zoom_eases() {
+    let faces: Faces = Rc::default();
+    let mut panel = panel();
+    panel.set(|sequence| sequence.faces = Some(faces.clone()));
+    let latest = |faces: &Faces| faces.borrow().iter().rev().find(|(clip, _)| *clip == ClipId(1)).map(|(_, face)| face.clone()).expect("clip 1");
+    let rest = latest(&faces);
+    assert_eq!(rest.settled_width, rest.picture.width(), "at rest the settled width is the picture's");
+
+    // The ease starts in the frame that sees the new zoom and moves in the frames after it.
+    panel.sequence.borrow_mut().view.points_per_second *= 2.0;
+    panel.fixture.frame(Vec::new());
+    panel.fixture.advance(0.05).frame(Vec::new());
+    let easing = latest(&faces);
+    assert!(easing.picture.width() > rest.picture.width(), "premise: the zoom in has begun: {rest:?}, {easing:?}");
+    assert!(
+        (easing.settled_width - rest.picture.width()).abs() < SLACK,
+        "the face keeps the width the picture had at the settled zoom: {rest:?}, {easing:?}"
+    );
+
+    // Past the ease's end.
+    panel.fixture.advance(2.0).settle();
+    let settled = latest(&faces);
+    assert!(settled.picture.width() > easing.picture.width(), "premise: the zoom went on: {easing:?}, {settled:?}");
+    assert_eq!(settled.settled_width, settled.picture.width(), "once the zoom settles the width is the picture's again: {settled:?}");
+}
+
 /// An access Click on the Mix row's level opens it with the whole value selected, as a click on any inline number
 /// does, so the first typed number replaces the level rather than joining it.
 #[trial]

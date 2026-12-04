@@ -204,9 +204,12 @@ const LANE_SPAN: PartKey = PartKey::new("span");
 const LANE_IN: PartKey = PartKey::new("span.in");
 const LANE_OUT: PartKey = PartKey::new("span.out");
 const LANE_CUT: PartKey = PartKey::new("cut");
-const SPAN: PartKey = PartKey::new("transition");
-const IN: PartKey = PartKey::new("transition.in");
-const OUT: PartKey = PartKey::new("transition.out");
+/// A transition's span in a clip lane, at the transition's id: a press on it slides the transition.
+pub const TRANSITION: PartKey = PartKey::new("transition");
+/// The zone at a transition span's start in a clip lane, at the transition's id: a press on it resizes the start.
+pub const TRANSITION_IN: PartKey = PartKey::new("transition.in");
+/// The zone at a transition span's end in a clip lane, at the transition's id: a press on it resizes the end.
+pub const TRANSITION_OUT: PartKey = PartKey::new("transition.out");
 const CUT: PartKey = PartKey::new("transition.cut");
 const COPY: PartKey = PartKey::new("transition.copy");
 const CUT_A: PartKey = PartKey::new("cut.a");
@@ -291,11 +294,11 @@ impl<'a> TransitionSpans<'a> {
 
     fn part(&self, key: PartKey, id: u64) -> PartRef {
         if self.lane {
-            if key == SPAN {
+            if key == TRANSITION {
                 LANE_SPAN.into()
-            } else if key == IN {
+            } else if key == TRANSITION_IN {
                 LANE_IN.into()
-            } else if key == OUT {
+            } else if key == TRANSITION_OUT {
                 LANE_OUT.into()
             } else if key == CUT {
                 LANE_CUT.into()
@@ -315,15 +318,15 @@ impl<'a> TransitionSpans<'a> {
             let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
             let priority = HitPriority::new(HitLevel::Edge, 1);
             for (key, area, cursor) in [
-                (SPAN, rect, CursorIcon::Grab),
-                (IN, Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom())), CursorIcon::ResizeColumn),
-                (OUT, Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max), CursorIcon::ResizeColumn),
+                (TRANSITION, rect, CursorIcon::Grab),
+                (TRANSITION_IN, Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom())), CursorIcon::ResizeColumn),
+                (TRANSITION_OUT, Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max), CursorIcon::ResizeColumn),
             ] {
                 let area = area.intersect(row);
                 if area.is_positive() {
                     cx.part(self.part(key, info.id), area)
                         .sense(sense)
-                        .priority(if key == SPAN { priority } else { HitPriority::new(HitLevel::Edge, 2) })
+                        .priority(if key == TRANSITION { priority } else { HitPriority::new(HitLevel::Edge, 2) })
                         .cursor(cursor)
                         .pointer_only("the host's transition commands edit without a pointer");
                 }
@@ -367,9 +370,9 @@ impl<'a> TransitionSpans<'a> {
                 .intersect(Rect::from_min_max(pos2(rect.left() + zone, row.top()), pos2(rect.right() - zone, row.bottom())))
                 .intersect(row);
             for (part, suffix, area) in [
-                (SPAN, "", rect),
-                (IN, ".in", Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom()))),
-                (OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
+                (TRANSITION, "", rect),
+                (TRANSITION_IN, ".in", Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom()))),
+                (TRANSITION_OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
                 (CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
             ] {
                 if !area.intersect(row).is_positive() {
@@ -389,7 +392,14 @@ impl<'a> TransitionSpans<'a> {
         let mut out = TransitionSpanEvents::default();
         // A ghost shares its transition's id, so it must not read the transition's parts a second time.
         for info in self.transitions.iter().filter(|info| !info.copy) {
-            for (key, grab) in [(SPAN, Grab::Slide), (IN, Grab::In), (OUT, Grab::Out), (CUT, Grab::Cut), (CUT_A, Grab::Cut), (CUT_B, Grab::Cut)] {
+            for (key, grab) in [
+                (TRANSITION, Grab::Slide),
+                (TRANSITION_IN, Grab::In),
+                (TRANSITION_OUT, Grab::Out),
+                (CUT, Grab::Cut),
+                (CUT_A, Grab::Cut),
+                (CUT_B, Grab::Cut),
+            ] {
                 let part = self.part(key, info.id);
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let (press, part_rect) = (result.press, result.rect);

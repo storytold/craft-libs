@@ -116,9 +116,24 @@ pub struct TimeAxis {
     pub format: TimeFormat,
     /// The end of the content.
     pub end: Tick,
+    /// The zoom the view settled at before the ease that runs, in points per second: the shown view's while no zoom
+    /// eases.
+    pub settled_points_per_second: f64,
 }
 
 impl TimeAxis {
+    /// The axis of `view`, settled at its zoom, writing times in `format`, over content that ends at `end`.
+    pub fn new(view: TimeView, format: TimeFormat, end: Tick) -> Self {
+        TimeAxis { view, format, end, settled_points_per_second: view.points_per_second }
+    }
+
+    /// How much wider content was at the zoom the view settled at before the ease that runs than it is now: 1 while no
+    /// zoom eases.
+    pub fn settled_scale(&self) -> f32 {
+        let scale = self.settled_points_per_second / self.view.points_per_second;
+        if scale.is_finite() && scale > 0.0 { scale as f32 } else { 1.0 }
+    }
+
     /// The screen x of `t` in a time area whose left edge is at `left`.
     pub fn x_of(&self, t: Tick, left: f32) -> f32 {
         self.view.x_of(t, left)
@@ -196,10 +211,13 @@ const TRACKS: PartKey = PartKey::new("tracks");
 /// The bar's thumb's access node, keyed only when the host names it ([`TimelineView::bar_keys`]).
 const BAR_THUMB: PartKey = PartKey::new("barThumb");
 
-/// What the view keeps between passes: the time held under one x while a zoom eases, and the follow's state.
+/// What the view keeps between passes: the time held under one x while a zoom eases, the zoom it settled at before the
+/// ease, and the follow's state.
 #[derive(Clone, Copy, Debug, Default)]
 struct Anim {
     anchor: Option<(Tick, f32)>,
+    /// The zoom the view last showed with no ease running, in points per second.
+    settled: Option<f64>,
     follow: Follow,
     /// The playhead last seen, with the scope it belonged to.
     seen: Option<(u64, Tick)>,
@@ -590,6 +608,13 @@ impl<'a> TimelineView<'a> {
         }
     }
 
+    /// The time mapping of the view the user sees, settled at the zoom it last showed with no ease running.
+    fn axis(&self, cx: &Cx<'_, Self>) -> TimeAxis {
+        let view = self.shown(cx);
+        let settled = self.anim.settled.unwrap_or(view.points_per_second);
+        TimeAxis { settled_points_per_second: settled, ..TimeAxis::new(view, self.format, self.end) }
+    }
+
     /// The view the user sees: the bound view with its zoom eased.
     fn shown(&self, cx: &Cx<'_, Self>) -> TimeView {
         if let Some(held) = self.held_view {
@@ -769,6 +794,11 @@ impl Component for TimelineView<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.anim = *cx.memory::<Anim>();
         let Some(target) = cx.value().copied() else { return };
+        // A view shown at its bound zoom has settled there; an ease that starts later keeps this zoom as its start.
+        let shown = self.shown(cx).points_per_second;
+        if shown == target.points_per_second && shown.is_finite() && shown > 0.0 {
+            self.anim.settled = Some(shown);
+        }
         let width = self.width(cx.rect);
         let valid = target.points_per_second > 0.0 && target.points_per_second.is_finite() && width > 0.0;
         if !valid {
@@ -851,7 +881,7 @@ impl Component for TimelineView<'_> {
     }
 
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
-        values.set(InTimeline(Some(TimeAxis { view: self.shown(cx), format: self.format, end: self.end })));
+        values.set(InTimeline(Some(self.axis(cx))));
     }
 
     /// The time area under the panes, from the end of the headers to the end edge, and the bar in its row under them.
@@ -869,7 +899,7 @@ impl Component for TimelineView<'_> {
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(overlay) = self.overlay else { return };
         let Some((panes, left)) = overlay.panes.get() else { return };
-        let axis = TimeAxis { view: self.shown(cx), format: self.format, end: self.end };
+        let axis = self.axis(cx);
         let style = cx.style;
         {
             let draw = ui.draw();

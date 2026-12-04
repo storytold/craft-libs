@@ -327,6 +327,9 @@ pub struct ClipFace {
     /// The rect for the host's waveform or thumbnails: the part of the body below the name band on a tall body, the
     /// whole body on a compact one.
     pub picture: Rect,
+    /// The picture's width at the zoom the view settled at before the ease that runs ([`TimeAxis::settled_scale`]): its
+    /// width now while no zoom eases. [`eased_thumbnail_tiles`] lays tiles out at it.
+    pub settled_width: f32,
 }
 
 type ClipContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, &ClipFace, Rect, &ClipInfo<'_>) + 'a>;
@@ -1696,14 +1699,16 @@ impl Lane<'_> {
     // filmcraft: crates/ui-egui/src/panels/timeline/waveforms.rs:3 `waveform_zone_height`.
     fn face(&self, clip: &ClipInfo<'_>, fill: DataColor, hairline: f32) -> ClipFace {
         let whole = self.whole(clip);
+        let scale = self.axis.settled_scale();
         let band = self.name_band;
         let top_band = |of: Rect| Rect::from_min_max(of.min, pos2(of.max.x, (of.top() + band).min(of.bottom())));
         if self.splits(whole.height()) {
             let name_band = top_band(whole);
-            ClipFace { fill, name_band, picture: Rect::from_min_max(pos2(whole.left(), name_band.bottom()), whole.max) }
+            let picture = Rect::from_min_max(pos2(whole.left(), name_band.bottom()), whole.max);
+            ClipFace { fill, name_band, picture, settled_width: picture.width() * scale }
         } else {
             let picture = whole.shrink(hairline);
-            ClipFace { fill, name_band: top_band(picture), picture }
+            ClipFace { fill, name_band: top_band(picture), picture, settled_width: picture.width() * scale }
         }
     }
 
