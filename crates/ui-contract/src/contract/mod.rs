@@ -771,6 +771,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         0.0
     }
 
+    /// A strip this wide before the first column, outside every column (a table's label chips): the header leaves it
+    /// blank, the rows' cells start past it, and the columns share what is left, so a saved column width keeps meaning
+    /// the column's own width. Zero (no strip) by default.
+    fn column_lead(&self, _cx: &StyleCx<'_>) -> f32 {
+        0.0
+    }
+
     /// Hosts a component in the header cell of `column`, in `rect`, measured and shown under `key` (the column's index
     /// among the declared columns, so a move or a hide keeps it). Called only for a column `hosts_header` answers
     /// `true` for.

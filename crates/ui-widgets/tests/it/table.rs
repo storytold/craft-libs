@@ -5,9 +5,10 @@
 
 use craft_behavior::{ColumnKey, ColumnWidth, keyed};
 use craft_host::target::Os;
-use craft_ui::contract::{Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Role, ShowCollection as _};
+use craft_ui::contract::{Bind, CollectionEvent, ColumnEvent, ColumnLayout, ColumnSort, ColumnSpec, Role, ShowCollection as _};
 use craft_ui::list::ListRow;
-use craft_ui::table::{MetadataGroup, MetadataRow, MetadataTable, Table};
+use craft_ui::runtime::env::with_env;
+use craft_ui::table::{LabelChips, MetadataGroup, MetadataRow, MetadataTable, Table};
 use craft_ui::testing::{Fixture, Room, pointer, trial};
 use craft_ui::text::TextField;
 use egui::{Key, Modifiers, Pos2, Rect};
@@ -641,7 +642,7 @@ fn a_click_on_a_picker_fields_row_flips_its_check_once() {
     let model = fixture.by_label("Model").expect("the Model row");
     fixture.click(&model).settle();
     assert!(chosen.borrow().iter().any(|key| key == "Model"), "a second click on the picked row checks it again: {:?}", chosen.borrow());
-    let lens = fixture.by_role(Role::CHECK_BOX).get(2).expect("the Lens check box").clone();
+    let lens = *fixture.by_role(Role::CHECK_BOX).get(2).expect("the Lens check box");
     fixture.click(&lens).settle();
     assert!(chosen.borrow().iter().any(|key| key == "Lens"), "a click on the check box checks it, once: {:?}", chosen.borrow());
 }
@@ -864,4 +865,80 @@ fn a_leading_label_column_keeps_the_chips_at_the_row_start_and_indents_the_heade
     assert!(top.right() <= footage.left(), "the chip leads the name");
     assert!((audio.left() - footage.left()).abs() < 0.5, "a row without a chip keeps its room: {audio:?} {footage:?}");
     assert!(painted(&fixture, "Name").left() >= top.right(), "the header indents past the chips");
+}
+
+/// A table of a long-named row with a label chip over a row without one, settled in a wide room: its label chips stand
+/// as `chips` says and `layout` holds its column arrangement.
+fn chip_table(chips: LabelChips, layout: Rc<RefCell<ColumnLayout>>) -> Fixture {
+    const ROWS: [(&str, Option<&str>); 2] = [("Footage of the desert at dawn.mp4", Some("Violet")), ("Audio", None)];
+    let violet = craft_theme::Srgba::rgb(0.5, 0.3, 0.8);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = layout.borrow().clone();
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(chips);
+            },
+            |ui| {
+                let columns = vec![
+                    ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)).resizable(),
+                    ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0)),
+                ];
+                let keys: Vec<usize> = (0..ROWS.len()).collect();
+                let source = keyed(&keys, |key: &usize| *key);
+                let table = Table::new("Files", columns).label_chip_column(NAME).column_layout(Bind::bound(&mut held));
+                let _ = table.show_items(ui, &source, &mut |key, icx| {
+                    let (name, label) = ROWS[*key];
+                    let row = ListRow::new(name).cells(icx.cells());
+                    match label {
+                        Some(label) => row.label_chip(violet, label),
+                        None => row,
+                    }
+                });
+            },
+        );
+        *layout.borrow_mut() = held;
+    });
+    fixture.room(egui::Vec2::new(800.0, 240.0)).settle();
+    fixture
+}
+
+/// A chip strip (`LabelChips::Strip`): the label chips stand before the Name column, outside it, so a long name keeps
+/// the column's whole width; in the leading label column (the default) the chips take that room from the name.
+#[trial]
+fn a_chip_strip_leaves_the_label_column_its_whole_width_for_the_name() {
+    let saved = || Rc::new(RefCell::new(ColumnLayout { widths: vec![(NAME, 240.0)], ..ColumnLayout::default() }));
+    let strip = chip_table(LabelChips::Strip, saved());
+    let (column, chip) = (column_rect(&strip, "Name"), strip.by_label("Violet").expect("the chip keeps its accessible name").rect);
+    let (name, plain) = (painted(&strip, "Footage of the desert at dawn.mp4"), painted(&strip, "Audio"));
+    assert!(chip.right() <= column.left() + 0.5, "the chip stands before the Name column: {chip:?} {column:?}");
+    assert!((name.left() - plain.left()).abs() < 0.5, "a row without a chip keeps the strip's room: {name:?} {plain:?}");
+    let in_column = chip_table(LabelChips::InColumn, saved());
+    let (inside, inside_name) = (column_rect(&in_column, "Name"), painted(&in_column, "Footage of the desert at dawn.mp4"));
+    assert!((column.width() - inside.width()).abs() < 0.5, "the saved width is the Name column's either way");
+    let room = |column: Rect, name: Rect| column.right() - name.left();
+    assert!(
+        room(column, name) > room(inside, inside_name),
+        "with the strip the name has more of its column: {column:?} {name:?} {inside:?} {inside_name:?}"
+    );
+}
+
+/// With a chip strip a saved column width keeps meaning the column's own width: the Name column shows at the width
+/// the layout holds, an edge drag saves the width the column then shows, and a table opened with that layout shows it
+/// again.
+#[trial]
+fn a_saved_column_width_round_trips_with_a_chip_strip() {
+    let saved = Rc::new(RefCell::new(ColumnLayout { widths: vec![(NAME, 240.0)], ..ColumnLayout::default() }));
+    let held = |saved: &Rc<RefCell<ColumnLayout>>| saved.borrow().widths.iter().find(|(key, _)| *key == NAME).map(|(_, width)| *width);
+    let mut fixture = chip_table(LabelChips::Strip, saved.clone());
+    let opened = column_rect(&fixture, "Name");
+    assert!((opened.width() - 240.0).abs() < 0.5, "the column shows the saved width, the strip outside it: {opened:?}");
+    let edge = Pos2::new(opened.right() - 1.0, opened.center().y);
+    fixture.drag_at(edge, egui::Vec2::new(40.0, 0.0)).settle();
+    let dragged = column_rect(&fixture, "Name");
+    assert!(dragged.width() > opened.width(), "the edge drag widens the column");
+    let width = held(&saved).expect("the drag saves a width");
+    assert!((width - dragged.width()).abs() < 0.5, "the saved width is the width the column shows: {width} {dragged:?}");
+    let reopened = chip_table(LabelChips::Strip, saved.clone());
+    assert!((column_rect(&reopened, "Name").width() - width).abs() < 0.5, "a table opened with the saved layout shows the same width");
 }

@@ -207,6 +207,9 @@ pub(super) struct Header {
     min: f32,
     step: f32,
     inset: f32,
+    /// The strip before the first column, outside every column (`Collection::column_lead`): blank in the header, and
+    /// the columns share the room past it.
+    lead: f32,
 }
 
 fn hash_of(key: &ColumnKey) -> u64 {
@@ -234,8 +237,10 @@ impl Header {
         self.specs = specs;
     }
 
-    /// Step 5: the header takes the control height, or the line of its text when that is taller.
-    pub(super) fn measure(&mut self, scx: &StyleCx<'_>) {
+    /// Step 5: the header takes the control height, or the line of its text when that is taller, and the strip `lead`
+    /// wide before the first column (`Collection::column_lead`).
+    pub(super) fn measure(&mut self, scx: &StyleCx<'_>, lead: f32) {
+        self.lead = if self.specs.is_empty() { 0.0 } else { lead.max(0.0) };
         let control = scx.control();
         self.unit = control.height;
         self.toggle = control.height + control.gap;
@@ -264,8 +269,9 @@ impl Header {
     /// whose widest cell the items' measure recorded (its table takes its width from its rows, `natural_width`) is
     /// floored at that cell instead while `room` holds every column at its content's width, so the room the rows asked
     /// for reaches the column that asked for it. Columns wider together than `room` run past it, and the collection
-    /// scrolls sideways.
+    /// scrolls sideways. The strip before the first column (`lead`) comes off `room` first.
     fn widths(&self, room: f32) -> Vec<f32> {
+        let room = (room - self.lead).max(0.0);
         let content: Vec<f32> = self.content.iter().map(|wide| wide.max(self.min)).collect();
         let mut kinds: Vec<ColumnWidth> = self
             .specs
@@ -276,7 +282,7 @@ impl Header {
                 (kind, _) => kind,
             })
             .collect();
-        let natural = room >= self.natural_width();
+        let natural = room + self.lead >= self.natural_width();
         loop {
             let widths = resolve_columns(&kinds, &content, room, 0.0);
             let mut floored = false;
@@ -336,9 +342,10 @@ impl Header {
     }
 
     /// The width the columns take side by side with nothing to share: a fixed column its width, a `Content` column its
-    /// widest cell, every other column its least width.
+    /// widest cell, every other column its least width; the strip before the first column too.
     pub(super) fn content_width(&self) -> f32 {
-        self.specs
+        let columns: f32 = self
+            .specs
             .iter()
             .zip(&self.content)
             .map(|(spec, wide)| match self.width_of(spec) {
@@ -346,14 +353,17 @@ impl Header {
                 ColumnWidth::Content => wide.max(self.min),
                 _ => self.min,
             })
-            .sum()
+            .sum();
+        self.lead + columns
     }
 
     /// The width the columns take side by side at their content's width, for a container that sizes to its content: a
     /// fixed column its width, an uncapped `Content` column or a `Fill` column its widest cell, every other column its
-    /// least width. A `Fill` column still fills when the container then gives it more.
+    /// least width; the strip before the first column too. A `Fill` column still fills when the container then gives
+    /// it more.
     pub(super) fn natural_width(&self) -> f32 {
-        self.specs
+        let columns: f32 = self
+            .specs
             .iter()
             .zip(&self.content)
             .map(|(spec, wide)| match self.width_of(spec) {
@@ -362,7 +372,13 @@ impl Header {
                 ColumnWidth::Fill { .. } => wide.max(self.min),
                 _ => self.min,
             })
-            .sum()
+            .sum();
+        self.lead + columns
+    }
+
+    /// The strip before the first column, outside every column (`Collection::column_lead`).
+    pub(super) fn lead(&self) -> f32 {
+        self.lead
     }
 
     /// Whether the collection declares columns.
@@ -435,9 +451,11 @@ impl Header {
         let grip = scroll_bar_thickness(pcx.tokens);
         let rtl = pcx.flow.is_rtl();
         let widths = self.widths(area.width());
-        let wide = widths.iter().sum::<f32>().max(area.width());
+        let wide = (self.lead + widths.iter().sum::<f32>()).max(area.width());
         let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
-        let mut flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, self.height)), rtl);
+        let flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, self.height)), rtl);
+        // The strip before the first column is blank: no column's cell, label or grip.
+        let (_, mut flow) = flow.take_start(self.lead);
         // The part of `rect` in view: a cell scrolled out keeps its place in the header's roving group with no area.
         let shown = |rect: Rect| {
             let x = rect.min.x.clamp(view.min.x, view.max.x);
@@ -524,9 +542,10 @@ impl Header {
         let grip = scroll_bar_thickness(pcx.tokens);
         let rtl = pcx.flow.is_rtl();
         let widths = self.widths(area.width());
-        let wide = widths.iter().sum::<f32>().max(area.width());
+        let wide = (self.lead + widths.iter().sum::<f32>()).max(area.width());
         let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
-        let mut flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, area.height())), rtl);
+        let flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, area.height())), rtl);
+        let (_, mut flow) = flow.take_start(self.lead);
         let shown = |rect: Rect| {
             let x = rect.min.x.clamp(area.min.x, area.max.x);
             Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, area.max.x), rect.y_range())

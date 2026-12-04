@@ -21,6 +21,21 @@ use std::hash::Hash;
 /// The header menu's popup.
 const HEADER_MENU: &str = "header_menu";
 
+/// Where a table's label chips stand (`Table::label_chip_column`), app-wide. An app sets it once at its root
+/// (`RootEnv::values`); the default is `InColumn`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LabelChips {
+    /// In a leading column inside the label column's cell, before the tree indent; the column's header indents past it.
+    #[default]
+    InColumn,
+    /// Centred in a strip of their own before the first column, outside every column: the header leaves the strip
+    /// blank, the columns share the room past it, so the label column keeps its whole width for the name and a saved
+    /// column width keeps meaning the column's own width. FilmCraft's Project panel.
+    Strip,
+}
+
 /// The style of the table: the focus ring of its header cells, and no other look beyond its container's surface.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -95,6 +110,8 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// start, before the tree indent, rows without a chip keep its room, and the column's header indents past it.
     #[prop]
     label_chip_column: Option<ColumnKey>,
+    /// The label chips stand in a strip before the first column (`LabelChips::Strip`), read from the scope in `update`.
+    label_chip_strip: bool,
     /// Scale factor for row thumbnails.
     #[prop(quantity = "scale factor")]
     thumb_zoom: f32,
@@ -124,6 +141,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
             header_commands: Vec::new(),
             thumb_zoom: 1.0,
             label_chip_column: None,
+            label_chip_strip: false,
         }
         .label(label)
     }
@@ -162,6 +180,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.label_chip_strip = self.label_chip_column.is_some() && cx.env.get::<LabelChips>() == LabelChips::Strip;
         cx.popup(HEADER_MENU);
     }
 
@@ -262,11 +281,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
 
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
         let row = row.rows(self.items.row_height).thumb_scale(self.thumb_zoom);
-        if self.label_chip_column.is_some() { row.chip_column() } else { row }
+        match () {
+            _ if self.label_chip_strip => row.chip_strip(),
+            _ if self.label_chip_column.is_some() => row.chip_column(),
+            _ => row,
+        }
     }
 
     fn header_lead(&self, column: &ColumnKey, style: &TableStyle) -> f32 {
-        if self.label_chip_column.as_ref() == Some(column) { style.chip_column } else { 0.0 }
+        if !self.label_chip_strip && self.label_chip_column.as_ref() == Some(column) { style.chip_column } else { 0.0 }
+    }
+
+    fn column_lead(&self, cx: &StyleCx<'_>) -> f32 {
+        let strip = self.label_chip_column.is_some() && cx.env::<LabelChips>() == LabelChips::Strip;
+        if strip { crate::list::chip_strip_width(cx) } else { 0.0 }
     }
 
     fn rename_draft(&self, key: &K) -> Option<String> {

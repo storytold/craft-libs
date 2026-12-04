@@ -1394,7 +1394,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // across the width the column settles on.
         let held = env.content_column || crate::layout::in_grid_content_column(ui.ctx(), env);
         self.from_content = (!env.gives_width() && (crate::runtime::measure::active(ui.ctx()) || !held), env.content.1);
-        self.header.measure(scx);
+        self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);
         let bounded = room.x.is_finite();
         let item = comp.measures_items().then(|| layout_memory::measured(ui.ctx(), sub(id, "largest")).map(|measured| measured.took)).flatten();
@@ -1441,6 +1441,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             None => (width, asked),
         };
         if self.header.has_columns() {
+            layout.set_column_lead(self.header.lead());
             layout.set_columns(&self.header.columns(width));
         }
         let ctx = ui.ctx();

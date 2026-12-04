@@ -67,7 +67,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let room = Self::inner_room(comp, &at.env.tokens, room);
         if self.source.is_empty() && self.header.has_content_columns() {
             // No rows to measure: a `Content` column is as wide as its header label, so the label shows whole.
-            self.header.measure(at.scx);
+            self.header.measure(at.scx, comp.column_lead(at.scx));
             let ctx = at.ui.ctx().clone();
             let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.content_columns().map(|(at, key)| (at, key.clone())).collect();
             for (column_at, column) in content {
@@ -81,7 +81,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         if self.source.is_empty() || (room.x.is_finite() && !from_rows && !comp.measures_items() && !self.header.has_content_columns()) {
             return;
         }
-        self.header.measure(at.scx);
+        self.header.measure(at.scx, comp.column_lead(at.scx));
         self.largest_in(comp, (at.ui, at.place), id, room);
     }
 

@@ -9,4 +9,4 @@ mod words;
 
 pub use metadata::{Checked, FieldKey, MetadataGroup, MetadataRow, MetadataTable, MetadataTableOutput};
 pub use sort::sort_rows;
-pub use view::{Table, TableStyle};
+pub use view::{LabelChips, Table, TableStyle};

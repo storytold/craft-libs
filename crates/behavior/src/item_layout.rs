@@ -78,6 +78,10 @@ pub trait ItemLayout {
     /// The column widths the collection resolved, from the start edge; layouts without columns ignore them.
     fn set_columns(&mut self, _columns: &[(ColumnKey, f32)]) {}
 
+    /// A strip `lead` wide before the first column, outside every column (a table's label chips): the cells start
+    /// past it and a point on it is in no column. Layouts without columns ignore it.
+    fn set_column_lead(&mut self, _lead: f32) {}
+
     /// The number of columns of a table or sheet; 0 for a layout with none.
     fn column_count(&self) -> usize {
         0
@@ -352,6 +356,8 @@ pub struct SpanLayout {
     pub columns: Vec<(ColumnKey, f32)>,
     /// Whether the rows form a tree: arrows expand, collapse and step to the parent.
     pub tree: bool,
+    /// The strip before the first column, outside every column (`set_column_lead`).
+    column_lead: f32,
     rows: Option<Sized>,
     /// The rows as wide as they measured (`set_fit`), by position.
     fits: BTreeMap<usize, f32>,
@@ -360,7 +366,7 @@ pub struct SpanLayout {
 impl SpanLayout {
     /// One row of `row_h` per entry of `source`, `width` wide, with no columns.
     pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, row_h: f32) -> Self {
-        Self { row_h, count: source.len(), width, columns: Vec::new(), tree: false, rows: None, fits: BTreeMap::new() }
+        Self { row_h, count: source.len(), width, columns: Vec::new(), tree: false, column_lead: 0.0, rows: None, fits: BTreeMap::new() }
     }
 
     /// Rows as tall as `source` says: `Height` and `Rect` are the app's, `Aspect` follows the width, and `Auto`
@@ -377,7 +383,16 @@ impl SpanLayout {
             row_h,
         );
         let auto = hints.iter().map(|hint| matches!(hint, SizeHint::Auto)).collect();
-        Self { row_h, count: hints.len(), width, columns: Vec::new(), tree: false, rows: Some(Sized { lines, auto }), fits: BTreeMap::new() }
+        Self {
+            row_h,
+            count: hints.len(),
+            width,
+            columns: Vec::new(),
+            tree: false,
+            column_lead: 0.0,
+            rows: Some(Sized { lines, auto }),
+            fits: BTreeMap::new(),
+        }
     }
 
     /// The width of row `at`: the rows', or less where it is as wide as it measured.
@@ -459,7 +474,7 @@ impl ItemLayout for SpanLayout {
     }
 
     fn column_at(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
-        column_under(self.columns.iter().map(|(_, width)| *width), f64::from(point.x) + offset.x)
+        column_under(self.columns.iter().map(|(_, width)| *width), f64::from(point.x) + offset.x - f64::from(self.column_lead))
     }
 
     fn is_auto(&self, at: usize) -> bool {
@@ -496,12 +511,17 @@ impl ItemLayout for SpanLayout {
     /// Rows are as wide as their columns where those together are wider than the rows: the collection scrolls sideways.
     fn set_columns(&mut self, columns: &[(ColumnKey, f32)]) {
         self.columns = columns.to_vec();
-        self.width = self.width.max(columns.iter().map(|(_, width)| width).sum());
+        self.width = self.width.max(self.column_lead + columns.iter().map(|(_, width)| width).sum::<f32>());
+    }
+
+    fn set_column_lead(&mut self, lead: f32) {
+        self.column_lead = lead.max(0.0);
+        self.width = self.width.max(self.column_lead + self.columns.iter().map(|(_, width)| width).sum::<f32>());
     }
 
     fn cells(&self, at: usize, offset: ScrollPos, out: &mut Vec<(ColumnKey, Rect)>) {
         let row = self.rect(at, offset);
-        let mut along = 0.0;
+        let mut along = self.column_lead;
         for (key, w) in &self.columns {
             let x = row.left() + along;
             out.push((key.clone(), Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(*w, row.height()))));

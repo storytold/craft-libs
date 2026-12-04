@@ -34,7 +34,6 @@ use crate::contract::Hosting;
 pub use output::{RowEvent, RowOutput};
 #[cfg(feature = "testing")]
 pub use placement::RowPlacement;
-pub(crate) use placement::chip_column_width;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::indent_steps;
@@ -42,6 +41,7 @@ pub use placement::indent_steps;
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
 pub use placement::{TreeLeaves, tree_steps};
+pub(crate) use placement::{chip_column_width, chip_strip_width};
 pub use style::{ChosenOption, CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
 pub(super) use thumb::Thumb;
@@ -579,6 +579,10 @@ pub struct ListRow<'a> {
     /// without a chip keeps that column's room: a table's leading label column (`Table::label_chips`).
     #[prop(flag)]
     pub(super) chip_column: bool,
+    /// The label chip stands centred in the strip before the row's first column, outside every column, and takes no
+    /// room from the label cell: a table's chip strip (`Table::label_chip_strip`).
+    #[prop(flag)]
+    pub(super) chip_strip: bool,
     pub(super) cell_swatches: Vec<(ColumnKey, craft_theme::Srgba)>,
     /// The detail line's digits take tabular figures.
     #[prop(flag)]
@@ -746,6 +750,7 @@ impl<'a> ListRow<'a> {
             label_field: None,
             label_chip: None,
             chip_column: false,
+            chip_strip: false,
             cell_swatches: Vec::new(),
             detail_tabular: false,
             detail_tone: Tone::Neutral,
