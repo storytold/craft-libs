@@ -962,9 +962,14 @@ impl Component for TextEditor<'_> {
         }
         let selection = edits.selection;
         let done = edits.done;
-        if done.changed || selection != before {
+        // A session's first pass and a pass that gains the focus restart the blink too, so a new caret shows at once
+        // rather than in whatever phase the pass clock happens to be.
+        let focused = cx.is_focused();
+        let gained = focused && !edits.session.focused;
+        if done.changed || selection != before || edits.session.last_selection.is_none() || gained {
             edits.session.blink_start = now;
         }
+        edits.session.focused = focused;
         edits.session.seen = Some(fingerprint(edits.host.text()));
         edits.session.last_selection = Some(selection);
         let vertical = edits.host.vertical();

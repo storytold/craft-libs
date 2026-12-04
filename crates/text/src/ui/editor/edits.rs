@@ -34,6 +34,8 @@ pub(super) struct Session {
     pub seen: Option<(usize, u64)>,
     /// The selection the last pass left, to tell the app's own selection changes.
     pub last_selection: Option<TextSelection>,
+    /// Whether the editor held the focus at the last pass, to tell a pass that gains it.
+    pub focused: bool,
 }
 
 /// What a pass of inputs did.
