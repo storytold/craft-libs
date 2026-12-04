@@ -96,8 +96,9 @@ pub struct SlipMonitorStyle {
     inset: f32,
 }
 
-/// Display only: the new In and Out large, the neighbours half size over the outer corners, and an offset bar: the
-/// offset in the accent at the start, the frame count in the warn tone (bad at the limit) at the end.
+/// Display only, on a black plate across the monitor: the new In and Out large, the neighbours half size over the outer
+/// corners, and an offset bar: the offset in the accent at the start, the frame count in the warn tone (bad at the
+/// limit) at the end, both in the heading role as the new In and Out timecodes are.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct SlipMonitor<'a> {
@@ -142,7 +143,7 @@ impl Component for SlipMonitor<'_> {
             edge: cx.color(cx.tokens.color.text.muted),
             strong: cx.color(cx.tokens.color.text.normal),
             accent: cx.tone(Tone::Accent),
-            line: cx.tokens.typography.get(TypeRole::BodyStrong).line_height,
+            line: cx.tokens.typography.get(TypeRole::Heading).line_height,
             inset: cx.tokens.space.pad.control,
         }
     }
@@ -160,6 +161,15 @@ impl Component for SlipMonitor<'_> {
         let (slots, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
         let words = cx.words::<SlipWords>();
         let key = cx.resolved.automation_key.map(str::to_owned);
+        // The slip shows as one composite picture: the four frames and their timecodes on a black plate across the
+        // monitor, a line clear above and below them, as an editor's slip overlay stands in the monitor's picture.
+        let pictures = slots.iter().fold(Rect::NOTHING, |all, slot| all.union(*slot));
+        if pictures.is_positive() {
+            let room = cx.rect.shrink(cx.style.inset);
+            let plate = Rect::from_min_max(pos2(room.left(), pictures.top() - cx.style.line), pos2(room.right(), pictures.bottom() + cx.style.line))
+                .intersect(room);
+            super::preview::fill_letterbox(ui, plate);
+        }
         for (i, frame) in self.frames.iter().enumerate() {
             let caption = frame.placeholder.as_ref().unwrap_or(&words.gap);
             let shown = match self.provider.as_mut() {
@@ -186,7 +196,7 @@ impl Component for SlipMonitor<'_> {
             };
             // The new In and Out read as the slip's result: strong, in the primary ink; the neighbours' as captions.
             let run = if matches!(i, 1 | 2) {
-                TextRun::new(frame.timecode.as_str()).role(TypeRole::BodyStrong).color(cx.style.strong)
+                TextRun::new(frame.timecode.as_str()).role(TypeRole::Heading).color(cx.style.strong)
             } else {
                 TextRun::new(frame.timecode.as_str()).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color))
             }
@@ -218,12 +228,16 @@ impl Component for SlipMonitor<'_> {
             }
         }
         let offset = self.offset_text(&words);
-        let left = Rect::from_min_max(bar.min, pos2(bar.center().x, bar.bottom()));
-        let right = Rect::from_min_max(pos2(bar.center().x, bar.top()), bar.max);
         let color = if self.at_limit { cx.style.bad } else { cx.style.warn };
         // The offset as a time in the accent, as a monitor's current time; the frame count in the slip's tone, at the end.
-        ui.draw().text(left, &TextRun::new(self.offset.0.as_str()).role(TypeRole::BodyStrong).color(cx.style.accent).elide());
-        ui.draw().text(right, &TextRun::new(offset.as_str()).role(TypeRole::BodyStrong).color(color).align(HAlign::End).elide());
+        // Both in the readouts' heading role, as the trim monitor's. The offset is short, so the frame count takes the
+        // rest of the bar after it, not half: the limit's note then shows whole.
+        let time = TextRun::new(self.offset.0.as_str()).role(TypeRole::Heading).color(cx.style.accent).elide();
+        let time_width = ui.draw().layout(&time, bar.width() / 2.0).size().x;
+        let left = Rect::from_min_max(bar.min, pos2((bar.left() + time_width).min(bar.center().x), bar.bottom()));
+        let right = Rect::from_min_max(pos2(left.right() + cx.style.line, bar.top()), bar.max);
+        ui.draw().text(left, &time);
+        ui.draw().text(right, &TextRun::new(offset.as_str()).role(TypeRole::Heading).color(color).align(HAlign::End).elide());
     }
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (slots, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);

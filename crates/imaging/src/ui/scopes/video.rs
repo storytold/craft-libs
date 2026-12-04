@@ -28,7 +28,8 @@ pub enum ScopeCells {
     #[default]
     Framed,
     /// Each plot fills its cell edge to edge, its name a muted caption over the plot's top start corner, as an
-    /// editor's scopes panel shows them (FilmCraft's).
+    /// editor's scopes panel shows them (FilmCraft's). The histogram stands on the level graticule as the waveform and
+    /// parade do, its numbers at both sides.
     Plot,
 }
 
@@ -255,11 +256,23 @@ impl<'a> VideoScopes<'a> {
                                     self.frame.histogram.and_then(|set| resolve_channel(set, COLORS_CHANNEL).map(|shown| (set, shown)))
                                 {
                                     let data = plot_data(set, shown, true, words.colors.as_str()).data.scale(HistogramScale::Sqrt);
-                                    let mut plot = Histogram::new(name.clone(), &data).axis(HistogramAxis::LevelsUp).gain(self.frame.gain);
-                                    if let Some(key) = &plot_key {
-                                        plot = plot.automation_key(key.clone());
+                                    if look == ScopeCells::Plot {
+                                        // An editor's histogram stands on the level cells' graticule, its numbers at
+                                        // both sides, so the cells read on one scale.
+                                        let mut plot =
+                                            LevelPlot::histogram(name.clone(), &data, self.frame.scale).gain(self.frame.gain).caption(name.clone());
+                                        if let Some(key) = &plot_key {
+                                            plot = plot.automation_key(key.clone());
+                                        }
+                                        captioned = true;
+                                        plot.show_at(ui, plot_rect);
+                                    } else {
+                                        let mut plot = Histogram::new(name.clone(), &data).axis(HistogramAxis::LevelsUp).gain(self.frame.gain);
+                                        if let Some(key) = &plot_key {
+                                            plot = plot.automation_key(key.clone());
+                                        }
+                                        plot.show_at(ui, plot_rect);
                                     }
-                                    plot.show_at(ui, plot_rect);
                                 } else {
                                     no_data(ui, look, &words.no_data, plot_rect);
                                 }

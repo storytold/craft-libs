@@ -1,9 +1,11 @@
-//! Waveform and parade plots of level counts.
+//! Waveform, parade and histogram plots on a level graticule.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 use super::words::ScopeWords;
+use crate::ui::histogram::paint::PlotOrientation;
+use crate::ui::histogram::{HistogramAxis, HistogramData, HistogramInks, HistogramLook, paint_bins};
 use craft_behavior::{Metrics, Sense};
 use craft_ui::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role, WordSetCx as _};
 use craft_ui::fonts::FontRef;
@@ -129,6 +131,8 @@ pub struct LevelPlotStyle {
     caption: StyleColor,
     warn: StyleColor,
     tints: [StyleColor; 4],
+    /// The histogram's ribbons, for a plot of a histogram.
+    inks: HistogramInks,
     radius: CornerRadius,
     font: f32,
     height: [f32; 2],
@@ -136,13 +140,24 @@ pub struct LevelPlotStyle {
     gap: f32,
 }
 
-/// A waveform or parade image with a level graticule.
+/// What a [`LevelPlot`] draws inside its graticule.
+#[derive(Clone, Copy)]
+enum LevelContent<'a> {
+    /// A waveform or parade image of level counts.
+    Levels(LevelFrame<'a>),
+    /// A histogram's ribbons, levels bottom to top, as an editor's scopes panel stands its histogram on the
+    /// waveform's scale.
+    Histogram(&'a HistogramData),
+}
+
+/// A waveform or parade image, or a histogram, with a level graticule: lines and numbers at the levels of the scale,
+/// the numbers in the margins at both sides.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct LevelPlot<'a> {
     #[common]
     common: Common,
-    frame: LevelFrame<'a>,
+    content: LevelContent<'a>,
     scale: LevelScale,
     /// Multiplier of the counts' intensity, defaulting to one.
     #[prop(quantity = "gain")]
@@ -156,7 +171,12 @@ pub struct LevelPlot<'a> {
 impl<'a> LevelPlot<'a> {
     /// A level plot for `frame` and `scale`.
     pub fn new(label: impl Into<Label>, frame: LevelFrame<'a>, scale: LevelScale) -> Self {
-        Self { common: Common::new(), frame, scale, gain: 1.0, caption: None }.label(label)
+        Self { common: Common::new(), content: LevelContent::Levels(frame), scale, gain: 1.0, caption: None }.label(label)
+    }
+
+    /// A plot of the histogram `data`, levels bottom to top, on the graticule of `scale`.
+    pub fn histogram(label: impl Into<Label>, data: &'a HistogramData, scale: LevelScale) -> Self {
+        Self { common: Common::new(), content: LevelContent::Histogram(data), scale, gain: 1.0, caption: None }.label(label)
     }
 }
 
@@ -180,6 +200,7 @@ impl Component for LevelPlot<'_> {
             caption: cx.color(colors.text.muted),
             warn: cx.color(colors.status.warn.fg),
             tints: [cx.color(colors.data.red), cx.color(colors.data.green), cx.color(colors.data.blue), cx.color(colors.data.luma)],
+            inks: HistogramInks::new(cx),
             radius: cx.surface(SurfaceKind::Well).radius,
             font: cx.tokens.typography.caption.size,
             height: [row * MIN_ROWS, row * MAX_ROWS],
@@ -198,7 +219,11 @@ impl Component for LevelPlot<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<ScopeWords>();
-        let name = if self.frame.is_waveform() { &words.waveform } else { &words.parade };
+        let name = match self.content {
+            LevelContent::Levels(frame) if frame.is_waveform() => &words.waveform,
+            LevelContent::Levels(_) => &words.parade,
+            LevelContent::Histogram(_) => &words.histogram,
+        };
         access.name(Name::Text(name.as_str().to_owned()));
         if matches!(self.scale, LevelScale::Nits { .. }) {
             access.description(words.nits_axis.as_str().to_owned());
@@ -206,16 +231,14 @@ impl Component for LevelPlot<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let frame = self.frame;
-        if !matches!(frame.channels, 1 | 3 | 4) || frame.columns == 0 || frame.levels == 0 {
-            return;
-        }
-        let Some(len) = frame.columns.checked_mul(frame.channels).and_then(|cells| cells.checked_mul(frame.levels)) else { return };
-        if frame.image_columns().is_none() {
-            return;
-        }
-        if frame.counts.len() != len {
-            return;
+        if let LevelContent::Levels(frame) = self.content {
+            if !matches!(frame.channels, 1 | 3 | 4) || frame.columns == 0 || frame.levels == 0 {
+                return;
+            }
+            let Some(len) = frame.columns.checked_mul(frame.channels).and_then(|cells| cells.checked_mul(frame.levels)) else { return };
+            if frame.image_columns().is_none() || frame.counts.len() != len {
+                return;
+            }
         }
         let style = cx.style;
         let rect = cx.rect;
@@ -226,16 +249,27 @@ impl Component for LevelPlot<'_> {
         let draw = ui.draw();
         draw.fill(&PaintShape::Rect(rect, style.radius), style.well);
 
-        let colours = style.tints.map(|color| color.egui());
-        let key = Revision::of(&(frame.revision, frame.columns, frame.levels, frame.channels, frame.layout, self.gain.to_bits(), colours));
-        let store = TextureStore::<()>::in_context(&cx.ctx, (cx.id, "levels"), TextureStoreOptions::frames());
-        let state = store.state(&cx.ctx, &(), key);
-        let texture =
-            if let TextureState::Ready(texture) = state { texture } else { store.put(&cx.ctx, (), key, level_image(frame, self.gain, colours)) };
         let painter = ui.content_painter(cx);
-        painter.picture(texture.id, plot, texture.uv(), 0.0);
-
-        let parts = if frame.is_waveform() { 1 } else { frame.channels };
+        let parts = match self.content {
+            LevelContent::Levels(frame) => {
+                let colours = style.tints.map(|color| color.egui());
+                let key = Revision::of(&(frame.revision, frame.columns, frame.levels, frame.channels, frame.layout, self.gain.to_bits(), colours));
+                let store = TextureStore::<()>::in_context(&cx.ctx, (cx.id, "levels"), TextureStoreOptions::frames());
+                let state = store.state(&cx.ctx, &(), key);
+                let texture = if let TextureState::Ready(texture) = state {
+                    texture
+                } else {
+                    store.put(&cx.ctx, (), key, level_image(frame, self.gain, colours))
+                };
+                painter.picture(texture.id, plot, texture.uv(), 0.0);
+                if frame.is_waveform() { 1 } else { frame.channels }
+            }
+            LevelContent::Histogram(data) => {
+                let look = if data.is_ribbons() { HistogramLook::Rgb } else { HistogramLook::Tone };
+                paint_bins(&painter, plot, data, look, &style.inks, PlotOrientation { axis: HistogramAxis::LevelsUp, gain: self.gain });
+                1
+            }
+        };
         for channel in 1..parts {
             let x = plot.left() + plot.width() * channel as f32 / parts as f32;
             draw.stroke(&PaintShape::Path(vec![pos2(x, plot.top()), pos2(x, plot.bottom())]), StrokeWidth::Hairline, style.ring);

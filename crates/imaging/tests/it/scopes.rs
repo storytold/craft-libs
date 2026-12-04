@@ -3,11 +3,11 @@
 
 use craft_behavior::EditEvent;
 use craft_imaging::ui::{
-    LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeWords, ToneZone, ToneZones, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
-    video_scope_cells,
+    ChannelColor, HistogramSet, LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeCells, ScopeChannel, ScopeTarget, ScopeWords, ToneZone,
+    ToneZones, VectorscopeFrame, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues, video_scope_cells,
 };
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Shape, pos2, vec2};
 use std::cell::RefCell;
@@ -123,4 +123,73 @@ fn video_scope_cells_stay_nearest_four_by_three_and_inside_the_area() {
     }
     let columns = |cells: &[Rect]| cells.iter().filter(|cell| cell.top() == cells[0].top()).count();
     assert!(columns(&video_scope_cells(wide, 6)) > columns(&video_scope_cells(tall, 6)));
+}
+
+/// The scale numbers a lone histogram cell paints under `cells`.
+fn histogram_cell_numbers(cells: ScopeCells) -> Vec<String> {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(cells);
+            },
+            |ui| {
+                let bins: Vec<u32> = (0..256).map(|level| level % 17 + 1).collect();
+                let channels = [
+                    ScopeChannel::new("red", "Red", ChannelColor::Red, &bins, true),
+                    ScopeChannel::new("green", "Green", ChannelColor::Green, &bins, true),
+                    ScopeChannel::new("blue", "Blue", ChannelColor::Blue, &bins, true),
+                ];
+                let set = HistogramSet::new(&channels);
+                let frame = VideoScopeFrame::new(LevelScale::percent((0.0, 1.0), LevelCodes::Bits8)).histogram(&set);
+                let _ = VideoScopes::new("Scopes", &[VideoScope::Histogram], &frame).show(ui);
+            },
+        )
+    });
+    fixture.settle();
+    fixture.texts().iter().map(|text| text.text.clone()).filter(|text| text.parse::<u32>().is_ok()).collect()
+}
+
+/// An editor's histogram cell (`ScopeCells::Plot`) stands on the level graticule as its waveform does, labelled at
+/// both sides (percent at the start, 8-bit codes at the end), as production's histogram is; the framed card keeps the
+/// bare histogram.
+#[trial]
+fn an_editors_histogram_cell_is_labelled_on_the_level_scale_at_both_sides() {
+    let plot = histogram_cell_numbers(ScopeCells::Plot);
+    assert!(plot.iter().any(|text| text == "100") && plot.iter().any(|text| text == "255"), "both sides labelled: {plot:?}");
+    assert!(histogram_cell_numbers(ScopeCells::Framed).is_empty(), "the framed card's histogram has no scale numbers");
+}
+
+/// The red-dominant outlines and filled circles a vectorscope paints with `targets`, its cloud empty.
+fn vectorscope_reds(targets: Vec<ScopeTarget>) -> (usize, usize) {
+    let mut fixture = Fixture::new(move |ui| {
+        let counts = [0; 16];
+        let frame = VectorscopeFrame::new(&counts, 4, 4, None).targets(&targets);
+        VectorscopePlot::new("Vectorscope", &frame).show(ui);
+    });
+    fixture.settle();
+    let red = |c: egui::Color32| c.a() > 0 && c.r() > 120 && c.g() < 90 && c.b() < 90;
+    let shapes = fixture.frame_shapes();
+    let outlines = shapes
+        .iter()
+        .filter(|shape| match shape {
+            Shape::Rect(rect) => red(rect.stroke.color),
+            Shape::Path(path) => path.closed && matches!(path.stroke.color, egui::epaint::ColorMode::Solid(c) if red(c)),
+            _ => false,
+        })
+        .count();
+    let dots = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if red(circle.fill))).count();
+    (outlines, dots)
+}
+
+/// A target's box takes its hue, as production's colour-bar boxes do; with targets the boxes mark the hues, so the
+/// spokes end in no dot of their own. Without targets the spokes keep their dots.
+#[trial]
+fn a_vectorscope_target_box_takes_its_hue_and_stands_for_the_spoke_dot() {
+    let (boxes, dots) = vectorscope_reds(vec![ScopeTarget::new(0.0, 0.75, "R", true)]);
+    assert!(boxes >= 1, "the red target's box is outlined in red");
+    assert_eq!(dots, 0, "no spoke dot beside the target boxes");
+    let (boxes, dots) = vectorscope_reds(Vec::new());
+    assert_eq!(boxes, 0, "no target, no red box");
+    assert!(dots >= 1, "without targets the red spoke ends in its dot");
 }

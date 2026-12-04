@@ -590,9 +590,18 @@ impl TimelineRuler<'_> {
                 }
             }
         }
+        // A monitor's scrub bar has two short tick lengths and no labels: a major tick, which would carry a label and run
+        // the ruler's whole depth up through the marker lane, is the mid length here and the rest are minor, all
+        // standing in the In/Out band under the markers.
         let ticks = ruler_ticks(axis, rect.width(), ruler_ladder(axis.format.rate.timecode_base(), style.line));
-        let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
-        ui.content_painter(cx).ticks(rect, TickEdge::Bottom, RulerFace::Edge, &marks);
+        let marks: Vec<TickMark> = ticks
+            .iter()
+            .map(|tick| {
+                let rank = if matches!(tick.rank, TickRank::Major) { TickRank::Mid } else { TickRank::Minor };
+                TickMark::new(axis.x_of(tick.at, left) - left, rank)
+            })
+            .collect();
+        ui.content_painter(cx).ticks(band, TickEdge::Bottom, RulerFace::Edge, &marks);
     }
 }
 

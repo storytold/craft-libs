@@ -4,6 +4,7 @@
 pub(crate) mod stories;
 
 use craft_behavior::{IconId, Metrics, PartKey, PointerButton, PressPhase, Sense};
+use craft_theme::Variant;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
@@ -264,8 +265,9 @@ impl<'a> TrimMonitor<'a> {
                             let moving =
                                 side == TrimSide::Both || (index == 0 && side == TrimSide::Outgoing) || (index == 1 && side == TrimSide::Incoming);
                             // The timecodes in the accent, as a monitor's current time; the counters in the trim's tone
-                            // while their side moves.
-                            let mut value = Text::new(text.clone()).role(craft_ui::style::TypeRole::BodyStrong);
+                            // while their side moves. Both are read at a glance while trimming, so they are set in the
+                            // heading role, as an editor's trim readouts are.
+                            let mut value = Text::new(text.clone()).role(craft_ui::style::TypeRole::Heading);
                             value = match (is_shift, moving) {
                                 (false, _) => value.tone(Tone::Accent),
                                 (true, true) => value.tone(tone),
@@ -280,11 +282,10 @@ impl<'a> TrimMonitor<'a> {
                 }
             });
             Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-                let mut play = IconButton::new(IconId::new(if playing_around { "pause" } else { "loop" })).label(if playing_around {
-                    words.pause.clone()
-                } else {
-                    words.play.clone()
-                });
+                // Play Around is one of the row's framed buttons, as the step buttons beside it are.
+                let mut play = IconButton::new(IconId::new(if playing_around { "pause" } else { "loop" }))
+                    .label(if playing_around { words.pause.clone() } else { words.play.clone() })
+                    .variant(Variant::SECONDARY);
                 if let Some(key) = key("playAround") {
                     play = play.automation_key(key);
                 }
@@ -436,7 +437,8 @@ impl Component for TrimDrag {
                 TrimSide::Both => self.pictures[0].union(self.pictures[1]),
             };
             let text = if value > 0 { format!("+{value}") } else { value.to_string() };
-            let run = TextRun::new(&text).role(craft_ui::style::TypeRole::BodyStrong).color(cx.style.ink);
+            // The live shift in the readouts' heading role.
+            let run = TextRun::new(&text).role(craft_ui::style::TypeRole::Heading).color(cx.style.ink);
             let size = ui.draw().layout(&run, area.width()).size();
             ui.draw().text(Rect::from_center_size(pos2(area.center().x, area.bottom() - size.y / 2.0), size), &run);
         }

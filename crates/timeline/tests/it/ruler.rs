@@ -239,6 +239,35 @@ fn a_monitor_ruler_takes_the_hosts_keys_for_its_head_and_marked_ends() {
     assert!(left(1) < left(0) && left(0) < left(2), "the head stands between the In and Out ends");
 }
 
+/// A monitor's ruler has no labels, so its ticks are short, in two lengths, and stand under the marker lane: none runs
+/// the ruler's whole depth, as a timeline ruler's labelled major tick does.
+#[trial]
+fn a_monitor_rulers_ticks_stay_short_under_the_marker_lane() {
+    let tick_heights = |look| {
+        let mut rig = ruler_with(Setup { look, playhead: secs(4.25), ..Setup::default() });
+        let rect = rig.rect();
+        let head = rig.at(secs(4.25), 0.0).x;
+        let heights: Vec<f32> = rig
+            .fixture
+            .frame_shapes()
+            .iter()
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|bounds| bounds.is_finite() && bounds.width() <= 2.5 && bounds.height() > 0.5 && rect.expand(1.0).contains_rect(*bounds))
+            .filter(|bounds| (bounds.center().x - head).abs() > 3.0)
+            .map(|bounds| bounds.height())
+            .collect();
+        (rect.height(), heights)
+    };
+    let (depth, monitor) = tick_heights(RulerLook::Monitor);
+    assert!(!monitor.is_empty(), "the monitor ruler has ticks ({depth} deep)");
+    let tallest = monitor.iter().copied().fold(0.0, f32::max);
+    let shortest = monitor.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(tallest < depth / 2.0, "no monitor tick rises through the marker lane: {tallest} of {depth}");
+    assert!(tallest > shortest, "the monitor ruler keeps two tick lengths");
+    let (depth, timeline) = tick_heights(RulerLook::Timeline);
+    assert!(timeline.iter().copied().fold(0.0, f32::max) > depth / 2.0, "a timeline ruler's major tick runs deep");
+}
+
 impl Ruler {
     fn rect(&self) -> Rect {
         self.fixture.by_label("Time ruler").expect("the ruler").rect

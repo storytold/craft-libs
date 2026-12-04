@@ -176,7 +176,8 @@ pub struct VectorscopeStyle {
 /// in `text.faint`; spokes to R, Y, G, C, B, M, each ending in a dot and its letter in the hue's colour; the skin-tone
 /// line at 23 degrees in `text.muted` (unless off); the cloud as square dots of half-side `radius / (saturations - 1)`
 /// clamped, coloured by hue and saturation at an alpha that grows with the count; the hover target as a circle and a
-/// cross. It never mirrors.
+/// cross. With targets, each is a box in its hue (a weak one smaller, at 45%) and a strong one is captioned in its hue;
+/// they stand for the spokes' dots and letters, which are then left out. It never mirrors.
 ///
 /// **AccessKit.** An image named by the label with the value text of [`VectorscopeFrame::summary`].
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -277,11 +278,12 @@ impl Component for VectorscopePlot<'_> {
             let hue = index as f32 / 6.0;
             let color = scope_hue(hue, 1.0, style.level);
             draw.stroke(&PaintShape::Path(vec![center, point(hue, 1.0)]), StrokeWidth::Hairline, style.spoke);
-            draw.data_fill(&PaintShape::Circle(point(hue, 1.0), SPOKE_DOT), DataColor::new(color));
-            // Captioned targets name the hues themselves: the letters would stand beside their captions.
+            // Captioned targets mark and name the hues themselves, each box in its hue: the spoke's dot and letter would
+            // stand beside their boxes and captions.
             if !frame.targets.is_empty() {
                 continue;
             }
+            draw.data_fill(&PaintShape::Circle(point(hue, 1.0), SPOKE_DOT), DataColor::new(color));
             let runs = [DocRun::new(letter, FontRef::proportional(), style.letter_size, DataColor::new(color))];
             let mut document = DocText::new(&runs);
             document.align = HAlign::Center;
@@ -296,18 +298,15 @@ impl Component for VectorscopePlot<'_> {
             let at = point(target.hue, target.saturation);
             let size = if target.strong { style.target_strong } else { style.target_weak };
             let square = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(size)), CornerRadius::ZERO);
+            // A target's box and caption take its hue, as the colour bars it stands for.
+            let ink = scope_hue(target.hue, 1.0, style.level);
             draw.faded(if target.strong { 1.0 } else { WEAK_TARGET_ALPHA }, |draw| {
-                draw.stroke(&square, StrokeWidth::Medium, style.ring);
+                draw.stroke(&square, StrokeWidth::Medium, DataColor::new(ink));
             });
             if target.strong {
-                let runs = [DocRun::new(
-                    target.label.as_str(),
-                    FontRef::proportional(),
-                    style.letter_size,
-                    DataColor::new(scope_hue(target.hue, 1.0, style.level)),
-                )];
+                let runs = [DocRun::new(target.label.as_str(), FontRef::proportional(), style.letter_size, DataColor::new(ink))];
                 let text = painter.layout(&DocText::new(&runs));
-                paint_label(&painter, rect, at + vec2(size / 2.0, -text.size().y / 2.0), &text, scope_hue(target.hue, 1.0, style.level));
+                paint_label(&painter, rect, at + vec2(size / 2.0, -text.size().y / 2.0), &text, ink);
             }
         }
         if let Some([hue, saturation]) = frame.hover {

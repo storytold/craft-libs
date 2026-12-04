@@ -107,3 +107,21 @@ fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
     assert!(got.iter().any(|(_, e)| matches!(e, DragEvent::Cancel)));
     assert!(!got.iter().any(|(_, e)| matches!(e, DragEvent::Commit(_))));
 }
+
+/// The trim readouts are read at a glance while trimming: the timecodes and shift counters are set larger than the
+/// buttons' captions under them.
+#[trial]
+fn the_trim_readouts_are_set_larger_than_the_button_captions() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = TrimMonitor::new("Trim", TrimPicture::new(None, "Left"), TrimPicture::new(None, "Right"), TrimSide::Both, TrimKind::Roll)
+            .counters(("00:00:04:22".into(), "+7".into(), "-7".into(), "00:00:04:23".into()))
+            .show(ui);
+    });
+    fixture.room(vec2(800.0, 400.0)).settle();
+    let height = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.height()).unwrap_or_default();
+    let caption = height("+1");
+    assert!(caption > 0.0, "the +1 button's caption is painted");
+    for readout in ["00:00:04:22", "+7", "00:00:04:23"] {
+        assert!(height(readout) > caption, "{readout} is larger than the button captions");
+    }
+}

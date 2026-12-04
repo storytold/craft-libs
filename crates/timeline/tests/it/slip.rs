@@ -35,3 +35,26 @@ fn the_slip_four_up_scales_down_on_a_short_canvas_and_neighbours_sit_over_the_ou
     }
     assert!(short[1].width() < tall[1].width());
 }
+
+/// The slip shows as one composite picture: a black plate behind the four frames, across the monitor and clear of the
+/// frames above and below, as an editor's slip overlay stands in the monitor's picture.
+#[trial]
+fn the_slip_frames_stand_on_one_black_plate_taller_than_they_are() {
+    let mut fixture = Fixture::new(|ui| {
+        let frame = |name| SlipFrame::new(None, "00:00:00:00", name);
+        SlipMonitor::new("Slip monitor", frame("Previous"), frame("In"), frame("Out"), frame("Next")).automation_key("slipMonitor").show(ui);
+    });
+    fixture.room(vec2(600.0, 500.0)).settle();
+    let (_, slots) = monitor(500.0);
+    let frames = slots.iter().fold(Rect::NOTHING, |all, slot| all.union(*slot));
+    let plates: Vec<Rect> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::BLACK => Some(rect.rect),
+            _ => None,
+        })
+        .filter(|plate| plate.contains_rect(frames))
+        .collect();
+    assert!(plates.iter().any(|plate| plate.height() > frames.height()), "a black plate holds the frames: {plates:?} around {frames:?}");
+}

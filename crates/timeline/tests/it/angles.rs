@@ -98,3 +98,25 @@ fn angle_grid_reports_a_secondary_activation_apart_from_a_press() {
     assert_eq!(seen.borrow().0, vec![2], "a primary click is a press");
     assert_eq!(seen.borrow().1.len(), 3, "and no secondary activation");
 }
+
+/// The Record chip stands in the view's top start corner a regular pad in, as production's did: where the grid
+/// letterboxes its picture it stays in that corner, off the picture.
+#[trial]
+fn the_record_chip_stands_a_pad_in_from_the_views_corner() {
+    let mut fixture = Fixture::new(|ui| {
+        let cells: Vec<_> = ["A", "B", "C", "D"].into_iter().map(AngleCell::new).collect();
+        let mut armed = false;
+        let _ = AngleGrid::new("Angles", &cells, 2, 2)
+            .picture((egui::TextureId::default(), egui::vec2(1920.0, 1080.0)))
+            .record(craft_ui::contract::Bind::bound(&mut armed))
+            .show(ui);
+    });
+    fixture.room(egui::vec2(400.0, 600.0)).settle();
+    let grid = fixture.by_label("Angles").expect("the grid").rect;
+    let picture_top = grid.center().y - grid.width() * 1080.0 / 1920.0 / 2.0;
+    assert!(picture_top > grid.top() + 1.0, "the trial's grid letterboxes its picture");
+    let chip = fixture.by_label("Record").expect("the Record chip").rect;
+    let (down, across) = (chip.top() - grid.top(), chip.left() - grid.left());
+    assert!(down > 4.0 && (down - across).abs() < 0.5, "a pad in from the view's corner, more than a caption's tight gap: {chip:?} in {grid:?}");
+    assert!(chip.bottom() <= picture_top, "off the letterboxed picture: {chip:?}, picture from {picture_top}");
+}
