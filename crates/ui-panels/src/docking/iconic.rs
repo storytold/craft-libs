@@ -87,7 +87,9 @@ impl IconicSizes {
     /// room between icon and name, and the widest of `names` in the names' type role, and at least
     /// [`labels`](Self::labels), so the names show at all. Rounded up to a whole point. Before the root viewport's first
     /// pass egui has no fonts to measure with, and the width is `labels`. An app that collapses a column with its
-    /// panels' names showing starts it at this width (`Action::resize_iconic`).
+    /// panels' names showing starts it at this width (`Action::resize_iconic`). It is the column's own width
+    /// (`Column::iconic_width`), which a card ([`DockConfig::column_cards`](super::DockConfig::column_cards)) holds
+    /// whole: the dock places a card that much wider, by its inset ([`DockSizes::card_inset`]).
     pub fn named_width<S: AsRef<str>>(&self, cx: &StyleCx<'_>, names: impl IntoIterator<Item = S>) -> f32 {
         if cx.frame_ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT) == 0 {
             return self.labels.ceil();
