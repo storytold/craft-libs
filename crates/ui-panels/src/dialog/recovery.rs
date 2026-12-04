@@ -5,7 +5,10 @@ use super::host::{DialogResult, FieldRefusal, StackDialog};
 use super::prompt::{Prompt, Reply, apply_to_all, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
 use super::words::DialogWords;
-use crate::contract::{Bind, NoValue, Outcome};
+use crate::choice::{Radio, RadioGroup};
+use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::display::{Shade, Text};
+use crate::layout_components::Stack;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::DialogRole;
@@ -69,8 +72,8 @@ impl RecoveredDocument {
     }
 }
 
-/// What the user chose for one document. Closing the dialog (Escape, the close action) is `DialogResult::Cancel`:
-/// the copy stays and is offered again at the next launch.
+/// What the user chose for one document. Closing the dialog (Escape, the close action, the session list's Not Now) is
+/// `DialogResult::Cancel`: the copies stay and are offered again at the next launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -90,6 +93,8 @@ pub struct RecoveryChoice {
     pub answer: RecoveryAnswer,
     /// Apply the answer to every remaining document (the Apply to All box was ticked).
     pub apply_to_all: bool,
+    /// The document answered, by its place in the documents given: the row chosen in the session list, else 0.
+    pub document: usize,
 }
 
 /// What the recovery dialog reports: its response, how it closed and the answer given.
@@ -113,14 +118,33 @@ impl Outcome for RecoveryOutput {
     }
 }
 
-/// Recover Unsaved Work, one document at a time: a prompt saying when the document was autosaved, with Discard and
-/// Recover (the accepting answer). Escape and the close action keep the copy for the next launch. The app enqueues
-/// the first document at `StartupStage::Recovery` and opens the next after taking each answer.
+/// How the recovery dialog offers the documents an earlier run left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    /// One document at a time, with Apply to All while more wait (`RecoveryDialog::new`).
+    OneByOne,
+    /// Every document in one dialog: a list to choose from and a Not Now answer (`RecoveryDialog::sessions`).
+    SessionList,
+}
+
+/// Recover Unsaved Work: a prompt saying when a document was autosaved, with Discard and Recover (the accepting
+/// answer). Escape and the close action keep the copies for the next launch. It comes in two variants:
+///
+/// - One document at a time (`new`): the app enqueues the first document at `StartupStage::Recovery` and opens the
+///   next after taking each answer; Apply to All shows while more wait.
+/// - The session list (`sessions`), FilmCraft's: one dialog for every document, which lists them under the chosen
+///   one's message when there are several, and adds Not Now, which closes it and keeps every copy. The answer names
+///   the chosen row (`RecoveryChoice::document`); after a Discard the app opens the list of those left.
 #[derive(crate::contract::Pattern)]
 #[pattern(dialog)]
 pub struct RecoveryDialog {
     id: DialogId,
-    document: RecoveredDocument,
+    /// The first document offered; `more` holds the rest of the session list.
+    first: RecoveredDocument,
+    more: Vec<RecoveredDocument>,
+    offer: Offer,
+    /// The document the answer is for, by its place in the documents given.
+    chosen: usize,
     choice: RecoveryAnswer,
     open: bool,
     /// The documents still waiting, this one included: the Apply to All box shows while it is above 1.
@@ -130,64 +154,125 @@ pub struct RecoveryDialog {
 }
 
 impl RecoveryDialog {
-    /// A dialog offering to recover `document`.
+    /// A dialog offering to recover `document`, one document at a time.
     pub fn new(document: RecoveredDocument) -> Self {
-        Self { id: dialog_id("recovery"), document, choice: RecoveryAnswer::Recover, open: true, remaining: 1, apply_to_all: false }
+        Self {
+            id: dialog_id("recovery"),
+            first: document,
+            more: Vec::new(),
+            offer: Offer::OneByOne,
+            chosen: 0,
+            choice: RecoveryAnswer::Recover,
+            open: true,
+            remaining: 1,
+            apply_to_all: false,
+        }
     }
 
-    /// The documents still waiting, this one included; the Apply to All box shows while it is above 1.
+    /// The session-list variant offering every one of `documents`, the first chosen; `None` when there are none.
+    pub fn sessions(documents: impl IntoIterator<Item = RecoveredDocument>) -> Option<Self> {
+        let mut documents = documents.into_iter();
+        let first = documents.next()?;
+        Some(Self { more: documents.collect(), offer: Offer::SessionList, ..Self::new(first) })
+    }
+
+    /// The documents still waiting, this one included; the Apply to All box shows while it is above 1. The session
+    /// list shows every document instead.
     #[must_use]
     pub fn remaining(mut self, n: usize) -> Self {
         self.remaining = n;
         self
     }
 
-    /// The document asked about; the app reads its key with the answer.
+    /// The document asked about, the chosen row of the session list; the app reads its key with the answer.
     pub fn document(&self) -> &RecoveredDocument {
-        &self.document
+        self.at(self.chosen)
     }
 }
 
 impl RecoveryDialog {
+    /// The documents offered, in the order given.
+    fn documents(&self) -> impl Iterator<Item = &RecoveredDocument> {
+        std::iter::once(&self.first).chain(&self.more)
+    }
+
+    /// The document at `place`, the first one past the end.
+    fn at(&self, place: usize) -> &RecoveredDocument {
+        place.checked_sub(1).and_then(|at| self.more.get(at)).unwrap_or(&self.first)
+    }
+
     /// Whether the Apply to All box shows: more documents wait after this one.
     fn offers_apply_to_all(&self) -> bool {
-        self.remaining > 1
+        self.offer == Offer::OneByOne && self.remaining > 1
     }
 
     /// The choice for `answer`; the box counts only while it shows.
     fn choice(&self, answer: RecoveryAnswer, ticked: bool) -> RecoveryChoice {
-        RecoveryChoice { answer, apply_to_all: ticked && self.offers_apply_to_all() }
+        RecoveryChoice { answer, apply_to_all: ticked && self.offers_apply_to_all(), document: self.chosen }
     }
 
-    /// Shows the offer; `hosted` holds the open state and the Apply to All box in the dialog's own fields, else in
-    /// memory.
+    /// Shows the offer; `hosted` holds the open state, the chosen row and the Apply to All box in the dialog's own
+    /// fields, else in memory.
     fn present(&mut self, ui: &mut Ui, hosted: bool) -> RecoveryOutput {
         let env = Env::of(ui);
         let words = env.words::<DialogWords>();
-        let age = env.relative_age(self.document.age.as_secs(), AgeStyle::Long);
-        let message = words.recovery_message.fill(&[("name", self.document.name.as_str()), ("age", age.as_str())]);
-        let reason = self.document.blocked.clone().map(|reason| Label::from_cow(reason.into()));
-        let replies = vec![
-            Reply::plain(words.recovery_discard.clone(), DialogRole::Alternate),
-            Reply::plain(words.recovery_recover.clone(), DialogRole::Accept).enabled(reason.is_none(), reason),
-        ];
+        let chosen_memory = self.id.with("chosen");
+        if !hosted {
+            self.chosen = ui.data(|data| data.get_temp(chosen_memory)).unwrap_or(self.chosen);
+        }
+        self.chosen = self.chosen.min(self.more.len());
+        let document = self.at(self.chosen).clone();
+        let age = env.relative_age(document.age.as_secs(), AgeStyle::Long);
+        let message = words.recovery_message.fill(&[("name", document.name.as_str()), ("age", age.as_str())]);
+        let reason = document.blocked.clone().map(|reason| Label::from_cow(reason.into()));
+        let mut replies = vec![Reply::plain(words.recovery_discard.clone(), DialogRole::Alternate)];
+        if self.offer == Offer::SessionList {
+            replies.push(Reply::plain(words.recovery_later.clone(), DialogRole::Cancel));
+        }
+        replies.push(Reply::plain(words.recovery_recover.clone(), DialogRole::Accept).enabled(reason.is_none(), reason));
+        let recover_at = replies.len() - 1;
         let mut prompt = Prompt::new(words.recovery_title.clone(), message).answers(buttons(&env, replies)).dismissable();
-        if self.document.protected {
+        if document.protected {
             prompt = prompt.paragraph(words.recovery_protected.clone());
         }
-        if let Some(note) = &self.document.note {
+        if let Some(note) = &document.note {
             prompt = prompt.paragraph(note.clone());
         }
-        if let Some(location) = &self.document.location {
+        if let Some(location) = &document.location {
             prompt = prompt.note(location.clone());
         }
+        let mut picked = self.chosen;
         let mut ticked = hosted && self.apply_to_all;
-        prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
+        if self.offer == Offer::SessionList {
+            if !self.more.is_empty() {
+                let rows: Vec<String> = self
+                    .documents()
+                    .map(|row| {
+                        let age = env.relative_age(row.age.as_secs(), AgeStyle::Long);
+                        words.recovery_session.fill(&[("name", row.name.as_str()), ("age", age.as_str())])
+                    })
+                    .collect();
+                let n = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+                let heading = words.recovery_sessions.text(n, &env.format().integer(n));
+                prompt = session_list(prompt, heading, rows, &mut picked);
+            }
+        } else {
+            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
+        }
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
         }
         let shown = prompt.show(ui);
-        let answer = shown.picked.map(|at| if at == 0 { RecoveryAnswer::Discard } else { RecoveryAnswer::Recover });
+        // A row picked this pass shows its message from the next, which the pick requests.
+        self.chosen = picked;
+        if !hosted {
+            ui.data_mut(|data| data.insert_temp(chosen_memory, picked));
+        }
+        let answer = shown.picked.and_then(|at| match at {
+            0 => Some(RecoveryAnswer::Discard),
+            at if at == recover_at => Some(RecoveryAnswer::Recover),
+            _ => None,
+        });
         let answer = answer.map(|answer| self.choice(answer, ticked));
         RecoveryOutput { response: shown.response, closed: shown.closed, answer }
     }
@@ -197,6 +282,27 @@ impl RecoveryDialog {
     pub fn show(mut self, ui: &mut Ui) -> RecoveryOutput {
         self.present(ui, false)
     }
+}
+
+/// Adds the session list under `prompt`'s message: `heading`, then one radio per row of `rows` over `picked`, the
+/// chosen row's place, which a pick this pass changes.
+fn session_list<'a>(prompt: Prompt<'a>, heading: String, rows: Vec<String>, picked: &'a mut usize) -> Prompt<'a> {
+    let chosen = *picked;
+    prompt.extras(move |ui| {
+        Stack::new().id_salt("sessions").show(ui, |ui, _| {
+            Text::new(heading.clone()).shade(Shade::Muted).show(ui);
+            let group = RadioGroup::new(heading.clone(), Bind::given(chosen)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for (place, row) in rows.iter().enumerate() {
+                        Radio::new(place).label(row.clone()).show(ui);
+                    }
+                });
+            });
+            if let Some(place) = group.output.value().copied() {
+                *picked = place;
+            }
+        });
+    })
 }
 
 impl StackDialog for RecoveryDialog {
@@ -214,29 +320,38 @@ impl StackDialog for RecoveryDialog {
 
     /// The chosen answer, Recover by default; `None` for Recover while recovery is blocked.
     fn confirm(&mut self, _: &Context) -> Option<RecoveryChoice> {
-        (self.choice != RecoveryAnswer::Recover || self.document.blocked.is_none()).then(|| self.choice(self.choice, self.apply_to_all))
+        (self.choice != RecoveryAnswer::Recover || self.document().blocked.is_none()).then(|| self.choice(self.choice, self.apply_to_all))
     }
 
-    /// `choice`, the answer OK gives.
+    /// `choice`, the answer OK gives, and in the session list `document`, the chosen row's key.
     fn json_fields(&self) -> Option<Value> {
         let mut fields = json!({ "choice": self.choice });
         if self.offers_apply_to_all() {
             fields["applyToAll"] = Value::Bool(self.apply_to_all);
         }
+        if self.offer == Offer::SessionList {
+            fields["document"] = Value::String(self.document().key.clone());
+        }
         Some(fields)
     }
 
-    /// `choice` takes `recover` (not while recovery is blocked) or `discard`.
+    /// `choice` takes `recover` (not while recovery is blocked) or `discard`; in the session list `document` takes the
+    /// key of a listed document.
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
         if field == "applyToAll" && self.offers_apply_to_all() {
             self.apply_to_all = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+            return Ok(());
+        }
+        if field == "document" && self.offer == Offer::SessionList {
+            let place = value.as_str().and_then(|key| self.documents().position(|document| document.key == key));
+            self.chosen = place.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
             return Ok(());
         }
         if field != "choice" {
             return Err(FieldRefusal::Unknown.message(field));
         }
         match serde_json::from_value::<RecoveryAnswer>(value.clone()) {
-            Ok(choice) if choice != RecoveryAnswer::Recover || self.document.blocked.is_none() => {
+            Ok(choice) if choice != RecoveryAnswer::Recover || self.document().blocked.is_none() => {
                 self.choice = choice;
                 Ok(())
             }
