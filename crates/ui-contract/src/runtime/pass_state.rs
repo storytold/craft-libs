@@ -17,6 +17,10 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+/// Identity of one context's pass state, without a reference back to egui's context.
+#[derive(Clone, Default)]
+pub(crate) struct ContextOwner(Arc<()>);
+
 /// A service the pipeline touches on every run: a field of [`PassState`].
 pub(crate) trait PassLocal: Sized + 'static {
     fn cell(state: &PassState) -> &RefCell<Self>;
@@ -31,6 +35,7 @@ macro_rules! pass_state {
         /// The pass-local services of one context, one cell each, so two of them may be borrowed at once.
         #[derive(Default)]
         pub(crate) struct PassState {
+            owner: ContextOwner,
             $($(#[$service_attr])* $service: RefCell<$service_ty>,)*
             $($record: RefCell<PerViewport<$record_ty>>,)*
             $($stamped: RefCell<PerViewport<Stamped<$stamped_ty>>>,)*
@@ -216,6 +221,26 @@ pub(crate) fn in_component_tree() -> bool {
 
 fn bound(ctx: &Context) -> bool {
     RUNNING.is_set() && RUNNING.with(|entry| entry.ctx == *ctx)
+}
+
+/// Gives an environment its context's identity, not ownership of the context.
+pub(crate) fn context_owner(ctx: &Context) -> ContextOwner {
+    with_state(ctx, |state| state.owner.clone())
+}
+
+/// Routes a detached environment's read to its context on this thread, if held here. An unrelated nested context
+/// is never a substitute. The caller only records the read; it must not start or end a pass here.
+pub(crate) fn with_held_context(owner: &ContextOwner, read: impl FnOnce(&Context)) {
+    let ours = |entry: &Held| Arc::ptr_eq(&owner.0, &entry.state.owner.0);
+    if RUNNING.is_set() && RUNNING.with(ours) {
+        RUNNING.with(|entry| read(&entry.ctx));
+    } else {
+        HELD.with(|held| {
+            if let Some(entry) = held.borrow().entries.iter().find(|entry| ours(entry)) {
+                read(&entry.ctx);
+            }
+        });
+    }
 }
 
 /// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
