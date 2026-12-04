@@ -583,6 +583,36 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
 }
 
 #[trial]
+fn a_small_scrubby_zoom_drag_zooms_a_little_at_any_speed_and_a_still_press_still_steps() {
+    // From a press at the centre, move by `by` in `steps` frames of `dt` seconds and release: the zoom factor.
+    let gesture = |by: egui::Vec2, steps: usize, dt: f64| {
+        let tool = ZoomTool::new(options(|o| (o.animated_zoom, o.scrubby_zoom) = (true, true)));
+        let mut rig = Rig::new(tool, |room| turned(room, 0.0, false));
+        let (at, device) = (rig.centre(), rig.device());
+        rig.press(at);
+        rig.drag_to(at, at + by, steps, dt);
+        rig.release(at + by, dt);
+        rig.device() / device
+    };
+    let click = gesture(egui::Vec2::ZERO, 1, FRAME);
+    assert!(click > 1.0, "a still press steps in: {click}");
+    let nudged = gesture(egui::vec2(0.5, 0.5), 1, FRAME);
+    assert!((nudged - click).abs() < 1e-9, "a press within a point is still a click: {nudged} against {click}");
+    for across in [2.0, 3.0, 9.0] {
+        // A quick drag, and one slower than the hold's delay.
+        for (steps, dt) in [(1, FRAME), (9, 0.05)] {
+            let zoomed = gesture(egui::vec2(across, 0.0), steps, dt);
+            // The issue's bound: a 2 to 9 point drag from 100% ends between 102% and 110%.
+            assert!((1.02..1.10).contains(&zoomed) && zoomed < click, "a {across} point drag over {steps} frames zooms in a little: {zoomed}");
+            let out = gesture(egui::vec2(-across, 0.0), steps, dt);
+            assert!(out < 1.0 && out > 1.0 / click, "a {across} point drag left zooms out less than a click step: {out}");
+        }
+    }
+    let vertical = gesture(egui::vec2(0.0, 4.0), 9, 0.05);
+    assert!((vertical - 1.0).abs() < 1e-9, "a small vertical move neither zooms nor steps: {vertical}");
+}
+
+#[trial]
 fn space_then_shift_turns_the_view_only_where_the_app_asks_for_it() {
     let shift = Mods { shift: true, ..Mods::NONE };
     let cmd_shift = Mods { cmd: true, shift: true, ..Mods::NONE };
