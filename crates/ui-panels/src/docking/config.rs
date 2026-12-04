@@ -104,6 +104,8 @@ pub struct DockConfig {
     /// single titled panel does; the panels are shown from a rail or a menu instead. Closing follows
     /// `tab_close_buttons`.
     pub titled_headers: bool,
+    /// Centers the title and moves Close to the trailing slot of a titled group header.
+    pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a
@@ -150,6 +152,7 @@ impl Default for DockConfig {
             flush_docks: false,
             tab_close_buttons: false,
             titled_headers: false,
+            centered_titled_headers: false,
             wheel_selects_tabs: false,
             tab_look: PanelTabLook::Plain,
             native_windows: true,
@@ -307,6 +310,13 @@ impl DockConfig {
     #[must_use]
     pub fn titled_headers(mut self, on: bool) -> Self {
         self.titled_headers = on;
+        self
+    }
+
+    /// Centers the title of a group when titled headers are enabled.
+    #[must_use]
+    pub fn centered_titled_headers(mut self, on: bool) -> Self {
+        self.centered_titled_headers = on;
         self
     }
 
