@@ -408,7 +408,7 @@ pub fn start(
     let viewport = WindowHost::of(ctx).viewport_of(source).unwrap_or_else(|| pass::current_viewport(ctx));
     let began = pass::root_frame_nr(ctx);
     board(ctx, |board| {
-        if board.session.is_none() {
+        if board.session.as_ref().is_none_or(|session| session.taken) {
             let buttons = pointer::buttons_of(ctx, viewport);
             let button = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
                 .into_iter()
@@ -437,7 +437,8 @@ pub fn start(
                 last_pointer: None,
                 refused: None,
             });
-            board.ended = None;
+            // The end of the last drag stays readable until the frame after it, which may be this drag's first.
+            board.ended = board.ended.take().filter(|ended| ended.frame + 1 >= began);
             board.started += 1;
         }
     });
@@ -584,7 +585,7 @@ fn os_files(ctx: &Context) {
     let window_winner = PerViewport::<Targets>::with(ctx, viewport, |targets| targets.winner_window && targets.pointer == position);
     let mut repaint = false;
     board(ctx, |board| match &mut board.session {
-        None if hovering || !seen.dropped.is_empty() => {
+        session if session.as_ref().is_none_or(|session| session.taken) && (hovering || !seen.dropped.is_empty()) => {
             let has_drop = !seen.dropped.is_empty();
             if has_drop {
                 repaint = true;
@@ -594,7 +595,8 @@ fn os_files(ctx: &Context) {
             session.dropped_at = position.filter(|_| has_drop);
             session.waiting_for_pointer = has_drop && !positioned;
             board.session = Some(session);
-            board.ended = None;
+            // As for a drag a component starts: the end of the last drag stays readable until the frame after it.
+            board.ended = board.ended.take().filter(|ended| ended.frame + 1 >= frame);
             board.started += 1;
         }
         Some(session) if session.os => {
@@ -1087,8 +1089,11 @@ pub(crate) fn end_pass(ctx: &Context) {
             if let Some((_, refused)) = refused {
                 session.refused = refused;
             }
-            let expired =
-                session.released.is_some_and(|released| frame > released + 1 || (is_source && session.local_release.is_some() && frame > released));
+            // A drop a target took ends the session at the source's end hook in the frame it was taken, so a drag started
+            // in the next frame runs.
+            let expired = session.released.is_some_and(|released| {
+                frame > released + 1 || (is_source && frame > released && (session.taken || session.local_release.is_some()))
+            });
             let ended_here = is_source && !held && session.released.is_none();
             if expired || (ended_here && !foreign_target && !take_local) {
                 // A release no target took: the source reads it as a drag that ended where it was let go.

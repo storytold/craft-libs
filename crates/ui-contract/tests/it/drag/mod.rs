@@ -415,6 +415,96 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
     assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the operation once");
 }
 
+/// A drag that starts in the frame after another window's target took the last drop runs: the taken session ends in
+/// the frame it was taken.
+#[trial]
+fn a_drag_starts_in_the_frame_after_another_windows_target_took_the_last_drop() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+            });
+        });
+    };
+    let over = Pos2::new(350.0, 135.0);
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    let drag = |frame: &dyn Fn(Vec<egui::Event>)| {
+        for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+            frame(vec![moved(to)]);
+        }
+        frame(vec![]);
+        frame(vec![release(over)]);
+    };
+    drag(&frame);
+    // The other window takes the drop in this frame; the next drag starts in the frame after it.
+    frame(vec![moved(from), press(from)]);
+    drag(&frame);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let seen = seen.borrow();
+    assert_eq!(seen.dropped, vec![(7, DropOperation::Move), (7, DropOperation::Move)], "both drags dropped on the other window's target");
+    let ops: Vec<_> = seen.ended.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ops, vec![Some(DropOperation::Move), Some(DropOperation::Move)], "the source saw each drag's operation once");
+}
+
+/// A drag from a child window starts in the frame after the root window's target took the last drop, with the child
+/// shown before the root's target.
+#[trial]
+fn a_drag_starts_after_the_root_took_the_last_drop_with_the_source_child_shown_first() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(vec![], events, |ui| {
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(other_ui, CHIP);
+            });
+            Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+        });
+    };
+    let over = SLOT.center() - Vec2::new(100.0, 100.0);
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    let drag = |frame: &dyn Fn(Vec<egui::Event>)| {
+        for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+            frame(vec![moved(to)]);
+        }
+        frame(vec![]);
+        frame(vec![release(over)]);
+    };
+    drag(&frame);
+    // The root takes the drop after the child's end hook; the next drag starts in the frame after it.
+    frame(vec![moved(from), press(from)]);
+    drag(&frame);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let seen = seen.borrow();
+    assert_eq!(seen.dropped, vec![(7, DropOperation::Move), (7, DropOperation::Move)], "both drags dropped on the root window's target");
+    let ops: Vec<_> = seen.ended.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ops, vec![Some(DropOperation::Move), Some(DropOperation::Move)], "the source saw each drag's operation once");
+}
+
 /// A release over a target in another window holds the session for that window's pass; when the target is gone by
 /// then and the pointer has moved on, the source still reads the end at the point the button went up.
 #[trial]
