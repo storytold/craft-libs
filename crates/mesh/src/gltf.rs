@@ -1429,7 +1429,7 @@ fn normalized(q: [f64; 4]) -> [f64; 4] {
 /// The tolerance lets a rotation written with `f32` digits (unit length to about 1e-7) match
 /// its placement once normalized, at any scale.
 fn same_placement(a: &[f64; 16], b: &[f64; 16]) -> bool {
-    a.chunks_exact(4).zip(b.chunks_exact(4)).all(|(x, y)| {
+    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).all(|(x, y)| {
         let size = x.iter().chain(y).fold(0.0_f64, |m, v| m.max(v.abs()));
         x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-6 * (1.0 + size))
     })
