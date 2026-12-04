@@ -692,6 +692,8 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
+    keep_decimals: bool,
     /// The labelled marks of a range row's slider.
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
@@ -765,6 +767,11 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row writes every decimal of its step, zeros included.
+    pub(crate) fn keeps_decimals(&self) -> bool {
+        self.keep_decimals
     }
 
     /// The labelled marks of a range row's slider.
@@ -1293,6 +1300,15 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// For a [`ParamKind::Number`] row: in an app whose fields write their step's decimals
+    /// ([`NumberPrecision::Stepped`](crate::text::NumberPrecision::Stepped)), the row writes each of them, zeros
+    /// included ("0.0 dB" by tenths), where a form's number rows otherwise trim their trailing zeros ("0 dB").
+    #[must_use]
+    pub fn keep_decimals(mut self) -> Self {
+        self.options.get_or_insert_default().keep_decimals = true;
         self
     }
 

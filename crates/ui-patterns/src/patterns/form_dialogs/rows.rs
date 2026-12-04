@@ -1149,7 +1149,9 @@ impl<'p> Pass<'p> {
             let mut field = match (option.length(), option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
-                (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, written(ui, self.shaded, Some(step))),
+                (None, codec) => {
+                    line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, written(ui, self.shaded, Some(step), line))
+                }
             }
             .step(step);
             if let Some(key) = &line.automation_key {
@@ -1198,7 +1200,7 @@ impl<'p> Pass<'p> {
                     *decimals,
                     Some(chosen.kind),
                     None,
-                    written(ui, self.shaded, Some(*step / factor)),
+                    written(ui, self.shaded, Some(*step / factor), line),
                 )
                 .step(*step / factor)
                 .id_salt("field");
@@ -1511,7 +1513,7 @@ impl<'p> Pass<'p> {
         }
         let nested = line.nested;
         let scroll_after = line.param.option().options_scroll_after();
-        let option_prefix =if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
+        let option_prefix = if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
         let group = group.show(ui, |ui, cx| {
             let mut radios = |ui: &mut Ui| {
                 for (at, (id, label)) in options.iter().enumerate() {
@@ -1741,8 +1743,7 @@ impl<'p> Pass<'p> {
                     _ => point,
                 };
                 for (axis, name) in names.iter().enumerate() {
-                    let field =
-                        number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
+                    let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
                     let shown = field.show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
@@ -1853,7 +1854,7 @@ impl<'p> Pass<'p> {
                     None => {}
                 }
                 let field =
-                    line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, written(ui, self.shaded, None)).range(range.clone());
+                    line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, written(ui, self.shaded, None, line)).range(range.clone());
                 let field = field.id_salt("field").enabled(self.work.number(line.key).is_some());
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
@@ -2030,23 +2031,25 @@ enum Written {
     Trimmed,
     /// Every one of the row's, zeros included ("0.50").
     Every,
-    /// As a drag number moving by `step`: every decimal the step has, zeros included, and up to two more where the
-    /// number has them, within the row's ("100" and "23.98" by ones, "0.0" by tenths).
-    Drag(f64),
+    /// As a drag number moving by `step` (the row's decimals without one): the places the step has and up to two more
+    /// where the number has them, within the row's, trailing zeros trimmed ("100", "23.98", "95.5") unless the row
+    /// `keep`s the step's ("0.0" by tenths, [`Param::keep_decimals`]).
+    Drag { step: Option<f64>, keep: bool },
 }
 
 /// The places past the step's that a drag number writes where its number has them.
 const FINER_PLACES: usize = 2;
 
 /// How a number row moving by `step` writes its decimals: every one on a shaded card, as a document dialog does; as a
-/// drag number in an app whose fields write the decimals of their step ([`NumberPrecision::Stepped`]), which the row's
-/// own codec would otherwise trim; else the fewest that show it. A row with no step writes every one in such an app.
-fn written(ui: &Ui, shaded: bool, step: Option<f64>) -> Written {
-    match (shaded, Env::of(ui).get::<NumberPrecision>() == NumberPrecision::Stepped, step) {
-        (true, _, _) => Written::Every,
-        (false, true, Some(step)) => Written::Drag(step),
-        (false, true, None) => Written::Every,
-        (false, false, _) => Written::Trimmed,
+/// drag number in an app whose fields write the decimals of their step ([`NumberPrecision::Stepped`]), which a
+/// stepped field would otherwise write in full; else the fewest that show it.
+fn written(ui: &Ui, shaded: bool, step: Option<f64>, line: &Line<'_>) -> Written {
+    if shaded {
+        Written::Every
+    } else if Env::of(ui).get::<NumberPrecision>() == NumberPrecision::Stepped {
+        Written::Drag { step, keep: line.param.option().keeps_decimals() }
+    } else {
+        Written::Trimmed
     }
 }
 
@@ -2065,9 +2068,12 @@ fn bound_field(
         let codec = NumberCodec::new(units.reader(unit), decimals as usize);
         match written {
             Written::Every if decimals > 0 => codec.fixed(),
-            Written::Drag(step) => {
-                let least = decimals_for_step(step);
-                codec.at_most(least + FINER_PLACES).at_least(least)
+            Written::Drag { step, keep } => {
+                let (places, codec) = match step {
+                    Some(step) => (decimals_for_step(step), codec.at_most(decimals_for_step(step) + FINER_PLACES)),
+                    None => (decimals as usize, codec),
+                };
+                codec.at_least(if keep { places } else { 0 })
             }
             Written::Every | Written::Trimmed => codec,
         }
