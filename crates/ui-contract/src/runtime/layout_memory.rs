@@ -1495,6 +1495,10 @@ pub(crate) mod guard {
         // Caches: equal inputs give equal values, whichever run fills them.
         ("primitives::text::TextMemo", "text layouts: a bounded cache keyed by the layout inputs and egui's font-cache generation"),
         ("style::cache::StyleCache", "style cache"),
+        (
+            "contract::cx::measure::KeptMeasures",
+            "kept measures: cache keyed by the component, the caller's key, the proposal, room, scope, resolved props and egui's font-cache revision",
+        ),
         ("style::replacements::Frozen", "frozen style replacements: cache"),
         ("runtime::env::tokens::RootTokenCache", "root tokens: cache"),
         ("runtime::env::host_words::HostWords", "host words: cache"),
