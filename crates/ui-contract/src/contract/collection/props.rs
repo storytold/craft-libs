@@ -5,6 +5,7 @@ use super::events::ListDrag;
 use crate::contract::{Notch, ScrollAnchor};
 pub use crate::runtime::env::RowPressed;
 use crate::runtime::env::{Counted, Label};
+pub use crate::runtime::keys::HoverKeys;
 use crate::style::StyleCx;
 use craft_behavior::{Axis, ColumnKey, CopyKeys, MiddleButton, ReorderKeys};
 use std::any::Any;
@@ -45,18 +46,6 @@ pub enum SelectMode {
     Multi,
     /// Cells of a sheet.
     Cells,
-}
-
-/// Where Delete and Backspace can target a deletable collection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum DeleteTarget {
-    /// Only while the collection has keyboard focus.
-    #[default]
-    Focus,
-    /// Also while the pointer is over the collection and no text editor or modal owns the keys. Delete acts on the
-    /// picked rows, or on the current row when none are picked, falling back to the lead.
-    FocusOrHover,
 }
 
 /// What a row drag shows while it runs. The text is the count word for the dragged items
@@ -297,8 +286,8 @@ pub struct CollectionProps {
     pub marquee: bool,
     /// Delete and Backspace at the lead report `CollectionEvent::Delete`.
     pub deletable: bool,
-    /// Where a deletable collection takes Delete and Backspace.
-    pub delete_target: DeleteTarget,
+    /// The item keys the collection also takes while the pointer is over it.
+    pub hover_keys: HoverKeys,
     /// Map a row drag to the payloads that other drop targets take (8.4), one per type. A map starts row drags by
     /// itself, with or without a reorder rule.
     pub drag_payloads: Vec<DragPayload>,
@@ -446,7 +435,7 @@ impl CollectionProps {
             item_keys: ItemKeys::Own,
             marquee: false,
             deletable: false,
-            delete_target: DeleteTarget::Focus,
+            hover_keys: HoverKeys::NONE,
             drag_payloads: Vec::new(),
             drag_count: None,
             drag_preview: RowPreview::Badge,
@@ -680,10 +669,10 @@ impl CollectionProps {
         self
     }
 
-    /// Sets where a deletable collection takes Delete and Backspace.
+    /// Sets the item keys the collection also takes while the pointer is over it ([`HoverKeys`]).
     #[must_use]
-    pub const fn delete_target(mut self, target: DeleteTarget) -> Self {
-        self.delete_target = target;
+    pub const fn hover_keys(mut self, keys: HoverKeys) -> Self {
+        self.hover_keys = keys;
         self
     }
 

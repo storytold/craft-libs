@@ -10,7 +10,6 @@ use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, P
 use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, Pointer as _};
 use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::env::{AppValues, EnvValue, EnvView, Label};
-use crate::runtime::pointer;
 use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, Permissions, Target};
 use craft_behavior::{CancelReason, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
@@ -346,7 +345,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         }
         let unit = drag.unit(self.layout)?;
         let window = matches!(unit, DragUnit::Window(_));
-        if pointer::mods(self.ctx).cmd {
+        if drag::drop_modifiers(self.ctx).cmd {
             return if window { None } else { self.float(&unit, at, drag.source(), drag.strip(), drag.press()) };
         }
         if window && drag.title_row() && !self.title_bar_docks {
