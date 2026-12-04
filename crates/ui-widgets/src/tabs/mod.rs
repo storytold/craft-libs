@@ -20,5 +20,7 @@ pub use words::StripWords;
 
 mod content_entry;
 pub use content_entry::{ContentEntry, ContentEntryFrame};
+mod presence;
+pub use presence::{TabPresence, TabPresenceFrame};
 mod underline;
 pub use underline::{SlidingUnderline, UnderlineFrame};

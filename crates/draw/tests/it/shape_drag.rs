@@ -493,3 +493,16 @@ fn create_triangle_takes_one_corner_radius() {
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
 }
+
+// A thin star's points turn back nearly on themselves: the outline drawn during the drag stays near the star instead
+// of running miter spikes off its points.
+#[trial]
+fn the_preview_of_a_thin_star_stays_near_the_star() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).sides(5).star_ratio(0.02));
+    shapes.press(Point::new(100.0, 100.0), Modifiers::NONE);
+    shapes.move_to(Point::new(160.0, 150.0), Modifiers::NONE);
+    shapes.move_to(Point::new(260.0, 250.0), Modifiers::NONE);
+    let (lines, farthest) = super::bezier::line_reach(shapes.fixture.fixture().frame_shapes(), |_| true);
+    assert!(lines > 0, "the preview strokes the star");
+    assert!(farthest <= 2.0 + 1e-3, "the preview reaches {farthest} line widths past the star");
+}
