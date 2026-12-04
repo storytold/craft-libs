@@ -48,6 +48,10 @@ const KIND_GLYPH_SHARE: f32 = 0.64;
 /// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
 const TYPE_PAPER: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
 const TYPE_INK: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+/// A frame's shape cell with no picture yet: the mid grey of the document outside the frame, the same in every theme.
+const FRAME_SHAPE_GREY: Color32 = Color32::from_gray(128);
+/// An empty frame's content cell: a plain white placeholder, the same in every theme.
+const FRAME_PLACEHOLDER: Color32 = Color32::WHITE;
 
 /// A data colour as the painter takes it.
 pub(super) fn paint_color(color: Rgba) -> Color32 {
@@ -225,6 +229,16 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
     }
 }
 
+/// The frame badge in the bottom corner of a frame's shape cell: the frame glyph, a crossed box.
+fn paint_frame_badge(painter: &ContentPainterCx<'_>, rect: Rect) {
+    let (area, _) = badge_box(painter, rect);
+    let side = painter.style_cx().tokens.size.icon.glyph_sm.min(area.width());
+    let glyph = Rect::from_center_size(area.center(), vec2(side, side));
+    if let Some(icon) = kind_icon(LayerKind::Frame) {
+        painter.icon(glyph, &IconSpec::svg(icon).ink(SurfaceKind::Well.ink()));
+    }
+}
+
 /// The cross of a disabled mask and the badge that names a layer or vector mask.
 fn paint_mask_marks(painter: &ContentPainterCx<'_>, rect: Rect, mask: &MaskInfo, badges: bool) {
     let side = rect.width().min(rect.height());
@@ -308,22 +322,35 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if tiled && !glyph_only {
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
+        let frame = kind == LayerKind::Frame;
         row = row.thumb(size, move |painter, rect| {
-            if !paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &PicturePaint::default()) {
+            let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &PicturePaint::default());
+            if frame {
+                // A frame's shape: its picture, grey until it comes, with the frame badge; the content's badge goes
+                // on the content cell.
+                if !painted {
+                    painter.painter.rect_filled(rect.round_to_pixels(painter.pixels_per_point()), 0.0, FRAME_SHAPE_GREY);
+                }
+                paint_frame_badge(painter, rect);
+                return;
+            }
+            if !painted {
                 paint_kind_tile(painter, rect, kind, glyph.clone());
             }
             if let Some(mark) = badge {
                 paint_thumb_badge(painter, rect, mark);
             }
         });
-        let frame = info.kind == LayerKind::Frame;
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let layer = id.clone();
             row = row.extra_thumb(move |painter, rect| {
                 if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &PicturePaint::default()) {
-                    paint_kind_tile(painter, rect, LayerKind::Frame, kind_icon(LayerKind::Frame));
+                    painter.painter.rect_filled(rect.round_to_pixels(painter.pixels_per_point()), 0.0, FRAME_PLACEHOLDER);
+                }
+                if let Some(mark) = badge {
+                    paint_thumb_badge(painter, rect, mark);
                 }
             });
             row = with_load_cursor(row, cx.held, ThumbTarget::Extra(0), LayerPart::FrameContent, &info);
@@ -345,8 +372,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if active && !bar {
             match cx.selection.target {
                 LayerPart::FilterMask => {}
-                // A frame as a whole: its shape and its content.
-                LayerPart::Pixels if frame => row = row.thumb_target([ThumbTarget::First, ThumbTarget::Extra(0)]),
+                // A frame as a whole is marked on its shape cell, as its shape alone is.
                 LayerPart::Pixels | LayerPart::FrameShape => row = row.thumb_target(ThumbTarget::First),
                 part => row = row.thumb_target(info.thumb(part).unwrap_or(ThumbTarget::First)),
             }
