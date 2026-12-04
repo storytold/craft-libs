@@ -52,8 +52,8 @@ craft_ui::words! {
         current_layer: "eyedropper.currentLayer" = "Current Layer";
         current_and_below: "eyedropper.currentAndBelow" = "Current & Below";
         all_layers: "eyedropper.allLayers" = "All Layers";
-        all_layers_no_adjustments: "eyedropper.allLayersNoAdjustments" = "All Layers No Adjustments";
-        current_and_below_no_adjustments: "eyedropper.currentAndBelowNoAdjustments" = "Current & Below No Adjustments";
+        all_layers_no_adjustments: "eyedropper.allLayersNoAdjustments" = "All Layers no Adjustments";
+        current_and_below_no_adjustments: "eyedropper.currentAndBelowNoAdjustments" = "Current & Below no Adjustments";
         show_ring: "eyedropper.showRing" = "Show Sampling Ring";
         /// `{key}` is the modifier that picks the background colour.
         hint: template "eyedropper.hint" = "Click to sample the foreground color  ·  {key}-click for background";
