@@ -31,6 +31,7 @@ impl Reader {
             out.size = out.size.or(d.size);
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
+            out.shading = out.shading.or(d.shading);
             cur = d.based_on;
         }
         out
@@ -93,8 +94,13 @@ impl Reader {
         p.page_break = st.pagebb;
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
-        if st.shading.is_some() {
-            p.extra.get_or_insert_with(Default::default).shading = st.shading;
+        // A direct `\cbpat` (even `\cbpat0`) wins over the style's.
+        let shading = st.shading.unwrap_or_else(|| {
+            let i = self.file_style(st.style).shading?;
+            self.colors.get(usize::try_from(i).ok()?).copied().flatten()
+        });
+        if shading.is_some() {
+            p.extra.get_or_insert_with(Default::default).shading = shading;
         }
         if let Some(ls) = st.ls {
             let list = self.overrides.get(&ls).and_then(|id| self.lists.get(id));
@@ -147,6 +153,8 @@ pub(super) struct StyleDef {
     pub(super) font: Option<i32>,
     /// `\rtlpar` (`Some(true)`) or `\ltrpar`: the paragraph direction the style sets.
     pub(super) rtl: Option<bool>,
+    /// `\cbpat`: a `\colortbl` index, resolved when the style is used (the table may follow).
+    pub(super) shading: Option<i32>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose

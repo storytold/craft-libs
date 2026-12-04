@@ -22,3 +22,13 @@ fn shading_in_a_note_survives_a_save() {
     let saved = export(&d);
     assert!(saved.contains(r"\cbpat"), "the note's shading is gone: {saved}");
 }
+
+#[test]
+fn a_style_gives_its_shading_to_paragraphs_unless_they_set_their_own() {
+    let rtf = br"{\rtf1\ansi{\colortbl;\red200\green10\blue20;\red0\green90\blue40;}{\stylesheet{\s1 Base;}{\s2\sbasedon1\cbpat2 Shaded;}{\s3\sbasedon2 Child;}}\pard\s2 A\par\pard\s3 B\par\pard\s2\cbpat1 C\par\pard\s2\cbpat0 D\par\pard\s1 E\par}";
+    let d = import(rtf).unwrap();
+    let green = Some(Rgb(0, 90, 40));
+    assert_eq!(shades(&d), [green, green, Some(Rgb(200, 10, 20)), None, None]);
+    let again = import(export(&d).as_bytes()).unwrap();
+    assert_eq!(shades(&again), shades(&d));
+}

@@ -244,8 +244,9 @@ pub(super) struct St {
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
     pub(super) slmult: Option<bool>,
-    /// `\cbpat`: the background colour of the paragraph.
-    pub(super) shading: Option<Rgb>,
+    /// `\cbpat`: the background colour the paragraph sets itself (`Some(None)` is a reset to
+    /// none); `None` leaves it to the paragraph style.
+    pub(super) shading: Option<Option<Rgb>>,
     pub(super) li: Option<i32>,
     pub(super) ri: Option<i32>,
     pub(super) fi: Option<i32>,
