@@ -82,6 +82,9 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
 /// window's state; a root `Close` reaches the app's close decision and the platform quit in [`logic`]. Returns
 /// whether a command went out.
 pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
+    // A windowless root has no window: what is asked of it goes to the document that has the focus. A close is the
+    // root's own, which ends the app.
+    let viewport = if matches!(action, WindowAction::Close) { viewport } else { crate::runtime::egui::root::target(ctx, viewport) };
     if let WindowAction::SetOpacity(opacity) = action {
         return set_opacity(ctx, viewport, opacity);
     }

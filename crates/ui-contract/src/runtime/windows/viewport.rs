@@ -120,8 +120,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         active: spec.takes_focus,
         passes_pointer: spec.passes_pointer,
         app_id: &app,
+        x11_type: x11_window_type(spec.kind),
     };
-    viewports::show_immediate(ctx, viewport, &opens, |ui| {
+    let ran = viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
         let facts = viewports::current(&ctx);
         refresh(&ctx, viewport, facts);
@@ -142,6 +143,20 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record_placement(&ctx, viewport, key, &at_known(&ctx, viewport, viewports::current(&ctx)));
         }
     });
+    if ran.is_none() {
+        // The window did not open: it is not shown, and its container is asked to close, so the app neither waits for
+        // it nor asks again every frame.
+        log::warn!("window {:?} could not be opened", open.title);
+        shared(ctx, |shared| {
+            shared.shown.retain(|shown| *shown != viewport);
+            // A windowless root ends with its last document window: a first one that never opened counts as shown.
+            shared.had_documents = true;
+            if !shared.close_requests.contains(&open.id) {
+                shared.close_requests.push(open.id);
+            }
+        });
+        return;
+    }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
     // it. The builder's visibility only opens the window: egui sends no change of it once the window is open.
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
@@ -227,6 +242,35 @@ pub(crate) fn dialog_position(owner: Option<Rect>, display: Option<Rect>, size: 
     Some(display.map_or(at, |screen| at.clamp(screen.min, screen.min.max(screen.max - size))))
 }
 
+/// The X11 window type of a window of `kind`. A tiling window manager floats a utility or dialog window over the main
+/// window and tiles a normal one beside it.
+pub(crate) fn x11_window_type(kind: WindowKind) -> egui::X11WindowType {
+    match kind {
+        WindowKind::Tool => egui::X11WindowType::Utility,
+        WindowKind::Dialog => egui::X11WindowType::Dialog,
+        _ => egui::X11WindowType::Normal,
+    }
+}
+
+/// The size a window of `kind` reopens at from its saved size `saved`: within the container's `limits`, and a tool
+/// window no larger than its owner's inner size `owner` where that is known. A tiling window manager that tiled the
+/// window records the tile's size.
+pub(crate) fn restored_size(kind: WindowKind, saved: Vec2, limits: (Option<Vec2>, Option<Vec2>), owner: Option<Vec2>) -> Vec2 {
+    let mut size = saved;
+    if let Some(max) = limits.1 {
+        size = size.min(max);
+    }
+    if kind == WindowKind::Tool
+        && let Some(owner) = owner
+    {
+        size = size.min(owner);
+    }
+    if let Some(min) = limits.0 {
+        size = size.max(min);
+    }
+    size
+}
+
 /// Fits saved geometry to the current display layout once, before the viewport opens.
 fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Option<(Vec2, Option<Pos2>)> {
     let saved = saved_placement(ctx, open.save?)?.repaired()?;
@@ -235,6 +279,11 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
         saved
     } else {
         let min = open.limits.0.map_or([1.0; 2], Into::into);
+        let owner = viewports::current(ctx);
+        let owner_size = owner.inner.or(owner.outer).map(|rect| rect.size());
+        let size = restored_size(open.spec.kind, saved.normal.size.into(), open.limits, owner_size);
+        let mut saved = saved;
+        saved.normal.size = size.into();
         let defaults = Defaults::new(saved.normal.size, min).with_no_position(!positions);
         place(Some(&saved), &monitors(ctx), None, &defaults)
     };

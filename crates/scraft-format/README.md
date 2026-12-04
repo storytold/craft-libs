@@ -22,3 +22,14 @@ than a generic parse error.
 
 The application still maps sessions to UI state, engine state, media paths and audio pools. The
 session schema and its format-specific parsing, writing, sanitization and validation live here.
+
+## Range-backed source audio
+
+`SourcePool` holds each source either resident (`PoolAudio::Resident`) or as `PoolAudio::Paged`.
+A paged source is a verified, mono, session-rate recording read through a host `MonoReader` in
+pages of `AUDIO_PAGE_FRAMES`, so playback and waveforms do not keep the whole recording in memory.
+`media` inspects a source without reading it. `get` returns the full PCM and materializes a paged
+source once. Realtime callers use `PagedAudio::with_ready`, which only borrows pages a control
+thread has already prefetched. The first failed read is kept, and the source then stops counting
+as available: its full PCM, even a copy built before the failure, is no longer
+served, and saving a bundle that needs it fails. Nothing about paging is serialized.
