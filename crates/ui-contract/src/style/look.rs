@@ -76,6 +76,20 @@ pub enum InlineHover {
     Plain,
 }
 
+/// How a disabled solid button (primary, danger) looks. An app sets it once at its root (`RootEnv::values`); the
+/// default is `Dimmed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DisabledSolidLook {
+    /// Its solid colour dimmed, so it keeps its tone and stays unlike the enabled button.
+    #[default]
+    Dimmed,
+    /// The disabled filled neutral button's fill and label, as a disabled button beside it: FilmCraft's disabled
+    /// primary buttons.
+    Neutral,
+}
+
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

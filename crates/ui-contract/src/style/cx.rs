@@ -644,7 +644,15 @@ impl<'a> StyleCx<'a> {
 
     /// The look of the instance's variant as style parts.
     pub fn variant_look(&self) -> VariantParts {
-        let look: VariantLook = self.variant.resolve(self.tokens);
+        let mut look: VariantLook = self.variant.resolve(self.tokens);
+        if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid, .. } = self.variant
+            && self.env::<super::look::DisabledSolidLook>() == super::look::DisabledSolidLook::Neutral
+        {
+            let neutral = craft_theme::Variant::look(craft_theme::variant::Emphasis::Filled, craft_theme::variant::Tone::Neutral).resolve(self.tokens);
+            look.fill.disabled = neutral.fill.disabled;
+            look.text.disabled = neutral.text.disabled;
+            look.muted.disabled = neutral.muted.disabled;
+        }
         let states = |s: States<Rgba>| {
             let c = |c: Rgba| self.color(c);
             Stateful::new(c(s.rest)).off(States::new(c(s.rest), c(s.hover), c(s.pressed), c(s.disabled)))
