@@ -15,7 +15,9 @@ use craft_i18n::Direction;
 use craft_theme::Srgba;
 use egui::epaint::{CircleShape, RectShape};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2};
+use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
@@ -902,9 +904,11 @@ impl<'a> Draw<'a> {
             }
             PaintShape::Polygon(points) => {
                 if fill.is_some() {
-                    let feather = self.painter.ctx().tessellation_options(|options| {
-                        if options.feathering { options.feathering_size_in_pixels / self.painter.pixels_per_point() } else { 0.0 }
-                    });
+                    let pixels_per_point = self.layer_pixels_per_point();
+                    let feather = self
+                        .painter
+                        .ctx()
+                        .tessellation_options(|options| if options.feathering { options.feathering_size_in_pixels / pixels_per_point } else { 0.0 });
                     let mesh = super::kit::fill_polygon(points, fill_color, feather);
                     if !mesh.is_empty() {
                         out(Shape::mesh(mesh));
@@ -922,11 +926,24 @@ impl<'a> Draw<'a> {
         out(shape);
     }
 
+    /// The device pixels in one point of the painter's layer: the display's pixels per point times the layer's zoom.
+    /// egui transforms a shape with its layer before tessellating it but a mesh after, so a mesh made here is
+    /// tessellated at this many pixels per point to keep its feather one device pixel wide.
+    fn layer_pixels_per_point(&self) -> f32 {
+        let scale = crate::runtime::egui::areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.painter.pixels_per_point() * scale
+    }
+
     /// Paints the shapes `build` adds as one mesh, which the context keeps under `id` with `key`. A later call with the
     /// same `id` and an equal `key` paints the kept mesh without calling `build` while the pixels per point, the
     /// tessellation options, the theme's stroke widths and the way this `Draw` paints data colors stay the same. Use it
     /// for many small marks that rarely change (the anchors and handles of thousands of paths): `key` must stand for
-    /// everything `build` reads. The context keeps one mesh for each `id`.
+    /// everything `build` reads. The context keeps one mesh for each `id`, and drops it once no call has painted it for
+    /// a few passes.
+    ///
+    /// On a zoomed layer the shapes are tessellated at the display's pixels per point times the layer's zoom, so the
+    /// mesh's edges stay one device pixel wide, and a new zoom tessellates the mesh again.
     ///
     /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
     /// than a disc from the font atlas, and they are not culled one by one against the clip. A fill of a circle or a
@@ -939,7 +956,7 @@ impl<'a> Draw<'a> {
         K: Clone + PartialEq + Send + Sync + 'static,
     {
         let ctx = self.painter.ctx();
-        let pixels_per_point = self.painter.pixels_per_point();
+        let pixels_per_point = self.layer_pixels_per_point();
         let options = ctx.tessellation_options(|options| *options);
         let widths =
             [StrokeWidth::Hairline, StrokeWidth::Thin, StrokeWidth::Medium, StrokeWidth::Thick, StrokeWidth::Heavy].map(|width| self.width(width));
@@ -948,8 +965,14 @@ impl<'a> Draw<'a> {
         // translucent and a fill joined into it would no longer show through.
         let join_fills = self.painter.opacity() >= 1.0;
         let made = KeptMeshFor { pixels_per_point, options, widths, data: self.data, inactive, join_fills };
-        let mesh = match memory::peek_with(ctx, id, |kept: Option<&KeptMesh<K>>| {
-            kept.filter(|kept| kept.made == made && kept.key == *key).map(|kept| Arc::clone(&kept.mesh))
+        let pass = ctx.cumulative_pass_nr();
+        let mesh = match memory::with(ctx, |meshes: &mut KeptMeshes| {
+            meshes.forget_unpainted(pass);
+            let slot = meshes.slots.get_mut(&id)?;
+            let mesh =
+                slot.mesh.downcast_ref::<KeptMesh<K>>().filter(|kept| kept.made == made && kept.key == *key).map(|kept| Arc::clone(&kept.mesh))?;
+            slot.pass = pass;
+            Some(mesh)
         }) {
             Some(mesh) => mesh,
             None => {
@@ -965,7 +988,8 @@ impl<'a> Draw<'a> {
                 let mesh = Arc::new(mesh);
                 #[cfg(feature = "testing")]
                 memory::with(ctx, |builds: &mut KeptMeshBuilds| builds.0 += 1);
-                memory::put(ctx, id, KeptMesh { key: key.clone(), made, mesh: Arc::clone(&mesh) });
+                let kept = Box::new(KeptMesh { key: key.clone(), made, mesh: Arc::clone(&mesh) });
+                memory::with(ctx, |meshes: &mut KeptMeshes| meshes.slots.insert(id, KeptSlot { pass, mesh: kept }));
                 mesh
             }
         };
@@ -1037,11 +1061,45 @@ struct KeptMeshFor {
 
 /// The mesh [`Draw::kept_mesh`] keeps in the context's memory from frame to frame, with its key and the conditions it
 /// was made for.
-#[derive(Clone)]
 struct KeptMesh<K> {
     key: K,
     made: KeptMeshFor,
     mesh: Arc<egui::Mesh>,
+}
+
+/// The passes a kept mesh stays in the context after the last pass that painted it.
+const KEPT_MESH_PASSES: u64 = 3;
+
+/// The meshes [`Draw::kept_mesh`] keeps in a context, by id.
+#[derive(Default)]
+struct KeptMeshes {
+    slots: HashMap<egui::Id, KeptSlot>,
+    /// The pass the unpainted meshes were last dropped in.
+    swept: u64,
+}
+
+/// One kept mesh, a `KeptMesh` of its key's type, and the last pass that painted it.
+struct KeptSlot {
+    pass: u64,
+    mesh: Box<dyn Any + Send>,
+}
+
+impl KeptMeshes {
+    /// Drops, once in each pass, the meshes no call painted in the last [`KEPT_MESH_PASSES`] passes, such as those of a
+    /// closed overlay.
+    fn forget_unpainted(&mut self, pass: u64) {
+        if self.swept != pass {
+            self.swept = pass;
+            self.slots.retain(|_, slot| pass.saturating_sub(slot.pass) <= KEPT_MESH_PASSES);
+        }
+    }
+}
+
+/// How many meshes [`Draw::kept_mesh`] keeps in `ctx`.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn kept_mesh_count(ctx: &egui::Context) -> usize {
+    memory::with(ctx, |meshes: &mut KeptMeshes| meshes.slots.len())
 }
 
 /// How many meshes [`Draw::kept_mesh`] has tessellated in a context.

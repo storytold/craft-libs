@@ -91,7 +91,7 @@ pub use draw::DrawEnv;
 pub(crate) use draw::surface_look_shapes;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
-pub use draw::take_kept_mesh_builds;
+pub use draw::{kept_mesh_count, take_kept_mesh_builds};
 #[doc(hidden)]
 pub use record::PaintRecord;
 pub(crate) use record::{Adopted, FaceRecord, face_id};
