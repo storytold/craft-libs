@@ -132,8 +132,17 @@ pub(crate) type PictureProvider<'a> = Box<dyn FnMut(usize, Vec2) -> Option<(Text
 impl<'a> FramePreview<'a> {
     /// A preview named `label` of `frame` (texture and size in pixels); `None` shows the status alone.
     pub fn new(label: impl Into<Label>, frame: Option<(TextureId, Vec2)>) -> Self {
-        FramePreview { common: Common::new(), frame, provider: None, fit: FrameFit::Letterbox, status: None, blank: None, outline: None, outline_around: OutlineAround::Picture }
-            .label(label)
+        FramePreview {
+            common: Common::new(),
+            frame,
+            provider: None,
+            fit: FrameFit::Letterbox,
+            status: None,
+            blank: None,
+            outline: None,
+            outline_around: OutlineAround::Picture,
+        }
+        .label(label)
     }
 
     fn status_text(&self) -> Option<&str> {

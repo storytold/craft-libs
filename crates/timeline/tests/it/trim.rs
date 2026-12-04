@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_timeline::clips::TrimKind;
 use craft_theme::variant::Tone;
+use craft_timeline::clips::TrimKind;
 use craft_timeline::ui::{DragEvent, FramePreview, OutlineAround, TrimMonitor, TrimPicture, TrimSide};
 use craft_ui::contract::Show as _;
 use craft_ui::testing::{Fixture, pointer, trial};

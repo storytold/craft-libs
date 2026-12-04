@@ -115,14 +115,13 @@ fn a_fitted_strips_frame_zero_head_and_flag_are_drawn_whole() {
         let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
         let (mut playhead, mut fitted) = (Tick::ZERO, true);
         let format = TimeFormat::timecode(FrameRate::FPS_30);
-        TimelineView::new("Time", Bind::bound(&mut view), format, secs(20.0))
-            .strip()
-            .fitted(Bind::bound(&mut fitted))
-            .fit_origin(Tick::ZERO)
-            .show(ui, |ui, _| {
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(20.0)).strip().fitted(Bind::bound(&mut fitted)).fit_origin(Tick::ZERO).show(
+            ui,
+            |ui, _| {
                 MarkerStrip::new("Markers", &markers).show(ui);
                 TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).show(ui);
-            });
+            },
+        );
     });
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
@@ -136,10 +135,7 @@ fn a_fitted_strips_frame_zero_head_and_flag_are_drawn_whole() {
         .collect();
     assert!(marks.len() >= 2, "the head and the flag stand at the strip's start: {marks:?}");
     for (clip, bounds) in marks {
-        assert!(
-            bounds.min.x >= clip.min.x - 0.5 && bounds.max.x <= clip.max.x + 0.5,
-            "a mark at frame 0 {bounds:?} runs past its clip {clip:?}"
-        );
+        assert!(bounds.min.x >= clip.min.x - 0.5 && bounds.max.x <= clip.max.x + 0.5, "a mark at frame 0 {bounds:?} runs past its clip {clip:?}");
     }
 }
 

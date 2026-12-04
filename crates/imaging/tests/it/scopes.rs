@@ -4,7 +4,8 @@
 use craft_behavior::EditEvent;
 use craft_imaging::ui::{
     ChannelColor, HistogramSet, LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeCells, ScopeChannel, ScopeTarget, ScopeWords, ToneZone,
-    ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues, video_scope_cells,
+    ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
+    video_scope_cells,
 };
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
@@ -91,7 +92,13 @@ fn a_level_plots_grid_lines_stand_on_pixel_centres() {
             let [a, b] = points else { continue };
             let across = (a.y - b.y).abs() < 0.01 && (a.x - b.x).abs() > rect.width() * 0.5;
             let down = (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > rect.height() * 0.5;
-            let at = if across { a.y } else if down { a.x } else { continue };
+            let at = if across {
+                a.y
+            } else if down {
+                a.x
+            } else {
+                continue;
+            };
             lines += 1;
             assert!(((at - at.floor()) - 0.5).abs() < 0.01, "a grid line at {at} stands between two pixel rows (plot height {height})");
         }
@@ -229,7 +236,10 @@ fn graticule_marks(graticule: VectorscopeGraticule) -> (usize, usize, usize, usi
     fixture.room(egui::vec2(300.0, 300.0)).settle();
     let shapes = fixture.frame_shapes();
     let rings = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if circle.stroke.width > 0.0 && circle.radius > 8.0)).count();
-    let lines = shapes.iter().filter(|shape| matches!(shape, Shape::LineSegment { .. }) || matches!(shape, Shape::Path(path) if !path.closed && path.points.len() == 2)).count();
+    let lines = shapes
+        .iter()
+        .filter(|shape| matches!(shape, Shape::LineSegment { .. }) || matches!(shape, Shape::Path(path) if !path.closed && path.points.len() == 2))
+        .count();
     let dots = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if circle.fill.a() > 0 && circle.radius < 8.0)).count();
     let letters = fixture.texts().iter().filter(|run| ["R", "Y", "G", "C", "B", "M"].contains(&run.text.as_str())).count();
     (rings, lines, dots, letters)
