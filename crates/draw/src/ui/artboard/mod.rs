@@ -57,12 +57,16 @@ pub struct ArtboardItem {
     pub locked: bool,
     /// The board's fill.
     pub background: ArtboardBackground,
+    /// Where the board has content, in document pixels (the app's layer bounds, or finer). Under
+    /// [`ArtboardRules::move_by_label`] a press inside the board but outside these rects hands the drag to the app's
+    /// move tool ([`ArtboardEvent::HandOff`]).
+    pub content: Vec<Rect>,
 }
 
 impl ArtboardItem {
     /// An unlocked white board named `name` at `rect`.
     pub fn new(name: impl Into<String>, rect: Rect) -> Self {
-        ArtboardItem { name: name.into(), rect, locked: false, background: ArtboardBackground::White }
+        ArtboardItem { name: name.into(), rect, locked: false, background: ArtboardBackground::White, content: Vec::new() }
     }
 }
 
@@ -102,10 +106,13 @@ pub struct ArtboardRules {
     pub escape_leaves: bool,
     /// The arrow step in document pixels (the app's keyboard increment); Shift ten times.
     pub arrow_step: f64,
+    /// A drag on a board's name label moves the board; a press inside a board off its
+    /// [`content`](ArtboardItem::content) reports [`ArtboardEvent::HandOff`] instead of moving it.
+    pub move_by_label: bool,
 }
 
 impl ArtboardRules {
-    /// Photoshop's: "+" buttons, one board selected.
+    /// Photoshop's: "+" buttons, one board selected, a board moves by its name label.
     pub const PHOTOSHOP: ArtboardRules = ArtboardRules {
         plus_buttons: true,
         multi_select: false,
@@ -114,6 +121,7 @@ impl ArtboardRules {
         alt_copies: false,
         escape_leaves: false,
         arrow_step: 1.0,
+        move_by_label: true,
     };
     /// Illustrator's: no "+" buttons, multi-select and marquee, a double click opens Options, fit to an object, Alt
     /// copies, Esc leaves.
@@ -125,6 +133,7 @@ impl ArtboardRules {
         alt_copies: true,
         escape_leaves: true,
         arrow_step: 1.0,
+        move_by_label: false,
     };
 
     /// These rules with the app's keyboard increment.
@@ -211,6 +220,16 @@ pub enum ArtboardEvent {
     },
     /// Illustrator: Esc with no drag: the app returns to its selection tool.
     Leave,
+    /// Under [`ArtboardRules::move_by_label`]: a press inside board `index` off its content. The app makes its move
+    /// tool current, and that tool takes the drag from `at`; the overlay neither selects nor moves the board for the
+    /// rest of the press.
+    #[non_exhaustive]
+    HandOff {
+        /// Index of the pressed board.
+        index: usize,
+        /// The pressed point, in document space.
+        at: Point,
+    },
 }
 
 /// The board state the control and the tool act on for a key.

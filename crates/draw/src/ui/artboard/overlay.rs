@@ -17,10 +17,10 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, HandleLook, StyleCx};
+use craft_ui::style::{ComponentStyle, Flags, HandleLook, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Insert on a focused board adds one beside it, on the right.
@@ -28,6 +28,9 @@ const INSERT: Chord = Chord::plain(Key::Insert);
 
 /// The part of one board: `BOARD.at(index)`.
 const BOARD: PartKey = PartKey::new("board");
+
+/// The name label of one board under [`ArtboardRules::move_by_label`]: `LABEL.at(index)`, over the `Pasteboard`'s name.
+const LABEL: PartKey = PartKey::new("label");
 
 /// The part of one handle of the active board: `HANDLE.at(i)` with `i` an index into [`HANDLES`].
 const HANDLE: PartKey = PartKey::new("handle");
@@ -39,6 +42,8 @@ pub struct ArtboardOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
     handle: HandleLook,
+    /// Between a board's top edge and its name label, as the `Pasteboard` sets it.
+    name_gap: f32,
 }
 
 /// What the control reports.
@@ -88,7 +93,8 @@ impl Held {
 /// The boards of a canvas, taken by the pointer and the keyboard.
 ///
 /// - A press in a board selects it; a drag moves it with its contents in whole pixels (the canvas's snapping applies
-///   to the boards' edges); a locked board selects and never moves. The active board's eight handles resize it (Shift
+///   to the boards' edges); a locked board selects and never moves. Under [`ArtboardRules::move_by_label`] a press on
+///   a board's name label does the same, and a press inside a board off its content reports `HandOff` instead. The active board's eight handles resize it (Shift
 ///   on a corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
@@ -131,8 +137,9 @@ impl<'a> ArtboardOverlay<'a> {
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
         let snapping = |mods: Mods| move |along: Axis, position: f64| snap.map_or(position, |snap| snap.apply(along, position, mods));
-        for index in 0..self.items.len() {
-            let Some(result) = cx.part_if_declared(BOARD.at(index as u64)) else { continue };
+        let pressed = (0..self.items.len()).flat_map(|index| [(index, BOARD), (index, LABEL)]);
+        for (index, key) in pressed {
+            let Some(result) = cx.part_if_declared(key.at(index as u64)) else { continue };
             let press = result.press;
             let item = &self.items[index];
             match press.phase {
@@ -146,6 +153,8 @@ impl<'a> ArtboardOverlay<'a> {
                         held = Held::New { toggle: index, run, start: at };
                     } else if self.rules.open_on_double_click && press.double_pressed() {
                         self.events.push(ArtboardEvent::OpenOptions { index });
+                    } else if self.rules.move_by_label && key == BOARD && !item.content.iter().any(|content| content.abs().contains(at)) {
+                        self.events.push(ArtboardEvent::HandOff { index, at });
                     } else if item.locked {
                         if self.selected != [index] {
                             self.events.push(ArtboardEvent::Select { indices: vec![index], mods });
@@ -317,6 +326,22 @@ impl<'a> ArtboardOverlay<'a> {
     }
 }
 
+/// Where the `Pasteboard` shows board `item`'s name: a caption above the board's top-left corner on screen, as wide
+/// as the name (elided to the board's width); `None` while the board is narrower than the name's readable least, when
+/// the `Pasteboard` shows no name.
+fn label_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::CanvasView, item: &ArtboardItem) -> Option<Rect> {
+    let rect = item.rect.abs();
+    let run = TextRun::new(&item.name).role(TypeRole::Caption).elide();
+    let quad = view.quad(rect);
+    let width = quad.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max) - quad.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    if item.name.is_empty() || width < cx.least(&run).width {
+        return None;
+    }
+    let size = cx.layout_at(&run, width).size();
+    let corner = view.to_screen(Point::new(rect.x0, rect.y0));
+    Some(Rect::from_min_size(Pos2::new(corner.x, corner.y - cx.style.name_gap - size.y), size))
+}
+
 /// A gesture id no gesture of this context has had.
 fn mint<C: Component>(cx: &Cx<'_, C>) -> GestureId {
     craft_ui::runtime::edit::next_gesture_id(&cx.response.ctx)
@@ -342,7 +367,7 @@ impl Component for ArtboardOverlay<'_> {
     type Output = ArtboardOverlayOutput;
 
     fn style(cx: &StyleCx<'_>, _: ArtboardOverlayStyleKey) -> ArtboardOverlayStyle {
-        ArtboardOverlayStyle { metrics: Metrics::new(), handle: cx.handle() }
+        ArtboardOverlayStyle { metrics: Metrics::new(), handle: cx.handle(), name_gap: cx.tokens.space.gap.inline }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -362,6 +387,16 @@ impl Component for ArtboardOverlay<'_> {
                 .focusable();
             if self.selected.first() == Some(&index) {
                 part.selected().flags(Flags::SELECTED);
+            }
+        }
+        if self.rules.move_by_label {
+            for (index, item) in self.items.iter().enumerate() {
+                let Some(rect) = label_rect(cx, &view, item) else { continue };
+                cx.part(LABEL.at(index as u64), rect)
+                    .sense(Sense::DRAG | Sense::CLICK)
+                    .priority(HitPriority::new(HitLevel::Body, 1))
+                    .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
+                    .pointer_only("the board's own stop selects it and the arrows move it");
             }
         }
         if let Some(active) = self.handles_shown() {
