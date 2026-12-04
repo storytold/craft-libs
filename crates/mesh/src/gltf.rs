@@ -1423,10 +1423,16 @@ fn normalized(q: [f64; 4]) -> [f64; 4] {
     q.map(|x| x / length)
 }
 
-/// Whether two placements are the same, give or take rounding. The tolerance lets a rotation
-/// written with `f32` digits (unit length to about 1e-7) match its placement once normalized.
+/// Whether two placements are the same, give or take rounding. Each column is compared to the
+/// size of its largest value: an axis column is a rotation times that axis's scale, so rounding
+/// in the rotation moves all of it by about that much times the scale, small values included.
+/// The tolerance lets a rotation written with `f32` digits (unit length to about 1e-7) match
+/// its placement once normalized, at any scale.
 fn same_placement(a: &[f64; 16], b: &[f64; 16]) -> bool {
-    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-6 * (1.0 + x.abs().max(y.abs())))
+    a.chunks_exact(4).zip(b.chunks_exact(4)).all(|(x, y)| {
+        let size = x.iter().chain(y).fold(0.0_f64, |m, v| m.max(v.abs()));
+        x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-6 * (1.0 + size))
+    })
 }
 
 /// A node as written. `mesh` is its mesh's written index and the mesh, when the mesh is
