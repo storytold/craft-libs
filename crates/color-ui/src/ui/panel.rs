@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, GestureId, GesturePhase, IconId, Mixed};
 use craft_cms::convert::CmykConverter;
-use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
+use craft_theme::{ChannelPrecision, ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, CommandSet, Gap, Held, LabelScheme, NoValue, Outcome, Pattern, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing,
@@ -22,7 +22,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
 use egui::{Response, Ui};
 
-use super::channels::finite_values;
+use super::channels::{WEB_LEVELS, finite_values};
 use super::picker::{ChannelRow, ChannelRule, ChannelUnit, channel_name};
 use super::{
     AreaMode, ColorArea, ColorPickerDialogWords, ColorRamp, ColorReadout, ColorStrip, ColorWarning, ColorWarningArrangement, ColorWarningChip,
@@ -417,6 +417,8 @@ struct Kept {
     dragging: bool,
     /// The host's complete colour before a model gesture, independent of the panel's transform.
     opening: Option<(GestureId, PanelTarget, PickedColor)>,
+    /// Both colors, complete, before a gesture of the ramp, a hex field or the readout.
+    colors_opening: Option<(GestureId, [PickedColor; 2])>,
     /// The ramp gesture in progress picks for the colour not edited.
     other: bool,
 }
@@ -513,7 +515,8 @@ impl<'a> ColorPanel<'a> {
     }
 
     /// The host's working-RGB colour model, whose channels replace the built-in `rgb` rows (wide working spaces show
-    /// their own numbers).
+    /// their own numbers). Float32 models keep native component units rather than percentages and omit the optional
+    /// units cells, avoiding another lossy f32 round trip through percentage scaling.
     pub fn working_rgb(mut self, model: &'a dyn ColorModel) -> Self {
         self.rgb = Some(model);
         self
@@ -977,9 +980,51 @@ impl Body<'_> {
         self.inputs.edited.and_then(Option::as_ref)
     }
 
+    /// The complete color of `target`: the host's `edited` color with its model values for the edited well, else
+    /// the well's color.
+    fn complete(&self, target: PanelTarget) -> PickedColor {
+        match self.picked() {
+            Some(picked) if target == self.target => *picked,
+            _ => PickedColor { color: self.colors[target.index()], model: None },
+        }
+    }
+
+    /// Pushes `event` for `target` with the complete color it started from as its `before`: the color when its
+    /// gesture began, kept through the host's live updates, or the current color for a `Set`.
+    fn push_from_complete(&mut self, target: PanelTarget, mut event: EditEvent<PickedColor>) {
+        if let EditEvent::Begin { id, .. } = &event {
+            self.kept.colors_opening = Some((*id, [self.complete(PanelTarget::Foreground), self.complete(PanelTarget::Background)]));
+        }
+        let opening = self.kept.colors_opening.filter(|(id, _)| Some(*id) == event.id()).map(|(_, colors)| colors[target.index()]);
+        match &mut event {
+            EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } => {
+                if let Some(picked) = opening {
+                    *before = Mixed::Same(picked);
+                }
+            }
+            EditEvent::Cancel { before, .. } => {
+                if let Some(picked) = opening {
+                    *before = Some(Mixed::Same(picked));
+                }
+            }
+            EditEvent::Set { before, .. } => *before = Mixed::Same(self.complete(target)),
+            _ => {}
+        }
+        if matches!(event.phase(), Some(GesturePhase::Commit | GesturePhase::Cancel) | None) {
+            self.kept.colors_opening = None;
+        }
+        self.push(target, event);
+    }
+
     /// Whether the rows edit anything: the host gave no `edited(None)`.
     fn enabled(&self) -> bool {
         self.inputs.edited.is_none_or(Option::is_some)
+    }
+
+    /// `value` for a row, the hex field or the readout to show, or `Mixed` when the host gave `edited(None)`: the
+    /// fields then show no number, not the well's colour.
+    fn shown<T>(&self, value: T) -> Mixed<T> {
+        if self.enabled() { Mixed::Same(value) } else { Mixed::Mixed }
     }
 
     fn push(&mut self, target: PanelTarget, event: EditEvent<PickedColor>) {
@@ -1008,8 +1053,9 @@ impl Body<'_> {
         top.show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 self.wells(ui);
-                // The cubes show the out-of-gamut chip only: the web-colour chip is for Web Color.
-                if mode.is_sliders() || mode.is_cube() {
+                // The cubes show the out-of-gamut chip only: the web-colour chip is for Web Color. A host's
+                // `edited(None)` has no colour to warn about.
+                if self.enabled() && (mode.is_sliders() || mode.is_cube()) {
                     self.warnings(ui, mode == ColorPanelMode::WebColorSliders);
                 }
             });
@@ -1027,10 +1073,11 @@ impl Body<'_> {
     }
 
     /// The channel rows of the slider `mode`. They stand as close as Photoshop's, their letters, fields and units in
-    /// shared columns.
+    /// shared columns, disabled for a host's `edited(None)`.
     fn mode_rows(&mut self, ui: &mut Ui, mode: ColorPanelMode) {
-        let rgb = self.rgb;
-        FieldGroup::new(mode.label(self.words)).labels(LabelScheme::Inspector).gap(Gap::Tight).show(ui, |ui, _| match mode {
+        let (rgb, enabled) = (self.rgb, self.enabled());
+        let group = FieldGroup::new(mode.label(self.words)).labels(LabelScheme::Inspector).gap(Gap::Tight).enabled(enabled);
+        group.show(ui, |ui, _| match mode {
             ColorPanelMode::GrayscaleSlider => self.rows(ui, &GrayModel, false),
             ColorPanelMode::RgbSliders => self.rows(ui, rgb, false),
             ColorPanelMode::CmykSliders => self.rows(ui, &CmykModel::new(self.converter.clone()), false),
@@ -1090,7 +1137,7 @@ impl Body<'_> {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };
                     let name = self.words.title.as_str();
-                    self.push(self.target, EditEvent::set(Mixed::Same(PickedColor { color, model: None }), picked, name.into(), None));
+                    self.push_from_complete(self.target, EditEvent::set(Mixed::Same(PickedColor { color, model: None }), picked, name.into(), None));
                 }
             }
         });
@@ -1103,7 +1150,13 @@ impl Body<'_> {
         if let Some(values) = self.picked().and_then(|picked| picked.model).filter(|values| values.model == model.id()) {
             return finite_values(values);
         }
-        let kept = self.kept.values[self.target.index()].iter().find(|v| v.model == model.id() && model.to_srgb(&v.values).same_rgb8(color));
+        let kept = self.kept.values[self.target.index()].iter().find(|v| {
+            v.model == model.id()
+                && match model.channel_precision() {
+                    ChannelPrecision::Float32 => model.to_srgb(&v.values).to_rgb_array() == color.to_rgb_array(),
+                    _ => model.to_srgb(&v.values).same_rgb8(color),
+                }
+        });
         finite_values(kept.copied().unwrap_or_else(|| self.read(model, color)))
     }
 
@@ -1207,17 +1260,21 @@ impl Body<'_> {
         let rgb = !web && model.id() == self.rgb.id();
         let rgb_percent = self.now.rgb_percent;
         for (i, ch) in model.channels().iter().enumerate() {
-            let mut rule = ChannelRule::of(ch);
+            let mut rule = ChannelRule::in_model(model, ch);
             if web {
                 rule.step = WEB_STEP;
+                if rule.round_trip_f32 {
+                    rule.range = 0.0..=1.0;
+                    rule.step = 1.0 / (WEB_LEVELS - 1) as f64;
+                }
             }
-            // With `rgb_percent` the R, G and B rows count percents of the channel's range; an edit goes back through
-            // `scale`.
-            let percent = rgb && rgb_percent;
+            // Decimal RGB rows may count percents. Exact components stay in model units, avoiding a second
+            // lossy f32 round trip through percentages.
+            let percent = rgb && rgb_percent && !rule.round_trip_f32;
             let scale = if percent { 100.0 / *rule.range.end() } else { 1.0 };
             let unit = if percent { ChannelUnit::Percent } else { ChannelUnit::of(ch.unit) };
             if percent {
-                rule = ChannelRule { range: 0.0..=100.0, step: (rule.step * scale).max(1.0), decimals: 0 };
+                rule = ChannelRule { range: 0.0..=100.0, step: (rule.step * scale).max(1.0), decimals: 0, round_trip_f32: false, track_range: None };
             }
             let mut track_values = basis;
             // The hue track is the whole spectrum, whatever the saturation and brightness.
@@ -1228,9 +1285,11 @@ impl Body<'_> {
             let track = model.track(i, &track_values);
             // The field shows the channel's places, as Photoshop's; the edits start from the unrounded values.
             let places = 10f64.powi(i32::from(rule.decimals));
-            let shown = (f64::from(current.values[i]) * scale * places).round() / places;
-            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(shown), rule).short(ch.label).unit(unit).track(track);
-            let edit = if rgb && self.rgb_units {
+            let value = f64::from(current.values[i]) * scale;
+            let shown = if rule.round_trip_f32 { value } else { (value * places).round() / places };
+            let exact = rule.round_trip_f32;
+            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(self.shown(shown)), rule).short(ch.label).unit(unit).track(track);
+            let edit = if rgb && self.rgb_units && !exact {
                 let row = row.show_with_units(ui);
                 if row.units_double_clicked {
                     self.now.rgb_percent = !rgb_percent;
@@ -1240,7 +1299,20 @@ impl Body<'_> {
                 row.show(ui)
             };
             for event in edit.into_iter().flat_map(|row| row.events) {
-                self.channel_event(model, current, i, event.map(|x| x / scale));
+                self.channel_event(
+                    model,
+                    current,
+                    i,
+                    event.map(|x| {
+                        let value = x / scale;
+                        if web && model.channel_precision() == ChannelPrecision::Float32 {
+                            let steps = (WEB_LEVELS - 1) as f64;
+                            (value.clamp(0.0, 1.0) * steps).round() / steps
+                        } else {
+                            value
+                        }
+                    }),
+                );
             }
         }
     }
@@ -1266,12 +1338,16 @@ impl Body<'_> {
         }
     }
 
-    /// The readout under the cubes: the hex field and the R, G and B number fields. Any of them sets the colour.
+    /// The readout under the cubes: the hex field and the R, G and B number fields. Any of them sets the colour. For a
+    /// host's `edited(None)` the fields are empty and disabled.
     fn readout(&mut self, ui: &mut Ui) {
         let color = self.color();
-        let edit = ColorReadout::new(self.words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui);
+        let (label, shown) = (self.words.hex_color.clone(), self.shown(color.to_rgba()));
+        let readout =
+            Stack::new().fill_width().enabled(self.enabled()).show(ui, |ui, _| ColorReadout::new(label.clone(), Bind::given(shown)).show(ui));
+        let Some(edit) = readout.inner else { return };
         for event in edit.events {
-            self.push(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
+            self.push_from_complete(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
         }
     }
 
@@ -1309,7 +1385,7 @@ impl Body<'_> {
             }
             let target = if self.kept.other { self.target.other() } else { self.target };
             let alpha = self.colors[target.index()].a;
-            self.push(target, event.map(|pick| PickedColor { color: pick.color.with_alpha(alpha), model: None }));
+            self.push_from_complete(target, event.map(|pick| PickedColor { color: pick.color.with_alpha(alpha), model: None }));
         }
     }
 
@@ -1344,7 +1420,11 @@ const WEB_STEP: f64 = 51.0;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use craft_ui::testing::trial;
+    use craft_theme::FloatRgbModel;
+    use craft_ui::testing::{Fixture, trial};
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     use super::*;
 
@@ -1380,5 +1460,85 @@ pub(crate) mod tests {
         assert_eq!(checked(ColorPanelLayout::FillStroke, &tint), [ColorPanelCommand::ShowRecentColors]);
         let without = ColorPanelMenu::states(ColorPanelLayout::FillStroke, &state, &shown, false);
         assert!(without.contains(&(ColorPanelCommand::Invert, CommandState::new().enabled(false))), "no colour, nothing to invert");
+    }
+
+    fn float_rgb_panel(percent: bool, opening: Srgba) -> (Fixture, Rc<Cell<Srgba>>) {
+        float_rgb_panel_in_mode(percent, opening, ColorPanelMode::RgbSliders, false)
+    }
+
+    fn float_rgb_panel_in_mode(percent: bool, opening: Srgba, mode: ColorPanelMode, bounded: bool) -> (Fixture, Rc<Cell<Srgba>>) {
+        let host = Rc::new(Cell::new(opening));
+        let color = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            let current = color.get();
+            let model = if bounded { FloatRgbModel::bounded() } else { FloatRgbModel::raw() };
+            let mut state = ColorPanelState { mode, rgb_percent: percent, ..Default::default() };
+            let out = ColorPanel::new(Bind::bound(&mut state), [current; 2])
+                .working_rgb(&model)
+                .edited(Some(PickedColor::rgb(current)))
+                .layout(ColorPanelLayout::FillStroke)
+                .shown(ColorPanelShown::Mode(mode))
+                .show(ui);
+            for (_, event) in out.edits {
+                if let Some(picked) = event.landed() {
+                    color.set(picked.color);
+                }
+            }
+        });
+        fixture.room(egui::vec2(500.0, 600.0)).settle();
+        (fixture, host)
+    }
+
+    fn type_rgb_channel(fixture: &mut Fixture, channel: usize, value: &str) {
+        let fields = fixture.by_role(craft_ui::contract::Role::SPIN_BUTTON);
+        fixture.click(&fields[channel]).key(Key::A, Modifiers::COMMAND).type_text(value).key(Key::Enter, Modifiers::NONE).settle();
+    }
+
+    #[trial]
+    fn exact_rgb_panel_fallback_refreshes_untouched_components_from_the_host() {
+        let opening = Srgba::new(0.5, 0.4, 0.6, 0.37);
+        let (mut fixture, host) = float_rgb_panel(false, opening);
+        type_rgb_channel(&mut fixture, 1, "0.45");
+        let kept = host.get();
+        assert_eq!(kept.r, opening.r);
+        assert_eq!(kept.g, 0.45_f32);
+        let fresh = Srgba::new(0.501, kept.g, kept.b, kept.a);
+        assert!(fresh.same_rgb8(kept), "the external update has the same display projection");
+        host.set(fresh);
+        fixture.settle();
+        type_rgb_channel(&mut fixture, 2, "0.7");
+        let after = host.get();
+        assert_eq!(after.r, fresh.r, "a later channel edit must not restore the cached red component");
+        assert_eq!(after.g, fresh.g);
+        assert_eq!(after.b, 0.7_f32);
+        assert_eq!(after.a, opening.a);
+    }
+
+    #[trial]
+    fn exact_rgb_panel_rows_keep_native_precision_and_the_sdr_track_with_percent_set() {
+        for percent in [false, true] {
+            let opening = Srgba::new(0.25, 2.000001, -0.125, 0.37);
+            let (mut fixture, host) = float_rgb_panel(percent, opening);
+            type_rgb_channel(&mut fixture, 0, "0.12345679");
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            let after = host.get();
+            // design: allow[test/literal-size](a colour component value, not a size)
+            assert_eq!(after.r, 0.12345679_f32, "native component precision is independent of the stored percent setting");
+            assert_eq!([after.g, after.b, after.a], [opening.g, opening.b, opening.a]);
+            let tracks = fixture.by_role(craft_ui::contract::Role::SLIDER);
+            fixture.click_at(tracks[0].rect.center()).settle();
+            // design: allow[test/literal-size](a colour component range, not a size)
+            assert!((0.45..=0.55).contains(&host.get().r), "the Float RGB track still selects SDR components");
+            assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
+        }
+        for bounded in [false, true] {
+            let opening = Srgba::new(0.2, 0.4, 0.6, 0.37);
+            let (mut fixture, host) = float_rgb_panel_in_mode(false, opening, ColorPanelMode::WebColorSliders, bounded);
+            for (text, expected) in [("2", 1.0_f32), ("0.3", 0.4)] {
+                type_rgb_channel(&mut fixture, 0, text);
+                assert_eq!(host.get().r, expected, "Web rows choose SDR Web levels in native units");
+                assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
+            }
+        }
     }
 }

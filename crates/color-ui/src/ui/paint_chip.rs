@@ -24,7 +24,7 @@ use craft_ui::controls::disclosure::DisclosureGlyph;
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::presets::{DefaultOpen, PresetBrowser, PresetEvent, PresetRowMenu, PresetState};
 use craft_ui::primitives::textures::CachedTexture;
-use craft_ui::primitives::{ContentPainterCx, FacePaint, PaintShape, StrokeWidth};
+use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle};
@@ -42,7 +42,7 @@ pub use paint_list::{PaintLink, PaintLinkKind, PaintList, PaintListEvent, PaintL
 
 /// A regular chip is this many control heights wide.
 const CHIP_WIDTH_IN_HEIGHTS: f32 = 1.5;
-/// A swatch chip's side is a rail button's over this, so three to a row fill a one-column rail's cell.
+/// A one-column rail's cell holds this many swatch chips to a row, a tight gap apart.
 const SWATCHES_PER_RAIL_BUTTON: f32 = 3.0;
 /// The most tiles a pattern chip draws; a tile so small that more would fit is drawn as one stretched image.
 const MAX_TILES: f32 = 4096.0;
@@ -215,8 +215,8 @@ pub enum PaintChipSize {
     /// A square well of `size.icon.md` in a slot a control high and `space.gap.item` wider than the well: a chip among
     /// a bar's buttons, as a contextual task bar's Fill and Stroke.
     Compact,
-    /// A square a third of `size.rail.button` on a side that opens no popover: a tool rail's Color, Gradient and None,
-    /// three to a row.
+    /// A square that opens no popover, sized so that three of them a `space.gap.tight` apart fill a one-column tool
+    /// rail's cell (`size.rail.button` less `space.gap.tight`): a tool rail's Color, Gradient and None, three to a row.
     Swatch,
 }
 
@@ -427,6 +427,8 @@ pub struct PaintChip<'a> {
     /// modifiers as [`clicked`](PaintChipOutput::clicked) (host-picker mode).
     #[prop]
     popover: bool,
+    /// The chip only shows its paint; set with [`display_only`](Self::display_only).
+    display_only: bool,
     /// The chip draws as a stroke ring through the one ring painter.
     #[prop]
     ring: bool,
@@ -435,6 +437,9 @@ pub struct PaintChip<'a> {
     /// [`PopupMark::ToolGroup`] draws none.
     #[prop]
     popup_mark: PopupMark,
+    /// The mark the well shows while the paint is mixed: the dash (the default), or a question mark.
+    #[prop]
+    mixed_mark: MixedMark,
     /// How large the chip is; [`PaintChipSize::Regular`] by default.
     #[style_key]
     #[prop]
@@ -465,14 +470,24 @@ impl<'a> PaintChip<'a> {
             cmyk: None,
             full_picker: false,
             popover: true,
+            display_only: false,
             ring: false,
             popup_mark: PopupMark::None,
+            mixed_mark: MixedMark::default(),
             chip_size: PaintChipSize::Regular,
             pick_color: None,
             clicked: None,
             swatch_color: None,
         }
         .label(label)
+    }
+
+    /// The chip only shows its paint: it takes no click or keyboard focus, opens nothing, reports no click, draws no
+    /// menu mark and refuses edits as a read-only component does. It draws as an enabled
+    /// chip does and keeps its accessible name and value. Off by default.
+    pub fn display_only(mut self) -> Self {
+        self.display_only = true;
+        self.read_only(true)
     }
 
     /// The [`ColorRequest::key`] of the full picker the Color Picker… button asks for.
@@ -530,12 +545,18 @@ impl<'a> PaintChip<'a> {
 
     /// The room after the well the mark takes: the arrow's for [`PopupMark::Menu`], none otherwise.
     fn mark_room(&self, style: &PaintChipStyle) -> f32 {
-        if self.popup_mark == PopupMark::Menu { style.arrow_room } else { 0.0 }
+        if self.shows_menu_mark() { style.arrow_room } else { 0.0 }
     }
 
-    /// Whether a click opens the popover: on unless [`popover`](Self::popover) is off or the chip is a swatch.
+    /// Whether the chip draws the menu mark: a [`display_only`](Self::display_only) chip opens nothing, so it draws none.
+    fn shows_menu_mark(&self) -> bool {
+        self.popup_mark == PopupMark::Menu && !self.display_only
+    }
+
+    /// Whether a click opens the popover: on unless [`popover`](Self::popover) is off, the chip is a swatch or it is
+    /// [`display_only`](Self::display_only).
     fn opens(&self) -> bool {
-        self.popover && self.chip_size != PaintChipSize::Swatch
+        self.popover && !self.display_only && self.chip_size != PaintChipSize::Swatch
     }
 
     /// The well and the mark's room in the chip's `rect`: a compact chip's well is centred in its slot, every other
@@ -608,7 +629,11 @@ impl Component for PaintChip<'_> {
                 (well, vec2(well.x + cx.tokens.space.gap.item, metrics.side))
             }
             PaintChipSize::Swatch => {
-                let well = egui::Vec2::splat(cx.tokens.size.rail.button / SWATCHES_PER_RAIL_BUTTON);
+                // The cell is `rail.button` less one tight gap, and the row between the chips takes two more. At least
+                // one point, as a theme's tight gap can reach a third of a small rail button.
+                let gap = cx.tokens.space.gap.tight;
+                let side = ((cx.tokens.size.rail.button - (SWATCHES_PER_RAIL_BUTTON * gap)) / SWATCHES_PER_RAIL_BUTTON).max(1.0);
+                let well = egui::Vec2::splat(side);
                 (well, well)
             }
         };
@@ -629,7 +654,7 @@ impl Component for PaintChip<'_> {
     }
 
     fn sense(&self) -> craft_behavior::Sense {
-        craft_behavior::Sense::CLICK | craft_behavior::Sense::FOCUS
+        if self.display_only { craft_behavior::Sense::empty() } else { craft_behavior::Sense::CLICK | craft_behavior::Sense::FOCUS }
     }
 
     fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> egui::Vec2 {
@@ -654,8 +679,13 @@ impl Component for PaintChip<'_> {
             let color = *color;
             cx.memory::<LastSolid>().0 = Some(color);
         }
-        let activation = cx.activation().filter(|_: &Activation| cx.resolved.enabled);
+        let activation = cx.activation().filter(|_: &Activation| cx.resolved.enabled && !self.display_only);
         if !self.opens() {
+            // A popover left open when the chip stopped opening one is closed, so it does not come back on its own.
+            let popup = cx.popup("picker");
+            if popup.is_open(cx) {
+                popup.close(cx);
+            }
             self.clicked = activation.map(|activation| activation.mods);
             return;
         }
@@ -791,13 +821,13 @@ impl Component for PaintChip<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (well, mark) = self.layout(cx.rect, cx.style, cx.flow.is_rtl());
-        if self.popup_mark == PopupMark::Menu {
+        if self.shows_menu_mark() {
             let mut arrow = DisclosureGlyph::dropdown_of(cx.env.get());
             arrow.color = Some(cx.style.arrow_color);
             ui.draw().icon(Rect::from_center_size(mark.center(), vec2(cx.style.arrow, cx.style.arrow)), &arrow);
         }
         let Some(paint) = cx.value().cloned() else {
-            ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed));
+            ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
             return;
         };
         paint_well(ui, cx, well, &paint, &cx.style.well_look(self.ring));

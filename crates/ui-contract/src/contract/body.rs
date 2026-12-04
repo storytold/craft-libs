@@ -23,9 +23,11 @@ mod reorder;
 pub(crate) mod scroll;
 mod size;
 pub(crate) use size::EnvFacts;
+mod view;
 mod window;
 
 pub(crate) use open::unshown;
+pub(crate) use pane::holds_pane_grip;
 pub(crate) use placement::shown_placement;
 #[doc(hidden)]
 pub(crate) use regions::HeaderSlots;
@@ -75,10 +77,15 @@ pub(super) struct BodyHooks<'b> {
     rules: regions::RuleBands,
     /// The least width of the content, from `ContainerProps::least_width`.
     least_width: f32,
+    /// The most width of the content, from `ContainerProps::most_width`; unbounded without one.
+    most_width: f32,
     /// How far the widest region wants to exceed the width the room allows, from this pass's measure.
     overflow: f32,
     /// The room the mount offers, in which a content-sized body runs.
     room: Vec2,
+    /// A footer placed in the end region lays its buttons out in a row this pass: the end region's column with the
+    /// footer in it is taller than the room, so its last buttons would lie outside it (`BodyHooks::decide_squeezed`).
+    squeezed: bool,
     /// What the view of a scroll area around the container shows along x from the container's start
     /// (`layout::view_room`), where that view scrolls along x and leaves the container's width unbounded: the rows of
     /// its body shrink to it.
@@ -139,6 +146,10 @@ pub(super) struct BodyHooks<'b> {
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
+    /// The content extent a measuring run found when it laid the content out beside the vertical bar's lane and the
+    /// content overflowed the view by less than the view's height: the run tries the content once more at the full
+    /// width, where content whose height follows its width (wrapped text) may fit without the bar.
+    lane_overflows: Option<(f32, f32)>,
     view: Option<Rect>,
     save: Option<SaveKey>,
     layer: bool,
@@ -157,6 +168,16 @@ pub(super) struct BodyHooks<'b> {
     /// The axes (horizontal, vertical) the container is given: it fills them, and its own container was given them
     /// too or it is shown at a rect. Along the others it sizes from its content.
     given: (bool, bool),
+    /// The container is given both axes in a finite room and is not a share of a scrolling view
+    /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
+    takes_room: bool,
+    /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
+    flow_unbounded: bool,
+    /// The height follows content up to a cap. A settled row line is a minimum, so it does not fix the height.
+    content_capped: bool,
+    /// The body's last measuring run counted a child that fills the axis the body shares: the real run gives that child
+    /// the share the record holds.
+    fills_share: bool,
     /// The height the container is given is a fixed extent (`fixed_height`): a rect it is shown at, a pane's, or the
     /// row line it fills.
     fixed_height: bool,
@@ -207,8 +228,10 @@ impl<'b> BodyHooks<'b> {
             header_gap: 0.0,
             rules: regions::RuleBands::default(),
             least_width: 0.0,
+            most_width: f32::INFINITY,
             overflow: 0.0,
             room: Vec2::ZERO,
+            squeezed: false,
             view_room: None,
             open: true,
             open_at_read: true,
@@ -244,6 +267,7 @@ impl<'b> BodyHooks<'b> {
             end_unfit: None,
             extent: None,
             view_moves: None,
+            lane_overflows: None,
             view: None,
             save: None,
             layer: false,
@@ -254,6 +278,10 @@ impl<'b> BodyHooks<'b> {
             reports: Vec::new(),
             fixed: false,
             given: (false, false),
+            takes_room: false,
+            flow_unbounded: false,
+            content_capped: false,
+            fills_share: false,
             fixed_height: false,
             passes: false,
             held: false,

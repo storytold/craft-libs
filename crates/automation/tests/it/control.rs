@@ -6,11 +6,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use craft_automation::client::ControlClient;
+use craft_automation::client::{ConnectError, ControlClient};
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error};
-use craft_automation::protocol::MAX_RESPONSE_BYTES;
+use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
-use craft_automation::server::{self, ServeOptions};
+use craft_automation::server::{self, ServeOptions, ServerLimits};
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::trial;
@@ -66,6 +66,35 @@ fn a_request_without_a_deadline_is_dispatched_after_its_reply_receiver_is_droppe
     assert!(channel.next_request().is_none(), "the request runs once");
 }
 
+/// A request that arrives after the app took its requests for a frame asks for the next frame, also when the frame
+/// runs twice: the transport's own wake, sent before the frame, is spent on its first pass.
+#[trial]
+fn a_request_left_waiting_at_a_frame_end_asks_for_the_next_frame() {
+    let ctx = Context::default();
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let host = WindowHost::of(&ctx);
+    let wakes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = wakes.clone();
+    ctx.set_request_repaint_callback(move |info| sink.lock().expect("wakes").push(info.current_cumulative_pass_nr));
+    let frame = |ui: &mut dyn FnMut(&mut egui::Ui)| ctx.run_ui(egui::RawInput::default(), ui).textures_delta.clear();
+    frame(&mut |_| {});
+    frame(&mut |_| {});
+    let (request, _reply) = ControlRequest::new("engine.execute", json!({}));
+    tx.send(request).expect("sent");
+    ctx.request_repaint();
+    frame(&mut |ui| {
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("a layout change");
+        }
+        channel.poll_input(&host);
+    });
+    // eframe keeps a wake only while the pass number it names is at most one pass old.
+    let now = ctx.cumulative_pass_nr();
+    assert!(wakes.lock().expect("wakes").iter().any(|nr| now <= nr + 1), "the frame asks for the next one");
+    assert_eq!(channel.next_request().map(|request| request.method), Some("engine.execute".to_owned()), "the request still runs");
+}
+
 /// A job's reply goes to the requests waiting on that job only, as the app built it (an error with partial results
 /// keeps both); the other job's waiter keeps waiting.
 #[trial]
@@ -117,7 +146,7 @@ fn an_unauthenticated_connection_is_closed_at_the_deadline_whatever_it_sends() {
         let _ = read.send(());
         now
     });
-    let options = ServeOptions { auth_deadline: Duration::from_secs(10), clock, ended: Some(ended) };
+    let options = ServeOptions::from(ServerLimits::default().auth_deadline(Duration::from_secs(10))).clock(clock).ended(ended);
     let (rx, server) = server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), options).expect("started");
     let mut stream = TcpStream::connect(server.addr).expect("connected");
     stream.set_read_timeout(Some(HANG)).expect("timeout");
@@ -170,7 +199,7 @@ fn a_reset_connection_counts_as_closed() {
 fn serve_counting_ends() -> (Receiver<ControlRequest>, server::Listening, Receiver<()>) {
     let (ended, connection_ended) = channel();
     let start = motion::now();
-    let options = ServeOptions { auth_deadline: Duration::from_secs(60), clock: Arc::new(move || start), ended: Some(ended) };
+    let options = ServeOptions::from(ServerLimits::default().auth_deadline(Duration::from_secs(60))).clock(Arc::new(move || start)).ended(ended);
     let (rx, server) = server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), options).expect("started");
     (rx, server, connection_ended)
 }
@@ -199,7 +228,9 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
     // Unauthenticated, so each holds its place until it closes or the authentication deadline passes.
     let mut open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect().0).collect();
 
-    let (_extra, mut reader) = connect();
+    let (mut extra, mut reader) = connect();
+    let auth = json!({"id": 1, "method": "auth", "params": {"token": TOKEN}});
+    extra.write_all(format!("{auth}\n").as_bytes()).expect("pipelined auth written before reading");
     let refused = read_json(&mut reader).expect("a refusal");
     assert_eq!(refused, json!({"id": null, "ok": false, "error": "connection limit reached"}));
     assert!(is_closed(&mut reader), "the refused connection is closed");
@@ -216,6 +247,33 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
     assert!(nothing_more_dispatched(&rx, server, &ended, MAX_CONNECTIONS), "nothing was dispatched");
 }
 
+/// Peers refused at the connection limit that stay connected without sending anything do not hold up the refusals after
+/// them: each drain runs to its deadline on a thread of its own, and past the cap on drains at once a refused connection
+/// closes without one.
+#[trial]
+fn silent_refused_peers_do_not_delay_the_next_refusal() {
+    // The server's drain deadline for a refused connection (`CLOSE_LINGER`).
+    const DRAIN: Duration = Duration::from_millis(250);
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let connect = || {
+        let stream = TcpStream::connect(server.addr).expect("connected");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        stream
+    };
+    // Unauthenticated, so each holds its place until the authentication deadline.
+    let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
+    // More silent peers than drains may run at once; drained one after another they would take seconds.
+    let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
+    let started = motion::now();
+    let mut reader = BufReader::new(connect());
+    let refused = read_json(&mut reader).expect("a refusal");
+    let waited = started.elapsed();
+    assert_eq!(refused["error"], "connection limit reached", "{refused}");
+    assert!(waited < DRAIN, "the refusal waited {waited:?} behind the silent peers");
+    assert!(rx.try_recv().is_err(), "nothing was dispatched");
+    drop((open, silent));
+}
+
 /// A first frame that is not JSON, and one with a wrong token, each get the `authentication required` refusal and the
 /// connection closes at once, without waiting for the deadline and without dispatching anything: a client cannot keep
 /// guessing on one connection.
@@ -228,10 +286,9 @@ fn a_refused_first_frame_closes_the_connection() {
         let mut stream = TcpStream::connect(server.addr).expect("connected");
         stream.set_read_timeout(Some(HANG)).expect("timeout");
         let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
-        writeln!(stream, "{first}").expect("written");
+        let second = json!({"id": 5, "method": "test.after"});
+        stream.write_all(format!("{first}\n{second}\n").as_bytes()).expect("both lines written before reading");
         assert_eq!(read_json(&mut reader).expect("a refusal"), json!({"id": id, "ok": false, "error": "authentication required"}), "{first}");
-        // The server may already have closed while this is written.
-        let _ = writeln!(stream, "{}", json!({"id": 5, "method": "auth", "params": {"token": TOKEN}}));
         assert!(is_closed(&mut reader), "{first}: the connection is closed, the second guess unanswered");
     }
     assert!(rx.try_recv().is_err(), "nothing was dispatched");
@@ -280,6 +337,92 @@ fn an_over_long_request_is_refused_and_closes_the_connection() {
     assert!(reply["error"].as_str().expect("an error").starts_with("request exceeds"), "{reply}");
     assert!(read_json(&mut reader).is_none(), "the connection is closed");
     assert!(rx.try_recv().is_err());
+}
+
+/// Authenticated requests use the app's cap inclusively; unauthenticated peers keep the smaller cap.
+#[trial]
+fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
+    let cap = MAX_REQUEST_BYTES + 256;
+    let (rx, server) =
+        server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().max_request(cap))
+            .expect("started");
+    let handler = std::thread::spawn(move || {
+        let req = rx.recv_timeout(Duration::from_secs(5)).expect("the request at the cap reaches the app");
+        assert_eq!(req.method, "test.boundary");
+        req.reply.send(json!({"ok": true, "result": req.params})).expect("replied");
+        rx
+    });
+    let request_line = |bytes| {
+        let mut request = json!({"id": 2, "method": "test.boundary", "params": {"data": ""}});
+        // The empty-string envelope plus one newline is fixed; each ASCII payload byte adds one byte.
+        let envelope = request.to_string().len() + 1;
+        request["params"]["data"] = json!("x".repeat(bytes - envelope));
+        format!("{request}\n")
+    };
+    let (mut stream, mut reader) = authenticated(server.addr);
+    let at_cap = request_line(cap);
+    stream.write_all(at_cap.as_bytes()).expect("at-cap request written");
+    let reply = read_json(&mut reader).expect("the request at the cap is served");
+    assert_eq!(reply["ok"], true);
+    let sent: Value = serde_json::from_str(&at_cap).expect("a request");
+    assert_eq!(reply["result"], sent["params"], "the whole payload reached the app");
+    let rx = handler.join().expect("handler ran");
+
+    stream.write_all(request_line(cap + 1).as_bytes()).expect("one-past-cap request written");
+    let refused = read_json(&mut reader).expect("a refusal");
+    assert_eq!(refused["ok"], false);
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains(&cap.to_string())), "{refused}");
+    assert!(is_closed(&mut reader), "a request over the app cap closes the connection");
+
+    let mut unauthenticated = TcpStream::connect(server.addr).expect("connected");
+    unauthenticated.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    let mut reader = BufReader::new(unauthenticated.try_clone().expect("cloned"));
+    unauthenticated.write_all(request_line(MAX_REQUEST_BYTES + 1).as_bytes()).expect("pre-auth request written");
+    let refused = read_json(&mut reader).expect("the pre-authentication cap still applies");
+    assert_eq!(refused["ok"], false);
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains(&MAX_REQUEST_BYTES.to_string())), "{refused}");
+    assert!(is_closed(&mut reader));
+    assert!(rx.try_recv().is_err(), "neither oversized line was dispatched");
+}
+
+/// No budget failure may leak a partial line or replace an id to squeeze an error under the cap.
+#[trial]
+fn reply_caps_bound_errors_and_reserve_the_newline_before_writing() {
+    let small = json!({"id": "small", "ok": true});
+    let exact = small.to_string().len() + 1;
+    let cases = [
+        (json!({}), 0, None),
+        (json!({}), 1, None),
+        (json!({}), 2, None),
+        (json!({}), 3, Some(true)),
+        (json!({"id": "i".repeat(512), "ok": true}), 128, None),
+        (json!({"id": "small", "ok": true, "result": "x".repeat(512)}), 128, Some(false)),
+        (small, exact, Some(true)),
+    ];
+    for (reply, cap, original) in cases {
+        let mut output = Vec::new();
+        let result = write_reply(&mut output, &reply, cap);
+        let Some(original) = original else {
+            assert!(result.is_err(), "the reply and its same-id error cannot fit under {cap}");
+            assert!(output.is_empty(), "an encoding failure writes nothing");
+            if cap == 0 {
+                assert_eq!(result.expect_err("zero cannot hold a newline").kind(), std::io::ErrorKind::InvalidInput);
+            }
+            continue;
+        };
+        result.expect("a bounded line fits");
+        assert!(output.len() <= cap, "the newline counts against the cap");
+        assert_eq!(output.last(), Some(&b'\n'));
+        let framed: Value = serde_json::from_slice(&output).expect("one complete JSON frame");
+        assert_eq!(framed.get("id"), reply.get("id"), "an error preserves the request id");
+        if original {
+            assert_eq!(framed, reply);
+            assert_eq!(output.len(), cap, "an exactly fitting line is accepted");
+        } else {
+            assert_eq!(framed["ok"], false);
+            assert!(framed["error"].is_string());
+        }
+    }
 }
 
 /// Answers the next request, which must be `test.ping`, with `pong`.
@@ -344,6 +487,47 @@ fn a_challenge_authenticated_connection_is_served() {
     writeln!(stream, "{}", json!({"id": 3, "method": "test.ping"})).expect("written");
     assert_eq!(read_json(&mut reader).expect("a reply"), json!({"id": 3, "ok": true, "result": "pong"}));
     handler.join().expect("handler ran");
+}
+
+/// `ControlClient::connect_challenged` signs in with the challenge handshake and is served; a client holding
+/// another token is refused.
+#[trial]
+fn the_challenge_client_signs_in_and_another_token_is_refused() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let mut client = ControlClient::connect_challenged(server.addr, TOKEN).expect("signed in");
+    assert_eq!(client.call("test.ping", json!({})), Ok(json!("pong")));
+    handler.join().expect("handler ran");
+    let other = TOKEN.replace('0', "1");
+    assert!(matches!(ControlClient::connect_challenged(server.addr, &other), Err(ConnectError::Refused(_))));
+}
+
+/// A listener that doesn't hold the token (another program on a port an app left) gets nothing derived from it: the
+/// challenge client refuses its proof and closes the connection without sending its own.
+#[trial]
+fn the_challenge_client_sends_no_proof_to_a_listener_without_the_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let addr = listener.local_addr().expect("an address");
+    let impostor = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("a connection");
+        stream.set_read_timeout(Some(HANG)).expect("timeout");
+        let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
+        let mut out = stream;
+        let first = read_json(&mut reader).expect("the challenge");
+        let fake = "ab".repeat(32);
+        let reply = json!({"id": first["id"], "ok": true, "result": {"serverNonce": fake, "serverProof": fake}});
+        out.write_all(format!("{reply}\n").as_bytes()).expect("written");
+        // What follows the challenge, read as bytes: `Ok(0)` is the client closing; a timeout or another error is not.
+        let mut rest = String::new();
+        let after = reader.read_line(&mut rest).map(|n| (n, rest)).map_err(|e| e.kind());
+        (first, after)
+    });
+    let refused = ControlClient::connect_challenged(addr, TOKEN);
+    let (first, second) = impostor.join().expect("impostor ran");
+    assert!(matches!(refused, Err(ConnectError::Refused(_))), "{:?}", refused.err());
+    assert_eq!(first["method"], CHALLENGE_METHOD);
+    assert!(!first.to_string().contains(TOKEN), "the challenge carries no token");
+    assert_eq!(second, Ok((0, String::new())), "the client closes the connection and sends nothing after the challenge");
 }
 
 /// Sends one state of a states file and saves its capture as `<label>-<id>.png`: the client sample of

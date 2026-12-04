@@ -3,7 +3,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
+use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{CurvesPanel, Levels, LevelsEditor, LevelsPanel, ToneChannels, ToneCurves, ToneSpace};
 use craft_imaging::ui::curve::Curve;
 use craft_theme::Srgba;
@@ -17,6 +19,15 @@ fn grey(v: f32) -> Srgba {
 
 fn rgb() -> ToneChannels {
     ToneChannels::of(ToneSpace::Rgb, false)
+}
+
+/// A host whose numbers are written as in `en-US`, so a field's text doesn't follow the region of the machine that
+/// runs the trial.
+fn decimal_point() -> Arc<Host> {
+    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag("en-US"));
+    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())
 }
 
 /// Auto clips a tenth of a percent at both ends, back to gamma 1, outputs kept.
@@ -112,6 +123,33 @@ fn a_curves_point_from_a_sample_goes_on_the_shown_channel_or_on_each_colour() {
     assert_eq!((xs(&curves, 1).len(), xs(&curves, 3).len()), (2, 2), "the other colours stay as they were");
 }
 
+/// The plot's transfer curve and the gamma thumb agree: at the input level where the thumb sits, the curve is halfway
+/// between the output ends. The curve climbs to the output white, falls for an inverted output, and holds the output
+/// ends outside the input ends.
+#[trial]
+fn the_transfer_curve_crosses_half_the_output_at_the_gamma_thumb() {
+    let (black, white) = (40.0, 200.0);
+    for gamma in [0.4, 1.0, 2.5] {
+        for (out_black, out_white) in [(10.0, 240.0), (230.0, 20.0)] {
+            let levels = Levels::new(black, gamma, white, out_black, out_white);
+            let thumb = black + (white - black) * 0.5f64.powf(gamma);
+            let middle = (out_black + out_white) / 2.0;
+            let crossed = levels.transfer_at(thumb);
+            assert!((crossed - middle).abs() < 1e-9, "gamma {gamma}: {crossed} at the thumb, the middle is {middle}");
+
+            let samples: Vec<f64> = (0..=64).map(|i| levels.transfer_at(black + (white - black) * f64::from(i) / 64.0)).collect();
+            let rising = out_black < out_white;
+            assert!(
+                samples.windows(2).all(|pair| if rising { pair[1] >= pair[0] } else { pair[1] <= pair[0] }),
+                "gamma {gamma}: the curve follows the output's direction"
+            );
+            assert!(samples.first() != samples.last(), "gamma {gamma}: the curve spans the output");
+            assert_eq!(levels.transfer_at(black - 30.0), out_black, "below the input black the output black holds");
+            assert_eq!(levels.transfer_at(white + 30.0), out_white, "above the input white the output white holds");
+        }
+    }
+}
+
 /// Every value field of the editor holds its value whole: the gamma at both ends of its range and the levels at both
 /// ends of theirs lie inside the field, not cut by its edge.
 #[trial]
@@ -124,7 +162,7 @@ fn the_levels_fields_hold_their_values_whole() {
         let mut fixture = Fixture::new(move |ui| {
             let _ = LevelsEditor::new("Levels", Bind::bound(&mut *held.borrow_mut())).show(ui);
         });
-        fixture.room(Vec2::new(800.0, 600.0));
+        fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
         fixture.settle();
         for value in shown {
             let painted: Vec<_> = fixture.texts().iter().filter(|text| text.text == value).collect();

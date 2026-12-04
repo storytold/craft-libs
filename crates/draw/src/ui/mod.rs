@@ -7,6 +7,7 @@
 //! - [`pen`]: the `PenDraft` of the Pen tool and the [`BezierOverlay`] that edits paths, with the
 //!   path model they share ([`EditPath`]), the anchor tools' [`AnchorTool`], and the [`PathOptionsPopover`].
 //! - [`stroke`]: the [`StrokeEditor`], the [`StrokeButton`] that opens it and the [`StrokePreview`].
+//! - [`adjust_handles`]: the paint-only [`AdjustHandles`] at document points.
 //! - [`corner`]: the [`CornerWidgets`] for corner radii.
 //! - [`crop`]: the [`PerspectiveCropQuad`], the [`CropTool`] with its [`CropSession`], and the [`CropBar`].
 //! - [`transform`]: the [`TransformBox`] of Free Transform, the options bar's [`TransformFields`],
@@ -30,6 +31,7 @@
 //! The main types of each module are also re-exported here.
 
 pub mod add_beside;
+pub mod adjust_handles;
 pub mod artboard;
 pub mod brush_presets;
 pub mod brush_settings;
@@ -52,6 +54,7 @@ pub mod symmetry;
 pub mod transform;
 
 pub use add_beside::{AddBesideHandles, AddBesideOutput, AddBesideWords, AddSide, add_beside_places};
+pub use adjust_handles::AdjustHandles;
 pub use artboard::ArtboardBarTarget;
 pub use artboard::{
     ArtboardBackground, ArtboardBar, ArtboardBarOutput, ArtboardEvent, ArtboardItem, ArtboardPreset, ArtboardProperties, ArtboardPropertiesOutput,
@@ -119,7 +122,8 @@ pub use slice::{
 pub use stroke::{DashAlign, DashUnit, LineCap, LineJoin, LineStyle, StrokeAlign, StrokeButton, StrokeEditor, StrokePreview, StrokeStyle};
 pub use symmetry::{Symmetry, SymmetryChoice, SymmetryCommand, SymmetryEvent, SymmetryMenu, SymmetryMode, SymmetryOverlay, SymmetryTransform};
 pub use transform::{
-    ApplyBy, FieldArrangement, RotateZone, SizeUnit, TransformBox, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource,
+    ApplyBy, BoxLook, FieldArrangement, RotateZone, SizeUnit, TransformBox, TransformField, TransformFields, TransformGroups, TransformRow,
+    TransformSource,
 };
 pub use transform::{
     Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,

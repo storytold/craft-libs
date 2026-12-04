@@ -258,6 +258,58 @@ Changes from `craft-media-testkit`'s `hammer`:
 - `parse` is owned and runs on a worker thread. A closure that borrows from the test needs its data
   moved or shared with an `Arc`.
 
+## temp
+
+`TempDir::new(tag)` makes a new, empty folder `craft-testkit-<tag>-<random characters>` in the system temporary directory and returns an error instead of panicking. Dropping it removes the folder with its contents, also when the test panics; removal on drop is best effort, and `close()` removes it and returns the error. A folder with a name that is already taken is skipped and left as it is. On Unix `new` asks for mode 0o700 (the umask can remove more bits), and returns an error when the folder it made is a link, is open to other users or is owned by another user. It returns `PermissionDenied` when the mode lacks owner read, write or search permission. The check reads mode bits only. It does not read POSIX or NFSv4 access control lists, so an entry that grants another user access is not detected. On Windows the folder gets the inheritable access entries of the temporary directory (the user's own `%LOCALAPPDATA%\Temp` by default) and is not checked. When `TMP` or `TEMP` names a shared folder, other users may be able to open the new folder, depending on that folder's access entries. `path()` returns the canonical path (`/private/var/...` on macOS, `\\?\...` on Windows). `file(name)` returns the path of `name` in the folder. On every platform, `new(tag)` and `file(name)` return `InvalidInput` for an empty tag or name, `.`, `..`, or a tag or name with `/`, `\`, `:`, `<`, `>`, `"`, `|`, `?`, `*`, NUL or a control character U+0001 to U+001F. The module is not built for `wasm32`.
+
+```rust
+let dir = craft_testkit::TempDir::new("export")?;
+std::fs::write(dir.file("out.png")?, &png)?;
+```
+
+## log
+
+The `log` feature adds `craft_testkit::log` and the `log` dependency. The module is built on every target except `wasm32`.
+
+| Function | Captures | Returns |
+|---|---|---|
+| `warnings(f)` | warnings and errors logged on the calling thread while `f` runs | `Result<(T, Vec<String>), CaptureError>` with the messages |
+| `records(level, f)` | records at `level` or more severe logged on the calling thread while `f` runs | `Result<(T, Vec<CapturedRecord>), CaptureError>` with level, target and message |
+| `capture_global(level)` | records at `level` or more severe logged on any thread | `Result<GlobalCapture, CaptureError>`; `drain()` takes the records captured since the last drain |
+
+`log::set_logger` can be called once per process, so the first capture to install the logger sets the mode for the whole test binary: per thread (`warnings`, `records`) or process wide (`capture_global`). The functions return these errors without running the closure or changing the maximum level:
+
+| Error | When |
+|---|---|
+| `LoggerAlreadySet` | another logger was installed first |
+| `ModeConflict` | the binary already captures in the other mode |
+| `NestedCapture` | `warnings` or `records` is called inside a capture on the same thread |
+| `GlobalCaptureActive` | another `GlobalCapture` is alive; dropping it ends that capture, and the logger stays installed |
+
+A capture raises `log::max_level()` to the level it asks for and never lowers it. When the closure panics, the capture on that thread ends and the panic continues. Records from other threads do not appear in a per-thread capture.
+
+A capture keeps at most `MAX_RECORDS` (4,096) records and `MAX_BYTES` (1 MiB) of message and target text. Formatting a message stops at the first write that would take it past `MAX_BYTES`. A record over either limit is dropped and counted, and the capture returns `CaptureError::Overflow { dropped }` instead of a partial list. For `drain`, the limits apply to each interval between drains.
+
+Run process-wide captures in a binary of their own, for example a `[[test]]` with `harness = false`:
+
+```rust
+fn drop_the_plugin() {
+    log::warn!("plugin dropped off the main thread");
+}
+
+fn main() {
+    let capture = craft_testkit::log::capture_global(log::LevelFilter::Warn).expect("capture");
+    std::thread::Builder::new()
+        .name("audio".into())
+        .spawn(drop_the_plugin)
+        .expect("spawn")
+        .join()
+        .expect("join");
+    let records = capture.drain().expect("drain");
+    assert!(records.iter().any(|r| r.message.contains("off the main thread")));
+}
+```
+
 ## `image` feature
 
 `craft-testkit = { ..., features = ["image"] }` adds `craft_testkit::image` and `assert_similar!`. It depends on `png` 0.18.
@@ -445,6 +497,44 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## prop
+
+The `prop` feature adds the `prop` module and the `proptest` dependency. The module is not built for
+`wasm32`.
+
+`prop::config(cases)` returns a `proptest::test_runner::Config` with failure persistence off. It
+reads proptest's own variables:
+
+| Variable | Not set | Set |
+|---|---|---|
+| `PROPTEST_CASES` | `cases`. A `cases` of 0 makes `config` panic. | The value as a `u32` greater than 0. Any other value, 0 included, makes `config` panic. |
+| `PROPTEST_RNG_SEED` | `prop::SEED` (`0x5eed_9a7f`) | The value as a `u64`. Any other value makes `config` panic. |
+
+A suite under `prop::config` repeats the same cases on every run. To run it with other cases, set
+`PROPTEST_RNG_SEED` to another number. No file under `proptest-regressions/` is read
+or written, so a minimal failure found with other seeds or counts is kept as a named regression test
+in the suite.
+
+`config` uses the generator that `PROPTEST_RNG_ALGORITHM` names: `xs` (XorShift), `cc` (ChaCha) or
+`rc` (Recorder). Any other value, including `pt` (the pass-through generator, which reads
+caller-supplied bytes instead of a `u64` seed), makes `config` panic. When the variable is unset,
+`config` keeps the generator from `Config::default()`. To
+repeat a failing run, set the same `PROPTEST_RNG_ALGORITHM` value as well as the same seed and count,
+and keep every other `PROPTEST_*` variable the run had, such as `PROPTEST_MAX_DEFAULT_SIZE_RANGE`.
+
+```rust
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(craft_testkit::prop::config(64))]
+
+    #[test]
+    fn parse_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+        let _ = my_crate::parse(&bytes);
+    }
+}
+```
+
 ## Origin
 
 ### serial
@@ -494,6 +584,22 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 |---|---|---|---|
 | `Rng`, the edits of `mutations` and `hammer` | storytold/craft-libs | `crates/media-testkit/src/hostile.rs` | `75a654f4` |
 
+### temp
+
+| Code | Repository | Path | SHA |
+|---|---|---|---|
+| `temp_dir`, `TempDir` | storytold/vectorcraft | `crates/testkit/src/lib.rs` | `bada8e1710` |
+| `ScratchDir` | storytold/pdfcraft#6124 | `crates/testkit/src/scratch.rs` | `92e2071199` |
+| `private_dir` | storytold/craft-libs | `crates/media-testkit/src/lib.rs` | `75a654f4f8` |
+| `TempDir` | storytold/cadcraft | `crates/engine/tests/support/temp_dir.rs`, `crates/ui-egui/tests/support/temp_dir.rs` | `8e69890223` |
+
+### log
+
+| Code | Repository | Path | SHA |
+|---|---|---|---|
+| `log` (per thread) | storytold/craft-libs | `crates/docx/src/test_log.rs` (the same file as `crates/wordmodel/src/test_log.rs` and WordCraft's `crates/doc/src/test_log.rs` and `crates/formats/src/test_log.rs`) | `e3e31693` |
+| `log` (process wide) | storytold/soundcraft | `crates/clap-host/tests/editor_main_thread.rs:18-41` | `e6cbf761` |
+
 ### image
 
 | Code | Source |
@@ -540,6 +646,12 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 | `rng` (`XorShift64`) | storytold/filmcraft | `crates/dnx/tests/it/fuzz_hostile.rs:9-20` | `0a881266` |
 | `rng` (`XorShift64`) | storytold/craft-libs | `crates/video/tests/dnx/fuzz_hostile.rs:9-20` | `9f10d434` |
 | `rng` (`XorShift64Star`) | storytold/craft-libs | `crates/jpeg/tests/mutation.rs:28-46` | `97c83dc9` |
+
+### prop
+
+| Code | Repository | Path | SHA |
+|---|---|---|---|
+| `config` and `SEED` | storytold/vectorcraft | `crates/pathops/tests/common/mod.rs:3-20` | `34627134` |
 
 ## Migration
 
@@ -590,6 +702,23 @@ An adoption keeps the variable name the app uses today.
 
 CADCraft's and TextureCraft's loops make other edits than `mutations`. Their adoptions say which
 cases change, and keep the test names.
+
+### temp
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| VectorCraft | `temp_dir` and `TempDir` in `crates/testkit/src/lib.rs` | Pending. `temp_dir(tag)` shares one folder per tag in a process; its test of that is not moved. |
+| PdfCraft | `ScratchDir` in `crates/testkit/src/scratch.rs` (#6124) | Pending. `ScratchFile` has no counterpart; `TempDir::file` returns a path in a `TempDir`. |
+| CADCraft | `crates/engine/tests/support/temp_dir.rs`, `crates/ui-egui/tests/support/temp_dir.rs` | Pending. Its `TempDir` empties a leftover folder of the same name; `temp` makes a new one. |
+| `craft-media-testkit` | `private_dir()` in `crates/media-testkit/src/lib.rs` | Pending. `private_dir()` is unchanged. |
+
+### log
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| craft-libs `docx`, `wordmodel` | their private `test_log.rs` | Pending: a separate pull request switches both |
+| WordCraft `doc`, `formats` | their private `test_log.rs` | Pending: a separate pull request in WordCraft |
+| SoundCraft `clap-host` | the logger in `tests/editor_main_thread.rs` | Pending: a separate pull request in SoundCraft switches it to `capture_global` |
 
 ### image
 
@@ -655,3 +784,14 @@ Each adoption says which values change and keeps the variable name.
 | DeckCraft | `serial` | No |
 | EffectCraft | `serial` | No |
 | PdfCraft | `serial` | No |
+
+### prop
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| VectorCraft `pathops` | the `Config` of `tests/props.rs` and `tests/prop_pathops.rs` | Pending |
+| craft-libs | the 34 `Config` values that set `cases` directly, and the eight committed `proptest-regressions` files outside `vendor/` | Pending |
+| LightCraft, FilmCraft | the property suites that set their case count | Pending |
+
+Each adoption names every suite whose seed changes from random to pinned, and turns committed
+regression cases into named tests.

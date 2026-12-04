@@ -1,13 +1,13 @@
-//! `path_runs`: the screen polylines a path outline is stroked from.
+//! `path_runs` and `line_run`: the screen polylines a path outline is stroked from, and how a closed one is stroked.
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _, Size};
 use craft_ui::canvas::Canvas;
-use craft_ui::canvas_controls::{SelectionOutline, path_runs};
+use craft_ui::canvas_controls::{HoverOutline, HoverShape, Marquee, MarqueeLook, SelectionOutline, line_run, path_runs};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
-use egui::epaint::ColorMode;
+use egui::epaint::{ColorMode, Mesh, TessellationOptions, Tessellator};
 use egui::{Color32, Pos2, Rect, Shape, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -118,4 +118,127 @@ fn a_selection_outline_keeps_its_shapes_while_its_revision_holds_and_follows_a_w
     // A pan that is not whole device pixels builds again: the first paths, at the panned view.
     state.borrow_mut().centre.x += 0.3;
     assert_same(&outline_lines(&mut fixture), &moved(&built, vec2(-8.3 * ZOOM as f32, 0.0)), "a pan by a fraction rebuilds");
+}
+
+/// The corners of a closed outline whose corner at (300, 151) turns back nearly on itself.
+const SPIKED: [(f64, f64); 3] = [(100.0, 150.0), (300.0, 151.0), (100.0, 152.0)];
+
+fn spiked_path() -> BezPath {
+    let mut path = BezPath::new();
+    path.move_to(SPIKED[0]);
+    path.line_to(SPIKED[1]);
+    path.line_to(SPIKED[2]);
+    path.close_path();
+    path
+}
+
+/// The shapes of one frame of `paint` on a canvas that shows the document unscaled.
+fn canvas_shapes(paint: impl Fn(&mut egui::Ui, Rect) + 'static) -> Vec<Shape> {
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+        let _ = Canvas::new("Document").document(Size::new(400.0, 300.0)).view(view).show(ui, |ui, body| paint(ui, body.rect));
+    });
+    fixture.settle();
+    fixture.frame_shapes()
+}
+
+/// The number of lines stroked in `RED` among `shapes`, and the farthest any of them reaches past the box of its own
+/// points once tessellated, in line widths.
+fn red_reach(shapes: Vec<Shape>) -> (usize, f32) {
+    let options = TessellationOptions { feathering: false, coarse_tessellation_culling: false, ..Default::default() };
+    let mut tessellator = Tessellator::new(1.0, options, [1, 1], Vec::new());
+    let (mut lines, mut farthest) = (0, 0.0_f32);
+    for shape in shapes {
+        let Shape::Path(path) = &shape else { continue };
+        if path.stroke.color != ColorMode::Solid(RED) {
+            continue;
+        }
+        let (bounds, width) = (Rect::from_points(&path.points), path.stroke.width);
+        let mut mesh = Mesh::default();
+        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+        let reach = mesh.vertices.iter().map(|vertex| (bounds.min - vertex.pos).max(vertex.pos - bounds.max).max(egui::Vec2::ZERO).length());
+        lines += 1;
+        farthest = farthest.max(reach.fold(0.0, f32::max) / width);
+    }
+    (lines, farthest)
+}
+
+/// SVG's default miter limit of 4 widths puts a corner's outer point at most 2 widths from the corner.
+const MITER_REACH: f32 = 2.0;
+
+#[trial]
+fn outlines_of_a_corner_that_turns_back_on_itself_stay_near_the_shape() {
+    let red = DataColor::new(RED);
+    type Paint = Box<dyn Fn(&mut egui::Ui, Rect)>;
+    let cases: [(&str, Paint); 5] = [
+        (
+            "solid selection",
+            Box::new(move |ui, at| {
+                let _ = SelectionOutline::solid("Selected", &[spiked_path()]).color(red).show_at(ui, at);
+            }),
+        ),
+        (
+            "faint selection",
+            Box::new(move |ui, at| {
+                let _ = SelectionOutline::faint("Editable", &[spiked_path()]).color(red).show_at(ui, at);
+            }),
+        ),
+        (
+            "key outline",
+            Box::new(move |ui, at| {
+                let _ = SelectionOutline::solid("Selected", &[]).key(&spiked_path()).color(red).show_at(ui, at);
+            }),
+        ),
+        (
+            "hover outline",
+            Box::new(move |ui, at| {
+                let _ = HoverOutline::new("Object", Some(HoverShape::Path(spiked_path()))).color(red).show_at(ui, at);
+            }),
+        ),
+        (
+            "lasso",
+            Box::new(move |ui, at| {
+                let _ = Marquee::polygon("Lasso", SPIKED.map(Point::from)).look(MarqueeLook::Contrast(red)).show_at(ui, at);
+            }),
+        ),
+    ];
+    let mut faults = Vec::new();
+    for (name, paint) in cases {
+        let (lines, farthest) = red_reach(canvas_shapes(paint));
+        if lines == 0 {
+            faults.push(format!("the {name} strokes nothing"));
+        } else if farthest > MITER_REACH + 1e-3 {
+            faults.push(format!("the {name} reaches {farthest} line widths past the shape"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[trial]
+fn a_closed_run_stays_closed_unless_a_corner_turns_back_past_the_miter_limit() {
+    let square = vec![Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(10.0, 10.0), Pos2::new(0.0, 10.0)];
+    assert_eq!(line_run(square.clone(), true), (square.clone(), true), "right-angle corners keep the closed join");
+    assert_eq!(line_run(square.clone(), false), (square, false), "an open run is left as it is");
+
+    let spiked: Vec<Pos2> = SPIKED.iter().map(|&(x, y)| Pos2::new(x as f32, y as f32)).collect();
+    let (points, closed) = line_run(spiked.clone(), true);
+    assert!(!closed, "a corner that turns back is stroked as an open line");
+    assert_eq!(&points[1..points.len() - 1], &spiked[..], "every corner stays, in order, inside the open line");
+    assert_seam_on_straight_edge(&points);
+
+    // The closing edge has no length here, so the seam moves to the next edge.
+    let mut ends_at_start = spiked.clone();
+    ends_at_start.push(spiked[0]);
+    let (points, closed) = line_run(ends_at_start, true);
+    assert!(!closed);
+    assert_seam_on_straight_edge(&points);
+}
+
+/// The open line `points` starts and ends at one point, inside an edge: the two ends leave it in one direction, so
+/// they meet square and no corner loses its join.
+fn assert_seam_on_straight_edge(points: &[Pos2]) {
+    let n = points.len();
+    assert!(n >= 4 && points[0] == points[n - 1], "the open line ends where it starts: {points:?}");
+    let (into, out) = ((points[0] - points[n - 2]).normalized(), (points[1] - points[0]).normalized());
+    assert!(into.dot(out) > 0.999, "the seam lies on a straight edge: {points:?}");
 }

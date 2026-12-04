@@ -5,7 +5,7 @@
 
 use crate::runtime::cursor;
 use crate::runtime::egui::input::{self as raw_input, RawInput};
-use crate::runtime::egui::{injected, pass, repaint, viewports};
+use crate::runtime::egui::{injected, pass, repaint, root, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::ime;
 use crate::runtime::overlay;
@@ -52,6 +52,8 @@ pub(crate) use shell::{set_chrome, set_os};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
+#[cfg(feature = "suite")]
+pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
 const FLUSH_SECONDS: f64 = 1.0;
@@ -60,6 +62,11 @@ const FLUSH_SECONDS: f64 = 1.0;
 /// the app opens with the modal (a file dialog) takes the focus a little later, and a focus request sent before then
 /// could bring the modal's window over it.
 const MODAL_FOCUS_WAIT: f64 = 0.2;
+
+/// How long, in seconds, the app is not away after a popup window that had the OS focus closed and handed it back to
+/// the window it was opened from: the OS takes the focus from the closed window at once and gives it to the opener
+/// only once it ran the request, a frame or more later.
+const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
 /// Install-time inputs and the cross-window records of one context.
 #[derive(Default)]
@@ -84,6 +91,8 @@ pub(crate) struct Shared {
     source_pointer: Option<Pos2>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
+    /// Where a root close that found a text field in focus stands.
+    close_commit: CloseCommit,
     last_flush: f64,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
@@ -97,6 +106,10 @@ pub(crate) struct Shared {
     /// The windows [`show_viewport`] showed in this root frame: with the root's, the app's windows. [`follow_activity`]
     /// takes them at the end of the root pass, inside which every child window's pass ran.
     shown: Vec<ViewportId>,
+    /// Whether a document window showed in the last root frame: it is how a windowless root knows its last one went.
+    had_documents: bool,
+    /// Whether a windowless root still has to be asked to close for its last document window: a modal layer holds it.
+    end_pending: bool,
     /// Whether a palette window stood lowered under an app-modal layer in this frame.
     lowered: bool,
     /// Where the raise of the modal's window above the palettes it lowered stands.
@@ -111,6 +124,13 @@ pub(crate) struct Shared {
     stacking: Vec<ViewportId>,
     /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
     presses: Vec<(ViewportId, u64)>,
+    /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
+    /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
+    focus_handoff: Option<f64>,
+    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus is on its way
+    /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
+    /// or its wait is over.
+    focus_opening: Vec<(ViewportId, f64)>,
 }
 
 /// One viewport's window record.
@@ -132,6 +152,8 @@ pub(crate) struct Record {
     hidden: bool,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
+    /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
+    synthesized_releases: Vec<egui::PointerButton>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -375,9 +397,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             record.handoff = record.handoff.map(|handoff| HandOff { released: Some(pass), ..handoff });
         }
         let primary = egui::PointerButton::Primary;
+        record.synthesized_releases.clear();
         // A lost primary release already ends the press.
-        let release =
-            record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || (handed_off && !os_released));
+        let release = record.buttons_down.contains(&primary) && !lost.contains(&primary) && ((undecorated && resized) || handed_off) && !os_released;
         if !lost.is_empty() {
             let at = input
                 .events
@@ -391,10 +413,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
                 .unwrap_or(Pos2::ZERO);
             for button in &lost {
                 raw_input::push_release(input, *button, at);
+                record.synthesized_releases.push(*button);
             }
         }
         if release {
             raw_input::push_release(input, primary, record.last_pos.unwrap_or(Pos2::ZERO));
+            record.synthesized_releases.push(primary);
         }
         raw_input::follow_buttons(&input.events, &mut record.buttons_down, &mut record.last_pos);
         (release || !lost.is_empty(), handed_off)
@@ -412,6 +436,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         });
     }
     released || located
+}
+
+/// The buttons whose releases the input hook added to the running viewport's events in this pass.
+pub(crate) fn synthesized_releases(ctx: &Context) -> Vec<egui::PointerButton> {
+    PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.synthesized_releases.clone())
 }
 
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a
@@ -440,11 +469,23 @@ fn locate_wheel(ctx: &Context, input: &mut RawInput) -> bool {
     true
 }
 
+/// Whether the app runs a windowless root (`InstallSpec::windowless_root`): the root has no OS window.
+#[doc(hidden)]
+pub fn windowless_root(ctx: &Context) -> bool {
+    root::windowless(ctx)
+}
+
+/// Whether `viewport` showed a document window ([`WindowSpec::document`]).
+pub(crate) fn is_document(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.kind == Some(WindowKind::Document)).unwrap_or(false)
+}
+
 /// The begin hook (H5), where the viewport is current: refreshes its window info, and raises the modal's window
 /// when the input hook dropped a press under a modal in another viewport, or when this viewport gained focus while
 /// a modal in another viewport blocks it (the modal's window then comes forward with the window the user clicked).
 pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
+    root::flush(ctx);
     // A viewport's first pass has no previous facts and is not a focus gain.
     let had_focus_before = PerViewport::<Record>::with(ctx, viewport, |record| record.facts.map(|facts| facts.focused));
     let facts = viewports::current(ctx);
@@ -465,17 +506,28 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
     overlay::modal_viewport(ctx, pass::current_viewport(ctx))
 }
 
-/// Whether container `id`'s viewport mount shows in an OS window of its own this pass: OS viewports are available,
-/// and the window it opens from is neither full screen nor, on Wayland, maximized. A window opened over such a
-/// window covers it; the compositor then sends the covered window no frames, and the immediate viewport, drawn inside
-/// them, freezes. Otherwise the mount shows its fallback layer in the opener.
+/// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
+/// viewports are available, and the window it opens from is neither full screen nor, on Wayland, maximized. A window
+/// opened over such a window covers it; the compositor then sends the covered window no frames, and the immediate
+/// viewport, drawn inside them, freezes. Otherwise the mount shows its fallback layer in the opener. A spec that opens
+/// over a full-screen window ([`WindowSpec::over_full_screen`]) needs only the viewports: it stands beside its opener,
+/// usually on another display.
 ///
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
-pub(crate) fn mount_window(ctx: &Context, id: Id) -> bool {
+pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    if spec.is_some_and(|spec| spec.over_full_screen) {
+        return WindowHost::of(ctx).viewports_available();
+    }
     let current = pass::current_viewport(ctx);
     let opener = if current == viewports::viewport_id(id) { viewports::parent(ctx) } else { current };
     opens_over(ctx, opener)
+}
+
+/// Whether the viewport mount `id` opening as `spec` shows in an OS window of its own whose frame, title bar included,
+/// the OS draws. A mount without a spec takes its frame by rank and is not counted.
+pub(crate) fn os_title_bar(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    spec.is_some_and(|spec| spec::frame_of_spec(ctx, spec).0 == WindowChrome::Native) && mount_window(ctx, id, spec)
 }
 
 /// Whether a viewport mount opened from `opener`'s window shows in an OS window of its own: the rule of
@@ -569,6 +621,10 @@ pub(crate) fn app_away(ctx: &Context) -> bool {
 /// window. True when it refused.
 fn refuse_close_under_modal(ctx: &Context) -> bool {
     let Some(modal) = blocking_modal(ctx) else { return false };
+    if root::windowless(ctx) && pass::current_viewport(ctx) == ViewportId::ROOT {
+        // A close that ends a windowless root for its last document window is asked again once the modal is gone.
+        shared(ctx, |shared| shared.end_pending |= !shared.had_documents);
+    }
     viewports::cancel_close(ctx);
     act(ctx, modal, WindowAction::Focus);
     true
@@ -602,21 +658,73 @@ pub(crate) fn end(ctx: &Context) {
         return;
     }
     shared(ctx, |shared| shared.close_requests.clear());
+    follow_documents(ctx);
     follow_activity(ctx);
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
-    // The root window's placement is the app's `main` entry.
-    if shared(ctx, |shared| shared.store.is_some()) {
+    // The root window's placement is the app's `main` entry; a windowless root has no window to place.
+    if !root::windowless(ctx) && shared(ctx, |shared| shared.store.is_some()) {
         record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
     }
     flush_store(ctx);
 }
 
+/// A root close the focused field's typed text has to reach the app before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CloseCommit {
+    #[default]
+    None,
+    /// The close was put off while the draft commits in this frame's pass; the next root frame asks again.
+    Deferred,
+    /// The close was asked again with the draft committed: the OS close an app's `Close` sends asks without a delay.
+    Asked,
+}
+
 /// Whether the root window was asked to close and nothing has cancelled it yet. Valid in the app's `logic`, which
-/// eframe runs while the window is minimized or hidden too.
+/// eframe runs while the window is minimized or hidden too. A close that finds a text field in focus is put off by one
+/// frame: its typed text commits in this frame's pass and the request comes back in the next, so the app's decision
+/// sees the draft in its document.
 #[doc(hidden)]
 pub fn root_close_requested(ctx: &Context) -> bool {
-    root_close_asked(ctx) && blocking_modal(ctx).is_none()
+    if pass::current_viewport(ctx) != ViewportId::ROOT || blocking_modal(ctx).is_some() {
+        return false;
+    }
+    let asked = root_close_asked(ctx);
+    match shared(ctx, |shared| shared.close_commit) {
+        // No pass has applied the commit yet (a hidden window runs only `logic`): the document lacks the draft.
+        CloseCommit::Deferred if crate::runtime::focus::commit_pending(ctx) => false,
+        CloseCommit::Deferred => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Asked);
+            true
+        }
+        CloseCommit::Asked if asked => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::None);
+            true
+        }
+        _ if asked && crate::runtime::focus::draft_held(ctx) => {
+            crate::runtime::focus::commit_focused(ctx);
+            viewports::cancel_close(ctx);
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred);
+            // A hidden or minimized window runs no pass to commit the draft in: it is shown for one. A windowless root
+            // never shows: the document that has the focus runs the pass.
+            if root::windowless(ctx) || viewports::current(ctx).visible {
+                repaint::request_of(ctx, root::target(ctx, ViewportId::ROOT));
+            } else {
+                viewports::raise(ctx, ViewportId::ROOT);
+            }
+            false
+        }
+        _ => asked,
+    }
+}
+
+/// Closes the root window for a close [`root_close_requested`] asked again after its delay, which no OS request
+/// carries: the app let it close, so the window is asked to close once more.
+#[doc(hidden)]
+pub fn let_close(ctx: &Context) {
+    if !root_close_asked(ctx) && shared(ctx, |shared| shared.close_commit == CloseCommit::Asked) {
+        viewports::close(ctx, ViewportId::ROOT);
+    }
 }
 
 /// Whether the OS asked the root window to close and nothing has cancelled it yet, whatever an app-modal layer in
@@ -625,11 +733,37 @@ fn root_close_asked(ctx: &Context) -> bool {
     pass::current_viewport(ctx) == ViewportId::ROOT && viewports::current(ctx).close_requested && !viewports::close_cancelled(ctx)
 }
 
-/// Keeps the root window open and brings it forward, so the app can ask before it closes.
+/// Keeps the root window open and brings it forward, so the app can ask before it closes. The focused field's typed
+/// text commits in the next pass, so the next close request finds the document modified.
 #[doc(hidden)]
 pub fn hold_close(ctx: &Context) {
+    // A close asked again after its delay already committed the draft
+    if shared(ctx, |shared| std::mem::take(&mut shared.close_commit)) != CloseCommit::Asked {
+        crate::runtime::focus::commit_focused(ctx);
+    }
     viewports::cancel_close(ctx);
     viewports::raise(ctx, ViewportId::ROOT);
+}
+
+/// The end of the app with its last document window: a windowless root has no window of its own for the user to close,
+/// so when the last document window of a root frame is gone after one was shown, the root is asked to close and the
+/// app's close decision runs as for any quit. The ask waits while an app-modal layer in another window blocks the root's
+/// close, and is made again if such a layer refused it; a document window that shows again first cancels it.
+fn follow_documents(ctx: &Context) {
+    if !root::windowless(ctx) {
+        return;
+    }
+    let documents = shared(ctx, |shared| shared.shown.clone()).into_iter().any(|viewport| is_document(ctx, viewport));
+    let blocked = blocking_modal(ctx).is_some();
+    let due = shared(ctx, |shared| {
+        let ended = std::mem::replace(&mut shared.had_documents, documents) && !documents;
+        shared.end_pending = !documents && (shared.end_pending || ended);
+        shared.end_pending && !blocked
+    });
+    if due {
+        shared(ctx, |shared| shared.end_pending = false);
+        viewports::close(ctx, ViewportId::ROOT);
+    }
 }
 
 /// The close path of the root window, for the app's `logic`: a close request goes to the platform quit where the
@@ -694,14 +828,47 @@ fn flush_store(ctx: &Context) {
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
     let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
-    let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).chain(shown).collect();
+    // A windowless root has no window whose focus could be reported: only the shown ones count.
+    let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).filter(|_| !root::windowless(ctx)).chain(shown).collect();
     let focus: Vec<Option<bool>> =
         windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();
-    let away = focus.iter().all(|focus| *focus == Some(false));
+    let unfocused = focus.iter().all(|focus| *focus == Some(false));
     let focused: Vec<ViewportId> = windows.iter().zip(&focus).filter(|(_, focus)| **focus == Some(true)).map(|(viewport, _)| *viewport).collect();
     let modal = overlay::app_modal_viewport(ctx);
-    let minimized = viewports::current(ctx).minimized;
+    // A windowless root is never minimized: the app is minimized when every document window is.
+    let minimized = if root::windowless(ctx) {
+        let documents: Vec<bool> = windows
+            .iter()
+            .filter(|viewport| is_document(ctx, **viewport))
+            .map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.minimized)))
+            .collect();
+        !documents.is_empty() && documents.iter().all(|minimized| *minimized)
+    } else {
+        viewports::current(ctx).minimized
+    };
     let now = pass::now(ctx);
+    // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
+    // its other popups stay open and its palettes keep their level. The same holds while the focus is on its way from
+    // the opener to a popup window that just opened: on macOS the opener gives it up a frame or more before the popup
+    // window takes it.
+    // A popup window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
+    let reported: Vec<ViewportId> = windows
+        .iter()
+        .copied()
+        .filter(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)))
+        .collect();
+    let handoff = shared(ctx, |shared| {
+        if !focused.is_empty() {
+            shared.focus_handoff = None;
+        }
+        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && !reported.contains(popup) && now < *due);
+        let opening = shared.focus_opening.iter().map(|(_, due)| *due);
+        shared.focus_handoff.into_iter().chain(opening).filter(|due| now < *due).reduce(f64::max)
+    });
+    if let Some(due) = handoff.filter(|_| unfocused) {
+        repaint::request_after(ctx, ViewportId::ROOT, due - now);
+    }
+    let away = unfocused && handoff.is_none();
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
         shared.stacking.extend(&focused);
@@ -757,9 +924,10 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
 /// Records whether the root window shows an app-modal or popup layer: palette windows hide meanwhile, so a click on a
 /// palette cannot bring it over the layer, and the palettes' mounts hide and show them as they do for the app's state
 /// ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end of the root pass, where the
-/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it.
+/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it. A floating
+/// layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so the palettes stay.
 fn follow_overlays(ctx: &Context) {
-    let shows = overlay::any_open(ctx, overlay::OpenFilter::Keys);
+    let shows = overlay::popup_or_modal_open(ctx);
     if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows) != shows) {
         ctx.request_repaint();
     }

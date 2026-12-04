@@ -6,9 +6,9 @@ use craft_ui::buttons::IconButton;
 use craft_ui::choice::{ChoiceWords, Swatch, SwatchMetrics, SwatchStyle};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, Edit as _, EditResponse, Focus as _, MeasureCx,
-    Meta as _, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
+    Meta as _, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{Glyph, IconSpec, PaintShape, StrokeWidth, WellFill};
+use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
@@ -69,6 +69,7 @@ pub struct PairWell {
     label: Label,
     paint: Mixed<Paint>,
     ring: bool,
+    mixed_mark: MixedMark,
 }
 
 impl PairWell {
@@ -79,13 +80,13 @@ impl PairWell {
             Mixed::Same(color) => Mixed::Same(Paint::Solid(color)),
             Mixed::Mixed => Mixed::Mixed,
         };
-        Self { label: label.into(), paint, ring: false }
+        Self { label: label.into(), paint, ring: false, mixed_mark: MixedMark::default() }
     }
 
     /// A well named `label` showing any paint through `paint_well`; `Mixed::Mixed` for a selection whose paints differ.
     /// A ring well clips the face to its band; the popover picker starts from the solid colour or the first stop.
     pub fn paint(label: impl Into<Label>, paint: impl Into<Mixed<Paint>>) -> Self {
-        Self { label: label.into(), paint: paint.into(), ring: false }
+        Self { label: label.into(), paint: paint.into(), ring: false, mixed_mark: MixedMark::default() }
     }
 
     /// Draws the well as a ring (a stroke, as DesignCraft's stroke well) instead of a filled square. The middle shows
@@ -93,6 +94,13 @@ impl PairWell {
     #[must_use]
     pub fn ring(mut self, ring: bool) -> Self {
         self.ring = ring;
+        self
+    }
+
+    /// The mark the well shows while its paint is `Mixed`: the dash (the default), or a question mark.
+    #[must_use]
+    pub fn mixed_mark(mut self, mark: MixedMark) -> Self {
+        self.mixed_mark = mark;
         self
     }
 }
@@ -344,9 +352,30 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
 
     /// The buttons' rects in logical coordinates from the pair's start edge: default colours at the start, swap at the
     /// end.
-    fn button_rects(&self, style: &SwatchPairStyle) -> [Rect; 2] {
-        let side = Vec2::splat(style.buttons);
-        [Rect::from_min_size(pos2(0.0, 0.0), side), Rect::from_min_size(pos2(self.wells(style).x - style.buttons, 0.0), side)]
+    fn button_rects(&self, style: &SwatchPairStyle, width: f32) -> [Rect; 2] {
+        let buttons = style.buttons * self.scale(style, width);
+        let side = Vec2::splat(buttons);
+        [Rect::from_min_size(pos2(0.0, 0.0), side), Rect::from_min_size(pos2(self.width_in(style, width) - buttons, 0.0), side)]
+    }
+
+    /// The pair's width in `room`: the wells' full width, or `room` where it is narrower.
+    fn width_in(&self, style: &SwatchPairStyle, room: f32) -> f32 {
+        let full = self.wells(style).x;
+        if room.is_finite() { room.clamp(0.0, full) } else { full }
+    }
+
+    /// How much the wells, their offset and the buttons shrink at the pair width `width`: 1 at the wells' full width,
+    /// less in a narrower room, so the pair fits it.
+    fn scale(&self, style: &SwatchPairStyle, width: f32) -> f32 {
+        let natural = style.well + style.step;
+        let room = self.width_in(style, width) - 2.0 * self.edge(style);
+        if natural <= 0.0 || room >= natural { 1.0 } else { (room / natural).max(0.0) }
+    }
+
+    /// The side of a well and the secondary well's offset at the pair width `width` ([`scale`](Self::scale)).
+    fn fitted(&self, style: &SwatchPairStyle, width: f32) -> (f32, f32) {
+        let scale = self.scale(style, width);
+        (style.well * scale, style.step * scale)
     }
 
     /// The room round a well's edge: its outline, and the frame a gap outside it where the pair frames the active well.
@@ -368,11 +397,12 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     fn well_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 2] {
         // The buttons' squares hold their glyphs with room round them, so the wells follow without a gap.
         let edge = self.edge(style);
-        let top = if self.has_buttons() { style.buttons } else { 0.0 } + edge;
-        let square = Vec2::splat(style.well);
+        let top = if self.has_buttons() { style.buttons * self.scale(style, size.x) } else { 0.0 } + edge;
+        let (well, step) = self.fitted(style, size.x);
+        let square = Vec2::splat(well);
         let primary = Rect::from_min_size(pos2(edge, top), square);
-        let end = size.x.min(self.wells(style).x) - edge;
-        let secondary = Rect::from_min_size(pos2(end - style.well, top + style.step), square);
+        let end = edge + well + step;
+        let secondary = Rect::from_min_size(pos2(end - well, top + step), square);
         [primary, secondary]
     }
 
@@ -418,9 +448,12 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        // A pair in a narrower room (a one-column tool rail) draws smaller wells that fit it.
         let style = cx.style;
-        let wells = self.wells(style);
-        if self.has_buttons() { vec2(wells.x, wells.y + style.buttons) } else { wells }
+        let width = self.width_in(style, cx.room.unwrap_or(f32::INFINITY));
+        let (well, step) = self.fitted(style, width);
+        let wells = Vec2::splat(well + step + 2.0 * self.edge(style));
+        if self.has_buttons() { vec2(width, wells.y + style.buttons * self.scale(style, width)) } else { vec2(width, wells.y) }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Well>> {
@@ -453,7 +486,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 part.pointer_only("Enter opens the picker");
             }
         }
-        let buttons = self.button_rects(cx.style);
+        let buttons = self.button_rects(cx.style, rect.width());
         for (key, button, name) in [(DEFAULT, buttons[0], &self.default_button), (SWAP, buttons[1], &self.swap_button)] {
             if let Some(name) = name {
                 let at = flow.to_physical(button.translate(rect.min.to_vec2()));
@@ -571,8 +604,11 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 Some(paint) => paint_value(&cx.words::<PaintWords>(), paint),
                 None => cx.words::<ChoiceWords>().swatch_mixed.as_str().to_owned(),
             };
-            // The two wells are a choice of the active colour: radios, the front one checked, with the colour as value.
-            access.node(WELL.at(i as u64), Role::RADIO_BUTTON).value(value);
+            // The two wells are a choice of the active colour: radios, the front one checked, with the colour as value,
+            // each named by its own label ("Fill", "Stroke"), not the pair's.
+            let node = access.node(WELL.at(i as u64), Role::RADIO_BUTTON);
+            node.name = Name::Text(cx.env.resolve(&well.label).as_str().to_owned());
+            node.value(value);
         }
     }
 
@@ -582,8 +618,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         let active = cx.value().copied().unwrap_or_default();
         // The back well first, then the front one with a gap round it: being in front, or the frame, shows the active well.
         // The gap is a patch of the surface the pair sits on (a panel, a tool rail's chrome), fill only. The back well's
-        // frame is painted before the front well, which covers it where they overlap.
-        {
+        // frame is painted before the front well, which covers it where they overlap. A room too narrow for the wells'
+        // edges leaves no wells, so their outlines, frame and gap are not drawn either.
+        if self.scale(style, cx.rect.width()) > 0.0 {
             let halo = UiTokens::corner(f32::from(style.radius.nw) + style.gap);
             let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
                 radius: halo,
@@ -604,14 +641,14 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                             none_fill: style.none_fill,
                             none_mark: style.none_mark,
                             edge: style.edge,
-                            height: style.well,
+                            height: at.height(),
                             radius: style.radius,
                             ring: shown.ring,
                             swatch: style.swatch.clone(),
                         };
                         paint_well(ui, cx, at, paint, &look);
                     }
-                    None => ui.draw().swatch_well(at, style.radius, WellFill::Mixed),
+                    None => ui.draw().swatch_well(at, style.radius, shown.mixed_mark.fill()),
                 }
                 // A ring well draws its own outlines.
                 if shown.paint.same().is_none() || !shown.ring {
