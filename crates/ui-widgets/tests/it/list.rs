@@ -2485,6 +2485,43 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
+/// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
+#[trial]
+fn a_rename_editor_can_select_the_name_without_its_extension() {
+    use egui::{Key, Modifiers};
+    const FILES: [&str; 3] = ["Area.js", "Notes", ".hidden"];
+    let renamed = |selects_name: bool, at: usize| -> Option<String> {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(FILES[*key]));
+            let list = List::new("Files").id(list_id()).rename(true).rename_selects_name(selects_name);
+            let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(FILES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        request_rename(fixture.ctx(), list_id(), &at);
+        fixture.settle();
+        fixture.type_text("Region").key(Key::Enter, Modifiers::NONE).settle();
+        let names: Vec<String> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.last().cloned()
+    };
+    assert_eq!(renamed(true, 0).as_deref(), Some("Region.js"), "the name is selected, its extension kept");
+    assert_eq!(renamed(true, 1).as_deref(), Some("Region"), "a name with no dot is selected whole");
+    assert_eq!(renamed(true, 2).as_deref(), Some("Region"), "a leading dot is part of the name");
+    assert_eq!(renamed(false, 0).as_deref(), Some("Region"), "without the option, the whole name is selected");
+}
+
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
 /// the hovered row, and no part of the rows that hide theirs.
 #[trial]

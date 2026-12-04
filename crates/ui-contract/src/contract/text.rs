@@ -878,7 +878,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     }
     if state.select_on_click {
         if out.clicked && out.focused {
-            adapter::select(&ctx, widget, 0, decl.shown.chars().count());
+            adapter::select(&ctx, widget, 0, focus_selection(decl));
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
             // A drag, or a press that ended elsewhere: the pointer's caret or range stays.
@@ -886,6 +886,21 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         }
     }
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
+}
+
+/// How many characters of the part's text `select_on_focus` selects from its start: all of them, or with
+/// `select_name_on_focus` the name, those before its last dot ([`name_len`]).
+fn focus_selection(decl: &TextPart) -> usize {
+    if decl.options.select_name_on_focus { name_len(&decl.shown) } else { decl.shown.chars().count() }
+}
+
+/// The characters of `text` before its last dot, a file name without its extension; all of them when it has no dot
+/// past its first character (".hidden" is all name).
+fn name_len(text: &str) -> usize {
+    match text.rfind('.') {
+        Some(at) if at > 0 => text[..at].chars().count(),
+        _ => text.chars().count(),
+    }
 }
 
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over
@@ -911,6 +926,8 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         return;
     }
     match if opened || select_all { Caret::All } else { decl.caret } {
+        // A name field selects the name, not its extension, unless Select All asked for all of it.
+        Caret::All if !select_all => adapter::select(ctx, widget, 0, focus_selection(decl)),
         Caret::All => adapter::select(ctx, widget, 0, len),
         // A bound caret is where the app put it: focus arriving keeps it.
         _ if decl.options.caret.is_some() => {}
