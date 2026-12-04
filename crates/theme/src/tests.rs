@@ -110,3 +110,18 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
         }
     }
 }
+
+/// FilmCraft's own blocks keep its plain sliders' knob round, as its production sliders were; its faders take the tab
+/// cap by asking for it (`SliderThumb::Cap`), so an app shape that made every knob a tab would cap every slider.
+#[test]
+fn filmcraft_blocks_leave_its_plain_sliders_a_round_knob() {
+    for id in ["craft.pro", "craft.studio"] {
+        let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
+        let app = theme.apps.keys().find(|app| app.as_str() == "filmcraft").unwrap();
+        for mode in [Mode::Light, Mode::Dark] {
+            let appearance =
+                Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+            assert_eq!(resolve(theme, appearance, Some(app)).tokens.shape.knob, KnobShape::Round, "{id} {mode:?}");
+        }
+    }
+}
