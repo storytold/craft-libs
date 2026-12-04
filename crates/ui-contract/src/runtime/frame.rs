@@ -2,6 +2,7 @@
 
 use crate::runtime::commands::{self, CommandInput, CommandSet as _, Fired};
 use crate::runtime::egui::input::{self as raw_input, Arrived, HeldInput, RawInput};
+use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{clipboard, pass, scale, style};
 use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
@@ -191,10 +192,6 @@ pub(crate) struct FrameState {
     passes_open: u32,
     /// How many root-viewport passes the begin hook has run for: egui counts a pass when it ends.
     root_passes_hooked: u64,
-    /// What drops the records of closed viewports as a frame begins.
-    prunes: HashMap<TypeId, fn(&Context, &[ViewportId])>,
-    /// What drops the pass-stamped records of a viewport whose pass count egui started again.
-    restarts: HashMap<TypeId, fn(&Context, ViewportId)>,
     sweeps: HashMap<TypeId, fn(&Context)>,
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
     begins: HashMap<TypeId, fn(&Context)>,
@@ -345,8 +342,8 @@ impl<T: Stored> PerViewport<T> {
             T::records(ctx, |records| records.records.retain(|(viewport, _)| live.contains(viewport)));
         }
         register_prune(ctx, TypeId::of::<T>(), prune::<T>);
-        pass_state::with::<FrameState, _>(ctx, |state| {
-            state.restarts.entry(TypeId::of::<T>()).or_insert(T::forget_restarted);
+        store::with::<Prunes, _>(ctx, |prunes| {
+            prunes.restarts.entry(TypeId::of::<T>()).or_insert(T::forget_restarted);
         });
     }
 }
@@ -389,11 +386,20 @@ impl<T: Stored> PerViewport<Stamped<T>> {
     }
 }
 
+/// What drops the records of closed viewports as a frame begins, and the pass-stamped records of a viewport whose pass
+/// count egui started again. Context data, not pass state: a record's first use registers its prunes, and that use may
+/// come from a thread that runs no pass (the control server's wake).
+#[derive(Default)]
+struct Prunes {
+    closed: HashMap<TypeId, fn(&Context, &[ViewportId])>,
+    restarts: HashMap<TypeId, fn(&Context, ViewportId)>,
+}
+
 /// Registers the prune of a service's per-viewport records to the open viewports ([`prune_closed`]), once per service
 /// type.
 pub(crate) fn register_prune(ctx: &Context, key: TypeId, prune: fn(&Context, &[ViewportId])) {
-    pass_state::with::<FrameState, _>(ctx, |state| {
-        state.prunes.entry(key).or_insert(prune);
+    store::with::<Prunes, _>(ctx, |prunes| {
+        prunes.closed.entry(key).or_insert(prune);
     });
 }
 
@@ -402,7 +408,7 @@ pub(crate) fn register_prune(ctx: &Context, key: TypeId, prune: fn(&Context, &[V
 /// frame it lacks the ones the frame opened.
 fn prune_closed(ctx: &Context) {
     let live = pass::live_viewports(ctx);
-    let prunes: Vec<fn(&Context, &[ViewportId])> = pass_state::with::<FrameState, _>(ctx, |state| state.prunes.values().copied().collect());
+    let prunes: Vec<fn(&Context, &[ViewportId])> = store::with::<Prunes, _>(ctx, |prunes| prunes.closed.values().copied().collect());
     for prune in prunes {
         prune(ctx, &live);
     }
@@ -410,7 +416,7 @@ fn prune_closed(ctx: &Context) {
 
 /// Drops the pass-stamped records of `viewport`, whose passes egui counts from zero again.
 fn forget_restarted(ctx: &Context, viewport: ViewportId) {
-    let restarts: Vec<fn(&Context, ViewportId)> = pass_state::with::<FrameState, _>(ctx, |state| state.restarts.values().copied().collect());
+    let restarts: Vec<fn(&Context, ViewportId)> = store::with::<Prunes, _>(ctx, |prunes| prunes.restarts.values().copied().collect());
     for restart in restarts {
         restart(ctx, viewport);
     }
@@ -910,10 +916,14 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     ime::begin(&ctx, focus::focused_rec(&ctx).filter(|rec| rec.stop.text).map(|rec| rec.stop.root));
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
     // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
-    let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || drag::running(&ctx));
+    // A drag whose release was seen is only waiting for its drop to be delivered: an Escape no longer cancels it.
+    let dragging = drag::running(&ctx) && !drag::delivering(&ctx);
+    let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || dragging);
     if escapes.cancels_press {
         pointer::cancel_press(&ctx, craft_behavior::PressCancel::Escape);
-        drag::cancel(&ctx, craft_behavior::CancelReason::Escape);
+        if dragging {
+            drag::cancel(&ctx, craft_behavior::CancelReason::Escape);
+        }
     } else if escapes.to_components > 0 {
         raw_input::stop_dragging(&ctx);
     }
@@ -926,19 +936,20 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
 /// The end hook.
 pub(crate) fn end_pass(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    drag::end_pass(&ctx);
-    cursor::end_pass(&ctx);
     commands::end(&ctx);
     access::end_live_pass(&ctx);
     let written = crate::runtime::egui::access::order_children(&ctx);
-    let painter = pass_state::with::<FrameState, _>(&ctx, |state| state.frame_layers);
-    if let Some(paint_frame_layers) = painter {
-        paint_frame_layers(&ctx);
-    }
     toast::end_pass(&ctx);
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
     overlay::end_pass(&ctx);
+    // Resolve the drop against the current layer order, not the preceding pass's stack.
+    drag::end_pass(&ctx);
+    cursor::end_pass(&ctx);
+    let painter = pass_state::with::<FrameState, _>(&ctx, |state| state.frame_layers);
+    if let Some(paint_frame_layers) = painter {
+        paint_frame_layers(&ctx);
+    }
     // The layers are ordered for the pass now, a dialog that first showed in it included.
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     focus::end(&ctx);
