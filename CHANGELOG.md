@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels
+
+- `IconicSizes::named_width` is the least width of a collapsed column whose cells show the given panel names in
+  full: the icon cell, the gap before the name and the widest name, and at least `IconicSizes::labels`. It reads the
+  same sizes, gap and type role as the column's own rows, so an app that starts a collapsed column with names showing
+  no longer copies that layout. Moved from PhotoCraft (storytold/photocraft#20454).
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the

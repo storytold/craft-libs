@@ -9,7 +9,7 @@ use crate::contract::{Bind, Show as _, ShowContainer as _};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
     DockColumn, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
-    IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
+    IconGroupSeparator, IconicColumn, IconicSizes, PanelKey, PanelSpec,
 };
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
 use crate::runtime::drag;
@@ -41,6 +41,11 @@ const WIDE_COLUMN: f32 = 200.0;
 
 /// A column `width` wide over two icon-less panels, and the panel whose flyout is open.
 fn column(width: f32) -> (Fixture, Rc<Cell<Option<u8>>>) {
+    column_of(width, spec)
+}
+
+/// A column `width` wide over two icon-less panels that `spec` names, and the panel whose flyout is open.
+fn column_of(width: f32, spec: fn(&u8) -> PanelSpec) -> (Fixture, Rc<Cell<Option<u8>>>) {
     let open = Rc::new(Cell::new(None));
     let seen = Rc::clone(&open);
     let mut fixture = Fixture::new(move |ui| {
@@ -73,6 +78,39 @@ fn an_icon_less_panel_shows_its_initial_and_a_wide_column_shows_names_that_open_
     // The name has no node of its own: the icon is its keyboard stop. Click on it, past the icon.
     wide.click_at(icon.rect.right_center() + Vec2::new(icon.rect.width(), 0.0)).idle(3);
     assert_eq!(open.get(), Some(1), "a click on the name opens its panel's flyout");
+}
+
+/// Panels whose names are wider than the width from which names show.
+fn long_spec(panel: &u8) -> PanelSpec {
+    PanelSpec::new(if *panel == 0 { "Brushes" } else { "Character Paragraph Styles" })
+}
+
+/// A column at `IconicSizes::named_width` of its panels' names shows each name in full, and one a little narrower cuts
+/// the longest; before the first pass, with no fonts to measure, the width is the one from which names show.
+#[trial]
+fn a_column_at_the_named_width_shows_every_name_in_full() {
+    let names = ["Brushes", "Character Paragraph Styles"];
+    let (probe, _) = column_of(WIDE_COLUMN, long_spec);
+    let (labels, width) = StyleCx::with_root(probe.ctx(), |cx| {
+        let sizes = IconicSizes::style(cx);
+        (sizes.labels, sizes.named_width(cx, names))
+    });
+    assert!(width > labels, "the long name needs more than the label width: {width} vs {labels}");
+    let shown = |fixture: &Fixture, name: &str| fixture.texts().iter().find(|run| run.text == name).map(|run| !run.elided);
+
+    let (fits, _) = column_of(width, long_spec);
+    for name in names {
+        assert_eq!(shown(&fits, name), Some(true), "`{name}` shows in full at the named width {width}");
+    }
+    let (narrower, _) = column_of(width - 2.0, long_spec);
+    assert_eq!(shown(&narrower, names[1]), Some(false), "a narrower column cuts the longest name");
+
+    let fresh = egui::Context::default();
+    let (labels, width) = StyleCx::with_root(&fresh, |cx| {
+        let sizes = IconicSizes::style(cx);
+        (sizes.labels, sizes.named_width(cx, names))
+    });
+    assert!(equals_token(width, labels.ceil()), "before the first pass the width is the label width: {width}");
 }
 
 /// The room the flyout trials run in.
