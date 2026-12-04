@@ -10,8 +10,8 @@
 //! - No app accepts agents, and the person doesn't let agents use it ([`Consent::allowed`] off, or
 //!   [`AgentSettings::allow_agent_control`] off, under which the app doesn't listen either): a
 //!   session without a window with only the folders given to the command
-//!   ([`LiveConfig::read_roots`], [`LiveConfig::write_root`]), as `mcp` always worked. The app's own
-//!   folders are for agents the person let in.
+//!   ([`LiveConfig::read_roots`], [`LiveConfig::write_root`] and [`LiveConfig::more_write_roots`]),
+//!   as `mcp` always worked. The app's own folders are for agents the person let in.
 //! - No app accepts agents, but agents are allowed: the closed-app choice decides
 //!   ([`LiveConfig::when_closed`], otherwise [`AgentSettings::when_app_closed`]): start the app and
 //!   wait until it accepts agents, a headless session with the app's agent folders ([`AgentSettings::folders`], the default agent folder for an empty setting; the command's
@@ -110,8 +110,19 @@ impl Consent {
 pub struct HeadlessFolders {
     /// Folders files may be opened from.
     pub read: Vec<PathBuf>,
-    /// The folder files may be saved to.
+    /// The folder files may be saved to: the command's first, otherwise the app's.
     pub write: Option<PathBuf>,
+    /// Further folders files may be saved to ([`LiveConfig::more_write_roots`]). They come only
+    /// with the command's own [`Self::write`]: the app's write folder stands alone.
+    pub more_write: Vec<PathBuf>,
+}
+
+impl HeadlessFolders {
+    /// Every folder files may be saved to, in the order given: [`Self::write`], then
+    /// [`Self::more_write`].
+    pub fn write_folders(&self) -> impl Iterator<Item = &Path> {
+        self.write.iter().chain(&self.more_write).map(PathBuf::as_path)
+    }
 }
 
 /// Where a tool call goes: the app's window client or its headless session.
@@ -138,6 +149,10 @@ pub struct LiveConfig<W, H> {
     /// The folder a headless session may save to (the CLI's write root); while agents are allowed
     /// it replaces the app's write folder.
     pub write_root: Option<PathBuf>,
+    /// Further folders a headless session may save to, for a CLI whose write root may be given
+    /// more than once: its write roots after the first. They belong to [`Self::write_root`] and
+    /// are left out while it is `None`, so they never widen the app's own write folder.
+    pub more_write_roots: Vec<PathBuf>,
     /// The app's default agent folder, used for an empty folder setting
     /// ([`AgentSettings::folders_with`]); [`super::default_folder`] of `app_name` unless changed.
     pub default_folder: Option<PathBuf>,
@@ -180,6 +195,7 @@ impl<W, H> LiveConfig<W, H> {
             when_closed: None,
             read_roots: Vec::new(),
             write_root: None,
+            more_write_roots: Vec::new(),
             launch: None,
             launch_timeout: LAUNCH_TIMEOUT,
             poll: LAUNCH_POLL,
@@ -274,8 +290,10 @@ impl<W: Clone, H: Clone> Live<W, H> {
         }
         self.drop_window();
         let app = &self.cfg.app_name;
+        // The command's further write folders come with its first, whoever is let in.
+        let more_write = if self.cfg.write_root.is_some() { self.cfg.more_write_roots.clone() } else { Vec::new() };
         if !allowed {
-            let folders = HeadlessFolders { read: self.cfg.read_roots.clone(), write: self.cfg.write_root.clone() };
+            let folders = HeadlessFolders { read: self.cfg.read_roots.clone(), write: self.cfg.write_root.clone(), more_write };
             return self.headless(&folders, false, &format!("{app} can't use the automation roots"));
         }
         match self.cfg.when_closed.unwrap_or(consent.settings.when_app_closed) {
@@ -293,7 +311,7 @@ impl<W: Clone, H: Clone> Live<W, H> {
                 let read = if self.cfg.read_roots.is_empty() { own.read.into_iter().collect() } else { self.cfg.read_roots.clone() };
                 let write = self.cfg.write_root.clone().or(own.write);
                 let why = format!("{app} isn't running and its agent folders can't be used");
-                self.headless(&HeadlessFolders { read, write }, app_read || app_write, &why)
+                self.headless(&HeadlessFolders { read, write, more_write }, app_read || app_write, &why)
             }
             WhenAppClosed::Launch => {
                 // A start finished while this call waited and the app still isn't there: its answer
