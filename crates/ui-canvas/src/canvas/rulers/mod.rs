@@ -334,7 +334,7 @@ impl<'a> Rulers<'a> {
         // PLAN: a double press lies on the strip itself, outside `content`; the guides' bounds decide whether it lands.
         let at = (phase != GesturePhase::Cancel && (press.double_pressed() || content.contains(pos))).then(|| {
             let across = coordinate_across(along, space.view.to_doc(pos));
-            if press.mods.shift {
+            if press.mods.shift && self.snap.as_ref().is_none_or(|snap| snap.options().on) {
                 let (text, _) = space.rulers().across(along);
                 let (origin, zoom) = match along {
                     Axis::X => (zero.y, space.view.zoom),
