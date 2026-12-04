@@ -1001,15 +1001,16 @@ impl StackDialog for ColorPickerDialog {
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
-        // While the screen eyedropper is active, the dialog keeps modal input blocking but drops its
-        // scrim so the OS screen sampler reads true pixels, not a dimmed composite.
+        // Modal input blocking stays; the cover paints no scrim. The screen eyedropper samples the
+        // egui frame while the pointer is held, and the OS capture on click — either path would
+        // otherwise read the dimmed composite under Backdrop::Scrim.
         let shown = Dialog::new(title.clone())
             .opened(Bind::bound(open))
             .buttons(buttons)
             .button_place(place)
             .close_on_enter(true)
             .initial_focus(Initial::Keep)
-            .backdrop(if busy { Backdrop::None } else { Backdrop::Scrim })
+            .backdrop(Backdrop::None)
             .roomy(true)
             .show(ui, |ui, cx| {
                 if let Some(canvas) = keep_open {
