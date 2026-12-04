@@ -1,7 +1,7 @@
 //! The Crop bar's ratio fields: typed values held to their range and reported for the host's alert.
 
 use craft_behavior::kurbo::Size;
-use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropSettings};
+use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropSettings, RATIO_MAX, RATIO_MIN};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::testing::{Fixture, trial};
@@ -49,16 +49,18 @@ fn a_ratio_typed_past_its_range_keeps_the_nearest_end_and_reports_it() {
 
     type_into(&mut fixture, "Width", "0.125");
     let low = width(&host);
-    assert!(low < in_range && low >= 1.0, "a ratio below the range keeps the lowest end, got {low}");
+    assert!(low < in_range, "a ratio below the range changes the field, got {low}");
+    assert!((low - RATIO_MIN).abs() < 1e-9, "a ratio below the range keeps the lowest end, got {low}");
     assert_eq!(host.borrow().alerts.len(), 1, "a ratio below the range is reported once");
     assert!(host.borrow().alerts[0].range.contains(&low), "the alert names a range holding the kept value");
 
     type_into(&mut fixture, "Width", "300001");
     let high = width(&host);
-    assert!(high > 99_999.0 && high < 300_001.0, "a ratio above the range keeps the highest end, got {high}");
+    assert!((high - RATIO_MAX).abs() < 1e-9, "a ratio above the range keeps the highest end, got {high}");
     assert_eq!(host.borrow().alerts.len(), 2, "a ratio above the range is reported once");
 
     type_into(&mut fixture, "Width", "");
-    assert!(width(&host) < low, "an empty field is no value");
+    let unset = CropSettings::default().ratio_fields[0];
+    assert!((width(&host) - unset).abs() < 1e-9, "an empty field is no value, got {}", width(&host));
     assert_eq!(host.borrow().alerts.len(), 2, "an empty field raises no alert");
 }
