@@ -692,22 +692,25 @@ impl ByteSource for Runs {
 /// `movi` end looks like a chunk header, when JUNK between frames keeps an offset's drop under
 /// 2 GB, when no frame lies between the first and the one past 4 GB (no drop at all), and when
 /// that one lies exactly 4 GB past the first (the same offset stored twice), and when JUNK data
-/// where its offset reads without the wrap looks like its header. The
+/// where its offset reads without the wrap looks like its header, also after many index entries
+/// that point at no chunk (those are dropped). The
 /// header list before `movi` keeps its size although chunks follow 4 GB past its end. An index in
 /// playback order (`AVIF_MUSTUSEINDEX`) that steps back is placed right too.
 #[test]
 fn a_riff_past_4_gb_with_wrapped_sizes_is_read_whole() {
     for stray in [&[0u8; 0][..], b"ABCD\x20\0\0\0", b"ABCD\xf0\xff\xff\xff"] {
         for mid_off in [Some(3u64 << 30), Some(1 << 30), None] {
-            wrapped_riff(stray, mid_off, 64, 0);
+            wrapped_riff(stray, mid_off, 64, 0, 0);
         }
     }
     for mid_off in [Some(3u64 << 30), None] {
-        wrapped_riff(&[], mid_off, 4, 0);
+        wrapped_riff(&[], mid_off, 4, 0, 0);
     }
     for mid_off in [Some(3u64 << 30), Some(1 << 30)] {
-        wrapped_riff(&[], mid_off, 64, AVIF_MUSTUSEINDEX);
+        wrapped_riff(&[], mid_off, 64, AVIF_MUSTUSEINDEX, 0);
     }
+    // a wrapped entry after many that are no chunk (dropped) still finds its own
+    wrapped_riff(&[], None, 512, 0, 70);
 }
 
 /// The 8 bytes of a chunk header: id and size.
@@ -716,7 +719,8 @@ fn chunk_header(id: &[u8; 4], size: u64) -> Vec<u8> {
 }
 
 /// `late` is how far past 4 GB the last frame lies (4: exactly 4 GB past the first).
-fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, late: u64, flags: u32) {
+/// `bogus` entries that point into JUNK data follow the first frame's in the index.
+fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, late: u64, flags: u32, bogus: u64) {
     let wrap = 1u64 << 32;
     let mut avih = vec![0u8; 56];
     avih[12..16].copy_from_slice(&flags.to_le_bytes());
@@ -737,8 +741,10 @@ fn wrapped_riff(stray: &[u8], mid_off: Option<u64>, late: u64, flags: u32) {
         // in playback order the frame past 4 GB comes before the one in the middle
         frames.insert(if flags & AVIF_MUSTUSEINDEX == 0 { 1 } else { 2 }, (mid_off, 8));
     }
+    let mut entries = frames.clone();
+    entries.splice(1..1, (0..bogus).map(|i| (40 + 2 * i, 6)));
     let mut ix = Vec::new();
-    for (off, len) in &frames {
+    for (off, len) in &entries {
         ix.extend_from_slice(b"00dc");
         ix.extend_from_slice(&0x10u32.to_le_bytes());
         ix.extend_from_slice(&(*off as u32).to_le_bytes());

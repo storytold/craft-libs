@@ -754,12 +754,13 @@ fn read_odml<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream]) -> bool {
 /// offsets' base (one `RIFF` holding more than 4 GB, see [`unwrap_size`]), the 32-bit offsets have
 /// wrapped. Each entry is then placed where a chunk of the `movi` list with its id starts (a
 /// chunk boundary, found by walking the list, not matching bytes inside `JUNK` or frame data):
-/// first where file order
-/// puts it (past the next 4 GB when its offset does not rise from the one before, as no two
-/// chunks share an offset), else at the nearest
-/// other 4 GB step, so a stretch of more than 4 GB without an entry and an index in playback
-/// order (`AVIF_MUSTUSEINDEX` in `flags`, the main header's), which may step back, are placed
-/// right too. The search stops after [`MAX_WRAPS`] entries that match nowhere (a hostile index).
+/// first where file order puts it (past the next 4 GB when its offset does not rise from the one
+/// before, as no two chunks share an offset), else at the nearest other 4 GB step, so a stretch
+/// of more than 4 GB without an entry and an index in playback order (`AVIF_MUSTUSEINDEX` in
+/// `flags`, the main header's), which may step back, are placed right too. An entry that is no
+/// chunk at any step is dropped, unless one of its steps lies past where the walk stopped
+/// (damaged data): there it keeps the first such step, as nothing can be checked. Only a chunk
+/// boundary costs a read, so a hostile index costs at most one read per entry and 4 GB step.
 fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, size: u64, (movi, movi_end): (u64, u64), flags: u32) {
     let Ok(b) = read(src, at, size.min(src.len() / 2)) else { return };
     let entries: Vec<&[u8]> = b.as_chunks::<16>().0.iter().map(|e| e.as_slice()).collect();
@@ -777,11 +778,9 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
     // where the `movi` list's chunks start (in file order): a candidate offset must be one of
     // them, not four matching bytes inside another chunk's data
     let mut starts = Vec::new();
-    if wraps > 0 {
-        chunk_positions(src, movi + 4, movi_end, 0, &mut starts);
-    }
+    let walked = if wraps > 0 { chunk_positions(src, movi + 4, movi_end, 0, &mut starts) } else { 0 };
     let file_order = flags & AVIF_MUSTUSEINDEX == 0;
-    let (mut k, mut last, mut misses) = (0u64, None, 0u64);
+    let (mut k, mut last) = (0u64, None);
     for e in entries {
         let (id, flags, low, len) = (fourcc(e, 0), le32(e, 4), le32(e, 8), le32(e, 12));
         // AVIIF_LIST entries (`rec ` lists) and palette changes carry no samples
@@ -791,14 +790,17 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
             // in file order no two chunks share an offset: one that does not rise has wrapped
             let guess = (k + u64::from(file_order && last.is_some_and(|last| low <= last))).min(wraps);
             let chunk_at = |pos: u64| starts.binary_search(&pos).is_ok() && id_at(pos) == Some(id);
-            k = if !sample || misses >= MAX_WRAPS || chunk_at(at(guess)) {
-                guess
-            } else if let Some(found) = (guess + 1..=wraps).chain((0..guess).rev()).find(|&k| chunk_at(at(k))) {
-                found
+            let steps = || std::iter::once(guess).chain(guess + 1..=wraps).chain((0..guess).rev());
+            if !sample {
+                k = guess;
+            } else if let Some(found) = steps().find(|&k| chunk_at(at(k))).or_else(|| steps().find(|&k| (walked..movi_end).contains(&at(k)))) {
+                k = found;
             } else {
-                misses += 1;
-                guess
-            };
+                // no chunk of this id at any step of the walked list
+                last = Some(low);
+                k = guess;
+                continue;
+            }
         }
         last = Some(low);
         let off = k * WRAP + u64::from(low);
@@ -815,12 +817,13 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
     }
 }
 
-/// Append where each chunk of `[from, to)` starts, and those of the lists in it, in file order.
+/// Append where each chunk of `[from, to)` starts, and those of the lists in it, in file order;
+/// return where the walk stopped (`to`, or the first header it could not take).
 /// Stops at the first header whose id is not four letters, digits or spaces (zeroed or damaged
 /// data), so a hole costs one read, not one per 8 bytes.
-fn chunk_positions<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64, depth: u32, out: &mut Vec<u64>) {
+fn chunk_positions<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64, depth: u32, out: &mut Vec<u64>) -> u64 {
     if depth >= MAX_DEPTH {
-        return;
+        return from;
     }
     let mut at = from;
     while at.checked_add(8).is_some_and(|e| e <= to) {
@@ -835,6 +838,7 @@ fn chunk_positions<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64, depth: u
         }
         at = data + size + (size & 1);
     }
+    at
 }
 
 /// Append the data chunks of a `movi` list (`[from, to)`) to the tables of the streams `want`
