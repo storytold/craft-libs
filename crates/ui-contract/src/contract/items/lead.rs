@@ -5,10 +5,15 @@ use crate::contract::collection::{CollectionEvent, HoverLead, LeadOnOpen, LeadSo
 use crate::contract::{Collection, Cx};
 use crate::runtime::memory::sub;
 use crate::runtime::{drag, pointer};
-use craft_behavior::{Flow, ItemLayout, PointerEvent, SelectionChange, SelectionModel, Sense};
+use craft_behavior::{Flow, ItemLayout, NavShape, PointerEvent, SelectionChange, SelectionModel, Sense};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::any::TypeId;
+use std::collections::HashSet;
+
+/// With more rows than this in a Shift+Cmd range, the selected keys are looked up in a set; with fewer, each row
+/// searches the selected keys.
+const RANGE_SET_ABOVE: usize = 8;
 
 /// What made a selection change, reported with it (`CollectionEvent::Selection`): a key, or a pointer pick with the
 /// modifiers it was made with.
@@ -31,7 +36,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// [`change_by`](Self::change_by) for a pointer change with no modifiers.
-    // PLAN: rows.rs (`select_rows`, `cell_move`, `cell_press`), marquee.rs and access.rs report through this without their source; their owner passes a `PickBy` (cell_move's is `PickBy::Keys`).
+    // PLAN: plan error: marquee.rs and access.rs still report selection changes without their source.
     pub(super) fn change(&mut self, change: SelectionChange<C::Key>) {
         self.change_by(change, PickBy::Pointer(Mods::NONE));
     }
@@ -135,14 +140,24 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             SelectMode::Single => self.change_by(SelectionChange::Set(vec![key]), by),
             SelectMode::Multi | SelectMode::Cells if (extend || !toggle) && self.selection.cells().is_some() => {
                 let anchor = if extend { self.anchor_at(self.lead.at) } else { at };
-                self.select_rows(comp, anchor, at);
+                self.select_rows(comp, anchor, at, by);
             }
             SelectMode::Multi | SelectMode::Cells => {
                 // With nothing picked, the current item counts as picked: a modified click adds to it, as a file
                 // manager's or a page grid's does.
                 let seed = if extend || toggle { self.current_when_unpicked(comp) } else { None };
-                if extend && toggle {
-                    self.add_range(at);
+                // Items at points have no order a range could follow: Shift adds, Cmd (with or without Shift) toggles.
+                let spatial = self.layout.as_ref().is_some_and(|layout| matches!(layout.nav(), NavShape::Spatial));
+                if spatial && toggle {
+                    self.change_by(SelectionChange::Toggle(key), by);
+                } else if spatial && extend {
+                    if !self.holds(at) {
+                        let mut keys = self.selected_keys(&self.selection);
+                        keys.push(key);
+                        self.change_by(SelectionChange::Set(keys), by);
+                    }
+                } else if extend && toggle {
+                    self.add_range(at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
                     self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
@@ -162,20 +177,26 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Shift+Cmd: the rows from the anchor to `at` join the selection. `Set` takes its first key as the anchor and its
     /// last as the lead, so the anchor's key goes first and the key of `at` last.
-    fn add_range(&mut self, at: usize) {
+    fn add_range(&mut self, at: usize, by: PickBy) {
         let anchor = self.anchor_at(self.lead.at);
         let anchor_key = self.source.key(anchor);
         let mut keys = self.selected_keys(&self.selection);
         if let Some(held) = keys.iter().position(|key| *key == anchor_key) {
             keys[..=held].rotate_right(1);
         }
-        let added: Vec<C::Key> = self.range(anchor, at).into_iter().filter(|key| !keys.contains(key)).collect();
+        let range = self.range(anchor, at);
+        let added: Vec<C::Key> = if range.len() > RANGE_SET_ABOVE {
+            let held: HashSet<&C::Key> = keys.iter().collect();
+            range.into_iter().filter(|key| !held.contains(key)).collect()
+        } else {
+            range.into_iter().filter(|key| !keys.contains(key)).collect()
+        };
         keys.extend(added);
         let end = self.source.key(at);
         if let Some(held) = keys.iter().position(|key| *key == end) {
             keys[held..].rotate_left(1);
         }
-        self.change(SelectionChange::Set(keys));
+        self.change_by(SelectionChange::Set(keys), by);
     }
 }
 
@@ -193,13 +214,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The pointer's position, in screen space, while it is over the collection.
-    fn hovered_pos(cx: &Cx<'_, C>) -> Option<Pos2> {
-        crate::runtime::pointer::frame_raw(&cx.core.ctx).pos.filter(|_| cx.core.response.hovered())
+    /// The row under the pointer while it is over the collection and the row can be picked and shows: the row whose
+    /// `ROW` part contains it.
+    fn hovered_row(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout) -> Option<usize> {
+        if !cx.core.response.hovered() {
+            return None;
+        }
+        self.row_under_pointer(&cx.core.ctx, cx.core.id).filter(|&row| self.source.enabled(row) && !self.source.is_section(row) && layout.shown(row))
     }
 
-    /// The row under `pos` (screen space) in the rows' placement `at`: the pointer-to-row mapping of `hover_lead`,
-    /// which `hover_lead`, the rest check and the drag-select step all call.
+    /// The row under `pos` (screen space) in the rows' placement `at`: the drag-select step maps the drag session's
+    /// pointer with it.
     pub(super) fn row_under(&self, layout: &C::ItemLayout, at: Placement, pos: Pos2) -> Option<usize> {
         let Placement { rect, offset, rtl } = at;
         let pos = self.xf.map_or(pos, |map| map.to_layer(pos));
@@ -218,13 +243,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The lead follows a moving pointer over the rows; with `HoverLead::LeadAndSelection` the selection follows the
     /// lead the way it does for the arrow keys. A pass moves the pointer when it holds a move event: the pointer entering over a row moves the lead
     /// with no movement to measure, and a modifier change under a resting pointer leaves the lead where the keys put it.
-    pub(super) fn hover_lead(&mut self, comp: &C, cx: &Cx<'_, C>, layout: &C::ItemLayout, at: Placement, hover: HoverLead) {
+    pub(super) fn hover_lead(&mut self, comp: &C, cx: &Cx<'_, C>, layout: &C::ItemLayout, hover: HoverLead) {
         let moved =
             crate::runtime::pointer::with_pass_raw(&cx.core.ctx, |pass| pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })));
         if !moved {
             return;
         }
-        let Some(row) = Self::hovered_pos(cx).and_then(|pos| self.row_under(layout, at, pos)) else { return };
+        let Some(row) = self.hovered_row(cx, layout) else { return };
         if self.lead.key.as_ref() != Some(&self.source.key(row)) {
             self.move_lead(row, LeadSource::Pointer);
             if hover == HoverLead::LeadAndSelection {
@@ -235,9 +260,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// The pointer resting on the lead row for the tooltip delay reports `CollectionEvent::Rested`, once per lead
     /// change. Motion inside the row does not restart the timer, as for a tooltip.
-    pub(super) fn rest_lead(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement) {
+    pub(super) fn rest_lead(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout) {
         let lead = self.lead.key.clone();
-        let over = Self::hovered_pos(cx).and_then(|pos| self.row_under(layout, at, pos));
+        let over = self.hovered_row(cx, layout);
         let held = lead.is_some() && self.lead.rested != lead && over.is_some_and(|row| lead.as_ref() == Some(&self.source.key(row)));
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
         if crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", held, crate::contract::tooltip::DELAY)
@@ -281,7 +306,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// Whether a part of the row `row` that presses (a tab's close button) lies under `pos`, in the collection `id`.
     fn over_pressing_part(&self, ctx: &Context, id: Id, row: usize, pos: Pos2) -> bool {
-        let item = members::item_id(id, &self.source.key(row));
+        let item = members::item_id(ctx, id, &self.source.key(row));
         pointer::shapes_at(ctx, pos)
             .into_iter()
             .any(|(owner, part)| owner == item && part.is_some_and(|part| pointer::part_senses(ctx, owner, part, Sense::CLICK)))
@@ -292,6 +317,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// the host's: a row that left (deleted, or hidden by a filter) is not replaced by its neighbour. The user did not
     /// move the lead, so the new lead does not rest at once.
     pub(super) fn follow_lead_source(&mut self, comp: &C) {
+        if let Some(bound) = comp.items().keyboard_lead.as_deref().and_then(|lead| lead.downcast_ref::<Option<C::Key>>()) {
+            // The host already knows its lead, so following its input sends no movement event back to it.
+            self.lead.key = bound.clone().filter(|key| self.index_of(key).is_some());
+            if let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key)) {
+                self.lead.at = at;
+            }
+            return;
+        }
         let len = self.source.len();
         if let Some(key) = self.lead.key.clone()
             && self.index_of(&key).is_none()

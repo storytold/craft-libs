@@ -31,7 +31,7 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 | `symphonia` | the fallback for formats with no native decoder; turning it on is the same as `decode` | `decode-native`, symphonia |
 | `encode` | every encoder, and every format of `encode` and `FileEncoder` | `lossless-encode`, `aac-encode`, `alac-encode`, `ac3-encode`, `eac3-encode`, `mp3-encode`, `opus-encode`, `vorbis-encode` |
 | `lossless-encode` | WAV, AIFF and FLAC writing | `pcm-encode`, `flac-encode` |
-| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`; `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
+| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`, `wav_float_header_with_bwf`; `repair_wav` (size fields of a WAV left unfinished by a crash); `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
 | `flac-decode` | `flac::decode` (whole `.flac` files) and `flac::Decoder` (single frames, for callers that demux FLAC themselves); native, CRC-checked, 4 to 32 bits. `decode` still uses symphonia for FLAC files | none |
 | `flac-encode` | `encode`, `FileEncoder` for FLAC; `flac::Encoder`, the packet encoder for callers that mux FLAC themselves | craft-media `bitstream` |
 | `aac-decode`, `aac-encode` | `aac::Decoder`, `aac::Encoder`; with `aac-decode`, `aac::latm_config` / `latm_split` for LOAS / LATM frames (AAC in MPEG transport streams); with `aac-encode`, `encode`, `FileEncoder` for AAC in M4A and `PacketEncoder` for AAC | craft-media `bitstream`; `aac-encode` also `isobmff` |
@@ -47,6 +47,7 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 | `mp3-encode` | `mp3::Encoder`; `encode`, `FileEncoder` for MP3; `PacketEncoder` for MP3 | craft-media `bitstream` |
 | `mpa-encode` | `mpa::encoder::Encoder` (Layer II / MP2 frames) | `mpa-decode`, `mp3-encode` |
 | `adpcm` | `adpcm::{ima, ms, yamaha, swf}`: decoders and encoders for IMA WAV, Microsoft, Yamaha and Flash ADPCM | craft-media `bitstream` |
+| `s302m` | `s302m::{decode, Encoder}`: SMPTE ST 302M packets (AES3 audio in MPEG-2 transport streams), 2 to 8 channels of 16, 20 or 24 bits | none |
 | `gsm-decode`, `gsm-encode` (`gsm`) | `gsm::Decoder`, `gsm::Encoder`, `gsm::decode`, `gsm::encode`: GSM 06.10 full-rate speech, bit-exact, raw `.gsm` and WAV (GSM 6.10) packings | none |
 | `vmd-decode` | `vmd::Decoder`: Sierra VMD sound (8-bit PCM and 16-bit DPCM), frame by frame from `craft_media::vmd` | none |
 | `peaks` | `peaks::Peaks` | none |
@@ -217,8 +218,10 @@ target, call `reset()`, decode from there, and drop the output before the target
 The codec modules are also usable on their own. `aac::Decoder`, `opus::Decoder` and
 `vorbis::decoder::Decoder` return the codec's channel order; `aac::wav_order(channel_config)`,
 `opus::wav_order(channels)` and `vorbis::wav_order(channels)` map it to WAV order, and
-`vorbis::layout(channels)` gives the speakers of the result. `ac3::Decoder` and `mpa::Decoder`
-output WAV order.
+`vorbis::layout(channels)` gives the speakers of the result. `opus::wav_order` applies only to
+mapping family 1. Family 0 is mono or stereo, which is already in WAV order. For other families,
+`TrackDecoder` assigns no conventional speaker mapping and leaves channels in stream order.
+`ac3::Decoder` and `mpa::Decoder` output WAV order.
 
 ### Encode a file
 
@@ -550,10 +553,18 @@ match craft_audio::decode(&bytes, None) {
   the end a file declares is not presented.
 - A Matroska track's end comes from its timestamps, so it is known to one timestamp tick (usually
   1 ms) unless the last block has `DiscardPadding`.
-- E-AC-3: `ac3::Decoder` and `TrackDecoder` retain independent-substream decoding, so a
-  7.1 programme is presented as its 5.1 compatibility downmix. Use `ac3::ProgrammeDecoder`
-  with an explicit expected layout for complete six-block 7.1 access units; see below.
-  Adaptive hybrid transform and enhanced coupling return `Unsupported`.
+- E-AC-3 7.1: when a track's first packet is one complete six-block access unit (the 3/2+LFE
+  core followed by its dependent rear pair, as the encoder writes), `TrackDecoder` and the
+  readers decode it with `ac3::ProgrammeDecoder` and present all eight channels in WAVE order.
+  A packet of several access units decodes unit by unit. A unit the programme decoder cannot
+  assemble (for example one without its dependent substream) decodes its core as before, placed
+  in the same eight channels with the missing speakers silent; the other units keep their rear
+  pair. A decoder that did not take the previous unit starts its overlap clean. A raw stream's dependent
+  syncframes join the packet of the syncframe before them, up to one access unit. Other
+  dependent channel maps keep independent-substream decoding, so they are presented as the
+  core's downmix; `ac3::Decoder` alone always is. MP4 `dec3_layout` counts the channels a
+  dependent substream's `chan_loc` adds. Adaptive hybrid transform and enhanced coupling
+  return `Unsupported`.
 - E-AC-3 with syncframes of fewer than six blocks: a seek decodes from the start of the stream,
   because such syncframes may reuse exponents from any syncframe before them. A seek in Matroska
   E-AC-3 reads the syncframe headers of the packets before its target to find the packets' places.
@@ -639,7 +650,35 @@ Each codec module's rustdoc lists the coding tools it implements.
 | MP2 encoder (`mpa::encoder`) | ISO/IEC 11172-3 (§2.4, Annex B and C), 13818-3 | Layer II, constant bit rate, mono or stereo (no joint stereo), 32/44.1/48 kHz at the spec's rate/mode pairs and 16/22.05/24 kHz at 8–160 kbit/s; no CRC | our decoder and ffmpeg decode the frames; SNR of 20–37 dB on tone mixes, and the 481-sample filter delay matches |
 | MP3 decoder (`mp3`) | ISO/IEC 11172-3, 13818-3 | Layer III, MPEG-1/2/2.5, 8–48 kHz, every bit rate, CBR and VBR; mono, stereo, dual channel, joint stereo (mid/side and intensity); long, short and mixed blocks; bit reservoir; CRC read, not checked; Xing / Info / VBRI and LAME tags; no free format (read through symphonia) | ffmpeg's float decoder: 127–131 dB SNR on LAME streams of every sampling frequency (CBR, VBR, CRC, no reservoir, transients with short blocks) and on this crate's encoder's; intensity stereo and mixed blocks through LAME frames edited to use them (112–131 dB) |
 | MP3 encoder (`mp3`) | ISO/IEC 11172-3, 13818-3 | Layer III, constant bit rate: 32–320 kbit/s at 32/44.1/48 kHz, 8–160 kbit/s at 16/22.05/24 kHz; mono, stereo, joint stereo (mid/side); bit reservoir; long blocks only; no Xing/Info tag, VBR, CRC or free format | ffmpeg decodes every Huffman code as intended; full encodes at every sampling frequency checked with ffprobe and by SNR of ffmpeg's decode |
-| ALAC (`alac`) | Apple's reference implementation | decode and encode, 1–8 channels, 16/20/24/32 bits (decode: any depth 1–32), fast mode, magic cookie in MP4/Matroska and CAF form | Apple's reference: same packets from the encoder, same samples from both decoders on 766 configurations; ffmpeg: bit-exact both ways |
+| ALAC (`alac`) | Apple's reference implementation | decode and encode, 1–8 channels, 16/20/24/32 bits (decode: any depth 1–32), fast mode, magic cookie in MP4/Matroska and CAF form | Apple's reference: same packets from the encoder (except 24- and 32-bit packets quiet enough to shift off fewer low bytes, such as silence), same samples from both decoders on 766 configurations; ffmpeg: bit-exact both ways |
+
+### ALAC encoding
+
+Apple's reference encoder stores the low byte (24-bit) or low two bytes (32-bit) of every sample
+uncompressed. This encoder shifts off fewer bytes, per element and per packet, when the samples
+allow it: at 24 bits a packet that peaks below −54 dBFS keeps no uncompressed byte; at 32 bits one
+below −54 dBFS keeps one, and a mono or LFE element below −102 dBFS none (a 32-bit pair always keeps
+one). Other packets are the same as the reference's, and decoders need no change.
+
+Stream sizes in MB (10⁶ bytes) for 4 minutes at 48 kHz in 4096-frame packets. "Reference" is this
+encoder with the reference's fixed shift; Apple's `afconvert` gives the same sizes for the 24-bit stereo rows. The
+music is synthetic (decaying harmonic notes over a noise floor, peaking at −3 dBFS); a stem plays
+5 or 10 seconds in every 20.
+
+| Material | Depth / ch | PCM | Reference | This encoder | Saved |
+|---|---|---|---|---|---|
+| Music throughout | 24 / 2 | 69.1 | 45.5 | 45.5 | 0% |
+| Music, 2 s of digital silence at each end | 24 / 2 | 69.1 | 45.1 | 44.7 | 0.8% |
+| Stem playing half the time, digital silence between | 24 / 2 | 69.1 | 34.3 | 22.8 | 33% |
+| Stem playing a quarter of the time, digital silence between | 24 / 2 | 69.1 | 28.7 | 11.5 | 60% |
+| The same, noise at −110 dBFS in place of silence | 24 / 2 | 69.1 | 32.6 | 25.1 | 23% |
+| Quiet music, peaking at −60 dBFS | 24 / 2 | 69.1 | 27.7 | 20.1 | 27% |
+| Digital silence | 24 / 2 | 69.1 | 23.1 | 0.09 | 99.6% |
+| 5.1: music in front, surrounds a quarter of the time, silent LFE | 24 / 6 | 207.4 | 108.7 | 79.9 | 26% |
+| Stem playing a quarter of the time, digital silence between | 32 / 1 | 46.1 | 25.9 | 8.7 | 66% |
+| Stem playing a quarter of the time, digital silence between | 32 / 2 | 92.2 | 51.7 | 34.5 | 33% |
+| Quiet music, peaking at −60 dBFS | 32 / 2 | 92.2 | 50.7 | 43.2 | 15% |
+| Digital silence | 32 / 2 | 92.2 | 46.2 | 23.1 | 50% |
 
 ### MP3 encoding
 

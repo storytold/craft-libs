@@ -1,17 +1,19 @@
 //! The parameter model: the spec-string parser, kinds, defaults and fit rules, and the rows' predicates, read-only
 //! text and tooltips.
 
-use craft_behavior::{EditEvent, GesturePhase};
+use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, set_param_field,
+    DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields, set_color_field,
+    set_param_field,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, Scale, UnitKind};
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberLook;
 use craft_ui::value_drag::SliderScale;
 use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
@@ -22,6 +24,230 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 const SPEC: &str = r#"{"radius":0.1..1000=1,"method":"spin|zoom"="zoom","monochromatic":bool,"seed":u32=0,"cellSize":px=4,"tint":color=#ff8000,"kernel":int[25],"layer":layer id,"curve":json,"note":text} -> {"x":1}"#;
 const KERNEL_CELLS: usize = 25;
+
+/// Every enable predicate participates in both pointer edits and automation writes.
+#[trial]
+fn a_row_with_two_enable_conditions_takes_input_only_while_both_hold() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "conditions", DialogFields::new(), |fields| {
+        let params = vec![
+            Param::new("a", "First condition", ParamKind::bool(false)),
+            Param::new("b", "Second condition", ParamKind::bool(false)),
+            Param::new("value", "Conditional value", ParamKind::bool(false)).enabled_when("a", true).enabled_when_in("b", [true]),
+        ];
+        ParamDialog::new("conditions", "Conditions", params).values(Bind::bound(fields))
+    }));
+    for (a, b) in [(false, true), (true, false), (true, true), (false, false)] {
+        let ctx = fixture.ctx().clone();
+        host.borrow_mut().set_json_field(&ctx, id, "a", json!(a)).expect("the first predicate is editable");
+        host.borrow_mut().set_json_field(&ctx, id, "b", json!(b)).expect("the second predicate is editable");
+        fixture.idle(30);
+        let before = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().bool("value");
+        let target = fixture.by_label("Conditional value").expect("the conditional row");
+        assert_eq!(fixture.tree().is_disabled_key(target.node), !(a && b));
+        fixture.click(&target).settle();
+        let after = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().bool("value");
+        assert_eq!(after != before, a && b, "pointer input requires both predicates");
+        let set = host.borrow_mut().set_json_field(&ctx, id, "value", json!(!after.unwrap_or(false)));
+        assert_eq!(set.is_ok(), a && b, "automation follows the same enable list");
+    }
+}
+
+fn record_param_change(fields: &mut DialogFields) {
+    assert!(fields.get("reset").is_none(), "reset keys are removed before the rule runs");
+    let calls = fields.int("calls").unwrap_or_default();
+    fields.set("calls", FieldValue::Int(calls + 1));
+    fields.set("derived", FieldValue::Text(if fields.bool("toggle").unwrap_or(false) { "On" } else { "Off" }.to_owned()));
+}
+
+/// Edits, automation and host answers share the after-write rule, including reset ordering and unchanged writes.
+#[trial]
+fn a_rows_change_rule_writes_other_rows_from_an_edit_and_from_automation() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("change rules see each pass's input");
+        }
+    });
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "change", DialogFields::new(), |fields| {
+        let params = vec![
+            Param::new("toggle", "Toggle", ParamKind::bool(false)).resets(["reset"]).on_change(record_param_change),
+            Param::new("derived", "Derived", ParamKind::text("Off")),
+            Param::new("colour", "Colour", ParamKind::color(Some([0.0, 0.0, 0.0]))).resets(["reset"]).on_change(record_param_change),
+        ];
+        ParamDialog::new("change", "Change", params).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").set_field("reset", FieldValue::Bool(true));
+    let toggle = fixture.by_label("Toggle").expect("the source row");
+    fixture.click(&toggle);
+    let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+    let calls = fields.int("calls").expect("the edit ran its rule");
+    let derived = fixture.by_label("Derived").expect("the dependent row");
+    assert_eq!(fixture.tree().value_of(derived.node), fields.text("derived"), "later rows see the rule in the editing pass");
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().set_json_field(&ctx, id, "toggle", json!(true)).expect("setting the held value");
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().int("calls"), Some(calls));
+    host.borrow_mut().set_json_field(&ctx, id, "toggle", json!(false)).expect("setting a different value");
+    let automated = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+    assert_eq!(automated.int("calls"), Some(calls + 1));
+    assert_ne!(automated.text("derived"), fields.text("derived"));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut_by_id::<HostedParamDialog>(id).expect("open");
+        dialog.set_field("reset", FieldValue::Bool(true));
+        dialog.answer_eyedropper("colour", craft_theme::Srgba::rgb(1.0, 0.5, 0.0));
+    }
+    fixture.settle();
+    let answered = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+    assert_eq!(answered.int("calls"), Some(calls + 2), "the answer is applied once even in a two-pass frame");
+    assert_ne!(answered.color("colour"), fields.color("colour"));
+}
+
+fn custom_hex_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    use craft_ui::contract::Show as _;
+    let params = vec![
+        Param::custom("hex", "Hex", |ui, fields, context| {
+            let fallback = craft_theme::Rgba::rgb(0x33, 0x66, 0x99);
+            let mut value = match fields.get("hex") {
+                Some(FieldValue::Json(value)) => serde_json::from_value::<[u8; 4]>(value.clone()).map(craft_theme::Rgba).unwrap_or(fallback),
+                _ => fallback,
+            };
+            let before = value;
+            let shown = craft_ui::text::HexField::hex("Hex", Bind::bound(&mut value)).show(ui);
+            context.unparsed(shown.unparsed);
+            context.gesture(&shown.events);
+            if value != before {
+                fields.set("hex", FieldValue::Json(json!(value.0)));
+            }
+            shown.response
+        })
+        .opens_with(FieldValue::Json(json!([0x33, 0x66, 0x99, 0xff]))),
+        Param::new("other", "Other value", ParamKind::text("Other")),
+    ];
+    ParamDialog::new("hex", "Hex colour", params).values(Bind::bound(fields))
+}
+
+/// Confirmation reads the text service immediately, without requiring a subsequent drawing pass.
+#[trial]
+fn a_custom_row_with_text_that_does_not_parse_holds_ok_until_it_parses() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("draft acceptance in a second pass");
+        }
+    });
+    let sibling =
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "hex", DialogFields::new(), custom_hex_form).instance("sibling").modeless());
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "hex", DialogFields::new(), custom_hex_form));
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().set_json_field(&ctx, id, "hex", json!([0x44, 0x55, 0x66, 0xff])).expect("set before showing");
+    fixture.settle();
+    fixture.type_text("12");
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "an invalid current draft holds automation immediately");
+    host.borrow_mut().set_json_field(&ctx, id, "other", json!("Written")).expect("another row accepts an external value");
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "writing another row preserves the invalid draft");
+    host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").set_param_shown("other", false);
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "hiding another row preserves the invalid draft");
+    host.borrow_mut().reset_by_id(&ctx, sibling);
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "resetting a sibling preserves the invalid draft");
+    assert!(host.borrow_mut().confirm_by_id(&ctx, sibling), "the invalid draft does not belong to its sibling's scope");
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "closing a sibling preserves the invalid draft");
+    let ok = fixture.by_label("OK").expect("OK");
+    assert!(fixture.tree().is_disabled_key(ok.node));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow().is_open::<HostedParamDialog>(), "Enter cannot accept an invalid custom draft");
+    fixture.click(&ok).settle();
+    assert!(host.borrow().is_open::<HostedParamDialog>(), "a disabled OK cannot accept the draft");
+    let hex = fixture.by_label("Hex").expect("the hex field");
+    fixture.click(&hex).key(Key::A, Modifiers::COMMAND).type_text("ABCDEF");
+    assert!(host.borrow_mut().confirm_by_id(&ctx, id), "a corrected draft accepts without an extra draw");
+    let accepted = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(craft_ui::dialog::DialogResult::ok).expect("accepted");
+    assert_ne!(accepted.fields.get("hex"), Some(&FieldValue::Json(json!([0x44, 0x55, 0x66, 0xff]))));
+
+    let reopened = host.borrow_mut().open(HostedParamDialog::new(&ctx, "hex", DialogFields::new(), custom_hex_form));
+    assert!(host.borrow_mut().confirm_by_id(&ctx, reopened), "a same-key reopen has no typed drafts before showing");
+
+    for retirement in ["hide", "reset", "external", "same value", "cancel"] {
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "hex", DialogFields::new(), custom_hex_form));
+        fixture.settle();
+        fixture.type_text("12");
+        assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "the premise is an invalid draft");
+        match retirement {
+            "hide" => host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").set_param_shown("hex", false),
+            "reset" => {
+                host.borrow_mut().reset_by_id(&ctx, id);
+            }
+            "external" => host.borrow_mut().set_json_field(&ctx, id, "hex", json!([0xaa, 0xbb, 0xcc, 0xff])).expect("an external value write"),
+            "same value" => {
+                let held = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().get("hex").cloned();
+                let Some(FieldValue::Json(value)) = held else { panic!("the hex row holds a JSON colour") };
+                host.borrow_mut().set_json_field(&ctx, id, "hex", value).expect("an explicit write of the held value");
+            }
+            _ => {
+                assert!(host.borrow_mut().cancel_by_id(&ctx, id));
+                host.borrow_mut().open(HostedParamDialog::new(&ctx, "hex", DialogFields::new(), custom_hex_form));
+            }
+        }
+        assert!(host.borrow_mut().confirm_by_id(&ctx, id), "{retirement} retires or reconciles the draft before another draw");
+    }
+}
+
+/// Indentation does not inherit the head's checked state or replace a nested row's own enable predicates.
+#[trial]
+fn a_row_under_a_check_row_stands_one_step_in_and_keeps_its_own_enable_state() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let answer = Rc::new(RefCell::new(None));
+    let params = vec![
+        Param::new("date", "Date and time", ParamKind::bool(false)),
+        Param::new("fixed", "Fixed date", ParamKind::text("")).under_row("date"),
+        Param::new("format", "Date format", ParamKind::text("Long")).under_row("date").enabled_when("date", true),
+        Param::new("number", "Slide number", ParamKind::bool(false)),
+    ];
+    let shown = values.clone();
+    let accepted = answer.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output = ParamDialog::new("nest", "Nested", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        if let Some(result) = output.result {
+            *accepted.borrow_mut() = Some(result);
+        }
+    });
+    fixture.settle();
+    let text_left = |fixture: &Fixture, name: &str| {
+        fixture.texts().iter().find(|text| text.text.trim_end_matches(':') == name).map(|text| text.rect.left()).expect("a painted label")
+    };
+    let date = fixture.by_label("Date and time").expect("the check row");
+    let outer = fixture.tree().parent_of_key(date.node).expect("the form holding the check row");
+    let row_start = fixture.tree().bounds_of(outer).expect("the form's bounds").left();
+    assert!(text_left(&fixture, "Fixed date") > row_start, "the nested label stands inside the outer row");
+    let fixed = fixture.by_label("Fixed date").expect("the nested editable row");
+    let format = fixture.by_label("Date format").expect("the conditional nested row");
+    assert!(!fixture.tree().is_disabled_key(fixed.node), "the unchecked head does not lock its nested text");
+    assert!(fixture.tree().is_disabled_key(format.node));
+    fixture.click(&fixed).type_text("A fixed date").settle();
+    let typed = values.borrow().text("fixed").map(str::to_owned);
+    let date = fixture.by_label("Date and time").expect("the check row");
+    fixture.click(&date).settle();
+    let format = fixture.by_label("Date format").expect("the conditional row");
+    assert!(!fixture.tree().is_disabled_key(format.node));
+    fixture.idle(30);
+    let date = fixture.by_label("Date and time").expect("the check row");
+    fixture.click(&date).settle();
+    let fixed = fixture.by_label("Fixed date").expect("the editable row");
+    let format = fixture.by_label("Date format").expect("the conditional row");
+    assert!(!fixture.tree().is_disabled_key(fixed.node));
+    assert!(fixture.tree().is_disabled_key(format.node));
+    let before_accept = values.borrow().clone();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("fixed"), typed.as_deref(), "nesting keeps the row's field key and value");
+    assert_eq!(answer.borrow().as_ref().expect("the form accepts").fields, before_accept);
+}
 
 /// The registry notation gives the kinds, bounds, defaults and labels the rows show; entries the rows do not edit are
 /// left out.
@@ -76,6 +302,44 @@ fn rows(params: Vec<Param>, values: &Rc<RefCell<DialogFields>>) -> Fixture {
     fixture
 }
 
+#[trial]
+fn a_hidden_caption_keeps_the_controls_name() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
+    let fixture = rows(
+        vec![
+            Param::number("width", "Width", 100.0, 1.0, 2).length(lengths).hide_caption(),
+            Param::new("range", "Range", ParamKind::text("1-3")).hide_caption(),
+            Param::new("height", "Height", ParamKind::int(None, None, 100)),
+            Param::new("amount", "Amount", ParamKind::range(0.0, 10.0, 5.0, SliderScale::Linear)).hide_caption().resettable(),
+        ],
+        &Rc::new(RefCell::new(DialogFields::new())),
+    );
+    let tree = fixture.tree();
+    assert!(fixture.by_role(Role::SPIN_BUTTON).iter().any(|target| tree.name_of(target.node) == Some("Width")));
+    assert!(fixture.by_role(Role::TEXT_INPUT).iter().any(|target| tree.name_of(target.node) == Some("Range")));
+    let texts = fixture.texts();
+    let paints = |caption: &str| texts.iter().any(|run| run.text.trim_end_matches(':') == caption);
+    assert!(paints("Height"), "ordinary rows still paint their caption");
+    assert!(paints("Amount"), "resettable rows keep the caption with the reset dot");
+    assert!(!paints("Width") && !paints("Range"), "hidden captions use no paint");
+}
+
+#[trial]
+fn a_choice_caption_icon_leaves_room_before_its_named_control() {
+    let presets = vec![("arc".into(), "Arc".into()), ("flag".into(), "Flag".into())];
+    let style = Param::new("style", "Style", ParamKind::choice(presets, None));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let plain = rows(vec![style.clone()], &values);
+    let decorated = rows(vec![style.caption_icon(IconId::new("text_warp"))], &values);
+
+    let caption_left =
+        |fixture: &Fixture| fixture.texts().iter().find(|text| text.text.trim_end_matches(':') == "Style").expect("the visible caption").rect.left();
+    assert!(caption_left(&decorated) > caption_left(&plain), "the icon occupies space before the caption");
+    let choices = decorated.by_role(Role::COMBO_BOX);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(decorated.tree().name_of(choices[0].node), Some("Style"));
+}
+
 /// The opt-in range keeps its numeric value and only opens its slider from the field's arrow.
 #[trial]
 fn a_popup_slider_opens_from_a_typed_range_row() {
@@ -115,6 +379,37 @@ fn a_short_popup_slider_can_select_its_midpoint_without_explicit_precision() {
 
     let value = values.borrow().number("scale").expect("the selected value");
     assert!((value - 0.0005).abs() <= 0.00002, "linear midpoint: {value}");
+}
+
+/// A range row with a step moves by it on the slider's arrow keys, snaps a typed value to it, and keeps it when its
+/// slider is a popup; a step that is not positive leaves the row as it was.
+#[trial]
+fn a_range_row_moves_and_snaps_by_its_step() {
+    let gain = || Param::new("gain", "Gain", ParamKind::range(-30.0, 30.0, 0.0, SliderScale::Linear));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![gain().step(0.5)], &values);
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+    fixture.click_at(slider.center()).settle();
+    assert_eq!(values.borrow().number("gain"), Some(0.0), "the middle of the track is on a step");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("gain"), Some(0.5), "Right moves one step");
+
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3.3");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("gain"), Some(3.5), "a typed value snaps to the step");
+
+    let popup = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![gain().popup_slider().step(0.5)], &popup);
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(popup.borrow().number("gain"), Some(0.5), "Up on the popup row's field moves one step");
+
+    assert_eq!(gain().step(0.0), gain(), "a zero step is ignored");
+    assert_eq!(gain().step(f64::NAN), gain(), "a step that is no number is ignored");
+    assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
 }
 
 // A row with `visible_when` is there only while its condition holds, and one with `enabled_when` takes input only
@@ -164,6 +459,38 @@ fn rows_follow_their_predicates_and_carry_their_tooltip() {
     fixture.settle();
     let detail = fixture.by_label("Detail").expect("the detail row");
     assert!(fixture.tree().is_disabled_key(detail.node), "disabled for the third value");
+}
+
+#[trial]
+fn a_row_checks_all_its_enable_conditions_on_screen_and_in_automation() {
+    let params = vec![
+        Param::new("hyphenate", "Hyphenation", ParamKind::bool(false)),
+        Param::new("zone", "Hyphenation Zone", ParamKind::int(Some(0), None, 0))
+            .enabled_when("hyphenate", true)
+            .and_enabled_when_in("composer", ["singleLine", "standardSingleLine"]),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params.clone(), &values);
+    for (hyphenate, composer, enabled) in [
+        (true, None, false),
+        (false, Some("singleLine"), false),
+        (true, Some("everyLine"), false),
+        (true, Some("singleLine"), true),
+        (true, Some("standardSingleLine"), true),
+    ] {
+        {
+            let mut fields = values.borrow_mut();
+            fields.set("hyphenate", hyphenate);
+            if let Some(composer) = composer {
+                fields.set("composer", composer);
+            }
+        }
+        fixture.settle();
+        let zone = fixture.by_label("Hyphenation Zone").expect("the row stays visible");
+        assert_eq!(!fixture.tree().is_disabled_key(zone.node), enabled, "{hyphenate}, {composer:?}");
+        let mut fields = values.borrow().clone();
+        assert_eq!(set_param_field(&params, &mut fields, "zone", json!(8)).is_ok(), enabled, "{hyphenate}, {composer:?}");
+    }
 }
 
 // A row with two `visible_when` conditions is there only while both hold: the second call adds a condition, not
@@ -246,6 +573,30 @@ fn a_radio_row_in_a_row_stands_its_options_side_by_side_without_a_caption() {
     assert!((second.rect.center().y - first.rect.center().y).abs() < 1.0, "the options share one line");
     fixture.click(&second).settle();
     assert_eq!(values.borrow().text("layout"), Some("horizontal"));
+}
+
+// In a form whose rows share a label column, the options of a radio row start where the label of a check box row
+// starts, past the label column, in each of the row's layouts.
+#[trial]
+fn a_radio_rows_options_start_in_the_control_column() {
+    let pages = || ParamKind::radio(vec![("all".into(), "All".into()), ("range".into(), "Range".into())], Some("all".into()));
+    let layouts = [
+        ("captioned", Param::new("pages", "Pages", pages())),
+        ("stacked", Param::new("pages", "Pages", pages()).stacked_options()),
+        ("in a row", Param::new("pages", "Pages", pages()).options_in_row()),
+    ];
+    for (layout, radio) in layouts {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let params = vec![Param::new("title", "A long caption", ParamKind::text("")), Param::new("keep", "Keep", ParamKind::bool(false)), radio];
+        let fixture = rows(params, &values);
+        let left = |text: &str| {
+            let painted = fixture.texts().iter().find(|painted| painted.text == text).unwrap_or_else(|| panic!("{layout}: the text {text}"));
+            painted.rect.left()
+        };
+        let (caption, check, option) = (left("A long caption"), left("Keep"), left("All"));
+        assert!(check > caption + 1.0, "{layout}: the check box row starts past the label column: {check} against {caption}");
+        assert!((option - check).abs() < 0.5, "{layout}: the first option starts where the check box row starts: {option} against {check}");
+    }
 }
 
 // A text row with `field_chars` asks for that many characters instead of the field length: a wide row's field is wider
@@ -474,6 +825,71 @@ fn a_pattern_row_picks_its_pattern() {
     assert_eq!(held().as_deref(), Some("sand"), "a group header writes nothing");
 }
 
+/// A color row with opacity holds four components: its default, an automation set and a picked color carry the
+/// opacity, a row without opacity keeps three, and stored values read back in their own shapes.
+#[trial]
+fn a_color_row_with_opacity_holds_four_components() {
+    let params = vec![
+        Param::new("fill", "Fill", ParamKind::color_with_alpha(Some([1.0, 0.0, 0.0, 0.5]))),
+        Param::new("stroke", "Stroke", ParamKind::color_with_alpha(None)),
+        Param::new("tint", "Tint", ParamKind::color(Some([0.0, 0.0, 1.0]))),
+    ];
+    let mut fields = DialogFields::new();
+    open_fields(&params, &mut fields);
+    assert_eq!(fields.get("fill"), Some(&FieldValue::Rgba([1.0, 0.0, 0.0, 0.5])), "the default opens with its opacity");
+    assert_eq!(fields.get("stroke"), None, "a row without a default stays unset");
+    assert_eq!(fields.get("tint"), Some(&FieldValue::Color([0.0, 0.0, 1.0])), "a row without opacity keeps three components");
+    assert!(!params[0].accepts("fill", &FieldValue::Color([1.0, 0.0, 0.0])), "a row with opacity refuses three components");
+    assert!(!params[2].accepts("tint", &FieldValue::Rgba([0.0, 0.0, 1.0, 0.5])), "a row without opacity refuses four");
+
+    set_param_field(&params, &mut fields, "fill", json!([0.0, 1.0, 0.0, 0.25])).expect("the row takes four components");
+    assert_eq!(fields.rgba("fill"), Some([0.0, 1.0, 0.0, 0.25]));
+    assert!(set_param_field(&params, &mut fields, "fill", json!([0.0, 1.0, 0.0])).is_err(), "three components are refused");
+    assert!(set_param_field(&params, &mut fields, "fill", json!([0.0, 1.0, 0.0, 1.5])).is_err(), "an opacity over 1 is refused");
+    assert!(set_param_field(&params, &mut fields, "fill", json!([0.0, 1.0, 0.0, -0.5])).is_err(), "a negative opacity is refused");
+
+    set_color_field(&params, &mut fields, "fill", craft_theme::Srgba::rgb(0.0, 0.0, 1.0));
+    assert_eq!(fields.rgba("fill"), Some([0.0, 0.0, 1.0, 0.25]), "a picked color keeps the row's opacity");
+    set_color_field(&params, &mut fields, "stroke", craft_theme::Srgba::new(1.0, 1.0, 1.0, 0.1));
+    assert_eq!(fields.rgba("stroke"), Some([1.0, 1.0, 1.0, 1.0]), "an unset row takes its starting opacity, not the picker's");
+
+    fields.set("kernel", FieldValue::Grid(vec![1, 0, 0, 1]));
+    let stored = serde_json::to_string(&fields).expect("the fields serialize");
+    let read: DialogFields = serde_json::from_str(&stored).expect("the fields read back");
+    assert_eq!(read, fields, "four components read back as a color with opacity, four integers as a grid");
+
+    let written: DialogFields = serde_json::from_str(r#"{"fill": [1, 0, 0, 1], "stroke": [0, 0, 1, 2]}"#).expect("the map reads");
+    assert_eq!(written.rgba("fill"), Some([1.0, 0.0, 0.0, 1.0]), "four integers read as a color with opacity");
+    let kept = ParamDialog::remembered(&params, &written);
+    assert_eq!(kept.get("fill"), Some(&FieldValue::Rgba([1.0, 0.0, 0.0, 1.0])), "a stored opaque color written as integers is kept");
+    assert_eq!(kept.get("stroke"), None, "a stored opacity over 1 is dropped");
+}
+
+/// The opacity field beside a color row with opacity sets the alpha and keeps the color, held to 0 to 100 percent;
+/// it takes no input while the row has no color, and a row without opacity has no such field.
+#[trial]
+fn the_opacity_field_of_a_color_row_sets_its_alpha() {
+    let params = vec![
+        Param::new("fill", "Fill", ParamKind::color_with_alpha(Some([1.0, 0.0, 0.0, 0.5]))),
+        Param::new("stroke", "Stroke", ParamKind::color_with_alpha(None)),
+        Param::new("tint", "Tint", ParamKind::color(Some([0.0, 0.0, 1.0]))),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    let enter = |fixture: &mut Fixture, label: &str, text: &str| {
+        let field = fixture.by_label(label).expect("the opacity field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+    };
+    enter(&mut fixture, "Fill opacity", "25");
+    assert_eq!(values.borrow().rgba("fill"), Some([1.0, 0.0, 0.0, 0.25]), "the typed opacity sets the alpha");
+    enter(&mut fixture, "Fill opacity", "150");
+    assert_eq!(values.borrow().rgba("fill"), Some([1.0, 0.0, 0.0, 1.0]), "an opacity over 100 percent is held to opaque");
+    enter(&mut fixture, "Stroke opacity", "40");
+    assert_eq!(values.borrow().get("stroke"), None, "an unset row takes no opacity");
+    assert!(fixture.by_label("Tint opacity").is_none(), "a row without opacity has no opacity field");
+}
+
 /// Rows that follow one unit choice show the same base value in the chosen unit and store the base value; a typed
 /// zero on a row with no lower bound reaches the value.
 #[trial]
@@ -583,6 +999,28 @@ fn typing_in_a_freshly_opened_parameter_dialog_replaces_its_first_field() {
     fixture.settle();
     fixture.type_text("7").key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(values.borrow().number("radius"), Some(7.0), "typing replaced the radius");
+}
+
+/// DeckCraft's comment box: a dialog that opens on a multi-line field leaves its text unselected with the caret at the
+/// start, so typing adds before the text instead of replacing it; a full-width multi-line row's field spans the form,
+/// wider than a captioned row's field.
+#[trial]
+fn a_dialog_opening_on_a_multi_line_field_starts_at_its_first_line_across_the_form() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let params = vec![
+            Param::new("text", "Comment", ParamKind::text("first line\nsecond line")).multiline(4).full_width(),
+            Param::new("name", "A long caption for a name", ParamKind::text("")),
+        ];
+        let _ = ParamDialog::new("comment", "New Comment", params).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let width = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field")).rect.width();
+    let (text, name) = (width("Comment"), width("A long caption for a name"));
+    assert!(text > name, "the full-width multi-line field spans the form: {text} against {name}");
+    fixture.type_text("New ").settle();
+    assert_eq!(values.borrow().text("text"), Some("New first line\nsecond line"), "typing went in at the start, the text kept");
 }
 
 /// A fixture showing `params` as rows over `values`, logging the edit events of every pass as `(phase, gesture)`. While
@@ -828,6 +1266,125 @@ fn parameter_dialogs_15539_show_declared_units_and_keep_parsing() {
     }
 }
 
+/// Unit text shows after the number of number, int, range and popup range rows, in place of the symbol of a row's unit
+/// kind when it has one, and the kind still reads typed text; a row in milliseconds shows `ms` and reads `250 ms`.
+#[trial]
+fn rows_show_unit_text_and_milliseconds() {
+    let params = vec![
+        Param::number("bitrate", "Bitrate", 6000.0, 50.0, 0).unit_label("kbps"),
+        Param::new("keyframes", "Keyframe interval", ParamKind::int(Some(1), Some(20), 2)).unit_label("s"),
+        Param::new("offset", "Sync offset", ParamKind::number(Some(0.0), Some(20_000.0), 0.0, 1.0, 0)).unit(UnitKind::Milliseconds),
+        Param::new("delay", "Delay", ParamKind::number(Some(0.0), Some(1000.0), 0.0, 1.0, 0)).unit(UnitKind::Milliseconds).unit_label("msec"),
+        Param::new("buffer", "Buffer", ParamKind::range(1.0, 512.0, 64.0, SliderScale::Linear)).unit_label("MiB"),
+        Param::new("size", "Size", ParamKind::range(1.0, 100.0, 10.0, SliderScale::Linear)).popup_slider().unit_label("GiB"),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    for unit in ["kbps", "s", "ms", "msec", "MiB", "GiB"] {
+        let painted = fixture.texts().iter().filter(|text| text.text == unit && !text.elided && text.clip.contains_rect(text.rect)).count();
+        assert_eq!(painted, 1, "one visible {unit}");
+    }
+    for (label, typed) in [("Bitrate", "8000"), ("Sync offset", "250 ms"), ("Delay", "120ms")] {
+        let field = fixture.by_label(label).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Tab, Modifiers::NONE).settle();
+    }
+    let held = values.borrow();
+    assert_eq!(held.number("bitrate"), Some(8000.0));
+    assert_eq!(held.number("offset"), Some(250.0), "the milliseconds row reads its spelling");
+    assert_eq!(held.number("delay"), Some(120.0), "a row with unit text still reads its kind's spelling");
+}
+
+#[trial]
+fn length_rows_show_custom_unit_text_without_changing_their_readers() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
+    let doubled = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 2);
+    let params = vec![
+        Param::number("plain", "Plain", 0.0, 1.0, 2).length(lengths).unit_label("length label"),
+        Param::number("coded", "Coded", 0.0, 1.0, 2).length(lengths).codec(doubled).unit_label("codec label"),
+        Param::number("hidden", "Hidden unit", 0.0, 1.0, 2).length(lengths).unit_label(""),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    for unit in ["length label", "codec label"] {
+        assert!(fixture.texts().iter().any(|text| text.text == unit && !text.elided && text.clip.contains_rect(text.rect)), "{unit}");
+    }
+    assert!(!fixture.texts().iter().any(|text| text.text == "pt" && !text.elided));
+    for (label, typed) in [("Plain", "3pt"), ("Coded", "3"), ("Hidden unit", "3pt")] {
+        let field = fixture.by_label(label).expect("the length row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+    }
+    let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
+    assert_eq!(plain, Some(3.0));
+    assert_eq!(values.borrow().number("hidden"), plain);
+    assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded == 2.0 * plain), "{plain:?}, {coded:?}");
+}
+
+/// A count per inch shows `/in` after its number, apart in the field or in the number's own run in the inline look, and
+/// a typed number or an edit of that run is read back as the count.
+#[trial]
+fn a_count_per_inch_row_shows_per_inch_and_reads_the_count() {
+    let detail = vec![Param::new("detail", "Detail", ParamKind::number(Some(0.0), Some(100.0), 10.0, 1.0, 0)).unit(UnitKind::PerInch)];
+    for inline in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let shown = values.clone();
+        let params = detail.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamDialog::new("Distort", "Distort", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        if inline {
+            fixture.root_value(NumberLook::Inline);
+        }
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_label("Detail").expect("the number field");
+        let runs: Vec<String> = fixture
+            .texts()
+            .iter()
+            .filter(|text| !text.elided && text.clip.contains_rect(text.rect) && field.rect.contains_rect(text.rect))
+            .map(|text| text.text.clone())
+            .collect();
+        let unit = runs.iter().filter(|run| run.ends_with("/in")).count();
+        assert_eq!(unit, 1, "inline {inline}: one visible /in on Detail: {runs:?}");
+        assert!(runs.iter().any(|run| run.starts_with("10")), "inline {inline}: the count shows: {runs:?}");
+
+        fixture.click(&field).settle();
+        if inline {
+            // The run holds "10/in": an edit at its start keeps the unit's text, which is read back with the number.
+            fixture.key(Key::Home, Modifiers::NONE).key(Key::Delete, Modifiers::NONE).type_text("4");
+        } else {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("40");
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("detail"), Some(40.0), "inline {inline}: the edited count commits");
+    }
+}
+
+/// In the default look, where the field draws `/in` apart, a typed `/in` after the count is read as the unit, and a `/`
+/// before a number still divides.
+#[trial]
+fn a_count_per_inch_row_reads_a_typed_per_inch() {
+    let detail = vec![Param::new("detail", "Detail", ParamKind::number(Some(0.0), Some(100.0), 10.0, 1.0, 0)).unit(UnitKind::PerInch)];
+    for typed in ["40/in", "40 /IN", "80/2"] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let shown = values.clone();
+        let params = detail.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamDialog::new("Distort", "Distort", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_label("Detail").expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("detail"), Some(40.0), "{typed:?} commits the count");
+    }
+}
+
 /// Scale's merge: a `{w, h}` object keeps what it leaves out from the held value; anything else is refused.
 fn merge_scale(fields: &mut DialogFields, key: &str, value: serde_json::Value) -> Result<(), String> {
     let serde_json::Value::Object(incoming) = value else { return Err(format!("{key} takes an object")) };
@@ -933,6 +1490,63 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+/// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
+/// with a popup one; a bare typed number is in the shown unit.
+#[trial]
+fn a_range_row_shows_a_length_in_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 72.0, SliderScale::Linear)).length(lengths);
+    for popup in [false, true] {
+        let row = if popup { depth.clone().popup_slider() } else { depth.clone() };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(72.0));
+        let mut fixture = rows(vec![row], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let texts = fixture.texts();
+        assert!(texts.iter().any(|run| run.text == "in"), "the shown unit's symbol, popup {popup}");
+        assert!(!texts.iter().any(|run| run.text == "pt" || run.text.starts_with("72")), "no stored-unit text, popup {popup}");
+        let tree = fixture.tree();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| tree.name_of(target.node) == Some("Depth")).expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2").key(Key::Enter, Modifiers::NONE).settle();
+        let stored = values.borrow().number("depth");
+        assert!(stored.is_some_and(|points| (points - 144.0).abs() < 1e-6), "2 in is 144 pt, popup {popup}: {stored:?}");
+    }
+    // A set step is in the stored unit: Up on a popup row's field moves 72 pt, one inch.
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(72.0));
+    let mut fixture = rows(vec![depth.popup_slider().step(72.0)], &values);
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let stepped = values.borrow().number("depth");
+    assert!(stepped.is_some_and(|points| (points - 144.0).abs() < 1e-6), "one step of 72 pt: {stepped:?}");
+}
+
+/// A range row with lengths and a set step, with a permanent slider and with a popup one: the step is in the stored
+/// unit, so Up on the field moves by it, and a typed value goes to its nearest multiple.
+#[trial]
+fn a_length_range_row_steps_and_snaps_its_field_by_the_set_step() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear)).length(lengths).step(144.0);
+    for popup in [false, true] {
+        let row = if popup { depth.clone().popup_slider() } else { depth.clone() };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![row], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let tree = fixture.tree();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| tree.name_of(target.node) == Some("Depth")).expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        let stepped = values.borrow().number("depth");
+        assert!(stepped.is_some_and(|points| (points - 288.0).abs() < 1e-6), "one step of 144 pt, popup {popup}: {stepped:?}");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1.4").key(Key::Enter, Modifiers::NONE).settle();
+        let typed = values.borrow().number("depth");
+        assert!(typed.is_some_and(|points| (points - 144.0).abs() < 1e-6), "1.4 in snaps to 2 in, 144 pt, popup {popup}: {typed:?}");
+    }
+}
+
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
 #[trial]
 fn a_row_beside_the_previous_one_shares_its_line() {
@@ -962,6 +1576,31 @@ fn inline_texts(params: Vec<Param>) -> Vec<(String, egui::Rect)> {
     });
     fixture.settle();
     fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect()
+}
+
+/// DeckCraft's Paste Special: under `RadioLayout::Column` a document form's radio row puts its caption over its
+/// options, one per line, where the default line arrangement sets the caption and options on one line.
+#[trial]
+fn a_document_forms_radio_column_heads_its_options_one_per_line() {
+    let texts = |layout: RadioLayout| {
+        let ways = vec![("theme".to_owned(), Label::from("Use Destination Theme")), ("text".to_owned(), Label::from("Keep Text Only"))];
+        let params = vec![Param::new("as", "As", ParamKind::radio(ways, Some("theme".to_owned())))];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).labels(LabelScheme::Inline).radios(layout).show(ui);
+        });
+        fixture.settle();
+        let texts: Vec<(String, egui::Rect)> = fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect();
+        let at =
+            |name: &str| texts.iter().find(|(text, _)| text.trim() == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name}: {texts:?}"));
+        (at("As"), at("Use Destination Theme"), at("Keep Text Only"))
+    };
+    let (caption, first, second) = texts(RadioLayout::Line);
+    assert!((caption.center().y - first.center().y).abs() < 3.0, "the line arrangement sets the caption beside the options");
+    assert!(second.left() > first.right(), "the line arrangement sets the options side by side");
+    let (caption, first, second) = texts(RadioLayout::Column);
+    assert!(caption.bottom() <= first.top() + 1.0, "the caption heads the options");
+    assert!(second.top() >= first.bottom(), "the options stand one per line");
 }
 
 /// The rect of the first text that contains `name`.
@@ -1022,6 +1661,29 @@ fn a_group_row_under_a_heading_of_its_name_shows_the_name_once() {
     assert!(text_at(&texts, "The options").is_some(), "the group shows: {texts:?}");
 }
 
+#[trial]
+fn hiding_side_captions_keeps_the_heading_above_a_custom_row() {
+    let params = vec![Param::custom("pages", "Pages", |ui, _, _| ui.label("The options")).hide_caption()];
+    let texts = inline_texts(params);
+    assert!(text_at(&texts, "Pages").unwrap().bottom() <= text_at(&texts, "The options").unwrap().top());
+}
+
+#[trial]
+fn a_hidden_caption_does_not_indent_an_inline_field_without_a_shared_column() {
+    let params = [
+        Param::new("first", "A long visible caption", ParamKind::text("first")),
+        Param::new("second", "Second", ParamKind::text("second")).hide_caption(),
+    ];
+    let mut values = DialogFields::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamRows::new("Form", &params, Bind::bound(&mut values)).labels(LabelScheme::Inline).show(ui);
+    });
+    fixture.settle();
+    let name = fixture.texts().iter().find(|text| text.text.contains("A long visible caption")).unwrap();
+    let hidden = fixture.by_role(Role::TEXT_INPUT).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Second")).unwrap();
+    assert!((name.rect.left() - hidden.rect.left()).abs() <= 1.0, "the hidden row starts at the leading edge: {hidden:?}");
+}
+
 /// A text row with `select_on_focus` selects its whole text when it takes the focus, so typing replaces it (PdfCraft's
 /// Rename opens on the name selected); a row without it keeps the text and types at the caret.
 #[trial]
@@ -1066,4 +1728,108 @@ fn a_short_slider_row_is_as_wide_as_its_content() {
     assert!(long > 300.0, "an unmarked slider fills the row: {long}");
     assert!(short < 120.0 && short > 40.0, "a short slider is about a short field long: {short}");
     assert!(narrow <= wide, "the short row's number field ({narrow}) is no wider than the unmarked one's ({wide})");
+}
+
+/// The Contents rows of a dialog whose choice has a colour option, as a fill dialog's "Color…".
+fn filling_params() -> Vec<Param> {
+    let options = vec![("plain".to_owned(), Label::from("Plain")), ("color".to_owned(), Label::from("Color…"))];
+    vec![Param::new("contents", "Contents", ParamKind::choice(options, Some("plain".into()))).option_picks_color("color", "color", "Fill Color")]
+}
+
+fn filling(fields: &mut DialogFields) -> ParamDialog<'_> {
+    ParamDialog::new("fill", "Fill", filling_params()).values(Bind::bound(fields))
+}
+
+/// Opens the Contents list and picks `option` in it.
+fn pick_contents(fixture: &mut Fixture, option: &str) {
+    let contents = fixture.by_label("Contents").expect("the Contents select");
+    fixture.click(&contents).idle(4);
+    let row = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .find(|row| fixture.tree().name_of(row.node) == Some(option))
+        .expect("the option in the open list");
+    fixture.click(&row).idle(4);
+}
+
+// A colour option asks for the picker on every pick, also while it is the chosen one, and the answer lands under its
+// key with no row of its own; picking another option asks nothing.
+#[trial]
+fn a_choice_rows_colour_option_asks_for_the_picker_on_every_pick() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut opening = DialogFields::new();
+    opening.set("color", FieldValue::Color([0.2, 0.8, 0.4]));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", opening, filling));
+    fixture.idle(6);
+    assert!(fixture.by_label("Fill Color").is_none(), "the colour has no row of its own");
+
+    pick_contents(&mut fixture, "Color…");
+    let (named, request) = host.borrow_mut().take_color_request().expect("picking the colour option asks for the picker");
+    assert_eq!((named, request.key.as_str()), (id, "color"), "the request names the dialog and the option's key");
+    assert_eq!(request.title.map(|title| title.as_str().to_owned()).as_deref(), Some("Fill Color"));
+    assert_eq!(request.color.map(|color| color.to_rgb_array()), Some([0.2, 0.8, 0.4]), "the picker opens at the held colour");
+    assert_eq!(on_fields(&host, |fields| fields.text("contents").map(str::to_owned)).as_deref(), Some("color"), "the pick chooses the option");
+
+    host.borrow_mut().answer_color(id, "color", craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0));
+    fixture.idle(4);
+    assert_eq!(on_fields(&host, |fields| fields.color("color")), Some([1.0, 0.0, 0.0]), "the answer is written under the option's key");
+
+    pick_contents(&mut fixture, "Color…");
+    let (_, again) = host.borrow_mut().take_color_request().expect("picking the chosen colour option asks again");
+    assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "it opens at the answered colour");
+
+    pick_contents(&mut fixture, "Plain");
+    assert!(host.borrow_mut().take_color_request().is_none(), "another option asks for no picker");
+}
+
+// Automation chooses the colour option without a picker and sets its colour as `[r, g, b]`, and a remembering dialog
+// keeps the colour with the choice.
+#[trial]
+fn automation_sets_a_colour_options_colour_and_the_dialog_remembers_it() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", DialogFields::new(), filling));
+    fixture.idle(6);
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().set_json_field(&ctx, id, "contents", json!("color")).expect("automation chooses the option");
+    fixture.idle(4);
+    assert!(host.borrow_mut().take_color_request().is_none(), "choosing it through automation asks for no picker");
+    host.borrow_mut().set_json_field(&ctx, id, "color", json!([0.0, 0.0, 1.0])).expect("automation sets the colour");
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "color", json!("blue")).is_err(), "a value that is no colour is refused");
+    assert_eq!(on_fields(&host, |fields| fields.color("color")), Some([0.0, 0.0, 1.0]));
+
+    let mut fields = DialogFields::new();
+    fields.set("contents", "color");
+    fields.set("color", FieldValue::Color([0.0, 0.0, 1.0]));
+    assert_eq!(ParamDialog::remembered(&filling_params(), &fields).color("color"), Some([0.0, 0.0, 1.0]), "the colour is kept with the choice");
+}
+
+// The picker opens at the colour the row's reset rules leave: a choice that resets the colour key asks at black once it
+// moves onto the colour option, and a repeat pick (no change, no reset) asks at the colour held.
+#[trial]
+fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut opening = DialogFields::new();
+    opening.set("color", FieldValue::Color([0.2, 0.8, 0.4]));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", opening, |fields| {
+        let params = filling_params().into_iter().map(|param| param.resets(["color"])).collect::<Vec<_>>();
+        ParamDialog::new("fill", "Fill", params).values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    pick_contents(&mut fixture, "Color…");
+    let (_, request) = host.borrow_mut().take_color_request().expect("picking the colour option asks for the picker");
+    assert_eq!(request.color.map(|color| color.to_rgb_array()), Some([0.0, 0.0, 0.0]), "the reset colour is gone, so the picker opens at black");
+
+    host.borrow_mut().answer_color(id, "color", craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0));
+    fixture.idle(4);
+    pick_contents(&mut fixture, "Color…");
+    let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
+    assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }

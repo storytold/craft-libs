@@ -31,7 +31,7 @@ fn floating_bar(ui: &mut Ui) -> bool {
             let items =
                 BarItems::new(vec![BarItem::new(EditCommands::Undo), BarItem::new(EditCommands::Redo), BarItem::new(EditCommands::Cut).section(1)])
                     .show(ui);
-            crate::contract::clicked(&items)
+            crate::contract::clicked(&items.response)
         })
         .inner
         .unwrap_or(false)
