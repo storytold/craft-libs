@@ -373,6 +373,26 @@ as that box (VectorCraft #2920: an open zigzag in an `.ai` file opened as a clos
 a clip of that shape was dropped. Tests: `context::path_as_rect_tests` and the `rectangles`
 module of `crates/pdf/tests/interpretation.rs`, which fails without the change.
 
+From [PdfCraft #7384](https://github.com/storytold/pdfcraft/pull/7384), open when it was ported,
+marked `PdfCraft patch (#7384)` because PdfCraft's numbers for its open pull requests overlap
+(it numbered this one 32): a curved path whose control points, mapped to the device, span more
+than `MAX_CURVE_EXTENT` (10^9 pixels) across or down is not drawn, filled or stroked, and a
+curved clip that large clips everything away, since skipping it would show what it hides.
+Flattening a curve holds a number of points that grows with its size on the device all at once:
+in this tree a cubic reaching 10^18 user units asked for 17.9 GB in one allocation and aborted
+the process when it failed, and one reaching 10^15 overran vello_common's flattening buffer and
+panicked (PdfCraft #7381). The span is taken from the path's own points mapped to the device
+(`control_box`), not from a transformed user-space box, so a small curve under a shear or a large
+scale still draws; lines cost one segment each and are never refused. The check is in
+`may_paint_canvas` (fills, strokes, rectangles and glyph outlines), ahead of the offscreen test,
+and in `push_clip_path_inner` (every clip). A per-thread flag records a skip, so one inside a
+group, soft mask or pattern renderer reaches the page, and `render_into` reports it as
+`ContentTruncated` beside patch (31): both leave content out to stay within a budget, unlike the
+self-drawing form of hayro-interpret (89), which craft-libs#778 stopped reporting. Tests:
+`huge_curve_tests::{a_curve_too_large_to_flatten_is_skipped_and_reported,
+a_clip_too_large_to_flatten_clips_everything_and_is_reported}` in hayro, adapted from PdfCraft's
+raster tests, with a stroked curve added.
+
 Local fixes on top of these ports, marked `Craft patch` or in the comments of the ported
 code: an inflated patch-mesh triangle is rebuilt with `Triangle::new`, so its stored dot
 products match its vertices (moving the points alone skewed barycentric coordinates by about
