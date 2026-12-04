@@ -2,12 +2,12 @@
 
 use super::erased::{ScrubSources, ValueSteps};
 use crate::contract::cx::CxCore;
-use crate::contract::{Component, Cx};
+use crate::contract::{Component, Cx, Edit as _, ValueOf};
 use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
 use crate::runtime::windows::WindowHost;
-use craft_behavior::{CancelReason, Cursor, CursorPriority, DragWarp, GesturePhase, PaintedCursor, ValueDrag};
+use craft_behavior::{CancelReason, Cursor, CursorPriority, DragWarp, Gesture, GesturePhase, PaintedCursor, ValueDrag};
 use egui::{Pos2, Vec2};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
@@ -82,6 +82,17 @@ pub(crate) fn scrub_by_label<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
     scrub_by_label_in(&mut cx.steps(comp));
 }
 
+/// Cancels the old edit target's gesture, keeping a running scrub cancelled while its source's press is held.
+pub(crate) fn cancel_edit_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
+    let slot = crate::contract::cx::gesture_key(cx.core.id);
+    let running = cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).is_running();
+    let held = cx.steps(comp).scrub_press().is_some_and(|(press, _)| press.phase.button_down());
+    cx.cancel(CancelReason::HostChanged);
+    if running && held {
+        cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).dead = true;
+    }
+}
+
 /// [`scrub_by_label`] apart from the component type. It reads the component's scrub twice, once for its sources and
 /// its numbers and once for the press (`ValueSteps::scrub_press`).
 fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
@@ -110,6 +121,9 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         crate::runtime::cursor::request(&core.ctx, Cursor::System(craft_behavior::CursorIcon::ResizeHorizontal), CursorPriority::Part);
     }
     let Some((press, drag)) = v.scrub_press() else { return };
+    if v.gesture_dead() {
+        return;
+    }
     let core = v.core();
     let start_id = sub(core.id, "scrub_start");
     let rtl = core.env.direction().is_rtl();

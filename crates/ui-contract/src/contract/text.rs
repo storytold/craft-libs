@@ -921,13 +921,13 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
 /// Step 8b: runs the text adapter at the part's rect, then the typing run over what it recorded, and applies the
 /// run's events: a typed value reaches the binding in the pass it is typed.
 pub(crate) fn run<C: Component>(
+    comp: &mut C,
     cx: &mut Cx<'_, C>,
     ui: &mut Ui,
     step: &mut TextStep,
     keys: crate::runtime::focus::KeyUse,
     rtl: bool,
-    ink: egui::Color32,
-    underline: f32,
+    (ink, underline): (egui::Color32, f32),
 ) {
     let Some(decl) = step.decl.as_mut() else { return };
     let Some(resolve) = decl.resolve.take() else { return };
@@ -939,7 +939,7 @@ pub(crate) fn run<C: Component>(
     let part = &decl.part;
     let (memory, mut state, host_changed) = take_state(cx.core, part);
     if host_changed {
-        cx.cancel(CancelReason::HostChanged);
+        super::steps::cancel_edit_target(comp, cx);
     }
     (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
     if state.start.is_none() {

@@ -352,7 +352,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, ink, underline);
+        crate::contract::text::run(self.comp, self.cx, ui, step, keys, rtl, (ink, underline));
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {

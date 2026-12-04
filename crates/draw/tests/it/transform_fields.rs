@@ -404,6 +404,37 @@ fn an_edit_ended_by_a_new_edit_target_leaves_the_new_box_alone() {
     assert_eq!(*rows[1].borrow(), second, "the release after the change commits nothing to the new box");
 }
 
+/// A caption scrub stays canceled until release when the new target has the same starting X and a different Y.
+#[trial]
+fn a_caption_scrub_stays_canceled_for_a_new_edit_target_with_equal_x() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let second = TransformRow::new(BoxState::from_rect(Rect::new(0.0, 50.0, 200.0, 150.0)), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let rows = Rc::new([RefCell::new(first), RefCell::new(second)]);
+    let (shown_target, shown_rows) = (Rc::clone(&target), Rc::clone(&rows));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let start = Rect::from_points(row.state.quad[0], row.state.quad[2]);
+        TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).edit_target(current).show(ui);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0));
+    assert_ne!(*rows[0].borrow(), first, "the scrub previews on the first box");
+
+    target.set(1);
+    fixture.settle();
+    assert_eq!(*rows[1].borrow(), second, "the target change leaves the new box alone");
+    let end = glyph + egui::vec2(80.0, 0.0);
+    fixture.frame(vec![egui::Event::PointerMoved(end)]).settle();
+    assert_eq!(*rows[1].borrow(), second, "further movement leaves the new box alone");
+    fixture.release_at(end).settle();
+    assert_eq!(*rows[1].borrow(), second, "the release commits nothing to the new box");
+}
+
 /// A caption scrub that previews on the box, ended by the app's Undo, leaves the box the Undo restored: the box the
 /// scrub began from is not written over it, and the release commits nothing.
 #[trial]

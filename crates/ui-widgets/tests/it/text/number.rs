@@ -1099,6 +1099,78 @@ fn changing_a_number_fields_edit_target_clears_the_old_draft_with_equal_values()
     }
 }
 
+/// A side-label scrub stays canceled under its press when the edit target changes to one with the same given value.
+#[trial]
+fn changing_a_number_fields_edit_target_keeps_its_caption_scrub_canceled_until_release() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_events) = (target.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the caption scrubs the first target");
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the target change cancels the scrub");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. } | EditEvent::Commit { .. })),
+        "the target change proposes and commits nothing"
+    );
+    events.borrow_mut().clear();
+    let end = label + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(end)]).settle();
+    assert!(events.borrow().is_empty(), "further movement emits nothing");
+    fixture.release_at(end).settle();
+    assert!(events.borrow().is_empty(), "the release emits nothing");
+
+    fixture.drag_at(label, Vec2::new(40.0, 0.0));
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a new press can scrub the new target");
+}
+
+/// A canceled caption scrub stops hiding the pointer while its press stays held after the edit target changes.
+#[trial]
+fn changing_a_number_fields_edit_target_stops_hiding_its_caption_scrub_cursor() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::cursor;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown_target = target.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
+    let hidden = Some(Cursor::Painted(PaintedCursor::Hidden));
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
+    assert_eq!(cursor::current(fixture.ctx()), hidden, "the running scrub hides the pointer");
+
+    target.set(1);
+    fixture.settle();
+    assert_ne!(cursor::current(fixture.ctx()), hidden, "the canceled scrub leaves the pointer visible while held");
+    let end = label + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(end)]).settle();
+    assert_ne!(cursor::current(fixture.ctx()), hidden, "further held movement leaves the pointer visible");
+    fixture.release_at(end).settle();
+}
+
 /// The editor's Undo and Redo belong to the object being edited, even when the next object has the same value.
 #[trial]
 fn changing_a_number_fields_edit_target_discards_the_old_objects_undo_history() {
