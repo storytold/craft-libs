@@ -840,7 +840,9 @@ impl Component for TextEditor<'_> {
         let overlay = &cx.tokens.color.overlay;
         TextEditorStyle {
             metrics: Metrics::new(),
-            selection: cx.color(cx.tokens.color.state.text_selection),
+            // The selection is filled over the host's text, which the editor does not draw again, so the selected
+            // letters read through it.
+            selection: cx.color(cx.tokens.color.state.text_selection.faded(craft_theme::Opacity::SELECTION_OVER)),
             caret: cx.color(overlay.stroke),
             halo: cx.color(overlay.halo),
             underline: cx.color(cx.tokens.color.accent.solid),
