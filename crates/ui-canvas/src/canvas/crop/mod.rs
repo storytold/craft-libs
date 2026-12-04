@@ -21,8 +21,8 @@ use crate::style::{ComponentStyle, StyleColor, StyleCx};
 use craft_behavior::geometry::{BoxPart, CropBox, CropGuide, GuideShow, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PaintedCursor, PartKey,
-    PointerButton, PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CanvasView, Cursor, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, IconId, Intent, Metrics, NavShape,
+    PaintedCursor, PartKey, PointerButton, PointerGlyph, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -66,10 +66,9 @@ pub struct CropStyle {
     straighten: StyleColor,
     /// Under the line, the brackets and the Straighten line.
     halo: StyleColor,
-    /// The composition guide lines.
+    /// The composition guide lines: an opaque light grey that reads on grey, black and white alike.
     guide: StyleColor,
-    /// The theme's canvas colour: the guide fades toward it, and the shield matches it on a canvas whose pasteboard
-    /// takes the theme's colour.
+    /// The theme's canvas colour: the shield matches it on a canvas whose pasteboard takes the theme's colour.
     canvas: StyleColor,
     /// The line of a frame the binding refuses.
     invalid: StyleColor,
@@ -81,7 +80,7 @@ pub struct CropStyle {
     arm: f32,
     /// How far the focus line sits outside the frame.
     focus_gap: f32,
-    /// How far the Grid guide's cells are apart.
+    /// The side of the Grid guide's and the turn grid's square cells: 48 points.
     grid_step: f32,
 }
 
@@ -89,8 +88,10 @@ pub struct CropStyle {
 const GRID_MAX: usize = 96;
 /// The share of a side an edge bar covers at most: a quarter.
 const BAR_SHARE: f32 = 4.0;
-/// How far the guide lines fade towards the canvas colour.
-const GUIDE_FADE: f32 = 0.55;
+/// How far the guide lines dim from the handle white toward the halo's ink: a light grey that stays clear on a mid-grey
+/// image and still shows on white (the reference application's guides read 244 over grey 128, 204 over black, 235
+/// over white).
+const GUIDE_DIM: f32 = 0.07;
 
 /// What the overlay reports beyond the edit.
 #[derive(Clone, Debug, Default)]
@@ -129,7 +130,8 @@ struct Live {
 ///   moves it while it is drawn). A [ratio](CropOverlay::ratio) is held by every gesture. A drag begins on the first
 ///   move; a press released without moving changes nothing. A resize stops before a side goes under the
 ///   [minimum side](CropOverlay::min_side) (the floor of one document unit always applies), and a drag released with a side under it
-///   is cancelled. The canvas's snapping ([`canvas_snap`]) applies to draws, moves, resizes and the Straighten line.
+///   is cancelled. An [upright](CropOverlay::upright) frame never turns: no Straighten line, and with `Turn` a drag
+///   outside moves the frame (in image mode the image) as a drag inside does. The canvas's snapping ([`canvas_snap`]) applies to draws, moves, resizes and the Straighten line.
 /// - Look: until a drag changes the untouched default frame in image mode, the outline is dashed and no shield or
 ///   guide shows. While an image-mode turn runs, a turn grid replaces the chosen guide.
 /// - Keys, on a focused part, on the focused canvas or with nothing focused (the overlay holds the canvas's session,
@@ -200,6 +202,14 @@ pub struct CropOverlay<'a> {
     /// What the crop is bounded by: the document, or one placed picture's source.
     #[prop]
     scope: CropScope,
+    /// The tool's icon on the cursor where a press draws a new frame: the crosshair with the icon below and right of
+    /// it. Without it, or with the canvas's precise cursors (Caps Lock), the plain crosshair.
+    #[prop]
+    draw_icon: Option<IconId>,
+    /// The frame cannot be turned (a document mode a turn does not work in): Straighten draws no line, and with
+    /// [`CropOutside::Turn`] a drag outside the frame moves it as a drag inside does.
+    #[prop(flag)]
+    upright: bool,
     report: Report,
 }
 
@@ -260,6 +270,8 @@ impl<'a> CropOverlay<'a> {
             area: None,
             min_side: MIN_SIDE,
             scope: CropScope::default(),
+            draw_icon: None,
+            upright: false,
             report: Report::default(),
         }
         .label(label)
@@ -291,10 +303,24 @@ impl<'a> CropOverlay<'a> {
         }
     }
 
-    /// Whether the frame can be turned and straightened: not in `Object` scope, where a picture's crop only resizes and
-    /// moves the frame inside its source.
+    /// The cursor where a press draws a new frame ([`draw_icon`](Self::draw_icon)).
+    fn draw_cursor(&self, space: &CanvasSpace) -> Cursor {
+        match &self.draw_icon {
+            Some(_) if space.precise() => PaintedCursor::Crosshair.into(),
+            Some(icon) => PaintedCursor::pointer_tool(PointerGlyph::Crosshair, icon.clone()).into(),
+            None => CursorIcon::Crosshair.into(),
+        }
+    }
+
+    /// Whether the frame can be turned and straightened: not when [upright](Self::upright), nor in `Object` scope, where
+    /// a picture's crop only resizes and moves the frame inside its source.
     fn turns(&self) -> bool {
-        !matches!(self.scope, CropScope::Object { .. })
+        !self.upright && !matches!(self.scope, CropScope::Object { .. })
+    }
+
+    /// An upright document frame: a drag outside it moves it instead of turning it.
+    fn moves_outside(&self) -> bool {
+        self.upright && self.outside == CropOutside::Turn && matches!(self.scope, CropScope::Document)
     }
 
     /// Whether the crop has started: anything but the untouched default frame in image mode, or a drag that changed
@@ -397,6 +423,7 @@ impl CropOverlay<'_> {
             }
             Grab::Turn => Kind::Turn { grab: gesture::grab(frame, from) },
             Grab::Outside if self.outside == CropOutside::NewFrame => Kind::Draw { anchor: from, cur: from, last: from },
+            Grab::Outside if self.moves_outside() => Kind::Move,
             // The cut-away area takes a press and does nothing; the outside of an Apply crop senses no drag.
             Grab::Outside | Grab::Cut => return None,
             Grab::Part(BoxPart::Inside) if !self.draws() => Kind::Move,
@@ -602,21 +629,21 @@ impl Component for CropOverlay<'_> {
     fn style(cx: &StyleCx<'_>, _: CropOverlayStyleKey) -> CropStyle {
         let tokens = cx.tokens;
         let overlay = &tokens.color.overlay;
-        let (canvas, line) = (cx.color(tokens.color.surface.canvas), cx.color(overlay.handle_fill));
+        let (canvas, line, halo) = (cx.color(tokens.color.surface.canvas), cx.color(overlay.handle_fill), cx.color(overlay.halo));
         let reach = tokens.size.hit.target;
         CropStyle {
             metrics: Metrics::new().min_size(Vec2::splat(reach)),
             line,
             straighten: cx.color(overlay.stroke),
-            halo: cx.color(overlay.halo),
-            guide: craft_theme::Mix::mix(line, canvas, GUIDE_FADE),
+            halo,
+            guide: craft_theme::Mix::mix(line, StyleColor(halo.0.to_opaque()), GUIDE_DIM),
             canvas,
             invalid: cx.tone(craft_theme::variant::Tone::Bad),
             focus: cx.color(tokens.color.line.focus),
             reach,
             arm: tokens.size.icon.sm,
             focus_gap: tokens.stroke.thick,
-            grid_step: tokens.size.handle.md * 2.0,
+            grid_step: tokens.size.handle.md * 6.0,
         }
     }
 
@@ -646,7 +673,7 @@ impl Component for CropOverlay<'_> {
             cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Rect(rect))
                 .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                 .priority(HitPriority::BODY)
-                .cursor(CursorIcon::Crosshair)
+                .cursor(self.draw_cursor(&space))
                 .pointer_only("the options bar's size fields set the frame while it is hidden");
             return;
         }
@@ -657,7 +684,7 @@ impl Component for CropOverlay<'_> {
         let (lu, lv) = ((q[1] - q[0]).length(), (q[3] - q[0]).length());
         // A small frame keeps a movable middle: the reach inside is at most a quarter of the shortest side.
         let reach = cx.style.reach.min(lu.min(lv) / 4.0);
-        let body = if self.default_frame { CursorIcon::Crosshair } else { CursorIcon::Grab };
+        let body = if self.default_frame { self.draw_cursor(&space) } else { CursorIcon::Grab.into() };
         cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Polygon(q.to_vec()))
             .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
@@ -700,6 +727,12 @@ impl Component for CropOverlay<'_> {
                         .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                         .priority(outside)
                         .pointer_only("the options bar's angle field sets the frame's angle");
+                } else if self.moves_outside() {
+                    cx.part(OUTSIDE, HitShape::Rect(rect))
+                        .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
+                        .priority(outside)
+                        .cursor(CursorIcon::Grab)
+                        .pointer_only("the arrow keys move the frame");
                 }
             }
             CropOutside::Apply => {
@@ -720,7 +753,7 @@ impl Component for CropOverlay<'_> {
                 cx.part(OUTSIDE, HitShape::Rect(rect))
                     .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(outside)
-                    .cursor(CursorIcon::Crosshair)
+                    .cursor(self.draw_cursor(&space))
                     .pointer_only("the options bar's size fields set the frame");
             }
         }
