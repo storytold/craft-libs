@@ -166,7 +166,7 @@ impl ShapeDragTool {
     /// `corner_radius` > 0, Rounded Rectangle always with them, Triangle filling the box (⇧: the equilateral
     /// triangle in the square's circle) with its corners rounded by `corner_radius`, Polygon and
     /// Star with the options' sides and ratio, Custom a `Custom` box keeping proportions with ⇧),
-    /// [`line_drag`] for a Line (weight at least 1, ⇧ snapping the end by [`line_shift`]), and
+    /// [`line_drag`] for a Line (weight at least 0, ⇧ snapping the end by [`line_shift`]), and
     /// [`RadialFrame::drag`] in the radial frame.
     fn shape_of(&self, drag: &Drag, mods: Mods) -> Option<ShapeGeometry> {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:50-82 `shape_geometry`.
@@ -177,7 +177,7 @@ impl ShapeDragTool {
             // The drag's own length decides whether a line is drawn, before ⇧ shortens a diagonal.
             line_drag(drag.start, drag.at)?;
             let to = if mods.shift { line_shift(drag.start, drag.at) } else { drag.at };
-            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(1.0) });
+            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(0.0) });
         }
         if self.radial(o.kind) {
             let frame = RadialFrame::drag(drag.start, drag.at, mods.shift)?;

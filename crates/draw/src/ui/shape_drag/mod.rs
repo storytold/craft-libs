@@ -122,7 +122,7 @@ pub struct ShapeDragOptions {
     pub sides: u32,
     /// The star's inner over outer radius, in [`STAR_RATIO`](crate::geometry::shape::STAR_RATIO).
     pub star_ratio: f64,
-    /// The Line's weight, at least 1.
+    /// The Line's weight, at least 0: a weight of 0 is a line only its stroke shows.
     pub line_weight: f64,
     /// The gear's constraints for a box drag; ⇧ and ⌥ turn its Square and From Center off.
     pub constraints: BoxConstraints,
