@@ -290,6 +290,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // is seen without standing out like an icon (photocraft#16406).
         T::LineGrip => Anchored(pick(5, 4)),
         T::LineFocus => Accent(9),
+        // Half strength over whatever it stands on, as FilmCraft's ganged view outline.
+        T::LineFocusWeak => Faded(T::LineFocus, 0x80),
         T::AccentSolid => Accent(9),
         T::AccentHover => Accent(SOLID_HOVER),
         T::AccentPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },

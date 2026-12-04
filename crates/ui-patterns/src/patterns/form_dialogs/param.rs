@@ -627,6 +627,8 @@ pub(crate) struct RowOptions {
     options_in_row: bool,
     /// A radio row's options stand in one row after its caption ([`Param::options_after_caption`]).
     options_after_caption: bool,
+    /// A radio row's options stand in one row under its title ([`Param::options_under_caption`]).
+    options_under_caption: bool,
     /// A check row's caption, before the box that keeps its own text ([`Param::check_caption`]).
     check_caption: Option<Label>,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
@@ -1556,6 +1558,15 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Radio`] row: the options stand side by side in one row under the row's title, as a group
+    /// title stands over its options (production's Create Multi-Camera Source Sequence: Audio and Camera Names). Other
+    /// kinds are unchanged.
+    #[must_use]
+    pub fn options_under_caption(mut self) -> Self {
+        self.options.get_or_insert_default().options_under_caption = true;
+        self
+    }
+
     /// For a [`ParamKind::Bool`] row: `caption` names the row as a field's caption does, and the check box after it
     /// keeps the row's label as its own text; where the rows share a label column, the caption stands in it
     /// (production's AAF export Rendering: before Trim audio files). Other kinds are unchanged.
@@ -1850,6 +1861,11 @@ impl RowOptions {
     /// Whether a radio row's options stand in one row with no caption.
     pub(crate) fn options_in_row(&self) -> bool {
         self.options_in_row
+    }
+
+    /// Whether a radio row's options stand in one row under its title.
+    pub(crate) fn options_under_caption(&self) -> bool {
+        self.options_under_caption
     }
 
     /// Whether a radio row's options stand in one row after its caption.

@@ -6,8 +6,8 @@ use crate::runtime::requests::HostAnswer;
 use super::{FormDialog, GUIDE_LIMIT, GuideDialogWords, HostRequests, NEW_GUIDE_COLOR_KEY, apply_color_answers, color_json, color_row, read_color};
 use crate::canvas_data::{Guide, GuideColor, GuideKey};
 
-use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, SaveKey, Show as _, ShowContainer as _};
+use crate::choice::{Radio, RadioGroup, Segmented};
+use crate::contract::{Bind, Entry, Gap, NoValue, Outcome, Props as _, SaveKey, Show as _, ShowContainer as _};
 use crate::runtime::access::part_key;
 
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::form::{Field, FieldGroup};
+use crate::layout_components::Row;
 
 use crate::notices::{Notice, NoticeLayout};
 
@@ -99,8 +100,51 @@ pub enum GuideColoring {
     Preference,
 }
 
+/// The control New Guide offers its orientation in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum OrientationControl {
+    /// A segmented control, its choices side by side in one frame.
+    #[default]
+    Segmented,
+    /// A radio button per choice, side by side on the row.
+    Radios,
+}
+
+/// The order New Guide offers its orientations in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum OrientationOrder {
+    /// Horizontal, then Vertical.
+    #[default]
+    HorizontalFirst,
+    /// Vertical, then Horizontal: a video editor's order (FilmCraft's).
+    VerticalFirst,
+}
+
+/// How New Guide offers the orientation app-wide: the control and the order of its choices. An app sets it once at
+/// its root (`RootEnv::values`); the dialog reads it from the env. The default is a segmented control, Horizontal
+/// first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub struct GuideOrientationChoice {
+    /// The control.
+    pub control: OrientationControl,
+    /// The order of the choices.
+    pub order: OrientationOrder,
+}
+
+impl GuideOrientationChoice {
+    /// The choice in `control`, its choices in `order`.
+    pub fn new(control: OrientationControl, order: OrientationOrder) -> Self {
+        GuideOrientationChoice { control, order }
+    }
+}
+
 /// New Guide, and Edit Selected Guides when it edits a guide: an orientation, a position with a unit and a colour.
 ///
+/// - Orientation: in the app's [`GuideOrientationChoice`], a segmented control with Horizontal first by default.
 /// - Keys: Tab walks the fields, Enter is OK, Escape cancels. Holding Alt turns Cancel into Reset, which restores the
 ///   values from when the dialog opened and keeps the dialog open. The Position field has the focus when the dialog
 ///   opens.
@@ -196,10 +240,14 @@ impl<'a> NewGuideDialog<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
+        let choice = env.get::<GuideOrientationChoice>();
         let mut orientations = [Entry::new(Axis::X, words.horizontal.clone()), Entry::new(Axis::Y, words.vertical.clone())];
         if let Some(key) = &automation_key {
             orientations =
                 [orientations[0].clone().full_key(part_key(key, "horizontal")), orientations[1].clone().full_key(part_key(key, "vertical"))];
+        }
+        if choice.order == OrientationOrder::VerticalFirst {
+            orientations.reverse();
         }
         let mut ok_enabled = true;
         let shown = dialog.show(ui, |ui, form, values| {
@@ -218,7 +266,13 @@ impl<'a> NewGuideDialog<'a> {
             FieldGroup::new(title.clone()).show(ui, |ui, _| {
                 Field::new(words.orientation.clone()).show(ui, |ui, _| {
                     let along = values.along;
-                    if let Some(picked) = Segmented::new(words.orientation.clone(), Bind::given(along), &orientations).show(ui).value().copied() {
+                    let picked = match choice.control {
+                        OrientationControl::Radios => orientation_radios(ui, words.orientation.clone(), along, &orientations),
+                        OrientationControl::Segmented => {
+                            Segmented::new(words.orientation.clone(), Bind::given(along), &orientations).show(ui).value().copied()
+                        }
+                    };
+                    if let Some(picked) = picked {
                         values.along = picked;
                     }
                 });
@@ -334,6 +388,24 @@ fn position_row(
         })
         .inner
         .unwrap_or(true)
+}
+
+/// The orientation as radio buttons side by side, one per entry in its order, each keyed as its entry; the picked
+/// axis, the pass a radio is picked.
+fn orientation_radios(ui: &mut Ui, name: Label, along: Axis, orientations: &[Entry<Axis>]) -> Option<Axis> {
+    let group = RadioGroup::new(name, Bind::given(along)).show(ui, |ui, _| {
+        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+            for entry in orientations {
+                let Some(&axis) = entry.value() else { continue };
+                let mut radio = Radio::new(axis).label(entry.label().clone());
+                if let Some(key) = entry.full_key_text() {
+                    radio = radio.automation_key(key.to_owned());
+                }
+                radio.show(ui);
+            }
+        });
+    });
+    group.output.value().copied()
 }
 
 /// Builds the dialog over the host-owned values of a [`HostedNewGuideDialog`] for one pass.

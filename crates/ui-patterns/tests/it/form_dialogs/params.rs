@@ -559,6 +559,23 @@ fn a_radio_row_in_a_row_stands_its_options_side_by_side_without_a_caption() {
     assert_eq!(values.borrow().text("layout"), Some("horizontal"));
 }
 
+// With `options_under_caption` a radio row keeps its caption, over the options, and stands the options side by side on
+// one line under it, as a group title stands over its options.
+#[trial]
+fn a_radio_row_under_its_caption_stands_its_options_on_one_line_under_the_caption() {
+    let layouts =
+        || ParamKind::radio(vec![("diagonal".into(), "Diagonal".into()), ("horizontal".into(), "Horizontal".into())], Some("diagonal".into()));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![Param::new("layout", "Layout", layouts()).options_under_caption()], &values);
+    let caption = fixture.texts().iter().find(|painted| painted.text == "Layout").map(|painted| painted.rect).expect("the caption is painted");
+    let (first, second) = (fixture.by_label("Diagonal").expect("the first option"), fixture.by_label("Horizontal").expect("the second option"));
+    assert!(first.rect.top() >= caption.bottom() - 0.5, "the options stand under the caption");
+    assert!(second.rect.left() >= first.rect.right(), "the second option stands after the first");
+    assert!((second.rect.center().y - first.rect.center().y).abs() < 1.0, "the options share one line");
+    fixture.click(&second).settle();
+    assert_eq!(values.borrow().text("layout"), Some("horizontal"));
+}
+
 // In a form whose rows share a label column, the options of a radio row start where the label of a check box row
 // starts, past the label column, in each of the row's layouts.
 #[trial]

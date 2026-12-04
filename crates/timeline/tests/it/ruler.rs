@@ -64,6 +64,85 @@ fn a_wheel_over_the_ruler_zooms_the_timeline_about_the_pointer() {
     assert!(view.borrow().points_per_second > focused, "the focused ruler passed the wheel to the view");
 }
 
+/// A monitor's ruler draws its playhead as the head alone: no line rises from the head through the marker row above
+/// it.
+#[trial]
+fn nothing_rises_above_a_monitor_rulers_playhead_head() {
+    let playhead_at = Tick::from_seconds_f64(10.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let mut playhead = playhead_at;
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, Tick::from_seconds_f64(60.0)).strip().show(ui, |ui, _| {
+            with_env(
+                ui,
+                |env| {
+                    env.values.set(MarkerPlacement::InRuler);
+                },
+                |ui| {
+                    TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).show(ui);
+                },
+            );
+        });
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    let x = ruler.left() + (10.0 * POINTS_PER_SECOND) as f32;
+    let shapes = fixture.frame_shapes();
+    // The head is the one shape across the playhead wider than a line and narrower than the ruler's own fill.
+    let heads: Vec<Rect> = shapes
+        .iter()
+        .map(|shape| shape.visual_bounding_rect())
+        .filter(|bounds| bounds.min.x < x && bounds.max.x > x && bounds.width() > 4.0 && bounds.width() < ruler.width() / 4.0)
+        .collect();
+    let head = *heads.first().expect("the playhead's head");
+    assert!(ruler.top() < head.top() - 1.0, "the ruler has room above the head: {ruler:?}, {head:?}");
+    let rising: Vec<Rect> = shapes
+        .iter()
+        .map(|shape| shape.visual_bounding_rect())
+        .filter(|bounds| bounds.width() < 2.0 && (bounds.center().x - x).abs() < 1.0 && bounds.top() < head.top() - 0.5)
+        .collect();
+    assert!(rising.is_empty(), "a line rises above the playhead's head at {head:?}: {rising:?}");
+}
+
+/// A strip fitted from frame 0 leaves room before it: the playhead's head and a marker's flag at frame 0 are drawn
+/// whole, inside the clip of the strip they stand in, not cut in half at its start edge.
+#[trial]
+fn a_fitted_strips_frame_zero_head_and_flag_are_drawn_whole() {
+    let markers = vec![Marker { id: MarkerId(1), start: Tick::ZERO, name: "Start".into(), ..Marker::default() }];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let (mut playhead, mut fitted) = (Tick::ZERO, true);
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(20.0))
+            .strip()
+            .fitted(Bind::bound(&mut fitted))
+            .fit_origin(Tick::ZERO)
+            .show(ui, |ui, _| {
+                MarkerStrip::new("Markers", &markers).show(ui);
+                TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).show(ui);
+            });
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    // The head and the flag: filled marks wider than a line and narrower than a quarter of the strip, at its start.
+    let marks: Vec<(Rect, Rect)> = fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| (clip, shape.visual_bounding_rect()))
+        .filter(|(_, bounds)| bounds.width() > 4.0 && bounds.width() < ruler.width() / 4.0 && bounds.min.x < ruler.left() + 16.0)
+        .collect();
+    assert!(marks.len() >= 2, "the head and the flag stand at the strip's start: {marks:?}");
+    for (clip, bounds) in marks {
+        assert!(
+            bounds.min.x >= clip.min.x - 0.5 && bounds.max.x <= clip.max.x + 0.5,
+            "a mark at frame 0 {bounds:?} runs past its clip {clip:?}"
+        );
+    }
+}
+
 #[trial]
 fn split_edit_marks_sit_under_the_tick_labels_video_above_audio() {
     let mut fixture = Fixture::new(|ui| {
@@ -237,6 +316,35 @@ fn a_monitor_ruler_takes_the_hosts_keys_for_its_head_and_marked_ends() {
     );
     let left = |at: usize| tree.bounds_of(nodes[at][0]).map(|rect| rect.center().x);
     assert!(left(1) < left(0) && left(0) < left(2), "the head stands between the In and Out ends");
+}
+
+/// A monitor's ruler has no labels, so its ticks are short, in two lengths, and stand under the marker lane: none runs
+/// the ruler's whole depth, as a timeline ruler's labelled major tick does.
+#[trial]
+fn a_monitor_rulers_ticks_stay_short_under_the_marker_lane() {
+    let tick_heights = |look| {
+        let mut rig = ruler_with(Setup { look, playhead: secs(4.25), ..Setup::default() });
+        let rect = rig.rect();
+        let head = rig.at(secs(4.25), 0.0).x;
+        let heights: Vec<f32> = rig
+            .fixture
+            .frame_shapes()
+            .iter()
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|bounds| bounds.is_finite() && bounds.width() <= 2.5 && bounds.height() > 0.5 && rect.expand(1.0).contains_rect(*bounds))
+            .filter(|bounds| (bounds.center().x - head).abs() > 3.0)
+            .map(|bounds| bounds.height())
+            .collect();
+        (rect.height(), heights)
+    };
+    let (depth, monitor) = tick_heights(RulerLook::Monitor);
+    assert!(!monitor.is_empty(), "the monitor ruler has ticks ({depth} deep)");
+    let tallest = monitor.iter().copied().fold(0.0, f32::max);
+    let shortest = monitor.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(tallest < depth / 2.0, "no monitor tick rises through the marker lane: {tallest} of {depth}");
+    assert!(tallest > shortest, "the monitor ruler keeps two tick lengths");
+    let (depth, timeline) = tick_heights(RulerLook::Timeline);
+    assert!(timeline.iter().copied().fold(0.0, f32::max) > depth / 2.0, "a timeline ruler's major tick runs deep");
 }
 
 impl Ruler {

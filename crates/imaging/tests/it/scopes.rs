@@ -3,11 +3,11 @@
 
 use craft_behavior::EditEvent;
 use craft_imaging::ui::{
-    LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeWords, ToneZone, ToneZones, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
-    video_scope_cells,
+    ChannelColor, HistogramSet, LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeCells, ScopeChannel, ScopeTarget, ScopeWords, ToneZone,
+    ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues, video_scope_cells,
 };
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Shape, pos2, vec2};
 use std::cell::RefCell;
@@ -69,6 +69,36 @@ fn a_level_plot_maps_its_range_and_is_named_by_its_kind() {
     }
 }
 
+/// A level plot's grid lines and the parade's channel dividers stand on pixel centres, so each hairline covers one row
+/// (or column) of pixels instead of smearing over two at half strength, at any plot height.
+#[trial]
+fn a_level_plots_grid_lines_stand_on_pixel_centres() {
+    for height in [301.0, 317.3] {
+        let mut fixture = Fixture::new(move |ui| {
+            let counts = [1; 48];
+            let frame = LevelFrame::new(&counts, 4, 4, 3, 0);
+            LevelPlot::new("Scope", frame, LevelScale::percent((0.0, 1.0), LevelCodes::Bits8)).show(ui);
+        });
+        fixture.room(vec2(400.3, height)).settle();
+        let rect = fixture.by_label(ScopeWords::default().parade.as_str()).expect("parade").rect;
+        let mut lines = 0;
+        for shape in fixture.frame_shapes().iter() {
+            let points: &[egui::Pos2] = match shape {
+                Shape::LineSegment { points, .. } => points,
+                Shape::Path(path) => &path.points,
+                _ => continue,
+            };
+            let [a, b] = points else { continue };
+            let across = (a.y - b.y).abs() < 0.01 && (a.x - b.x).abs() > rect.width() * 0.5;
+            let down = (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > rect.height() * 0.5;
+            let at = if across { a.y } else if down { a.x } else { continue };
+            lines += 1;
+            assert!(((at - at.floor()) - 0.5).abs() < 0.01, "a grid line at {at} stands between two pixel rows (plot height {height})");
+        }
+        assert!(lines > 10, "the grid and the dividers are drawn: {lines}");
+    }
+}
+
 /// The zone values the rig starts from: each zone at its index, in -100 to 100.
 fn start_values() -> ZoneValues {
     ZoneValues::new(vec![0.0, 1.0, 2.0, 3.0, 4.0])
@@ -123,4 +153,108 @@ fn video_scope_cells_stay_nearest_four_by_three_and_inside_the_area() {
     }
     let columns = |cells: &[Rect]| cells.iter().filter(|cell| cell.top() == cells[0].top()).count();
     assert!(columns(&video_scope_cells(wide, 6)) > columns(&video_scope_cells(tall, 6)));
+}
+
+/// The scale numbers a lone histogram cell paints under `cells`.
+fn histogram_cell_numbers(cells: ScopeCells) -> Vec<String> {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(cells);
+            },
+            |ui| {
+                let bins: Vec<u32> = (0..256).map(|level| level % 17 + 1).collect();
+                let channels = [
+                    ScopeChannel::new("red", "Red", ChannelColor::Red, &bins, true),
+                    ScopeChannel::new("green", "Green", ChannelColor::Green, &bins, true),
+                    ScopeChannel::new("blue", "Blue", ChannelColor::Blue, &bins, true),
+                ];
+                let set = HistogramSet::new(&channels);
+                let frame = VideoScopeFrame::new(LevelScale::percent((0.0, 1.0), LevelCodes::Bits8)).histogram(&set);
+                let _ = VideoScopes::new("Scopes", &[VideoScope::Histogram], &frame).show(ui);
+            },
+        )
+    });
+    fixture.settle();
+    fixture.texts().iter().map(|text| text.text.clone()).filter(|text| text.parse::<u32>().is_ok()).collect()
+}
+
+/// An editor's histogram cell (`ScopeCells::Plot`) stands on the level graticule as its waveform does, labelled at
+/// both sides (percent at the start, 8-bit codes at the end), as production's histogram is; the framed card keeps the
+/// bare histogram.
+#[trial]
+fn an_editors_histogram_cell_is_labelled_on_the_level_scale_at_both_sides() {
+    let plot = histogram_cell_numbers(ScopeCells::Plot);
+    assert!(plot.iter().any(|text| text == "100") && plot.iter().any(|text| text == "255"), "both sides labelled: {plot:?}");
+    assert!(histogram_cell_numbers(ScopeCells::Framed).is_empty(), "the framed card's histogram has no scale numbers");
+}
+
+/// The red-dominant outlines and filled circles a vectorscope paints with `targets`, its cloud empty.
+fn vectorscope_reds(targets: Vec<ScopeTarget>) -> (usize, usize) {
+    let mut fixture = Fixture::new(move |ui| {
+        let counts = [0; 16];
+        let frame = VectorscopeFrame::new(&counts, 4, 4, None).targets(&targets);
+        VectorscopePlot::new("Vectorscope", &frame).show(ui);
+    });
+    fixture.settle();
+    let red = |c: egui::Color32| c.a() > 0 && c.r() > 120 && c.g() < 90 && c.b() < 90;
+    let shapes = fixture.frame_shapes();
+    let outlines = shapes
+        .iter()
+        .filter(|shape| match shape {
+            Shape::Rect(rect) => red(rect.stroke.color),
+            Shape::Path(path) => path.closed && matches!(path.stroke.color, egui::epaint::ColorMode::Solid(c) if red(c)),
+            _ => false,
+        })
+        .count();
+    let dots = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if red(circle.fill))).count();
+    (outlines, dots)
+}
+
+/// The stroked rings, the straight lines, the filled dots and the hue letters of an empty vectorscope without targets
+/// under `graticule`.
+fn graticule_marks(graticule: VectorscopeGraticule) -> (usize, usize, usize, usize) {
+    let mut fixture = Fixture::new(move |ui| {
+        let counts = [0; 16];
+        let frame = VectorscopeFrame::new(&counts, 4, 4, None);
+        with_env(
+            ui,
+            |env| {
+                env.values.set(graticule);
+            },
+            |ui| VectorscopePlot::new("Vectorscope", &frame).show(ui),
+        );
+    });
+    fixture.room(egui::vec2(300.0, 300.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let rings = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if circle.stroke.width > 0.0 && circle.radius > 8.0)).count();
+    let lines = shapes.iter().filter(|shape| matches!(shape, Shape::LineSegment { .. }) || matches!(shape, Shape::Path(path) if !path.closed && path.points.len() == 2)).count();
+    let dots = shapes.iter().filter(|shape| matches!(shape, Shape::Circle(circle) if circle.fill.a() > 0 && circle.radius < 8.0)).count();
+    let letters = fixture.texts().iter().filter(|run| ["R", "Y", "G", "C", "B", "M"].contains(&run.text.as_str())).count();
+    (rings, lines, dots, letters)
+}
+
+/// A video editor's graticule is the ticked outer ring and a half ring (fewer rings than the image editor's four), its
+/// many degree ticks and two axes in place of six spokes, and its hue letters alone, with no spoke dots.
+#[trial]
+fn the_degrees_graticule_ticks_its_ring_and_writes_its_letters_without_dots() {
+    let (rings, spokes, spoke_dots, _) = graticule_marks(VectorscopeGraticule::Rings);
+    let (ticked, lines, dots, letters) = graticule_marks(VectorscopeGraticule::Degrees);
+    assert!(ticked < rings, "fewer rings: {ticked} against {rings}");
+    assert!(lines > spokes, "degree ticks and axes outnumber the spokes: {lines} against {spokes}");
+    assert!(spoke_dots > 0 && dots == 0, "no spoke dots ({dots}) where the rings' spokes end in them ({spoke_dots})");
+    assert!(letters >= 6, "the hues are lettered: {letters}");
+}
+
+/// A target's box takes its hue, as production's colour-bar boxes do; with targets the boxes mark the hues, so the
+/// spokes end in no dot of their own. Without targets the spokes keep their dots.
+#[trial]
+fn a_vectorscope_target_box_takes_its_hue_and_stands_for_the_spoke_dot() {
+    let (boxes, dots) = vectorscope_reds(vec![ScopeTarget::new(0.0, 0.75, "R", true)]);
+    assert!(boxes >= 1, "the red target's box is outlined in red");
+    assert_eq!(dots, 0, "no spoke dot beside the target boxes");
+    let (boxes, dots) = vectorscope_reds(Vec::new());
+    assert_eq!(boxes, 0, "no target, no red box");
+    assert!(dots >= 1, "without targets the red spoke ends in its dot");
 }

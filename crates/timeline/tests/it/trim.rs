@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_timeline::clips::TrimKind;
-use craft_timeline::ui::{DragEvent, TrimMonitor, TrimPicture, TrimSide};
+use craft_theme::variant::Tone;
+use craft_timeline::ui::{DragEvent, FramePreview, OutlineAround, TrimMonitor, TrimPicture, TrimSide};
+use craft_ui::contract::Show as _;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, vec2};
 
@@ -106,4 +108,58 @@ fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
     let got = events.borrow();
     assert!(got.iter().any(|(_, e)| matches!(e, DragEvent::Cancel)));
     assert!(!got.iter().any(|(_, e)| matches!(e, DragEvent::Commit(_))));
+}
+
+/// The trim readouts are read at a glance while trimming: the timecodes and shift counters are set larger than the
+/// buttons' captions under them.
+#[trial]
+fn the_trim_readouts_are_set_larger_than_the_button_captions() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = TrimMonitor::new("Trim", TrimPicture::new(None, "Left"), TrimPicture::new(None, "Right"), TrimSide::Both, TrimKind::Roll)
+            .counters(("00:00:04:22".into(), "+7".into(), "-7".into(), "00:00:04:23".into()))
+            .show(ui);
+    });
+    fixture.room(vec2(800.0, 400.0)).settle();
+    let height = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.height()).unwrap_or_default();
+    let caption = height("+1");
+    assert!(caption > 0.0, "the +1 button's caption is painted");
+    for readout in ["00:00:04:22", "+7", "00:00:04:23"] {
+        assert!(height(readout) > caption, "{readout} is larger than the button captions");
+    }
+}
+
+/// The outline of `around` on a 4:3 frame in a wide preview: the bounds and the stroke's alpha of every stroked rect
+/// the preview paints.
+fn outlines(around: OutlineAround) -> (egui::Rect, Vec<(egui::Rect, u8)>) {
+    let mut fixture = Fixture::new(move |ui| {
+        let frame = Some((egui::TextureId::default(), vec2(640.0, 480.0)));
+        FramePreview::new("Reference", frame).outline(Tone::Accent).outline_around(around).show(ui);
+    });
+    fixture.room(vec2(640.0, 300.0)).settle();
+    let view = fixture.by_label("Reference").expect("the preview").rect;
+    let strokes = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0 => Some((shape.visual_bounding_rect(), r.stroke.color.a())),
+            _ => None,
+        })
+        .collect();
+    (view, strokes)
+}
+
+/// A ganged view is outlined round the whole view, past the room a narrower picture leaves beside it; a trim side's
+/// outline stays round its picture, narrower than the view. The view's outline, a mark that the view follows another,
+/// is quieter than the picture's (half-strength focus line against the tone's full ink).
+#[trial]
+fn a_view_outline_runs_round_the_whole_view_and_a_picture_outline_round_the_picture() {
+    let (view, round_view) = outlines(OutlineAround::View);
+    let spanning: Vec<u8> =
+        round_view.iter().filter(|(r, _)| view.expand(0.5).contains_rect(*r) && r.width() > view.width() - 1.0).map(|(_, a)| *a).collect();
+    assert!(!spanning.is_empty(), "the outline spans the view {view:?}: {round_view:?}");
+    let (view, round_picture) = outlines(OutlineAround::Picture);
+    assert!(!round_picture.is_empty(), "the picture is outlined");
+    assert!(round_picture.iter().all(|(r, _)| r.width() < view.width() - 1.0), "the outline stays round the narrower picture: {round_picture:?}");
+    let loudest_picture = round_picture.iter().map(|(_, a)| *a).max().unwrap_or_default();
+    assert!(spanning.iter().all(|a| *a < loudest_picture), "the view's outline {spanning:?} is quieter than the picture's {loudest_picture}");
 }

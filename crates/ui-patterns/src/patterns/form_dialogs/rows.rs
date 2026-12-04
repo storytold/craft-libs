@@ -1454,7 +1454,8 @@ impl<'p> Pass<'p> {
     /// captions share a column ([`CaptionColumn`]), its caption stands in that column as every caption does. In a form
     /// whose rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]). A row
     /// with [`options_after_caption`](Param::options_after_caption) is a field: its caption, then its options side by
-    /// side.
+    /// side. A row with [`options_under_caption`](Param::options_under_caption) keeps its title and stands its options
+    /// side by side under it.
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
         let env = Env::of(ui);
         let (scheme, shared) = (env.view().get::<LabelScheme>(), env.view().get::<CaptionColumn>().shared());
@@ -1469,6 +1470,12 @@ impl<'p> Pass<'p> {
             } else {
                 line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             }
+            return;
+        }
+        if line.param.option().options_under_caption() && !plain(&line.name).as_str().is_empty() {
+            Section::fixed(line.name.clone()).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
+                line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
+            });
             return;
         }
         // A row with no name has no title to show: a title row would stand empty over its options.

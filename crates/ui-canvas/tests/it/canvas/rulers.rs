@@ -4,7 +4,7 @@ use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
-    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerText, Rulers, Snap,
+    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerNumbers, RulerText, Rulers, Snap,
     StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -283,6 +283,38 @@ fn no_tick_cuts_a_stacked_vertical_label() {
         assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
     }
     assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+}
+
+/// Upright numbers read across the left strip, so the strip holds a three-digit number whole: a picture's rows in the
+/// hundreds read as written, not cut to their first two digits at the strip's edge.
+#[trial]
+fn an_upright_left_strip_holds_three_digit_numbers_whole() {
+    let room = Vec2::new(800.0, 900.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 450.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.root_value(RulerNumbers::Upright).room(room);
+    fixture.settle();
+    let content = content.get();
+    let left: Vec<(Rect, String)> = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.rect.min.x < content.min.x && run.rect.min.y >= content.min.y)
+        .map(|run| (run.rect, run.text.clone()))
+        .collect();
+    assert!(left.iter().any(|(_, label)| label.len() == 3), "the left strip labels rows in the hundreds: {left:?}");
+    for (run, label) in left.iter().filter(|(_, label)| label.len() <= 3) {
+        assert!(run.max.x <= content.min.x + 0.5, "the upright {label:?} at {run:?} runs past the strip's edge at {}", content.min.x);
+    }
 }
 
 /// How far past the canvas the tool's fill and the marquee reach.
