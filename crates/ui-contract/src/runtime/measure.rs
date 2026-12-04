@@ -543,6 +543,7 @@ pub(crate) struct Totals {
     pass: u64,
     key_bytes: usize,
     text_layouts: u32,
+    text_edit_runs: u32,
     chord_texts: u32,
     access_builds: u32,
     tip_texts: u32,
@@ -656,6 +657,21 @@ pub(crate) fn count_text_layout(ctx: &Context) {
 #[cfg(feature = "testing")]
 pub fn last_pass_text_layouts(ctx: &Context) -> u32 {
     last_totals(ctx, |log| log.text_layouts, 0)
+}
+
+/// Counts a run of egui's text edit widget (`text_edit::show`) in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_text_edit_run(ctx: &Context) {
+    if uncounted(ctx) {
+        return;
+    }
+    totals(ctx, |log| log.text_edit_runs += 1);
+}
+
+/// The runs of egui's text edit widget in the last pass.
+#[cfg(feature = "testing")]
+pub fn last_pass_text_edit_runs(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.text_edit_runs, 0)
 }
 
 /// Counts a measure call of a leaf component of the type `name` in this pass.

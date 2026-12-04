@@ -182,6 +182,11 @@ pub(crate) trait ShapeHooks<C: Component> {
         KeyRole::new()
     }
 
+    /// The keys the root keeps, from the component's own `own`.
+    fn keys(&self, _comp: &C, own: focus::KeyUse) -> focus::KeyUse {
+        own
+    }
+
     /// The roving rules of the body's members, when the shape's body forms one group.
     fn roving(&self, _comp: &C) -> Option<Roving> {
         None
@@ -338,13 +343,15 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
         // A leaf is given an axis its enclosing body does not size from its content: there it fills, elsewhere it keeps
         // its measured size, so it never sets that size.
         let content = place.content;
+        let common = comp.common(super::Internal::new());
+        let weight = crate::layout::body::weight_of(common);
         let fill = |measured: f32, offered: f32, along: Axis| {
             let given = if along == Axis::X { !content.0 } else { !content.1 };
-            crate::layout::fill_size(ui, place, id, along, measured, offered, given)
+            crate::layout::fill_size(ui, place, id, along, measured, offered, given, weight)
         };
         // The control beside an inspector's label fills the cell the label leaves, unless its caller sized it to its
         // content.
-        let sizing = comp.common(super::Internal::new()).sizing;
+        let sizing = common.sizing;
         if sizing == Some(super::Sizing::Fill) {
             return Vec2::new(fill(size.x, room.x, Axis::X), fill(size.y, room.y, Axis::Y));
         }
@@ -409,6 +416,7 @@ fn blank_core<'a>(
         member_tip: None,
         header_stops: Vec::new(),
         roving_member: false,
+        focus_request: None,
         press_cancel: None,
         scroll_moves: Vec::new(),
         value_parts: Default::default(),
@@ -437,6 +445,7 @@ fn blank_core<'a>(
         text_unparsed: None,
         text_takes_pointer: false,
         grid: crate::runtime::access::GridPlace::default(),
+        body_document: false,
         escape_to_list: false,
         text_access: std::cell::RefCell::new(None),
         value_text: std::cell::RefCell::new(None),
@@ -792,7 +801,7 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
         row: env.row,
         item: env.item == Some(id),
         default_stop: resolved.default_stop,
-        focus_request: resolved.focus_request,
+        focus_request: resolved.focus_request.or(e.core_ref().focus_request),
         doc_key: resolved.doc_key,
     });
 }
@@ -1084,6 +1093,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         access::hide(&ctx, id);
     }
     let session = member.filter(|_| e.keys().session);
+    let outset = e.paint_outset(&env.tokens);
     let core = e.core();
     core.node = node;
     // A hovered part's declared cursor, else the role's over the root's own shape.
@@ -1093,7 +1103,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.rect = rect;
     core.content_rect = content_rect;
     core.flow = flow;
-    core.visible = rect.intersect(ui.clip_rect());
+    // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
+    // halves.
+    core.visible = rect.expand(outset).intersect(ui.clip_rect());
     // A read-only component takes no activation: the response reports no click either.
     if !steps::takes_activation(resolved) {
         response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
