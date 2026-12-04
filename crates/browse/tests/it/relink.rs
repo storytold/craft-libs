@@ -167,10 +167,9 @@ fn a_host_run_dialog_files_each_action_and_follows_the_rows_it_is_given() {
     let search = fx.by_label("Search").expect("Search is shown");
     fx.click(&search).settle();
     let request = app.borrow_mut().dialog.take_request();
-    assert_eq!(
-        request,
-        Some(RelinkRequest::Search { key: 1, folder: "/new".into(), exact_names: false }),
-        "Search files a search of the selected row"
+    assert!(
+        matches!(&request, Some(RelinkRequest::Search { key: 1, folder, exact_names: false, .. }) if folder == "/new"),
+        "Search files a search of the selected row: {request:?}"
     );
 
     let found = Candidate { path: "/new/a.mov".into(), ok: true, same_file: Some(true), problems: Vec::new(), identity: None, score: 0 };
@@ -179,7 +178,10 @@ fn a_host_run_dialog_files_each_action_and_follows_the_rows_it_is_given() {
     let link = fx.by_label("Link").expect("Link is shown");
     fx.click(&link).settle();
     let request = app.borrow_mut().dialog.take_request();
-    assert_eq!(request, Some(RelinkRequest::Link { key: 1, path: "/new/a.mov".into() }), "Link files the selected candidate");
+    assert!(
+        matches!(&request, Some(RelinkRequest::Link { key: 1, path, .. }) if path.as_path() == std::path::Path::new("/new/a.mov")),
+        "Link files the selected candidate: {request:?}"
+    );
     assert!(app.borrow().result.is_none(), "the dialog stays open after Link");
 
     app.borrow_mut().dialog.set_rows(vec![row(2, "Clip B", "/old/b.mov")]);

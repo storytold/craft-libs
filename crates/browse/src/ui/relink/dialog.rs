@@ -112,6 +112,7 @@ pub enum RelinkSearchLine {
 #[non_exhaustive]
 pub enum RelinkRequest<K> {
     /// Search `folder` for the file of `key`.
+    #[non_exhaustive]
     Search {
         /// The link.
         key: K,
@@ -121,11 +122,13 @@ pub enum RelinkRequest<K> {
         exact_names: bool,
     },
     /// Pick the file of `key`.
+    #[non_exhaustive]
     Locate {
         /// The link.
         key: K,
     },
     /// Relink `key` to the candidate at `path`.
+    #[non_exhaustive]
     Link {
         /// The link.
         key: K,
@@ -133,6 +136,7 @@ pub enum RelinkRequest<K> {
         path: PathBuf,
     },
     /// Leave `key` offline.
+    #[non_exhaustive]
     Offline {
         /// The link.
         key: K,
