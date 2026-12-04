@@ -1027,31 +1027,54 @@ impl BodyHooks<'_> {
         // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. Vertical
         // scroll bodies assume overflow first so long overflowing lists measure once; horizontal-only and overlay
         // bodies assume zero inset so non-overflowing bars/ribbons run one sweep (overlay bars without strips never
-        // shrink the view, so no draft re-sweep is needed at all).
+        // shrink the view, so no draft re-sweep is needed at all). When the overflow leaves another view (content that
+        // fits), the sweep is taken back and the content runs once more at that view. Content that overflows beside the
+        // vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
+        // run when it fits there: wrapped text that the lane pushed onto another line shows no bar.
         if let Some(scroll) = scroll_of(&self.props) {
             let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
             let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
-            (self.last_extent, self.view_moves) = ((assume, assume), None);
+            (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
             if no_room_taken {
                 self.sweeps(pass, at, (layer, rect), &values);
+                (self.view_moves, self.lane_overflows) = (None, None);
             } else {
                 let ctx = at.ui.ctx().clone();
-                let (overflow, _) = crate::contract::draft(
+                let (outcome, _) = crate::contract::draft(
                     &ctx,
                     || {
                         self.sweeps(pass, at, (layer, rect), &values);
-                        self.view_moves.take()
+                        (self.view_moves.take(), self.lane_overflows.take())
                     },
-                    Option::is_none,
+                    |(moves, lane)| moves.is_none() && lane.is_none(),
                 );
+                let overflow = match outcome {
+                    (Some(extent), _) => Some(extent),
+                    (None, Some((x, _))) => {
+                        // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
+                        // leaves the view with the lane and runs again beside it.
+                        self.last_extent = (x, 0.0);
+                        crate::contract::draft(
+                            &ctx,
+                            || {
+                                self.sweeps(pass, at, (layer, rect), &values);
+                                self.lane_overflows = None;
+                                self.view_moves.take()
+                            },
+                            Option::is_none,
+                        )
+                        .0
+                    }
+                    (None, None) => None,
+                };
                 if let Some(extent) = overflow {
                     self.last_extent = extent;
                     self.sweeps(pass, at, (layer, rect), &values);
-                    self.view_moves = None;
+                    (self.view_moves, self.lane_overflows) = (None, None);
                 }
             }
         } else {
-            (self.last_extent, self.view_moves) = ((0.0, 0.0), None);
+            (self.last_extent, self.view_moves, self.lane_overflows) = ((0.0, 0.0), None, None);
             self.sweeps(pass, at, (layer, rect), &values);
         }
         self.end_measure_run(at, pass.core().id, key, content)
@@ -1894,9 +1917,13 @@ impl BodyHooks<'_> {
         }
         self.extent = Some(extent);
         // A measuring run whose content leaves another view than the one it laid the content out for runs again there.
-        let leaves = (overflow_inset(scroll, extent, at.size(), bar), view_within(scroll, extent, at, self.strip));
-        if !run.real && leaves != laid_for {
-            self.view_moves = Some((extent.x, extent.y));
+        // Content laid out beside the vertical bar's lane that overflows by less than a view may fit at the full width.
+        // Each measuring sweep sets both, so the last of the sweeps that settle a label column decides them.
+        if !run.real {
+            let leaves = (overflow_inset(scroll, extent, at.size(), bar), view_within(scroll, extent, at, self.strip));
+            let shown = laid_for.1.height();
+            self.view_moves = (leaves != laid_for).then_some((extent.x, extent.y));
+            self.lane_overflows = (leaves == laid_for && laid_for.0.x > 0.0 && extent.y - shown < shown).then_some((extent.x, extent.y));
         }
         // Along an axis it scrolls the body took what the view shows; along the other it took its content.
         *bars = overflow_inset(scroll, extent, at.size(), bar);
