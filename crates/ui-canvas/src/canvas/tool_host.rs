@@ -298,7 +298,10 @@ pub struct ToolHostResponse {
     /// The document distance the view centre moved this pass from a `pan_view`, after the Overscroll clamp.
     pub pan: Option<ViewPan>,
     /// The absolute angle of a Rotate View drag this pass, including its release. A cancelled drag, Escape and
-    /// direct edits of a rotation field report none. An app uses this for Rotate All Windows.
+    /// direct edits of a rotation field report none. For Rotate All Windows, an app retains each secondary view's
+    /// starting angle while following these updates, restores those angles on [`GesturePhase::Cancel`] (or
+    /// [`Self::cancelled`] from [`ToolHost::cancel`]), and discards them on [`GesturePhase::Commit`]. Idle Escape has
+    /// no gesture cancellation outcome and stays local.
     pub rotation: Option<f64>,
     /// A valid discrete click of the selected Zoom tool, even when its view is at its limit.
     /// Its direction includes Alt. Not a wheel, command, drag, continuous hold, momentary/stand-in

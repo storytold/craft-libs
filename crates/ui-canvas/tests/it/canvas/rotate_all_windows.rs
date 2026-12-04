@@ -1,10 +1,10 @@
 //! Rotate All Windows exposes a checkbox and reports only the tool's absolute drag angles (#18739).
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CancelReason, CanvasView, Mixed};
+use craft_behavior::{CancelReason, CanvasView, GesturePhase, Mixed};
 use craft_ui::canvas::{
     Canvas, CanvasTool, Momentary, MomentaryCommands, NavigateBar, NavigationOptions, NoTool, RotateViewTool, ToolAction, ToolContext, ToolHost,
-    ToolPath, ToolPointer, tool_pass,
+    ToolHostResponse, ToolPath, ToolPointer, tool_pass,
 };
 use craft_ui::contract::{Bind, Role, ShowContainer as _};
 use craft_ui::primitives::Draw;
@@ -48,12 +48,15 @@ struct Rig {
     fixture: Fixture,
     view: Rc<Cell<Option<CanvasView>>>,
     angle: Rc<Cell<Option<f64>>>,
+    events: Rc<RefCell<Vec<ToolHostResponse>>>,
 }
 
 impl Rig {
     fn new(momentary: bool, rotation: f64) -> Self {
         let view = Rc::new(Cell::new(None::<CanvasView>));
         let angle = Rc::new(Cell::new(None));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let shown_events = Rc::clone(&events);
         let (shown_view, shown_angle) = (Rc::clone(&view), Rc::clone(&angle));
         let mut rotate = RotateViewTool::default();
         let mut none = NoTool;
@@ -77,10 +80,13 @@ impl Rig {
             });
             let reply = reply.unwrap_or_default();
             shown_angle.set(reply.rotation);
+            if reply.gesture.is_some() || reply.cancelled || reply.rotation.is_some() {
+                shown_events.borrow_mut().push(reply.clone());
+            }
             shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
         });
         fixture.settle();
-        Self { fixture, view, angle }
+        Self { fixture, view, angle, events }
     }
 
     fn at(&self, degrees: f32) -> Pos2 {
@@ -116,7 +122,7 @@ fn escape_and_direct_angle_edits_report_no_shared_rotation() {
         let at = rig.at(-30.0);
         rig.fixture.frame(vec![pointer::moved(at)]);
         rig.fixture.key(Key::Escape, Modifiers::NONE);
-        assert_eq!(rig.angle.get(), None, "cancelling the drag affects only its view");
+        assert_eq!(rig.angle.get(), None, "the app uses the cancellation outcome to restore secondary views");
         rig.fixture.key(Key::Escape, Modifiers::NONE);
         assert_eq!(rig.angle.get(), None, "the idle Escape reset stays local");
         let mut view = rig.view.get().expect("the canvas view");
@@ -124,6 +130,34 @@ fn escape_and_direct_angle_edits_report_no_shared_rotation() {
         rig.view.set(Some(view));
         rig.fixture.frame(Vec::new());
         assert_eq!(rig.angle.get(), None, "a direct field edit stays local");
+    }
+}
+
+#[trial]
+fn cancelling_an_active_rotation_restores_its_start_and_reports_one_terminal_outcome() {
+    for momentary in [false, true] {
+        let mut rig = Rig::new(momentary, 40.0);
+        rig.press();
+        let at = rig.at(-30.0);
+        rig.fixture.frame(vec![pointer::moved(at)]);
+        assert!((rig.view.get().expect("the dragged view").rotation - 40.0).abs() > 1.0);
+        rig.fixture.key(Key::Escape, Modifiers::NONE);
+        assert!((rig.view.get().expect("the restored view").rotation - 40.0).abs() < 0.01);
+        {
+            let events = rig.events.borrow();
+            assert_eq!(events.first().and_then(|reply| reply.gesture), Some(GesturePhase::Begin));
+            let terminal = events.last().expect("the cancellation outcome");
+            assert_eq!(terminal.gesture, Some(GesturePhase::Cancel));
+            assert!(terminal.cancelled);
+            assert_eq!(terminal.rotation, None, "rollback must not broadcast the initiating view's angle");
+        }
+        rig.fixture.frame(vec![pointer::release(at)]);
+        assert_eq!(rig.events.borrow().iter().filter(|reply| reply.gesture == Some(GesturePhase::Cancel)).count(), 1);
+        assert!(!rig.events.borrow().iter().any(|reply| reply.gesture == Some(GesturePhase::Commit)));
+        let count = rig.events.borrow().len();
+        rig.fixture.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(rig.view.get().expect("the idle reset").rotation, 0.0);
+        assert_eq!(rig.events.borrow().len(), count, "idle Escape has no shared gesture outcome");
     }
 }
 
