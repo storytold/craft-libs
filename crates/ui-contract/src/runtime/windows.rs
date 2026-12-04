@@ -674,13 +674,13 @@ pub(crate) fn end(ctx: &Context) {
 }
 
 /// A root close the focused field's typed text has to reach the app before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum CloseCommit {
     #[default]
     None,
-    /// The close was put off while the draft commits in the pass of this viewport, whose focus held it; the next root
+    /// The close was put off while the drafts commit in the passes of these viewports, which held them; the next root
     /// frame asks again.
-    Deferred(ViewportId),
+    Deferred(Vec<ViewportId>),
     /// The close was asked again with the draft committed: the OS close an app's `Close` sends asks without a delay.
     Asked,
 }
@@ -695,11 +695,9 @@ pub fn root_close_requested(ctx: &Context) -> bool {
         return false;
     }
     let asked = root_close_asked(ctx);
-    // The focus that holds the draft: a windowless root's is in the document window that takes what is asked of it.
-    let holder = root::target(ctx, ViewportId::ROOT);
-    match shared(ctx, |shared| shared.close_commit) {
-        // No pass has applied the commit yet (a hidden window runs only `logic`): the document lacks the draft.
-        CloseCommit::Deferred(held) if crate::runtime::focus::commit_pending_in(ctx, held) => false,
+    match shared(ctx, |shared| shared.close_commit.clone()) {
+        // No pass has applied a commit yet (a hidden window runs only `logic`): the document lacks the draft.
+        CloseCommit::Deferred(held) if held.iter().any(|&viewport| crate::runtime::focus::commit_pending_in(ctx, viewport)) => false,
         CloseCommit::Deferred(_) => {
             shared(ctx, |shared| shared.close_commit = CloseCommit::Asked);
             true
@@ -708,21 +706,40 @@ pub fn root_close_requested(ctx: &Context) -> bool {
             shared(ctx, |shared| shared.close_commit = CloseCommit::None);
             true
         }
-        _ if asked && crate::runtime::focus::draft_held_in(ctx, holder) => {
-            crate::runtime::focus::commit_focused_in(ctx, holder);
+        _ if asked && !draft_holders(ctx).is_empty() => {
+            let holders = draft_holders(ctx);
+            for &holder in &holders {
+                crate::runtime::focus::commit_focused_in(ctx, holder);
+            }
             viewports::cancel_close(ctx);
-            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred(holder));
             // A hidden or minimized window runs no pass to commit the draft in: it is shown for one. A windowless root
-            // never shows: the document that has the focus runs the pass.
+            // never shows: each document window that holds a draft runs the pass.
             if root::windowless(ctx) || viewports::current(ctx).visible {
-                repaint::request_of(ctx, holder);
+                for &holder in &holders {
+                    repaint::request_of(ctx, holder);
+                }
             } else {
                 viewports::raise(ctx, ViewportId::ROOT);
             }
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred(holders));
             false
         }
         _ => asked,
     }
+}
+
+/// The viewports whose focus holds typed text a root close has to commit first: the root's own, or for a windowless
+/// root every document window that holds a draft, the ones a deactivation left it in included.
+fn draft_holders(ctx: &Context) -> Vec<ViewportId> {
+    if !root::windowless(ctx) {
+        let holder = root::target(ctx, ViewportId::ROOT);
+        return if crate::runtime::focus::draft_held_in(ctx, holder) { vec![holder] } else { Vec::new() };
+    }
+    viewports::reported(ctx)
+        .into_iter()
+        .map(|(viewport, _)| viewport)
+        .filter(|&viewport| crate::runtime::focus::draft_held_in(ctx, viewport))
+        .collect()
 }
 
 /// Closes the root window for a close [`root_close_requested`] asked again after its delay, which no OS request
@@ -746,7 +763,12 @@ fn root_close_asked(ctx: &Context) -> bool {
 pub fn hold_close(ctx: &Context) {
     // A close asked again after its delay already committed the draft
     if shared(ctx, |shared| std::mem::take(&mut shared.close_commit)) != CloseCommit::Asked {
-        crate::runtime::focus::commit_focused_in(ctx, root::target(ctx, ViewportId::ROOT));
+        let target = root::target(ctx, ViewportId::ROOT);
+        crate::runtime::focus::commit_focused_in(ctx, target);
+        for holder in draft_holders(ctx).into_iter().filter(|&holder| holder != target) {
+            crate::runtime::focus::commit_focused_in(ctx, holder);
+            repaint::request_of(ctx, holder);
+        }
     }
     viewports::cancel_close(ctx);
     viewports::raise(ctx, ViewportId::ROOT);

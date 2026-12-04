@@ -209,3 +209,70 @@ fn a_windowless_quit_commits_the_document_windows_draft_first() {
     assert_eq!(decided.borrow().as_deref(), Some("typed"), "the app decides on the close with the typed text committed");
     assert!(closed, "the close the app allowed ends the app");
 }
+
+/// A quit of a windowless app after typing in one document window and moving to another: the first window keeps its
+/// draft without the focus, and the close still commits it before the app decides.
+#[trial]
+fn a_windowless_quit_commits_the_draft_an_inactive_document_window_kept() {
+    use craft_behavior::EditPolicy;
+    use craft_ui::contract::{Bind, Show as _};
+    use craft_ui::testing::pointer;
+    use craft_ui::text::TextField;
+    use std::cell::{Cell, RefCell};
+
+    let windows = windowless();
+    let texts = [RefCell::new(String::new()), RefCell::new(String::new())];
+    let fields = [Cell::new(None::<egui::Rect>), Cell::new(None::<egui::Rect>)];
+    let viewports = [Cell::new(None::<ViewportId>), Cell::new(None::<ViewportId>)];
+    let decided = RefCell::new(None::<(String, String)>);
+    let run = || {
+        windows.frame(vec![], vec![], |ui| {
+            embed::logic(ui.ctx(), || {
+                // The first decision only: the close ends the windows after it.
+                decided.borrow_mut().get_or_insert_with(|| (texts[0].borrow().clone(), texts[1].borrow().clone()));
+                CloseDecision::Close
+            });
+            for (index, name) in ["a", "b"].into_iter().enumerate() {
+                let _ = DocumentWindow::new(name.to_owned()).id_salt(name).show(ui, |ui, _| {
+                    let out = TextField::new("Name", Bind::bound(&mut *texts[index].borrow_mut()).policy(EditPolicy::OnCommit)).show(ui);
+                    fields[index].set(Some(out.response.rect));
+                    viewports[index].set(Some(ui.ctx().viewport_id()));
+                });
+            }
+        })
+    };
+    for _ in 0..3 {
+        run();
+    }
+    let documents = shown(&run());
+    assert_eq!(documents.len(), 2, "both document windows show");
+    let a = viewports[0].get().expect("a's window showed");
+    let b = viewports[1].get().expect("b's window showed");
+    assert!(a != b && documents.contains(&a) && documents.contains(&b), "each field shows in its own document window");
+    windows.focus(a);
+    let at = fields[0].get().expect("a's field showed").center();
+    windows.send(a, vec![pointer::moved(at), pointer::press(at)]);
+    run();
+    windows.send(a, vec![pointer::release(at)]);
+    run();
+    windows.send(a, vec![egui::Event::Text("typed".into())]);
+    run();
+    windows.focus(b);
+    for _ in 0..3 {
+        run();
+    }
+    assert!(texts[0].borrow().is_empty(), "a's typed text waits for a commit after its window lost the focus");
+    // One close request, as the OS sends it: the frames after it report none.
+    windows.root_info(ViewportInfo { focused: Some(false), events: vec![egui::ViewportEvent::Close], ..ViewportInfo::default() });
+    let mut closed = root_closed(&run());
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    for _ in 0..4 {
+        closed |= root_closed(&run());
+    }
+    assert_eq!(
+        decided.borrow().clone(),
+        Some(("typed".to_owned(), String::new())),
+        "the app decides on the close with the inactive window's typed text committed"
+    );
+    assert!(closed, "the close the app allowed ends the app");
+}
