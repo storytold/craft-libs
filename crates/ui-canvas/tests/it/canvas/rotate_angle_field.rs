@@ -93,8 +93,8 @@ fn rotation_angle_keeps_empty_input_and_the_existing_locale_separator_behavior()
     enter(&mut fixture, "");
     assert_eq!(view.get().rotation, 35.0, "an empty commit keeps the angle");
     for typed in ["12.5", "7.6"] {
-        let (mut fixture, view) = angle_field(0.0);
+        let (mut fixture, view) = angle_field(35.0);
         enter(&mut fixture, typed);
-        assert_eq!(view.get().rotation, 0.0, "a period in decimal-comma input keeps the existing zero result");
+        assert_eq!(view.get().rotation, 35.0, "a rejected period in decimal-comma input keeps the nonzero starting angle");
     }
 }
