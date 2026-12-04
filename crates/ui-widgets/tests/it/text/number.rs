@@ -909,7 +909,7 @@ fn an_inline_field_in_a_background_window_keeps_its_caret_keys_and_selection_bet
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(725.0), "125 with its first digit replaced");
 
-    // Enter left the edit (q830 B), so the next click starts one.
+    // An inline field leaves its edit on Enter, so the next click starts one.
     let field = fixture.by_label("Size").expect("the edited field");
     fixture.advance(1.0).click(&field);
     background(&mut fixture);

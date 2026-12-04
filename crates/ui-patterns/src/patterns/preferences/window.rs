@@ -149,7 +149,7 @@ pub struct PreferencesWindow<'a> {
     /// A Help footer button that opens `url` through `Cx::open_url`; the host opens nothing itself.
     #[prop(into)]
     help: Option<String>,
-    /// Names the window for automation (its dialog takes the key), as the suite's other patterns do (q403).
+    /// Names the window for automation (its dialog takes the key), as the suite's other patterns do.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
     /// Adds Previous and Next to the footer, which pick the listed page before and after the shown one.

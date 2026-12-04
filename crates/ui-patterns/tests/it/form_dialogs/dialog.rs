@@ -28,8 +28,8 @@ use std::rc::Rc;
 
 const SPEC: &str = r#"{"radius":0..100=10,"smooth":bool}"#;
 
-// PLAN: access_method belongs to craft-automation, which this crate's test binary cannot depend on without changing its Cargo.toml.
-// Resolve the same reported key and send a pointer click through the fixture's input path.
+// The automation's `access_method` is in craft-automation, which this crate's tests do not depend on, so this resolves
+// the same reported key and sends a pointer click through the fixture's input path.
 fn click_script_key(fixture: &mut Fixture, key: &str) {
     let node = fixture.tree().keys().into_iter().find(|node| fixture.tree().key_of(*node) == Some(key)).expect("script key is reported");
     let target = fixture.target(node).expect("script target has bounds");

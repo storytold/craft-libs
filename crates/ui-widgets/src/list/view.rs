@@ -7,7 +7,7 @@ use super::predicate::{DropTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowHeight, RowState,
     SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
@@ -144,7 +144,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         List {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
-            items: CollectionProps::new().select(SelectMode::Multi),
+            // A list's rows, as a tree's, take the tree row height; a table's keep the item row height.
+            items: CollectionProps::new().select(SelectMode::Multi).row_height(RowHeight::Tree),
             selection: None,
             keyboard_lead: None,
             column_layout: None,

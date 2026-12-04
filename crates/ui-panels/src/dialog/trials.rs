@@ -1218,7 +1218,6 @@ fn escape_on_a_prompt_without_cancel_answers_cancel() {
     );
 }
 
-// PLAN: The automation owner must add the footer-key ui.click protocol trial: craft-automation depends on this crate.
 #[trial]
 fn a_prompts_footer_buttons_answer_to_its_key() {
     let prompt = || {

@@ -181,7 +181,8 @@ pub enum StripKind {
 }
 
 /// A fader beside a meter bridge, both filling the region's height.
-// PLAN: Fader::show and MeterBridge::show consume their values; reusable layout passes require drawing closures instead.
+// It takes drawing closures, not the widgets: `Fader::show` and `MeterBridge::show` consume their values, and a layout
+// pass can run the body more than once.
 pub fn fader_meter<'a>(mut fader: impl FnMut(&mut Ui) + 'a, mut bridge: impl FnMut(&mut Ui) + 'a) -> impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a {
     move |ui: &mut Ui, _cx: &mut BodyCx<'_>| {
         Row::new().sizing(Sizing::FillHeight).gap(Gap::Tight).show(ui, |ui, _| {

@@ -865,7 +865,7 @@ fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
 }
 
 /// The Author field takes an author longer than a single-line field's default limit whole, so the host's save is
-/// what refuses one too long (q744), not the field silently dropping what was typed past the limit.
+/// what refuses one too long, not the field silently dropping what was typed past the limit.
 #[trial]
 fn the_author_field_keeps_an_author_longer_than_the_single_line_default() {
     let format = TimeFormat::timecode(FrameRate::FPS_30);

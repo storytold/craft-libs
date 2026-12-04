@@ -127,6 +127,19 @@ fn tile_hue(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Quarterly report.pdf").icon(IconId::new("file")).hue(DataColor::new(Color32::from_rgb(196, 64, 52))).show(ui).into()
 }
 
+/// A library card (`CardText::Library`): a template's picture with its name in the body type and its category under it,
+/// at the reading start, as FilmCraft's graphics templates show them.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_library_card(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Lower Third – Slab")
+        .card()
+        .card_text(CardText::Library)
+        .detail("Lower Thirds")
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(2))
+        .show(ui)
+        .into()
+}
+
 /// A page card (`CardText::Page`): a letter-size page on its shadow on a flat card, its name on up to two lines, as
 /// VectorCraft's New Document presets and page templates show it.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]

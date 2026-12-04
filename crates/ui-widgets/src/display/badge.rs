@@ -25,7 +25,8 @@ pub enum BadgeShape {
     /// Rounded as the theme's pill-shaped parts are (`shape.radius.pill`).
     #[default]
     Pill,
-    /// A rectangle with the small parts' corners (`shape.radius.sm`): a tag, as FilmCraft's proxy mark on a clip.
+    /// A rectangle with the small parts' corners (`shape.radius.sm`), as tall as its label's line: a tag, as
+    /// FilmCraft's proxy mark on a clip.
     Tag,
 }
 
@@ -115,10 +116,11 @@ impl Component for Badge {
     fn style(cx: &StyleCx<'_>, key: BadgeStyleKey) -> BadgeStyle {
         let parts = cx.variant_look();
         let control = cx.control();
-        let pad_y = cx.tokens.space.pad.chip;
-        let radius = match key.shape {
-            BadgeShape::Pill => cx.tokens.shape.radius.pill,
-            BadgeShape::Tag => cx.tokens.shape.radius.sm,
+        // A tag is a mark as tall as its line, so it sits inside a row beside the row's text; a pill keeps the chip's
+        // room above and below its label.
+        let (radius, pad_y) = match key.shape {
+            BadgeShape::Pill => (cx.tokens.shape.radius.pill, cx.tokens.space.pad.chip),
+            BadgeShape::Tag => (cx.tokens.shape.radius.sm, 0.0),
         };
         let mut surface = SurfaceLook::new(parts.fill.clone()).radius(crate::style::UiTokens::corner(radius));
         if let Some(edge) = &parts.edge {

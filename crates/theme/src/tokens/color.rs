@@ -227,6 +227,9 @@ pub struct OverlayColors {
     /// Bare lines on the canvas: a transform box, path outlines, a pen draft, warp boundaries.
     /// The accent itself, with no halo and no contrast pair, as guides are.
     pub line: Rgba,
+    /// A draft the pointer drags before it is committed: a shape being drawn, the outline of layers being moved.
+    /// Follows `line` unless pinned, and a theme's pin outlasts a user's accent, as `cursor`'s does.
+    pub ghost: Rgba,
     /// The outline drawn under overlays so they read on any image.
     pub halo: Rgba,
     /// Inside of handles.
@@ -384,6 +387,7 @@ impl ColorTokens {
                 stroke: c,
                 cursor: c,
                 line: c,
+                ghost: c,
                 halo: c,
                 handle_fill: c,
                 handle_stroke: c,
@@ -622,6 +626,8 @@ color_tokens! {
     OverlayCursor = "overlay.cursor" => overlay.cursor;
     /// `overlay.line`
     OverlayLine = "overlay.line" => overlay.line;
+    /// `overlay.ghost`
+    OverlayGhost = "overlay.ghost" => overlay.ghost;
     /// `overlay.halo`
     OverlayHalo = "overlay.halo" => overlay.halo;
     /// `overlay.handle_fill`

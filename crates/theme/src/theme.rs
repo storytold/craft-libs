@@ -7,6 +7,10 @@ use super::ramp::Mode;
 use super::tokens::{ColorToken, ColorTokens, Edge, GripMark, GripShape, KnobShape, RadiusSet, Status, WellShape};
 use crate::{AppId, IconPackId, ThemeId};
 
+/// Inks whose default follows the accent but whose pin is a theme's own colour, not an accent shade: a user's accent
+/// ([`ThemeDef::with_accent`]) leaves their pins as they are.
+const PINS_OUTLAST_ACCENT: [ColorToken; 2] = [ColorToken::OverlayCursor, ColorToken::OverlayGhost];
+
 /// A theme: seeds to derive from, values that override the derivation, and an optional shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeDef {
@@ -74,8 +78,8 @@ impl ThemeDef {
     /// colours (the tokens the accent ramp gives, and the ones derived from them) and the text of every contrast pair
     /// drawn on an accent colour drop their pins and references in every layer, the high-contrast and per-app ones
     /// included, so they derive from the seed and the contrast pass fits them as it fits an unpinned theme. A token
-    /// the theme refers to an accent colour keeps its reference, and so follows the seed. A pinned `overlay.cursor`
-    /// keeps its pin, although its default follows the accent through `overlay.stroke`.
+    /// the theme refers to an accent colour keeps its reference, and so follows the seed. A pinned
+    /// `overlay.cursor` or `overlay.ghost` keeps its pin, although its default follows the accent.
     #[must_use]
     pub fn with_accent(&self, seed: Rgba) -> ThemeDef {
         self.with_accents(AccentSeeds::same(seed))
@@ -110,7 +114,7 @@ impl ThemeDef {
     fn accent_derived(&self, mode: Mode) -> BTreeSet<ColorToken> {
         use crate::values::{Bg, RULES, follows_accent};
         let own: BTreeSet<ColorToken> =
-            ColorToken::ALL.iter().copied().filter(|&token| token != ColorToken::OverlayCursor && follows_accent(token, mode)).collect();
+            ColorToken::ALL.iter().copied().filter(|token| !PINS_OUTLAST_ACCENT.contains(token) && follows_accent(*token, mode)).collect();
         let layers = [&self.pins, &self.high_contrast].into_iter().chain(self.apps.values().flat_map(|app| [&app.pins, &app.high_contrast]));
         let refs: Vec<(ColorToken, ColorToken)> = layers.flat_map(|layer| layer.get(mode).refs.iter().map(|(&token, &to)| (token, to))).collect();
         let mut shown = own.clone();

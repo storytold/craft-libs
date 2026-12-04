@@ -840,7 +840,9 @@ impl Component for TextEditor<'_> {
         let overlay = &cx.tokens.color.overlay;
         TextEditorStyle {
             metrics: Metrics::new(),
-            selection: cx.color(cx.tokens.color.state.text_selection),
+            // The selection is filled over the host's text, which the editor does not draw again, so the selected
+            // letters read through it.
+            selection: cx.color(cx.tokens.color.state.text_selection.faded(craft_theme::Opacity::SELECTION_OVER)),
             caret: cx.color(overlay.stroke),
             halo: cx.color(overlay.halo),
             underline: cx.color(cx.tokens.color.accent.solid),
@@ -960,9 +962,14 @@ impl Component for TextEditor<'_> {
         }
         let selection = edits.selection;
         let done = edits.done;
-        if done.changed || selection != before {
+        // A session's first pass and a pass that gains the focus restart the blink too, so a new caret shows at once
+        // rather than in whatever phase the pass clock happens to be.
+        let focused = cx.is_focused();
+        let gained = focused && !edits.session.focused;
+        if done.changed || selection != before || edits.session.last_selection.is_none() || gained {
             edits.session.blink_start = now;
         }
+        edits.session.focused = focused;
         edits.session.seen = Some(fingerprint(edits.host.text()));
         edits.session.last_selection = Some(selection);
         let vertical = edits.host.vertical();

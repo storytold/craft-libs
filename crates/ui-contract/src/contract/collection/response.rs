@@ -131,7 +131,8 @@ pub struct ShownRow<K> {
     /// The row's key.
     pub key: K,
     /// The row's resolved automation key (the item's key under the collection's, `ItemKeys::Owner`), when it has one.
-    // PLAN: The collection item hooks owner must fill this where ItemKeys::Owner resolves the key.
+    // Not filled yet: it stays `None` until the item hooks set it where `ItemKeys::Owner` resolves the key. Nothing
+    // reads it so far.
     pub automation_key: Option<std::sync::Arc<str>>,
     /// The id of the row's access node: the item component's own id, or, for a member of the collection's run
     /// (`Collection::MEMBERS`), the sub-node of the collection it reports as. An app finds which recorded element is

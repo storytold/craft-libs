@@ -9,7 +9,7 @@ use crate::testing::{Drive, StoryData, StoryOutput, stage, story};
 use craft_behavior::kurbo::{Point, Size};
 use egui::Ui;
 
-// PLAN: on_canvas does not publish the document size that SafeMargins needs.
+// Builds its own canvas: `on_canvas` does not publish the document size that SafeMargins needs.
 fn on_margins(ui: &mut Ui, margins: SafeMargins<'_>) -> StoryOutput {
     let document = StoryDocument::STANDARD;
     let size = document.size();

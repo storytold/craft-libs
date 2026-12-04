@@ -414,6 +414,8 @@ fn card_text_places_the_name_centred_for_presets_and_at_the_start_for_files() {
     assert!((name.center().x - tile.center().x).abs() <= 1.0, "a preset's name is centred: {name:?} in {tile:?}");
     let (tile, name) = name_in(CardText::File);
     assert!(name.left() - tile.left() < tile.width() / 4.0, "a file's name starts at the tile's start edge: {name:?} in {tile:?}");
+    let (tile, name) = name_in(CardText::Library);
+    assert!(name.left() - tile.left() < tile.width() / 4.0, "a library card's name starts at the tile's start edge: {name:?} in {tile:?}");
 }
 
 /// A preset card's name is set in the body type, and a card that asks for the strong preset name sets it as strongly as a
@@ -437,6 +439,8 @@ fn a_preset_cards_name_is_strong_only_when_the_card_asks_for_it() {
     let (body, strong, file) = (width(CardText::Preset), width(CardText::PresetStrong), width(CardText::File));
     assert!(strong > body, "a preset's name is set in the body type until the card asks for the strong one: {body} against {strong}");
     assert!((strong - file).abs() < 0.5, "the strong preset name is set as strongly as a file's: {strong} against {file}");
+    let library = width(CardText::Library);
+    assert!(library < file, "a library card's name is set in the body type, not a file's strong one: {library} against {file}");
 }
 
 /// An icon-only card tile with paper paints the paper fill, draws a crisp frame border, and scales the centered icon.

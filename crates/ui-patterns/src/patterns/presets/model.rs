@@ -52,8 +52,9 @@ pub enum PresetTiles {
     /// library panel.
     #[default]
     Thumbnails,
-    /// Framed cards at the card thumbnail and the browser's zoom, each name and caption under its picture at the
-    /// reading start: a library whose pictures show what the presets hold (graphics templates).
+    /// Framed cards at the card thumbnail and the browser's zoom, each name (in the body type) and caption under its
+    /// picture at the reading start (`CardText::Library`): a library whose pictures show what the presets hold
+    /// (graphics templates).
     Cards,
     /// Small bare chips, as a palette in a popover shows them: each picture a small thumbnail on its short edge, no
     /// captions (the name stays the tooltip and the accessible name), group headers a text row high, and no zoom.

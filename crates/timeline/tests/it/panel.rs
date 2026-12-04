@@ -1251,9 +1251,8 @@ fn a_secondary_click_on_a_switch_reports_the_rows_context_menu_and_toggles_nothi
         assert!(panel.menus().contains(&(Some(V1), None)), "a secondary click on {switch} reports V1's menu: {:?}", panel.menus());
         assert_eq!(panel.switches(), 0, "a secondary click on {switch} toggles nothing");
     }
-    // PLAN: the sheet asks for the row's menu from the action cell too, but tl.T10 (R-q336) reports a secondary click
-    // on a button with no menu as `TrackAction { secondary: true }`; that report is the action trial's, so here the
-    // action cell only toggles nothing.
+    // A secondary click on an action button with no menu reports `TrackAction { secondary: true }`, not the row's
+    // menu; the action trial checks that report, so here the action cell only toggles nothing.
     panel.clear();
     let action = panel.in_row(KEYFRAMES_LABEL, v1);
     panel.secondary_click(action.center());
@@ -1553,7 +1552,7 @@ fn a_drop_lands_on_no_row_scrolled_out_of_its_pane() {
 const RECORD_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true).kind(ActionKind::Record)];
 const PLAIN_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true)];
 
-/// An armed record button in a track's header lights as a record switch does under the status look (q782): its on
+/// An armed record button in a track's header lights as a record switch does under the status look: its on
 /// toggle resolves a look no plain on toggle in the same header resolves.
 #[trial]
 fn an_armed_record_action_lights_apart_from_a_plain_one_under_the_status_look() {

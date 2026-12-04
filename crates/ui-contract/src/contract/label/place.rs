@@ -174,6 +174,8 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     }
     let key = if glyph { crate::layout::GLYPHS } else { crate::layout::LABELS };
     let mut read = false;
+    // The beside label takes the group's column, not its own width.
+    let mut grouped = false;
     let (column, stack_below) = match input.side.layout {
         FieldLayout::Beside => {
             let own = natural.x;
@@ -189,6 +191,7 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
             };
             let width = column.filter(|width| shared && *width > 0.0).unwrap_or(own);
             read = column.is_some_and(|width| shared && width > 0.0);
+            grouped = shared;
             if !glyph && shared && column.is_some() && natural.x > width {
                 leaf.wrap_name = true;
                 natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(width));
@@ -219,6 +222,11 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         if input.help.is_some() {
             crate::layout::note_beside(ctx, &key, column);
         }
+    }
+    // A row as wide as its content is as wide as the column it read: its measure holds only at that column, so a group
+    // whose column ends wider runs the row again there rather than show its control past the row's end.
+    if grouped && input.content_width && !stacks {
+        crate::layout::note_beside(ctx, &key, column);
     }
     // A stacked label has the row's width at most, where its name elides; in an egui grid's cell it keeps its own.
     let column = if stacks && !input.egui_cell { column.min(input.row.width()) } else { column };

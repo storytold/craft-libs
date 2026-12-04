@@ -1029,6 +1029,41 @@ fn a_canvas_editor_at_a_zero_width_rect_keeps_its_node_focus_and_caret() {
     assert!(caret, "the caret is drawn inside its clip");
 }
 
+/// A canvas editor opened at any moment draws its caret on its first frame: its blink starts with the session, not
+/// in whatever phase the pass clock is in (a new text box showed no caret until the next blink).
+#[trial]
+fn a_new_canvas_editor_shows_its_caret_on_its_first_frame() {
+    let mut hidden = Vec::new();
+    for tenth in 0..24 {
+        let open = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&open);
+        let mut host = Host { text: "abcd".into(), ..Host::default() };
+        let mut selection = TextSelection::caret_at(0);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                if shown.get() {
+                    let rect = Rect::from_min_size(body.rect.min, vec2(40.0, 20.0));
+                    drop(TextEditor::new("Text", &mut host, Bind::bound(&mut selection)).request_focus(FocusRequest::Take).show_at(ui, rect));
+                }
+            });
+        });
+        fixture.motion(craft_behavior::MotionMode::Full).room(vec2(400.0, 300.0)).settle();
+        fixture.advance(f64::from(tenth) / 10.0).settle();
+        open.set(true);
+        fixture.settle();
+        let caret = fixture.frame_clipped_shapes().iter().any(|(_, shape)| match shape {
+            egui::Shape::Path(path) => path.points.len() == 2 && path.points[0].x == path.points[1].x,
+            _ => false,
+        });
+        if !caret {
+            hidden.push(tenth);
+        }
+    }
+    assert!(hidden.is_empty(), "a new editor opened at these tenths of a second showed no caret: {hidden:?}");
+}
+
 /// The screen point of document x `x` on the trial host's line: one char per document unit at 100 %.
 fn at_char(session: &Session, x: f32) -> egui::Pos2 {
     let origin = session.fixture.by_label("Document").map_or(pos2(0.0, 0.0), |canvas| canvas.rect.min);

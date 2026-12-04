@@ -228,6 +228,10 @@ impl Opacity {
     /// Alpha of a colour that tints an area behind or over content so the area stands out while the content still
     /// reads: a track's label colour over its header, an inspected element's padding.
     pub const TINT: f32 = 0.18;
+    /// Alpha of a selection filled over content it does not draw again (a text editor's selection over a canvas
+    /// layer's own text): strong enough to read as the selection, light enough that the selected content reads
+    /// through it.
+    pub const SELECTION_OVER: f32 = 0.45;
     /// Alpha of a data colour filling a span bar beside the solid mark it belongs to: a range marker's duration.
     pub const SPAN: f32 = 0.5;
     /// Alpha of secondary ink drawn over a data colour, below the primary ink of the same surface: the author's name

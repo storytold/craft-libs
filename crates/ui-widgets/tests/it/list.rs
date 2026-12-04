@@ -883,6 +883,31 @@ fn hosted_items_take_their_own_width_and_an_optional_one_drops_first() {
     assert!(field.right() <= row_rect.right() + 0.5, "the row's items stay inside it: {field:?} in {row_rect:?}");
 }
 
+/// A tag badge in a row is a mark as tall as its label's line: shorter than a pill with the same label and than the
+/// row, inside the row (an effect's capability tags).
+#[trial]
+fn a_tag_badge_in_a_row_is_shorter_than_a_pill_and_the_row() {
+    use craft_theme::variant::{Emphasis, Tone};
+    use craft_ui::display::{Badge, BadgeShape};
+    use craft_ui::style::Variant;
+    // As FilmCraft's capability tags: a filled neutral tag in the muted ink, with a tooltip.
+    fn tag(label: String) -> Badge {
+        Badge::new(label).variant(Variant::look(Emphasis::Filled, Tone::Neutral)).muted().tooltip("GPU accelerated")
+    }
+    let row = |key: usize| {
+        ListRow::new(NAMES[key])
+            .trailing_field(tag(format!("tag {key}")).shape(BadgeShape::Tag), |_| {})
+            .trailing_field(tag(format!("pill {key}")), |_| {})
+    };
+    let (fixture, _) = rows_rig(Vec2::new(600.0, 200.0), row);
+    let tag = fixture.by_label("tag 0").expect("the tag shows").rect;
+    let pill = fixture.by_label("pill 0").expect("the pill shows").rect;
+    let row_rect = fixture.by_label(NAMES[0]).expect("the row shows").rect;
+    assert!(tag.height() < pill.height(), "the tag is shorter than the pill: {tag:?} against {pill:?}");
+    assert!(tag.height() < row_rect.height(), "the tag is shorter than its row: {tag:?} in {row_rect:?}");
+    assert!(row_rect.contains_rect(tag), "the tag stands inside its row: {tag:?} in {row_rect:?}");
+}
+
 /// A leaf that measures far taller than any row, to show the height a row gives its hosted fields.
 #[derive(craft_ui::contract::Component)]
 struct Tall {
