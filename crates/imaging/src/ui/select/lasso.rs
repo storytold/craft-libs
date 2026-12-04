@@ -297,6 +297,9 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
+        if tool.inside.as_ref().is_some_and(|drag| drag.kind() == DragKind::Outline) {
+            return PaintedCursor::BlackArrow.into();
+        }
         let shown = LassoCursor {
             icon: ToolIcon::Lasso,
             draft: &tool.draft,

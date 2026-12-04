@@ -1156,8 +1156,7 @@ where
 }
 
 // While a marquee drags the selection outline the cursor is the plain arrow, as in the reference application, and
-// Shift or Alt pressed mid-drag does not change it; a Cmd drag of the pixels keeps its own arrow, and the Lasso's
-// outline drag (not measured) keeps the move cursor (photocraft#18122).
+// Shift or Alt pressed mid-drag does not change it; a Cmd drag of the pixels keeps its own arrow (photocraft#18122).
 #[trial]
 fn a_marquee_outline_drag_shows_the_plain_arrow() {
     use craft_behavior::{Cursor, CursorIcon, PaintedCursor};
@@ -1185,5 +1184,5 @@ fn a_marquee_outline_drag_shows_the_plain_arrow() {
     let mut lasso = rig("Lasso", LassoTool::new(), selected());
     down(&mut lasso, (150.0, 150.0), NONE);
     drag_to(&mut lasso, (170.0, 160.0), NONE);
-    assert_eq!(cursor_now(&mut lasso), Some(Cursor::System(CursorIcon::Move)), "the Lasso's outline drag");
+    assert_eq!(cursor_now(&mut lasso), Some(Cursor::Painted(PaintedCursor::BlackArrow)), "the Lasso has its own outline arrow");
 }

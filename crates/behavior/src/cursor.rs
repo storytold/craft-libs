@@ -254,6 +254,8 @@ pub enum PaintedCursor {
         /// The art turns about its hotspot to point along this direction; `None` is the base art.
         toward: Option<Vec2>,
     },
+    /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
+    BlackArrow,
     /// An I-beam across a path with a filled triangle toward each grabbable side.
     #[non_exhaustive]
     PathText {
