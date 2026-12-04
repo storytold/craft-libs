@@ -340,6 +340,8 @@ pub(crate) struct PaneStyle {
     focus: FocusLook,
     #[style(text)]
     text: TextLook,
+    /// The height of one line of the caps' text.
+    line: f32,
     /// The step one key unit is: a control's height.
     step: f32,
     radius: CornerRadius,
@@ -410,6 +412,7 @@ impl Component for KeyCaps {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             text: TextLook::new(TypeRole::Caption, craft_theme::Stateful::new(cx.ink(craft_ui::style::Ink::OnPanel))),
+            line: cx.tokens.typography.get(TypeRole::Caption).line_height,
             step: cx.control().height,
             radius: cx.surface(craft_ui::style::SurfaceKind::Raised).radius,
             // A free key is a raised cap (the neutral tone's soft fill is the sunken surface, which a dialog may share); a
@@ -505,11 +508,16 @@ impl Component for KeyCaps {
             if view.marked && matches!(view.cap, Cap::Key(_)) {
                 draw.stroke(&shape, StrokeWidth::Thick, ink);
             }
-            // The names stand off the cap's edges, so a long one is cut before it touches the next key.
+            // The names stand off the cap's edges, so a long one is cut before it touches the next key. The legend keeps
+            // the cap's last line; the command's name wraps over the lines above it, up to three, so a long name still
+            // says which command the key runs, and only a name longer than that ends in an ellipsis. A cap with no
+            // line to spare above its legend shows the legend alone; its name stays in the key's accessible name.
             let pad = (unit * 0.1).clamp(2.0, 4.0);
-            let (top, bottom) = cell.shrink2(vec2(pad, pad * 0.5)).split_top_bottom_at_fraction(0.5);
-            if let Some(title) = &view.title {
-                draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+            let inner = cell.shrink2(vec2(pad, pad * 0.5));
+            let (top, bottom) = inner.split_top_bottom_at_y((inner.bottom() - style.line).max(inner.top()));
+            if let Some(title) = view.title.as_ref().filter(|_| top.height() >= style.line) {
+                let lines = (2..=3_u8).rev().find(|&n| top.height() >= f32::from(n) * style.line).unwrap_or(1);
+                draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Clamp(lines)));
             }
             draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
         }
