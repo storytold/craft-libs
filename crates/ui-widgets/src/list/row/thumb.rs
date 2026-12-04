@@ -37,6 +37,11 @@ impl ThumbAspect {
     pub(crate) fn of(self, height: f32) -> f32 {
         self.0 * height
     }
+
+    /// The shape of a picture `width` by `height`; a square for a size that is not positive and finite.
+    pub fn of_size(width: f32, height: f32) -> Self {
+        Self::from_ratio(width / height)
+    }
 }
 
 /// The thumbnail setting of a list, which the host stores.
@@ -195,6 +200,8 @@ pub(in crate::list) struct Thumb<'a> {
     pub paint: Option<ThumbPaint<'a>>,
     /// The state of the link glyph before an extra thumbnail and its name, a whole pattern with `{row}`.
     pub link: Option<(bool, Label)>,
+    /// The picture's own shape in a row of fitted thumbnails; `None` keeps the first thumbnail's.
+    pub aspect: Option<ThumbAspect>,
 }
 
 /// The payload a thumbnail's drag session carries.

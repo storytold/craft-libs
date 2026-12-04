@@ -136,7 +136,7 @@ impl Component for ListRow<'_> {
             return Vec2::ZERO;
         }
         let above = if self.space_above { sizes.gap_row } else { 0.0 };
-        let height = sizes.height(self.thumb, self.detail_line());
+        let height = self.height(sizes);
         let rtl = cx.env.direction().is_rtl();
         // A collection measures a row's height at the row's width (`Proposal::Width`), which offers no room of its own.
         let offered = match cx.proposal {

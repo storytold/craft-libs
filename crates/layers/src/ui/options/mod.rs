@@ -71,10 +71,10 @@ pub struct LayersOptions {
 }
 
 impl Default for LayersOptions {
-    /// Photoshop's defaults: Medium, Entire Document, the first four switches on, badges off.
+    /// The reference application's defaults: Small, Entire Document, the first four switches on, badges off.
     fn default() -> Self {
         Self {
-            thumbnail_size: ThumbSize::Medium,
+            thumbnail_size: ThumbSize::Small,
             thumbnail_contents: ThumbContents::EntireDocument,
             use_default_masks_on_fill_layers: true,
             expand_new_effects: true,

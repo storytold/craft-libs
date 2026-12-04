@@ -12,7 +12,7 @@ use craft_behavior::IconId;
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, PlainData, ReorderMove};
-use craft_ui::list::{LabelUnderline, ThumbTarget};
+use craft_ui::list::{LabelUnderline, ThumbAspect, ThumbTarget};
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
@@ -131,6 +131,16 @@ pub trait LayerTree: PlainData {
 
     /// The layer under the pointer on the canvas, drawn with the list's hover look.
     fn hovered(&self) -> Option<Self::Id> {
+        None
+    }
+
+    /// The shape of the picture `key` shows, width to height: the document's (or the area it frames, as an artboard
+    /// does for its layers), or the layer's bounds under [`ThumbContents::LayerBounds`](super::thumbs::ThumbContents).
+    /// With one, the row's pictures keep their shape inside the size's square box, the frame hugs each picture, the row
+    /// stands as tall as its tallest picture (as tall as the box under Layer Bounds) and a clipped row's thumbnail
+    /// moves right by half the box. `None`, the default, keeps every thumbnail a square slot.
+    fn thumb_aspect(&self, key: &super::thumbs::LayerThumb<Self::Id>) -> Option<ThumbAspect> {
+        let _ = key;
         None
     }
 }

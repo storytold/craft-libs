@@ -5,7 +5,9 @@ use craft_behavior::{ColumnKey, Cursor, CursorBadge, CursorIcon, IconId, Painted
 use craft_keymap::Mods;
 use craft_theme::{LabelColor, Rgba, Srgba};
 use craft_ui::contract::Props as _;
-use craft_ui::list::{ListRow, RowDragSpot, RowInk, ThumbSize, ThumbTarget, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
+use craft_ui::list::{
+    ListRow, RowDragSpot, RowInk, ThumbAspect, ThumbSize, ThumbTarget, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart,
+};
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
 use craft_ui::primitives::{ContentPainterCx, IconSpec, StrokeWidth};
 use craft_ui::runtime::env::Label;
@@ -17,7 +19,7 @@ use super::body::thumb_click_replaces_select;
 use super::context::{PanelContext, ThumbHost};
 use super::drag::LayersDrag;
 use super::{LayerRowLook, LayersPanelWords};
-use crate::ui::thumbs::LayerThumb;
+use crate::ui::thumbs::{LayerThumb, ThumbContents};
 use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge};
 
 /// The eye column.
@@ -269,6 +271,24 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     row
 }
 
+/// `row` with its thumbnails fitted at `aspect` (`LayerTree::thumb_aspect`), as tall as the square box under Layer
+/// Bounds; unchanged without one.
+fn fitted(row: ListRow<'_>, aspect: Option<ThumbAspect>, contents: ThumbContents) -> ListRow<'_> {
+    match aspect {
+        Some(aspect) if contents == ThumbContents::LayerBounds => row.thumb_fit(aspect).thumb_box_high(),
+        Some(aspect) => row.thumb_fit(aspect),
+        None => row,
+    }
+}
+
+/// `row` with an extra thumbnail painted by `paint`, fitted at `aspect` in a row of fitted thumbnails.
+fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnOnce(&ContentPainterCx, Rect) + 'r) -> ListRow<'r> {
+    match aspect {
+        Some(aspect) => row.extra_thumb_fit(aspect, paint),
+        None => row.extra_thumb(paint),
+    }
+}
+
 fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
     let info = cx.tree.info(id);
     let words = cx.words;
@@ -305,6 +325,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     let tiled = size != ThumbSize::None && !compact;
     // A guide or a spine shows its glyph where a thumbnail would be, like a row that asks for no thumbnail.
     let glyph_only = !info.thumbnail || matches!(info.kind, LayerKind::Guide | LayerKind::Spine);
+    let fit = if tiled { cx.tree.thumb_aspect(&LayerThumb::pixels(id.clone(), contents)) } else { None };
+    row = fitted(row, fit, contents);
     if tiled && !glyph_only {
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
@@ -321,7 +343,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let layer = id.clone();
-            row = row.extra_thumb(move |painter, rect| {
+            let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::frame_content(id.clone(), contents)));
+            row = with_extra(row, aspect, move |painter, rect| {
                 if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &PicturePaint::default()) {
                     paint_kind_tile(painter, rect, LayerKind::Frame, kind_icon(LayerKind::Frame));
                 }
@@ -331,7 +354,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let masks_from = usize::from(frame);
         for (at, mask) in info.masks.iter().enumerate() {
             let (layer, mask, badges, part) = (id.clone(), *mask, cx.options.show_layer_mask_badges, mask.part);
-            row = row.extra_thumb(move |painter, rect| {
+            let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::of_part(id.clone(), part, contents)));
+            row = with_extra(row, aspect, move |painter, rect| {
                 paint_picture(host, &LayerThumb::of_part(layer, part, contents), painter, rect, &PicturePaint::default().checker(false));
                 paint_mask_marks(painter, rect, &mask, badges);
             });
@@ -418,6 +442,7 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
     let header_mask = group == SubRowGroup::SmartFilters && index.is_none() && sub.mask && size != ThumbSize::None;
     if header_mask {
         let (host, layer) = (cx.thumbs, id.clone());
+        row = fitted(row, cx.tree.thumb_aspect(&LayerThumb::filter_mask(id.clone())), ThumbContents::EntireDocument);
         row = row.thumb(size, move |painter, rect| {
             paint_picture(host, &LayerThumb::filter_mask(layer), painter, rect, &PicturePaint::default().checker(false));
         });
