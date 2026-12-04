@@ -53,9 +53,12 @@ pub enum ViewFit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollBounds {
-    /// Up to the document's edges, as Photoshop's.
+    /// Up to the document's edges.
     #[default]
     Document,
+    /// Image pasteboard bounds: an upright image larger on both axes may move until 100 screen points remain visible.
+    /// Fitting and single-axis images retain document-edge bounds. Select the same policy on the scroll bars.
+    Image,
     /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
     /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
     /// [`ViewFit::EdgeToEdge`] leaves no room.
@@ -811,6 +814,12 @@ pub struct RotateViewTool {
 }
 
 impl CanvasTool for RotateViewTool {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if cx.space().is_some_and(|space| space.rotation_reset()) {
+            self.drag = None;
+        }
+    }
+
     fn view_only(&self) -> bool {
         true
     }
@@ -854,7 +863,10 @@ impl CanvasTool for RotateViewTool {
         }
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        super::rotate::paint_drag_compass(draw, style, &space.view);
+    }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
         PaintedCursor::Hand.into()
