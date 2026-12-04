@@ -65,11 +65,14 @@ impl Lazy {
     /// Runs `add` in a child `Ui` placed in flow in `ui`, or takes the remembered extent there; `None` when it did not
     /// run.
     pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-        let env = Env::of(ui);
-        match self.run_keyed((ui, env), "Lazy", Key::None, |ui, _| add(ui)) {
-            Shown::Ran(out) => Some(out),
-            Shown::Replayed(..) | Shown::OutOfView => None,
-        }
+        let ctx = ui.ctx().clone();
+        crate::runtime::pass_state::in_tree(&ctx, || {
+            let env = Env::of(ui);
+            match self.run_keyed((ui, env), "Lazy", Key::None, |ui, _| add(ui)) {
+                Shown::Ran(out) => Some(out),
+                Shown::Replayed(..) | Shown::OutOfView => None,
+            }
+        })
     }
 
     /// The id of the child in `ui`, whose children are placed under `env`: under its scroll area, or under `ui`'s scope

@@ -139,6 +139,11 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     /// replays returns the kept real run's value, laid out in that run's room and flow: code that measures sizes from
     /// the extent the view takes in `ui`, never from rects in the value.
     pub fn show(self, ui: &mut Ui) -> Option<R> {
+        let ctx = ui.ctx().clone();
+        crate::runtime::pass_state::in_tree(&ctx, || self.show_in_tree(ui))
+    }
+
+    fn show_in_tree(self, ui: &mut Ui) -> Option<R> {
         let MemoView { lazy, mut props, show } = self;
         let ctx = ui.ctx().clone();
         // In the counting sweep of a shrinking row the view reports what it takes in no room, as a leaf there does.

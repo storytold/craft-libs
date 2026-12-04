@@ -51,11 +51,19 @@ pub(crate) fn peek_copy<T: Any + Copy + Send + Sync>(ctx: &Context, id: Id) -> O
 }
 
 /// Stores `mark(None)` under `id`, or `mark(Some(old))` over the value of its type there already; true when there
-/// was none. `T` is a plain mark: `Copy`, so no slot code runs under the data lock.
+/// was none. `T` is a plain mark: `Copy`, so no slot code runs under the data lock. A mark already stored is written
+/// in place, in the allocation it has.
 pub(crate) fn mark_seen<T: Any + Copy + Send + Sync>(data: &mut Map, id: Id, mark: impl FnOnce(Option<T>) -> T) -> bool {
-    let old = data.get_temp::<T>(id);
-    data.insert_temp(id, mark(old));
-    old.is_none()
+    match data.get_temp::<T>(id) {
+        Some(old) => {
+            *data.get_temp_mut_or(id, old) = mark(Some(old));
+            false
+        }
+        None => {
+            data.insert_temp(id, mark(None));
+            true
+        }
+    }
 }
 
 /// Puts a taken-out box back under `id`, in the allocation it left in. The value it replaced, if any, is returned
