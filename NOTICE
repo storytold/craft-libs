@@ -7,9 +7,10 @@ Third-party material
 
 Optional DWG bridge
 
-`craft-dwg` uses `acadrust` 0.6.6 unmodified as a separate dependency for DWG reading and writing.
-It is licensed under the Mozilla Public License 2.0. The license text and upstream third-party
-notices are retained in `licenses/dwg/`; the crate is available from crates.io and
+`craft-dwg` uses `acadrust` 0.6.9 as a separate dependency for DWG reading and writing. It is
+built unmodified from the storytold fork at commit `468b9d8e317755209020d5d3f2f1c8a76210c47f`:
+https://github.com/storytold/acadrust. It is licensed under the Mozilla Public License 2.0. The
+license text and upstream third-party notices are retained in `licenses/dwg/`; upstream is
 https://github.com/hakanaktt/acadrust.
 
 The byte-level bridge source was moved from CADCraft `crates/dwg` at revision

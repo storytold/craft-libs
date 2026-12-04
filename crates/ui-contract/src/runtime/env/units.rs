@@ -423,6 +423,18 @@ fn english_words() -> Arc<UnitWords> {
     ENGLISH.get_or_init(|| Arc::new(UnitWords::english())).clone()
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    static READER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many number readers `Units` has built on this thread.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn reader_builds() -> u64 {
+    READER_BUILDS.with(std::cell::Cell::get)
+}
+
 /// Reads and writes numbers with their unit in the user's language and digits. Build it with `Env::units` or
 /// `EnvView::units`.
 #[derive(Clone, Debug)]
@@ -478,8 +490,11 @@ impl Units {
         Units { format, words, scope_words, readers: Arc::default(), point_size, inches: InchSpelling::default(), zoom: ZoomPrecision::default() }
     }
 
-    /// These units with inches spelt `inches`.
+    /// These units with inches spelled `inches`. Units with another spelling start with no readers built.
     pub(crate) fn inches(mut self, inches: InchSpelling) -> Units {
+        if self.inches != inches {
+            self.readers = Arc::default();
+        }
         self.inches = inches;
         self
     }
@@ -721,6 +736,8 @@ impl Units {
     /// language and in English) reading as that many of the reader's own unit. `own`'s spellings come first, so a
     /// spelling two kinds share (`ft` for Feet and Feet & Inches) names `own` when it is one of them.
     fn reader_over(&self, own: Option<UnitKind>, factor: impl Fn(UnitKind) -> Option<f64>) -> Reader {
+        #[cfg(feature = "testing")]
+        READER_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let (decimal, group) = self.format.separators();
         let mut reader = Reader::new().decimal(decimal);
         if let Some(group) = group {

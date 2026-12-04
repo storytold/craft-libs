@@ -1021,6 +1021,12 @@ impl Body<'_> {
         self.inputs.edited.is_none_or(Option::is_some)
     }
 
+    /// `value` for a row, the hex field or the readout to show, or `Mixed` when the host gave `edited(None)`: the
+    /// fields then show no number, not the well's colour.
+    fn shown<T>(&self, value: T) -> Mixed<T> {
+        if self.enabled() { Mixed::Same(value) } else { Mixed::Mixed }
+    }
+
     fn push(&mut self, target: PanelTarget, event: EditEvent<PickedColor>) {
         self.events.push((target, event));
     }
@@ -1047,8 +1053,9 @@ impl Body<'_> {
         top.show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 self.wells(ui);
-                // The cubes show the out-of-gamut chip only: the web-colour chip is for Web Color.
-                if mode.is_sliders() || mode.is_cube() {
+                // The cubes show the out-of-gamut chip only: the web-colour chip is for Web Color. A host's
+                // `edited(None)` has no colour to warn about.
+                if self.enabled() && (mode.is_sliders() || mode.is_cube()) {
                     self.warnings(ui, mode == ColorPanelMode::WebColorSliders);
                 }
             });
@@ -1066,10 +1073,11 @@ impl Body<'_> {
     }
 
     /// The channel rows of the slider `mode`. They stand as close as Photoshop's, their letters, fields and units in
-    /// shared columns.
+    /// shared columns, disabled for a host's `edited(None)`.
     fn mode_rows(&mut self, ui: &mut Ui, mode: ColorPanelMode) {
-        let rgb = self.rgb;
-        FieldGroup::new(mode.label(self.words)).labels(LabelScheme::Inspector).gap(Gap::Tight).show(ui, |ui, _| match mode {
+        let (rgb, enabled) = (self.rgb, self.enabled());
+        let group = FieldGroup::new(mode.label(self.words)).labels(LabelScheme::Inspector).gap(Gap::Tight).enabled(enabled);
+        group.show(ui, |ui, _| match mode {
             ColorPanelMode::GrayscaleSlider => self.rows(ui, &GrayModel, false),
             ColorPanelMode::RgbSliders => self.rows(ui, rgb, false),
             ColorPanelMode::CmykSliders => self.rows(ui, &CmykModel::new(self.converter.clone()), false),
@@ -1280,7 +1288,7 @@ impl Body<'_> {
             let value = f64::from(current.values[i]) * scale;
             let shown = if rule.round_trip_f32 { value } else { (value * places).round() / places };
             let exact = rule.round_trip_f32;
-            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(shown), rule).short(ch.label).unit(unit).track(track);
+            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(self.shown(shown)), rule).short(ch.label).unit(unit).track(track);
             let edit = if rgb && self.rgb_units && !exact {
                 let row = row.show_with_units(ui);
                 if row.units_double_clicked {
@@ -1330,10 +1338,14 @@ impl Body<'_> {
         }
     }
 
-    /// The readout under the cubes: the hex field and the R, G and B number fields. Any of them sets the colour.
+    /// The readout under the cubes: the hex field and the R, G and B number fields. Any of them sets the colour. For a
+    /// host's `edited(None)` the fields are empty and disabled.
     fn readout(&mut self, ui: &mut Ui) {
         let color = self.color();
-        let edit = ColorReadout::new(self.words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui);
+        let (label, shown) = (self.words.hex_color.clone(), self.shown(color.to_rgba()));
+        let readout =
+            Stack::new().fill_width().enabled(self.enabled()).show(ui, |ui, _| ColorReadout::new(label.clone(), Bind::given(shown)).show(ui));
+        let Some(edit) = readout.inner else { return };
         for event in edit.events {
             self.push_from_complete(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
         }

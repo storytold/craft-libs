@@ -240,7 +240,7 @@ impl<'a> ParagraphControls<'a> {
         let env = Env::of(ui);
         let words = env.words::<ParagraphWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit: self.unit };
+        let lengths = Lengths { units: &units, unit: self.unit, target: None };
 
         let aligns: Vec<Toggle<ParagraphChange>> =
             align_toggles(values, &words, vertical).into_iter().chain(justify_toggles(values, &words, point_text)).collect();
@@ -251,7 +251,8 @@ impl<'a> ParagraphControls<'a> {
         };
 
         let mut edits: Vec<EditEvent<ParagraphChange>> = Vec::new();
-        let shown = Stack::new().label(self.label).show(ui, |ui, _| {
+        // The controls are as wide as the room their fill-width fields lay out in.
+        let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             edits.extend(toggle_row(ui, Some(&words.alignment), &aligns));
             if direction_row != DirectionRow::Hidden {
                 edits.extend(toggle_row(ui, Some(&words.direction), &directions));

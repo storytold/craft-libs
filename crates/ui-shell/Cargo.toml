@@ -30,7 +30,7 @@ craft-platform = { workspace = true }
 craft-theme = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
-eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11", "default_fonts"], optional = true }
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"], optional = true }
 craft-host = { workspace = true }
 # `ui`: `desktop::fits`, for `embed::before_ui`'s first fit.
 craft-window = { workspace = true, features = ["ui"] }
@@ -51,7 +51,8 @@ raw-window-handle = "0.6"
 craft-window = { workspace = true, features = ["appkit"] }
 
 [dev-dependencies]
-craft-ui-shell = { path = ".", features = ["suite"] }
+craft-ui-shell = { path = ".", features = ["suite", "app"] }
+eframe = { version = "0.37", default-features = false }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-theme = { workspace = true }
