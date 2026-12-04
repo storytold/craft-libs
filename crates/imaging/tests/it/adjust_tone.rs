@@ -148,16 +148,20 @@ fn the_levels_fields_hold_their_values_whole() {
 #[trial]
 fn the_channel_select_shows_the_key_of_each_entry() {
     use craft_imaging::ui::adjust::{AdjustContext, LevelsPanel};
+    use craft_ui::contract::Role;
     use craft_ui::runtime::commands::CommandRef;
+
+    const CHANNELS: [&str; 4] = ["RGB", "Red", "Green", "Blue"];
+    const DIALOG_KEYS: [&str; 4] = ["Alt+2", "Alt+3", "Alt+4", "Alt+5"];
+    const HOST_KEYS: [&str; 4] = ["Alt+9", "Alt+7", "Alt+0", "Alt+8"];
     let host: &'static [CommandRef] = Box::leak(HostChannel::refs().into_boxed_slice());
-    // (the panel's context, the host's keys, Levels instead of Curves)
     let cases = [
-        (AdjustContext::dialog(true), None, false),
-        (AdjustContext::dialog(true), None, true),
-        (AdjustContext::properties(false), Some(host), false),
-        (AdjustContext::properties(false), None, false),
+        (AdjustContext::dialog(true), None, false, DIALOG_KEYS.map(Some)),
+        (AdjustContext::dialog(true), None, true, DIALOG_KEYS.map(Some)),
+        (AdjustContext::properties(false), Some(host), false, HOST_KEYS.map(Some)),
+        (AdjustContext::properties(false), None, false, [None; 4]),
     ];
-    for (context, keys, levels) in cases {
+    for (context, keys, levels, expected) in cases {
         let mut fixture = Fixture::new(move |ui| {
             if levels {
                 let mut value = vec![Levels::identity(0.0..=255.0); 4];
@@ -180,17 +184,18 @@ fn the_channel_select_shows_the_key_of_each_entry() {
         let select = fixture.by_label("Channel").expect("the Channel select");
         fixture.click(&select);
         fixture.settle();
-        let shown: Vec<String> = fixture.texts().iter().map(|text| text.text.to_string()).collect();
-        let has = |key: &str| shown.iter().any(|text| text == key);
-        let expected = context.is_dialog() || keys.is_some();
-        for key in ["Alt+2", "Alt+3", "Alt+4", "Alt+5"] {
-            assert_eq!(
-                has(key),
-                expected,
-                "{key} beside its entry ({}, host keys {}, levels {levels}): {shown:?}",
-                if context.is_dialog() { "dialog" } else { "properties" },
-                keys.is_some()
-            );
+        let rows = fixture.by_role(Role::LIST_BOX_OPTION);
+        assert_eq!(rows.len(), CHANNELS.len());
+        for ((row, label), key) in rows.iter().zip(CHANNELS).zip(expected) {
+            assert_eq!(fixture.tree().name_of(row.node), Some(label), "the channels are in RGB order");
+            let shown: Vec<_> = fixture
+                .texts()
+                .iter()
+                .filter(|text| row.rect.contains(text.rect.center()))
+                .map(|text| text.text.as_str())
+                .filter(|text| DIALOG_KEYS.contains(text) || HOST_KEYS.contains(text))
+                .collect();
+            assert_eq!(shown.as_slice(), key.as_slice(), "the key beside {label} ({context:?}, host keys {}, levels {levels})", keys.is_some());
         }
     }
 }
@@ -200,13 +205,13 @@ fn the_channel_select_shows_the_key_of_each_entry() {
 #[command(prefix = "trialHostChannel", scope = "app")]
 #[non_exhaustive]
 enum HostChannel {
-    #[command(label = "Composite", default = "Alt+2")]
+    #[command(label = "Composite", default = "Alt+9")]
     Composite,
-    #[command(label = "First", default = "Alt+3")]
+    #[command(label = "First", default = "Alt+7")]
     First,
-    #[command(label = "Second", default = "Alt+4")]
+    #[command(label = "Second", default = "Alt+0")]
     Second,
-    #[command(label = "Third", default = "Alt+5")]
+    #[command(label = "Third", default = "Alt+8")]
     Third,
 }
 
