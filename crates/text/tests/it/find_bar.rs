@@ -152,7 +152,9 @@ fn the_previous_and_next_buttons_step_one_match() {
     let mut query = "the".to_owned();
     let mut options = FindOptions::default();
     let mut matches = FindMatches::new(0);
-    matches.set_page(0, vec![0..3, 10..13, 20..23]);
+    let ranges = vec![0..3, 10..13, 20..23];
+    let count = ranges.len();
+    matches.set_page(0, ranges);
     let mut fixture = Fixture::new(move |ui| {
         // The app shell's root is the app-scope instance the bar's step commands are routed to.
         Stack::new().command_scope(CommandScope::APP).show(ui, |ui, _| {
@@ -164,15 +166,15 @@ fn the_previous_and_next_buttons_step_one_match() {
     let button = |fixture: &Fixture, name: &str| {
         fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some(name)).expect("the button shows")
     };
-    let start = current.get();
-    let count = 3;
-    let at = |offset: usize| start.map(|start| (start + offset) % count);
+    let start = current.get().expect("a match is current");
+    // Exact indices are deliberate: "steps by exactly one" is the behaviour under test.
+    let at = |offset: usize| Some((start + offset) % count);
     let next = button(&fixture, "Find Next");
     press_release(&mut fixture, &next);
     assert_eq!(current.get(), at(1), "Find Next moved exactly one match on");
     let previous = button(&fixture, "Find Previous");
     press_release(&mut fixture, &previous);
-    assert_eq!(current.get(), start, "Find Previous moved exactly one match back");
+    assert_eq!(current.get(), Some(start), "Find Previous moved exactly one match back");
     press_release(&mut fixture, &previous);
     assert_eq!(current.get(), at(count - 1), "Find Previous from the start wraps to the last match");
 }

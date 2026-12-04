@@ -34,8 +34,8 @@ pub enum FindStep {
 pub struct FindBarOutput {
     /// The query or an option changed: search again ([`FindMatches::new`] from the current page).
     pub search: bool,
-    /// Enter, Shift+Enter, the arrows, the [`FindStep`] chords or the Previous and Next buttons: step through the matches (the bar already called
-    /// [`FindMatches::step`]); the app shows the current match.
+    /// Enter, Shift+Enter, the arrows, the [`FindStep`] chords or the Previous and Next buttons: step through the
+    /// matches (the bar already called [`FindMatches::step`]); the app shows the current match.
     pub stepped: bool,
     /// Esc in the field or the close button.
     pub closed: bool,
