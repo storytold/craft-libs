@@ -237,6 +237,16 @@ fn preset_browser_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A list of favourites and a user preset.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
 fn preset_browser_list_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    marks_list(ui, data, craft_theme::variant::Tone::Neutral)
+}
+
+/// Favourites marked in the attention tone (`PresetMark::on_tone`): FilmCraft's Preset Manager stars.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never, title = "List marks in a tone")]
+fn preset_browser_list_marks_toned(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    marks_list(ui, data, craft_theme::variant::Tone::Warn)
+}
+
+fn marks_list(ui: &mut Ui, data: &mut StoryData, tone: craft_theme::variant::Tone) -> StoryOutput {
     let marks = data.value("marks", vec![true, false, false]).clone();
     let rows = PresetSource::new(
         marks,
@@ -253,7 +263,7 @@ fn preset_browser_list_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let out = PresetBrowser::new("Presets", data.bind("marks_state", PresetState::<u32>::new()), &rows)
         .view_lock(PresetView::List)
         .toolbar(true)
-        .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
+        .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}").on_tone(tone))
         .show(ui);
     let marks = data.value("marks", vec![true, false, false]);
     for event in &out.events {
