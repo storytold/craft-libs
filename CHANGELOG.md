@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dwg
+
+- `acadrust` 0.6.6 now comes from the storytold/acadrust fork at tag `storytold/v0.6.6`
+  (upstream v0.6.6, otherwise unmodified) instead of crates.io, so fixes can be carried there and
+  sent upstream. Behaviour is unchanged.
+
+### Windowless root
+
+- Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
+  `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
+  and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs

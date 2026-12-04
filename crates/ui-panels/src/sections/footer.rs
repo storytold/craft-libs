@@ -359,7 +359,7 @@ impl<P: Clone + Send + Sync + 'static> Component for DropAction<P> {
         self.over = live && cx.dragging::<P>().is_some_and(|(payload, at)| cx.rect.contains(at) && (self.accepts)(&payload));
         let target = OnSlot { rect: cx.rect, live, accepts: &*self.accepts };
         self.dropped = cx.drop_target(&target);
-        self.mods = if self.dropped.is_some() { crate::runtime::pointer::frame(&cx.ctx).pick_mods } else { craft_keymap::Mods::NONE };
+        self.mods = if self.dropped.is_some() { crate::runtime::drag::drop_modifiers(&cx.ctx) } else { craft_keymap::Mods::NONE };
     }
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
@@ -485,6 +485,7 @@ pub struct FooterButton {
     disabled_reason: Option<Label>,
     tooltip: Option<Label>,
     stays_open: bool,
+    last: bool,
     armed_after: Option<f64>,
 }
 
@@ -520,6 +521,7 @@ impl FooterButton {
             disabled_reason: None,
             tooltip: None,
             stays_open: false,
+            last: false,
             armed_after: None,
         }
     }
@@ -573,6 +575,14 @@ impl FooterButton {
     #[must_use]
     pub fn disabled_reason(mut self, reason: impl Into<Label>) -> Self {
         self.disabled_reason = Some(reason.into());
+        self
+    }
+
+    /// Stands the button after the others in a column ([`FooterBar::column`], `ButtonPlace::Side`), whatever its role:
+    /// Cancel last, as in Word's list dialogs. A row ignores it. Tab follows the same order.
+    #[must_use]
+    pub const fn last(mut self) -> Self {
+        self.last = true;
         self
     }
 
@@ -817,7 +827,10 @@ impl FooterBar {
                 // Shows the buttons. With `base`, each takes its id from it (`member_id`); `measured` shows them only to
                 // measure the line, so no chord is held or taken.
                 let place = |ui: &mut Ui, shown: &mut Shown, base: Option<Id>, measured: bool| {
-                    for at in display_order(&roles, os == Os::Windows, column) {
+                    let mut order = display_order(&roles, os == Os::Windows, column);
+                    // Stable: the buttons that stand last keep their order after the rest.
+                    order.sort_by_key(|&at| column && buttons[at].last);
+                    for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
                             DialogRole::Accept => Variant::PRIMARY,
@@ -900,7 +913,9 @@ impl FooterBar {
         }
         let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { wraps: placement.wraps }));
         let inner = shown.inner.unwrap_or_default();
-        let mods = if inner.picked.is_some() || inner.dropped.is_some() {
+        let mods = if inner.dropped.is_some() {
+            crate::runtime::drag::drop_modifiers(ui.ctx())
+        } else if inner.picked.is_some() {
             crate::runtime::pointer::frame(ui.ctx()).pick_mods
         } else {
             craft_keymap::Mods::NONE

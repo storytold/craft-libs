@@ -330,7 +330,8 @@ impl<'a> RawDevelopPanel<'a> {
         let Self { mut settings, demosaic } = self;
         let words = Env::of(ui).words::<RawDevelopWords>();
         let defaults = RawDevelopSettings::default();
-        let shown = Stack::new().show(ui, |ui, root| {
+        // Across the Settings column, so the slider rows span it as the scope strip above them does.
+        let shown = Stack::new().fill_width().show(ui, |ui, root| {
             let Some(base) = settings.reborrow().read(root).and_then(|held| held.same().cloned()) else { return Pass::default() };
             let mut rows = Rows::new(&base, &defaults);
             section(&words.section_light, "light", true).show(ui, |ui, _| {
