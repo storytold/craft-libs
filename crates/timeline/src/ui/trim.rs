@@ -4,7 +4,6 @@
 pub(crate) mod stories;
 
 use craft_behavior::{IconId, Metrics, PartKey, PointerButton, PressPhase, Sense};
-use craft_theme::Variant;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
@@ -282,10 +281,11 @@ impl<'a> TrimMonitor<'a> {
                 }
             });
             Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-                // Play Around is one of the row's framed buttons, as the step buttons beside it are.
-                let mut play = IconButton::new(IconId::new(if playing_around { "pause" } else { "loop" }))
-                    .label(if playing_around { words.pause.clone() } else { words.play.clone() })
-                    .variant(Variant::SECONDARY);
+                // Play Around is one of the row's buttons, on the same face as the step buttons beside it: a button
+                // that shows its glyph and no caption, its name the accessible label.
+                let mut play = Button::new(if playing_around { words.pause.clone() } else { words.play.clone() })
+                    .icon(IconId::new(if playing_around { "pause" } else { "loop" }))
+                    .painted("");
                 if let Some(key) = key("playAround") {
                     play = play.automation_key(key);
                 }

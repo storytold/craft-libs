@@ -270,8 +270,12 @@ impl Component for LevelPlot<'_> {
                 1
             }
         };
+        // A hairline on a pixel's centre covers that one row of pixels; between two rows it would smear over both at
+        // half strength.
+        let ppp = cx.response.ctx.pixels_per_point().max(f32::EPSILON);
+        let on_pixel = |at: f32| ((at * ppp).floor() + 0.5) / ppp;
         for channel in 1..parts {
-            let x = plot.left() + plot.width() * channel as f32 / parts as f32;
+            let x = on_pixel(plot.left() + plot.width() * channel as f32 / parts as f32);
             draw.stroke(&PaintShape::Path(vec![pos2(x, plot.top()), pos2(x, plot.bottom())]), StrokeWidth::Hairline, style.ring);
         }
         let line = |value: f32, range: (f32, f32), label: String, right: Option<String>, color: StyleColor| {
@@ -282,7 +286,7 @@ impl Component for LevelPlot<'_> {
             if !(0.0..=1.0).contains(&fraction) {
                 return;
             }
-            let y = plot.bottom() - fraction * plot.height();
+            let y = on_pixel(plot.bottom() - fraction * plot.height());
             draw.stroke(&PaintShape::Path(vec![pos2(plot.left(), y), pos2(plot.right(), y)]), StrokeWidth::Hairline, color);
             text(&painter, rect, pos2(plot.left() - style.gap, y), &label, style.font, style.ring, true);
             if let Some(right) = right {

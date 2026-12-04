@@ -58,3 +58,49 @@ fn the_slip_frames_stand_on_one_black_plate_taller_than_they_are() {
         .collect();
     assert!(plates.iter().any(|plate| plate.height() > frames.height()), "a black plate holds the frames: {plates:?} around {frames:?}");
 }
+
+/// The ink each painted run of `text` is drawn in.
+fn inks_of(shapes: &[egui::Shape], text: &str) -> Vec<egui::Color32> {
+    let mut found = Vec::new();
+    let mut stack: Vec<&egui::Shape> = shapes.iter().collect();
+    while let Some(shape) = stack.pop() {
+        match shape {
+            egui::Shape::Text(run) if run.galley.job.text == text => {
+                let section = run.galley.job.sections.first().map(|section| section.format.color);
+                let ink = run.override_text_color.or(section.filter(|c| *c != egui::Color32::PLACEHOLDER)).unwrap_or(run.fallback_color);
+                found.push(ink);
+            }
+            egui::Shape::Vec(nested) => stack.extend(nested.iter()),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The four timecodes stand over their pictures, so they take the over-picture ink, lighter than the panel's text ink
+/// the clip's name is in (production's slip overlay writes them white), and the neighbours' match the new In and Out.
+#[trial]
+fn the_slip_timecodes_over_the_pictures_take_the_over_picture_ink() {
+    let mut fixture = Fixture::new(|ui| {
+        let frame = |time, name| SlipFrame::new(None, time, name);
+        SlipMonitor::new(
+            "Slip monitor",
+            frame("00:00:01:00", "Before"),
+            frame("00:00:02:00", "Clip"),
+            frame("00:00:03:00", "Clip"),
+            frame("00:00:04:00", "After"),
+        )
+        .automation_key("slipMonitor")
+        .show(ui);
+    });
+    fixture.room(vec2(600.0, 500.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let name = inks_of(&shapes, "Clip");
+    let name = *name.first().expect("the clip's name is painted");
+    let light = |c: egui::Color32| u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b());
+    let times: Vec<egui::Color32> =
+        ["00:00:01:00", "00:00:02:00", "00:00:03:00", "00:00:04:00"].iter().flat_map(|time| inks_of(&shapes, time)).collect();
+    assert_eq!(times.len(), 4, "each timecode is painted once: {times:?}");
+    assert!(times.iter().all(|ink| *ink == times[0]), "one ink for the four timecodes: {times:?}");
+    assert!(times[0] != name && light(times[0]) > light(name), "the timecodes read lighter than the name's text ink: {times:?} against {name:?}");
+}

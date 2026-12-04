@@ -69,6 +69,36 @@ fn a_level_plot_maps_its_range_and_is_named_by_its_kind() {
     }
 }
 
+/// A level plot's grid lines and the parade's channel dividers stand on pixel centres, so each hairline covers one row
+/// (or column) of pixels instead of smearing over two at half strength, at any plot height.
+#[trial]
+fn a_level_plots_grid_lines_stand_on_pixel_centres() {
+    for height in [301.0, 317.3] {
+        let mut fixture = Fixture::new(move |ui| {
+            let counts = [1; 48];
+            let frame = LevelFrame::new(&counts, 4, 4, 3, 0);
+            LevelPlot::new("Scope", frame, LevelScale::percent((0.0, 1.0), LevelCodes::Bits8)).show(ui);
+        });
+        fixture.room(vec2(400.3, height)).settle();
+        let rect = fixture.by_label(ScopeWords::default().parade.as_str()).expect("parade").rect;
+        let mut lines = 0;
+        for shape in fixture.frame_shapes().iter() {
+            let points: &[egui::Pos2] = match shape {
+                Shape::LineSegment { points, .. } => points,
+                Shape::Path(path) => &path.points,
+                _ => continue,
+            };
+            let [a, b] = points else { continue };
+            let across = (a.y - b.y).abs() < 0.01 && (a.x - b.x).abs() > rect.width() * 0.5;
+            let down = (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > rect.height() * 0.5;
+            let at = if across { a.y } else if down { a.x } else { continue };
+            lines += 1;
+            assert!(((at - at.floor()) - 0.5).abs() < 0.01, "a grid line at {at} stands between two pixel rows (plot height {height})");
+        }
+        assert!(lines > 10, "the grid and the dividers are drawn: {lines}");
+    }
+}
+
 /// The zone values the rig starts from: each zone at its index, in -100 to 100.
 fn start_values() -> ZoneValues {
     ZoneValues::new(vec![0.0, 1.0, 2.0, 3.0, 4.0])

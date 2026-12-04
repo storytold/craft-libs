@@ -88,8 +88,11 @@ pub struct SlipMonitorStyle {
     warn: StyleColor,
     bad: StyleColor,
     edge: StyleColor,
-    /// The ink of the new In and Out timecodes and the clip's name.
+    /// The ink of the clip's name.
     strong: StyleColor,
+    /// The ink of the four timecodes, which stand over the pictures: the ink text takes on a strong fill, as an
+    /// over-picture button's glyph does, so it reads on any frame in every theme.
+    over_picture: StyleColor,
     accent: StyleColor,
     line: f32,
     /// The room between the monitor's edge and its pictures and offset bar.
@@ -142,6 +145,7 @@ impl Component for SlipMonitor<'_> {
             bad: cx.tone(Tone::Bad),
             edge: cx.color(cx.tokens.color.text.muted),
             strong: cx.color(cx.tokens.color.text.normal),
+            over_picture: cx.color(cx.tokens.color.text.on_strong),
             accent: cx.tone(Tone::Accent),
             line: cx.tokens.typography.get(TypeRole::Heading).line_height,
             inset: cx.tokens.space.pad.control,
@@ -194,14 +198,10 @@ impl Component for SlipMonitor<'_> {
                 3 => HAlign::End,
                 _ => HAlign::Center,
             };
-            // The new In and Out read as the slip's result: strong, in the primary ink; the neighbours' as captions.
-            let run = if matches!(i, 1 | 2) {
-                TextRun::new(frame.timecode.as_str()).role(TypeRole::Heading).color(cx.style.strong)
-            } else {
-                TextRun::new(frame.timecode.as_str()).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color))
-            }
-            .align(align)
-            .elide();
+            // The new In and Out read as the slip's result, large; the neighbours' as captions. All four stand over their
+            // pictures, so they take the over-picture ink.
+            let role = if matches!(i, 1 | 2) { TypeRole::Heading } else { cx.style.caption.role };
+            let run = TextRun::new(frame.timecode.as_str()).role(role).color(cx.style.over_picture).align(align).elide();
             ui.draw().text(r, &run);
         }
         let gap = Rect::from_min_max(pos2(slots[0].right(), slots[0].top()), pos2(slots[3].left(), slots[1].top()));
