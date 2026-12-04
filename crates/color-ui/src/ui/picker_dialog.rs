@@ -31,7 +31,7 @@ use craft_ui::patterns::form_dialogs::{HostRequests, ResetFooter};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::Initial;
-use craft_ui::runtime::overlay::CloseReason;
+use craft_ui::runtime::overlay::{Backdrop, CloseReason};
 use craft_ui::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -1001,12 +1001,15 @@ impl StackDialog for ColorPickerDialog {
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
+        // While the screen eyedropper is active, the dialog keeps modal input blocking but drops its
+        // scrim so the OS screen sampler reads true pixels, not a dimmed composite.
         let shown = Dialog::new(title.clone())
             .opened(Bind::bound(open))
             .buttons(buttons)
             .button_place(place)
             .close_on_enter(true)
             .initial_focus(Initial::Keep)
+            .backdrop(if busy { Backdrop::None } else { Backdrop::Scrim })
             .roomy(true)
             .show(ui, |ui, cx| {
                 if let Some(canvas) = keep_open {
