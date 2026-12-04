@@ -45,3 +45,14 @@ fn frame_words_keep_their_meaning_through_a_save() {
     assert!(at(4).x == -2.0 && at(4).y == -3.0, "{:?}", at(4));
     assert_eq!(frames(&import(export(&d).as_bytes()).unwrap()), read);
 }
+
+#[test]
+fn an_inline_frame_is_not_a_frame_at_the_margin_offset_zero() {
+    let rtf = br"{\rtf1\ansi\pard\posx0\posyil\absw2000 Inline\par\pard\pvmrg\posx0\posy0\absw2000 Zero\par}";
+    let d = import(rtf).unwrap();
+    let read = frames(&d);
+    assert_ne!(read[0], read[1], "{read:?}");
+    assert_eq!(frames(&import(export(&d).as_bytes()).unwrap()), read);
+    let saved = export(&d);
+    assert!(saved.contains(r"\posyil") && saved.contains(r"\posy0"), "{saved}");
+}

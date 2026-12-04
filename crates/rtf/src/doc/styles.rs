@@ -90,8 +90,8 @@ impl Reader {
             "posyc" => f.y_align = align("center"),
             "posyb" => f.y_align = align("bottom"),
             "posyin" => f.y_align = align("inside"),
-            // Inline positioning is no alignment, and the offset is the line's own.
-            "posyil" => (f.y, f.y_align) = (0.0, None),
+            // Placed in the line of text: not the margin's offset 0, which `\posy0` is.
+            "posyil" => (f.y, f.y_align) = (0.0, align("inline")),
             "posyout" => f.y_align = align("outside"),
             "absw" => f.w = (twips != 0).then_some(points.abs()),
             "absh" => (f.h, f.h_exact) = ((twips != 0).then_some(points.abs()), twips < 0),

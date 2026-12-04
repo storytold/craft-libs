@@ -263,14 +263,14 @@ fn frame_words(frame: &craft_wordmodel::props::TextFrame) -> String {
             frame.x,
             "posx",
             "posnegx",
-            [("left", "posxl"), ("center", "posxc"), ("right", "posxr"), ("inside", "posxi"), ("outside", "posxo")],
+            &[("left", "posxl"), ("center", "posxc"), ("right", "posxr"), ("inside", "posxi"), ("outside", "posxo")][..],
         ),
         (
             &frame.y_align,
             frame.y,
             "posy",
             "posnegy",
-            [("top", "posyt"), ("center", "posyc"), ("bottom", "posyb"), ("inside", "posyin"), ("outside", "posyout")],
+            &[("top", "posyt"), ("center", "posyc"), ("bottom", "posyb"), ("inside", "posyin"), ("outside", "posyout"), ("inline", "posyil")][..],
         ),
     ];
     for (align, at, plain, negative, names) in aligned {
