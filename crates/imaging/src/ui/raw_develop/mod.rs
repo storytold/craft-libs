@@ -383,6 +383,7 @@ impl RawDevelopWorkspace {
         let event = EditEvent::set(Mixed::Same(self.settings.clone()), next.clone(), name, None);
         self.history.record(&event);
         self.settings = next;
+        self.white_balance_note = None;
         self.queued.push(RawDevelopEvent::Settings(Box::new(event)));
         true
     }
@@ -390,6 +391,7 @@ impl RawDevelopWorkspace {
     /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says.
     fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool) -> RawDevelopEvent {
         self.history.record(&event);
+        self.white_balance_note = None;
         match &event {
             EditEvent::Update { value, .. } => {
                 self.diagnostic = alt.then(|| diagnostic_of(&self.settings, value)).flatten().or(self.diagnostic);
@@ -417,6 +419,7 @@ impl RawDevelopWorkspace {
             return None;
         }
         self.diagnostic = None;
+        self.white_balance_note = None;
         let event = EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None);
         Some(RawDevelopEvent::Settings(Box::new(event)))
     }
@@ -852,16 +855,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         for action in actions.into_inner() {
             match action {
-                Action::Edit(event) => {
-                    self.white_balance_note = None;
-                    events.push(self.take_edit(*event, alt));
-                }
-                Action::Auto => {
-                    self.white_balance_note = None;
-                    self.run_auto(source, Arc::from(words.auto.as_str()));
-                }
+                Action::Edit(event) => events.push(self.take_edit(*event, alt)),
+                Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
-                Action::Step(_) => self.white_balance_note = None,
+                // Stepped above, before the pass's other actions.
+                Action::Step(_) => {}
                 // A refused spot changes nothing; its message is in the status line.
                 Action::Neutral(spot) => {
                     let _ = self.set_neutral(&ctx, source, spot);
