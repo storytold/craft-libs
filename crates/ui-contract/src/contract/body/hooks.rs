@@ -2403,11 +2403,14 @@ impl BodyHooks<'_> {
     }
 
     /// Whether the container has a footer under a body that may fill a bounded height: a layer, or a container that fills
-    /// the height of its room (a mixer's strip in a row as tall as its view). Its body is laid out before the footer
-    /// runs, so a body that fills the room takes the footer's height too, unless the run knows the footer from an
-    /// earlier one.
+    /// the height of a room that is a y-scrolling view's share (`scroll_room`: a mixer's strip in a row as tall as its
+    /// view), where its measured height is the scroll range. Its body is laid out before the footer runs, so a body that
+    /// fills the room takes the footer's height too, unless the run knows the footer from an earlier one. A container
+    /// that fills any other room (a panel) keeps its one measuring run: its real run places the footer at its foot,
+    /// and a second run would run its header's memoized views again.
     fn footed(&self) -> bool {
-        (overlay_of(&self.props).is_some() || self.sizing(&self.props).fills_height()) && self.props.footer.is_some() && self.room.y.is_finite()
+        let fills_scroll_share = self.scroll_room && self.sizing(&self.props).fills_height();
+        (overlay_of(&self.props).is_some() || fills_scroll_share) && self.props.footer.is_some() && self.room.y.is_finite()
     }
 
     /// The measuring run of a container with a footer under a body that may fill its height (`footed`, photocraft#16326):
