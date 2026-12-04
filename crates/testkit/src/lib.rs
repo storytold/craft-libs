@@ -71,6 +71,13 @@
 //! child process and talks to it over stdin and stdout, with a deadline on every wait and a length
 //! limit on every line it reads.
 //!
+//! Behind the `geom` feature (RFC-0030, decision 5) sit the vector kernel's test helpers:
+//! `strategies` (proptest strategies for points, rectangles, polygons, ellipses and whole
+//! paths) and `geom` (geometry assertions: approximate equality, curve sampling, Hausdorff
+//! distance). That feature alone pulls in `craft-geom`, `kurbo` and `proptest`; the default
+//! build depends on no craft-libs crate. The kernel crates take the feature from integration
+//! tests under `tests/` only.
+//!
 //! ### Epistemic Scope: What Source Guards Establish vs What They Cannot
 //!
 //! Source-level guards provide deterministic syntactic evidence about codebase structure.
@@ -94,6 +101,8 @@ pub mod deadline;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fixtures;
 pub mod fonts;
+#[cfg(feature = "geom")]
+pub mod geom;
 pub mod guards;
 pub mod hostile;
 #[cfg(feature = "image")]
@@ -110,6 +119,8 @@ pub mod sample_damage;
 pub mod serial;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod skip;
+#[cfg(feature = "geom")]
+pub mod strategies;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod temp;
 

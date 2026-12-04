@@ -170,7 +170,7 @@ pub struct SourcePlacement {
     /// x, y, width, height of the developed crop, relative to the active area.
     pub rect: [f64; 4],
     /// The EXIF orientation applied to the developed crop.
-    pub orientation: craft_geom::Orientation,
+    pub orientation: craft_crop_geom::Orientation,
 }
 
 impl SourcePlacement {
@@ -254,14 +254,14 @@ mod tests {
     #[test]
     fn placement_undoes_crop_and_orientation() {
         // the source is the right half of the active area, rotated 90° clockwise
-        let p = SourcePlacement { rect: [0.5, 0.0, 0.5, 1.0], orientation: craft_geom::Orientation::Rotate90 };
+        let p = SourcePlacement { rect: [0.5, 0.0, 0.5, 1.0], orientation: craft_crop_geom::Orientation::Rotate90 };
         // the oriented source's top-left came from the crop's bottom-left
         let (x, y) = p.active(0.0, 0.0);
         assert!((x - 0.5).abs() < 1e-12 && (y - 1.0).abs() < 1e-12, "{x} {y}");
         // its top-right came from the crop's top-left
         let (x, y) = p.active(1.0, 0.0);
         assert!((x - 0.5).abs() < 1e-12 && y.abs() < 1e-12, "{x} {y}");
-        let plain = SourcePlacement { rect: [0.0, 0.0, 1.0, 1.0], orientation: craft_geom::Orientation::Normal };
+        let plain = SourcePlacement { rect: [0.0, 0.0, 1.0, 1.0], orientation: craft_crop_geom::Orientation::Normal };
         assert_eq!(plain.active(0.25, 0.75), (0.25, 0.75));
     }
 }

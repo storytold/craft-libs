@@ -63,7 +63,7 @@ mod tests {
                 gamma: 1.0,
                 gains: vec![1.0, 3.0, 5.0, 7.0],
             },
-            placement: SourcePlacement { rect: [0.25, 0.25, 0.5, 0.5], orientation: craft_geom::Orientation::Rotate90 },
+            placement: SourcePlacement { rect: [0.25, 0.25, 0.5, 0.5], orientation: craft_crop_geom::Orientation::Rotate90 },
         };
         let source_uv = |x, y| match (x, y) {
             (2, 1) => Some((0.0, 0.0)),
