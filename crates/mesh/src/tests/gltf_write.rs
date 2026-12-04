@@ -819,7 +819,7 @@ fn a_rounded_rotation_matches_its_placement_at_a_large_scale_but_an_edit_does_no
     big(&mut s, [0.0, 0.0, h, h]);
     let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
     assert!(j["nodes"][1].get("matrix").is_none(), "an animated node keeps its parts");
-    assert_eq!(j["nodes"][1]["scale"], json!([100.0; 3]));
+    assert_eq!(j["nodes"][1]["scale"], json!([100.0, 100.0, 100.0]));
     // turned a thousandth of a radian apart from its parts: refused when animated
     let (sin, cos) = (0.0005_f64.sin(), 0.0005_f64.cos());
     let turned = [0.0, 0.0, h * cos + h * sin, h * cos - h * sin];
