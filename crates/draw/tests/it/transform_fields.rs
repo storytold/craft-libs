@@ -331,6 +331,16 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
 #[trial]
 fn column_order_tabs_through_position_then_size_without_moving_rows() {
     use craft_ui::testing::{access::focused_key, focus::AccessActionKind};
+    let labels = ["X position", "Y position", "Width", "Height", "Maintain aspect ratio", "Reference point"];
+    let mut baseline_row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut baseline_linked = true;
+    let mut baseline = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut baseline_row), START, Bind::bound(&mut baseline_linked))
+            .arrangement(FieldArrangement::PositionFirst)
+            .show(ui);
+    });
+    baseline.room(egui::vec2(400.0, 400.0)).settle();
+    let baseline_rects = labels.map(|name| baseline.by_label(name).unwrap_or_else(|| panic!("missing baseline {name}")).rect);
     let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
     let mut linked = true;
     let mut fixture = Fixture::new(move |ui| {
@@ -341,15 +351,13 @@ fn column_order_tabs_through_position_then_size_without_moving_rows() {
     fixture.room(egui::vec2(400.0, 400.0)).settle();
     let fields = ["X position", "Y position", "Width", "Height"].map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")));
     let [x, y, w, h] = fields;
-    assert!(x.rect.center().y < y.rect.center().y && w.rect.center().y < h.rect.center().y);
-    assert!(x.rect.right() <= w.rect.left() && y.rect.right() <= h.rect.left());
-    assert!((x.rect.top() - w.rect.top()).abs() <= 1.0, "X and W share the first row");
-    assert!((y.rect.top() - h.rect.top()).abs() <= 1.0, "Y and H share the second row");
-    assert!((x.rect.width() - w.rect.width()).abs() <= 1.0, "the field columns share the available width");
-    let link = fixture.by_label("Maintain aspect ratio").expect("link shows").rect;
-    let reference = fixture.by_label("Reference point").expect("reference shows").rect;
-    assert!(reference.right() <= x.rect.left() && w.rect.right() <= link.left());
-    assert!((link.center().y - (w.rect.top() + h.rect.bottom()) / 2.0).abs() <= 1.0, "link is centred across both rows");
+    for (name, expected) in labels.into_iter().zip(baseline_rects) {
+        let actual = fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")).rect;
+        assert!(
+            (actual.min - expected.min).length() <= 0.5 && (actual.max - expected.max).length() <= 0.5,
+            "{name} moved: baseline {expected:?}, column order {actual:?}"
+        );
+    }
     fixture.access(AccessActionKind::Focus, &x).settle();
     assert_eq!(focused_key(fixture.tree()), x.node);
     for field in [y, w, h] {
