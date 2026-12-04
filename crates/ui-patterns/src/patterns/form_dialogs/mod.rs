@@ -8,7 +8,7 @@ pub(crate) mod rows;
 
 pub use fields::{DialogFields, FieldValue};
 pub use param::{CustomContext, CustomRow, Enable, NumberUnit, Param, ParamKind, encode, open_fields, set_color_field};
-pub use rows::{ParamRows, ParamRowsOutput};
+pub use rows::{ParamRows, ParamRowsOutput, RadioLayout};
 pub use words::ParamWords;
 
 pub(crate) mod dialog;
@@ -23,7 +23,7 @@ pub use dialog::{
 };
 pub use form::{FormButtons, FormCx, FormDialog, FormDialogWords, FormOutput};
 pub use host_requests::{HostRequests, PreviewRequest};
-pub use path_row::{PathRow, PathRowOutput, PathRowWords};
+pub use path_row::{BrowseLook, PathRow, PathRowOutput, PathRowWords};
 pub use preview::{
     PagerStep, PagerUnit, PaneOverlay, PanePager, PreviewOutput, PreviewPane, PreviewPaneStyle, PreviewState, PreviewView, PreviewWords, PreviewZoom,
     PreviewZoomOutput,
@@ -62,8 +62,8 @@ pub(crate) mod new_document;
 // PLAN: decisions.md (files-2) asks for a `RasterMemory` re-export here; the type exists in no tree of this set, so files-w3 adds it with its definition.
 pub use new_document::{
     BACKGROUND_COLOR_KEY, BackgroundContents, BitDepth, CardCx, CardSource, ColorMode, ColorProfiles, DetailsCx, DocumentCard, DocumentOptions,
-    DocumentPreset, DocumentSettings, HostedNewDocument, NewDocumentDialog, NewDocumentOutput, NewDocumentPresetWords, NewDocumentResult,
-    NewDocumentWords, Orientation, PIXEL_ASPECTS, PresetCardLook, PresetCategory, RasterMemory, RasterSetup, SQUARE_PIXELS,
+    DocumentPreset, DocumentSettings, DocumentTabs, HostedNewDocument, NewDocumentDialog, NewDocumentOutput, NewDocumentPresetWords,
+    NewDocumentResult, NewDocumentWords, Orientation, PIXEL_ASPECTS, PresetCardLook, PresetCategory, RasterMemory, RasterSetup, SQUARE_PIXELS,
 };
 
 pub(crate) mod about;

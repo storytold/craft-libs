@@ -34,6 +34,7 @@ Grouped by gallery level, then shape, then name.
 | `SelectionOutline` | Leaf | `craft_ui_canvas::canvas_controls::outline` | Highlights over the selected shapes, in the host's colour (a layer's colour), else the overlay line colour |
 | `SmartGuides` | Leaf | `craft_ui_canvas::canvas_controls::smart_guides` | The alignment lines and distances an app shows while something moves (Smart Guides and Alt distances) |
 | `SourceMarker` | Leaf | `craft_ui_canvas::canvas_controls::brush::source_marker` | The clone source's crosshair at document point `at`: two arms through the view, a thin line over a thick halo |
+| `SpellingMarks` | Leaf | `craft_ui_canvas::canvas_controls::spelling_marks` | Maps document segments to screen spelling marks using the environment's mark style |
 | `StraightLinePreview` | Leaf | `craft_ui_canvas::canvas_controls::line_preview` | The Shift-click line from `from` (the end of the last stroke) to `to` (the pointer), both in document units |
 | `StrokeTrail` | Leaf | `craft_ui_canvas::canvas_controls::brush::trail` | The footprint of the stroke being painted, drawn from a [`CoverageMask`] as one textured quad over the mask's document rect |
 | `Text` | Leaf | `craft_ui_widgets::display::text` | Text in a type role (body by default) and a shade (normal by default), or in the colour of a tone |
@@ -189,6 +190,7 @@ Grouped by gallery level, then shape, then name.
 | `JobProgress` | Pattern | `craft_ui_panels::dialog::job_progress` | Modal progress window for a running job: a progress bar (or an indeterminate one), counts and the percentage, the queued line, and Cancel (and Hide, when `can_hide`) |
 | `ListManager` | Pattern | `craft_ui_patterns::patterns::form_dialogs::list_manager` | A named list with a name box and a column of action buttons (after Excel's Macros dialog) |
 | `MetadataTable` | Pattern | `craft_ui_widgets::table::metadata` | A key and value table in groups: a search field over the rows keeps the fields whose name or value matches the typed text, and a check column marks the keys the app shows as columns |
+| `MissingPackBar` | Pattern | `craft_ui_patterns::patterns::language_packs` | The bar that offers the Language pack a document needs: an info notice (a bad one while `error` is set) with the app's `message`, Install (and the size) or Get Language Pack, a close button, and, while the work runs, its progress |
 | `ModifierKeysPanel` | Pattern | `craft_ui_patterns::patterns::panels::modifier_keys` | A panel of latching modifier-key toggles: a press on one holds that modifier for the next click or key |
 | `NamedPresetRow` | Pattern | `craft_ui_patterns::patterns::presets::named` | A preset picker with the commands that make, rename and delete presets |
 | `NavigateBar` | Pattern | `craft_ui_canvas::canvas::navigate::bar` | The options of a navigation tool (Zoom, Rotate View, Hand), shown as children of the app's options bar, as in Photoshop |
