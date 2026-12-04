@@ -189,7 +189,8 @@ pub struct LayerInfo {
     /// Background, where Cmd-click is a plain click.
     pub thumb_loads_selection: bool,
     /// The mark in the layer thumbnail's corner that tells a smart object or a shape layer from a
-    /// pixel layer, whose pictures look alike; the app picks which layers carry one.
+    /// pixel layer, whose pictures look alike; the app picks which layers carry one. A frame's row shows the frame
+    /// badge on its shape cell and this badge, its content's, on the content cell.
     pub thumb_badge: Option<ThumbBadge>,
     /// The app's own words, added to the row's description for a screen reader.
     pub description: Option<String>,
@@ -330,7 +331,7 @@ pub enum LayerKind {
     Object,
     /// A frame (PhotoCraft's Frame tool): one row with two thumbnails, the frame's shape
     /// ([`LayerPart::FrameShape`]) and its content ([`LayerPart::FrameContent`]); targeting
-    /// [`LayerPart::Pixels`] targets both. The app lists no children under it.
+    /// [`LayerPart::Pixels`] targets both, marked on the shape cell. The app lists no children under it.
     Frame,
     /// A VectorCraft layer or sublayer: the `folder` glyph.
     Layer,

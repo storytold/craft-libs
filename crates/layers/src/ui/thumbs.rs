@@ -11,10 +11,11 @@
 //! | `Mask` | the mask as opaque grey | the canvas |
 //! | `VectorMask` | white where it reveals, grey 128 where it hides (128 + 127 v); disabled masks still show their shape | the canvas |
 //! | `SmartFilterMask` | as `Mask` | the canvas |
+//! | `Pixels` of a frame | the frame's shape over the document, as `VectorMask` shows one; `Blank` leaves grey 128 | the canvas |
 //! | `FrameContent` | a frame's content (its placed layer), as `Pixels` shows a layer; `Blank` for an empty frame | `contents` |
 //!
 //! Groups, adjustments and type layers answer [`ThumbRender::Blank`](craft_ui::primitives::textures::ThumbRender::Blank)
-//! and the row paints their kind tile; solid and gradient fills answer a small `Ready` picture.
+//! and the row paints their kind tile (an empty frame's content cell is plain white); solid and gradient fills answer a small `Ready` picture.
 //! The revision covers pixels only, so a selection-only step keeps the thumbnails.
 
 use super::tree::LayerPart;

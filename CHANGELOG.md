@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers
+
+- A frame row's shape cell shows its picture (grey until it comes) with the frame badge in the corner; an empty
+  frame's content cell is a plain white placeholder, and a filled one carries `LayerInfo::thumb_badge`. A frame
+  targeted as a whole is marked on its shape cell (storytold/photocraft#20356).
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
