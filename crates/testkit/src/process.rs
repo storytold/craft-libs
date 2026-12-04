@@ -480,6 +480,10 @@ fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitSta
 /// The deadline is checked before each look at the child. An exit seen after a clock sample that
 /// was still before the deadline is a success, even when the deadline passes between that sample
 /// and the look; an exit first looked for after a sample past the deadline is a timeout.
+///
+/// A sample is past the deadline when it compares greater. `checked_duration_since` does not decide
+/// this: on Windows it returns zero instead of `None` for an instant later than the deadline by up
+/// to the performance counter's resolution.
 fn wait_for_exit_with_clock(
     child: &mut Child,
     deadline: Option<Instant>,
@@ -489,16 +493,17 @@ fn wait_for_exit_with_clock(
 ) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
-        let left = deadline.map(|deadline| deadline.checked_duration_since(now()));
-        if left == Some(None) {
+        let sample = now();
+        if deadline.is_some_and(|deadline| sample > deadline) {
             return Err(None);
         }
+        let left = deadline.map(|deadline| deadline.saturating_duration_since(sample));
         match exit(child) {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
             Err(e) => return Err(Some(e)),
         }
-        sleep(left.flatten().map_or(pause, |left| left.min(pause)));
+        sleep(left.map_or(pause, |left| left.min(pause)));
         pause = (pause * 2).min(Duration::from_millis(50));
     }
 }
