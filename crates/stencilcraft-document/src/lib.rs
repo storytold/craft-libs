@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 pub mod production;
 pub use metadata::{LibraryIndex, LibraryTrashEntry, MAX_RECENT_FILES, RecentFiles};
 pub use production::{
-    CombineOp, FillGradient, FillPattern, GroupKind, MAX_PATTERN_DATA, Operation, OperationKind, OperationSettings, PATTERN_TILE_MM, Process,
-    SendAssign, ShapeProduction, SourceGroup, Strategy, Tab,
+    CombineOp, DitherMethod, FillGradient, FillPattern, GroupKind, MAX_PATTERN_DATA, Operation, OperationKind, OperationSettings, PATTERN_TILE_MM,
+    Process, RasterMode, RasterSettings, SendAssign, ShapeProduction, SourceGroup, Strategy, SweepSettings, Tab,
 };
 
 /// Native format identity and supported version, defined by the shared wire-format crate.
@@ -460,8 +460,12 @@ impl Document {
         next
     }
 
-    /// The operation whose members contain shape `id`, first in pass order.
+    /// The operation whose members contain shape `id`, first in pass order. Image ids are
+    /// never shapes, so they have no operation here.
     pub fn operation_of_shape(&self, id: u64) -> Option<&Operation> {
+        if self.images.iter().any(|image| image.id == id) {
+            return None;
+        }
         self.operations.iter().find(|o| o.members.contains(&id))
     }
 
@@ -495,14 +499,31 @@ impl Document {
     /// first-seen order within each layer and operation.
     pub fn prune_members(&mut self) {
         let live: std::collections::BTreeSet<u64> = self.shapes.iter().map(|s| s.id).collect();
+        let images: std::collections::BTreeSet<u64> = self.images.iter().map(|i| i.id).collect();
         for layer in &mut self.layers {
             let mut seen = std::collections::BTreeSet::new();
             layer.members.retain(|id| live.contains(id) && seen.insert(*id));
         }
         for op in &mut self.operations {
+            let valid = if op.effective_strategy() == Strategy::Raster { &images } else { &live };
             let mut seen = std::collections::BTreeSet::new();
-            op.members.retain(|id| live.contains(id) && seen.insert(*id));
+            op.members.retain(|id| valid.contains(id) && seen.insert(*id));
         }
+    }
+
+    /// Members that would fail validation if `op_id` had `settings`: shape ids for every
+    /// strategy except Raster, image ids for Raster. Unknown operations have none.
+    pub fn incompatible_members(&self, op_id: u64, settings: &OperationSettings) -> Vec<u64> {
+        let Some(op) = self.operations.iter().find(|op| op.id == op_id) else {
+            return Vec::new();
+        };
+        let strategy = settings.strategy.unwrap_or_else(|| op.kind.strategy());
+        let valid: std::collections::BTreeSet<u64> = if strategy == Strategy::Raster {
+            self.images.iter().map(|image| image.id).collect()
+        } else {
+            self.shapes.iter().map(|shape| shape.id).collect()
+        };
+        op.members.iter().copied().filter(|id| !valid.contains(id)).collect()
     }
 
     /// Allocates the next shape id, stores the shape once in `self.shapes`, and records
@@ -603,15 +624,19 @@ impl Document {
                 }
             }
         }
+        let image_ids: std::collections::BTreeSet<u64> = self.images.iter().map(|image| image.id).collect();
         let mut op_ids = std::collections::BTreeSet::new();
         for (i, op) in self.operations.iter().enumerate() {
             if !op_ids.insert(op.id) {
                 return Err(DocError::Model(format!("operation {}: duplicate id {}", i, op.id)));
             }
+            let raster = op.effective_strategy() == Strategy::Raster;
             let mut seen = std::collections::BTreeSet::new();
             for id in &op.members {
-                if !ids.contains(id) {
-                    return Err(DocError::Model(format!("operation {i} ({}): member {id} is not a shape", op.name)));
+                let known = if raster { image_ids.contains(id) } else { ids.contains(id) };
+                if !known {
+                    let kind = if raster { "an image" } else { "a shape" };
+                    return Err(DocError::Model(format!("operation {i} ({}): member {id} is not {kind}", op.name)));
                 }
                 if !seen.insert(*id) {
                     return Err(DocError::Model(format!("operation {i} ({}): duplicate member {id}", op.name)));
