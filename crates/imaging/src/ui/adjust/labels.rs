@@ -54,6 +54,7 @@ craft_ui::words! {
         gamma_correction: "adjust.gammaCorrection" = "Gamma Correction";
         vibrance: "adjust.vibrance" = "Vibrance";
         saturation: "adjust.saturation" = "Saturation";
+        range_tip: template "adjust.rangeTip" = "Minimum: {min}, Maximum: {max}";
         threshold_level: "adjust.thresholdLevel" = "Threshold Level";
         histogram: "adjust.histogram" = "Histogram";
 

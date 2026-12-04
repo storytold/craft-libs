@@ -16,6 +16,7 @@ use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _,
 use craft_ui::form::{FieldGroup, SliderField};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft_ui::style::DataColor;
+use craft_ui::text::UnitPlacement;
 use craft_ui::value_drag::TrackFace;
 use egui::{Response, Ui};
 
@@ -55,12 +56,24 @@ pub struct AdjustField {
     pub track: AdjustTrack,
     /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
     pub unreadable: Option<f64>,
+    /// A range hint for a row that displays a signed, unitless number.
+    signed_unitless_tooltip: Option<Label>,
 }
 
 impl AdjustField {
     /// A row with a plain track, no unit and the range's own step.
     pub fn new(key: &'static str, label: impl Into<Label>, range: RangeInclusive<f64>, default: f64) -> Self {
-        Self { key, label: label.into(), range, default, unit_kind: None, step: None, track: AdjustTrack::Plain, unreadable: None }
+        Self {
+            key,
+            label: label.into(),
+            range,
+            default,
+            unit_kind: None,
+            step: None,
+            track: AdjustTrack::Plain,
+            unreadable: None,
+            signed_unitless_tooltip: None,
+        }
     }
 
     /// What the number counts.
@@ -127,6 +140,9 @@ impl AdjustField {
                 .or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
             slider = slider.number_codec(codec);
         }
+        if let Some(tooltip) = &self.signed_unitless_tooltip {
+            slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip.clone());
+        }
         match &self.track {
             AdjustTrack::Colors(stops) if context.dynamic_color_sliders() => slider.track_face(TrackFace::new(ToneRamp::new(stops))),
             _ => slider,
@@ -149,6 +165,18 @@ impl AdjustField {
             AdjustField::new("vibrance", words.vibrance.clone(), -100.0..=100.0, 0.0).unit_kind(UnitKind::Percent),
             AdjustField::new("saturation", words.saturation.clone(), -100.0..=100.0, 0.0).unit_kind(UnitKind::Percent),
         ]
+    }
+
+    /// Vibrance and Saturation for Properties: show signed values without a unit and put the range on the field and
+    /// slider tooltips. The values and the percent input syntax are the same as in [`Self::vibrance`].
+    pub fn vibrance_properties(words: &AdjustWords) -> Vec<AdjustField> {
+        let mut fields = Self::vibrance(words);
+        for field in &mut fields {
+            let min = field.range.start().to_string();
+            let max = field.range.end().to_string();
+            field.signed_unitless_tooltip = Some(words.range_tip.fill(&[("min", &min), ("max", &max)]).into());
+        }
+        fields
     }
 
     /// Posterize's row: Levels 2..255, default 4; key `levels`.

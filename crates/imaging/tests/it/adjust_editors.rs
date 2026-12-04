@@ -6,11 +6,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
-use craft_imaging::ui::adjust::{AdjustSession, HueRangeValue, HueSaturation, HueSaturationEditor};
+use craft_imaging::ui::adjust::{
+    AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, HueRangeValue, HueSaturation, HueSaturationEditor,
+};
 use craft_theme::Srgba;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role};
-use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use craft_ui::runtime::env::Env;
+use craft_ui::testing::{Fixture, Target, trial};
+use egui::{Event, Key, Modifiers, Pos2, vec2};
 
 // ---------------------------------------------------------------------------------------------
 // Hue/Saturation
@@ -153,6 +157,75 @@ fn an_edited_range_shows_before_and_after() {
 
 // ---------------------------------------------------------------------------------------------
 // The slider table and the session
+
+const VIBRANCE_RANGE_TIP: &str = "Minimum: -100, Maximum: 100";
+
+fn vibrance(properties: bool) -> (Fixture, Rc<RefCell<Vec<f64>>>) {
+    let value = Rc::new(RefCell::new(vec![21.0, -13.0]));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let words = Env::of(ui).words::<AdjustWords>();
+        let fields = if properties { AdjustField::vibrance_properties(&words) } else { AdjustField::vibrance(&words) };
+        let context = if properties { AdjustContext::properties(true) } else { AdjustContext::dialog(true) };
+        AdjustSliders::new("Vibrance adjustment", &fields, Bind::bound(&mut *held.borrow_mut())).context(context).show(ui);
+    });
+    fixture.room(vec2(420.0, 250.0)).settle();
+    (fixture, value)
+}
+
+fn control(fixture: &Fixture, role: Role, name: &str) -> Target {
+    fixture.by_role(role).into_iter().find(|part| fixture.tree().name_of(part.node) == Some(name)).unwrap_or_else(|| panic!("the {name} {role:?}"))
+}
+
+fn shows_range_tip(fixture: &mut Fixture, at: Pos2) -> bool {
+    fixture.frame(vec![Event::PointerGone]).advance(DELAY).settle();
+    fixture.frame(vec![Event::PointerMoved(at)]).advance(DELAY).settle();
+    fixture.texts().iter().any(|run| run.text == VIBRANCE_RANGE_TIP)
+}
+
+#[trial]
+fn vibrance_properties_display_signed_unitless_values_and_accept_percent_input() {
+    let (mut fixture, value) = vibrance(true);
+    for (name, text) in [("Vibrance", "+21"), ("Saturation", "-13")] {
+        let field = control(&fixture, Role::SPIN_BUTTON, name);
+        assert_eq!(fixture.tree().value_of(field.node), Some(text));
+        assert!(fixture.texts().iter().any(|run| field.rect.contains(run.rect.center()) && run.text == text));
+        assert!(!fixture.texts().iter().any(|run| field.rect.contains(run.rect.center()) && run.text.contains('%')));
+    }
+    for (name, input) in [("Vibrance", "0"), ("Saturation", "21%")] {
+        let field = control(&fixture, Role::SPIN_BUTTON, name);
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(input).key(Key::Enter, Modifiers::NONE).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(*value.borrow(), [0.0, 21.0]);
+    for (name, text) in [("Vibrance", "0"), ("Saturation", "+21")] {
+        let field = control(&fixture, Role::SPIN_BUTTON, name);
+        assert_eq!(fixture.tree().value_of(field.node), Some(text));
+    }
+}
+
+#[trial]
+fn vibrance_properties_range_tip_is_on_each_control_and_not_its_caption() {
+    let (mut fixture, _) = vibrance(true);
+    for name in ["Vibrance", "Saturation"] {
+        let caption = fixture.texts().iter().find(|run| run.text == name).expect("the row caption").rect.center();
+        assert!(!shows_range_tip(&mut fixture, caption), "{name} caption");
+        for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+            let part = control(&fixture, role, name);
+            assert_eq!(fixture.tree().description_of(part.node), Some(VIBRANCE_RANGE_TIP));
+            assert!(shows_range_tip(&mut fixture, part.rect.center()), "{name} {role:?}");
+        }
+    }
+
+    let (mut legacy, _) = vibrance(false);
+    let field = control(&legacy, Role::SPIN_BUTTON, "Vibrance");
+    assert!(legacy.tree().value_of(field.node).is_some_and(|value| value.contains('%') && !value.starts_with('+')));
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let part = control(&legacy, role, "Vibrance");
+        assert!(!shows_range_tip(&mut legacy, part.rect.center()), "existing {role:?}");
+    }
+}
 
 /// Tracked, edited, Reset: the start settings; Reset again: the defaults; a pass without tracking or another target
 /// takes the committed settings anew.
