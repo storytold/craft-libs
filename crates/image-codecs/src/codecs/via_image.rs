@@ -207,6 +207,12 @@ pub(crate) fn decode(f: Format, bytes: &[u8], limits: &Limits) -> Result<Image, 
     let mut img = from_dynamic(f, dynimg)?;
     img.icc = icc;
     img.meta.exif = exif;
+    // QOI's informational colour-space byte distinguishes sRGB
+    // from linear samples without describing the linear primaries.
+    // https://qoiformat.org/qoi-specification.pdf
+    if f == Format::Qoi && bytes.get(13) == Some(&1) {
+        img.cicp = Some(crate::cicp::Cicp { primaries: 2, transfer: crate::cicp::Cicp::TRANSFER_LINEAR, matrix: 0, full_range: true });
+    }
     if f == Format::Gif {
         img.warnings.extend(gif_more_frames(bytes));
     }
@@ -369,7 +375,17 @@ pub(crate) fn encode(f: Format, src: &Image, plan: Plan, opts: &EncodeOptions) -
     if let Some(color) = color {
         let mut cursor = Cursor::new(Vec::new());
         image::write_buffer_with_format(&mut cursor, img.data(), img.width(), img.height(), color, fmt).map_err(|e| CodecError::encode(f, e))?;
-        return Ok(cursor.into_inner());
+        let mut bytes = cursor.into_inner();
+        // An ICC profile takes precedence over CICP. Only describe
+        // samples as linear when their effective metadata says so.
+        if f == Format::Qoi
+            && img.icc.is_none()
+            && img.cicp.is_some_and(|c| c.transfer == crate::cicp::Cicp::TRANSFER_LINEAR && c.matrix == 0 && c.full_range)
+        {
+            let colorspace = bytes.get_mut(13).ok_or_else(|| CodecError::encode(f, "missing QOI colour-space field"))?;
+            *colorspace = 1;
+        }
+        return Ok(bytes);
     }
     let dynimg = to_dynamic(&img)?;
     let mut cursor = Cursor::new(Vec::new());
