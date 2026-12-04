@@ -241,3 +241,111 @@ fn clipped_commands_follow_replayed_inner_clips() {
         check_replayed_command_visibility(true, audit_mode, true);
     }
 }
+
+/// Expanding a surrounding clip that initially fits a command
+/// exactly must not change its registration or break replay auditing.
+#[trial]
+fn an_exact_fit_command_clip_can_expand_during_replay() {
+    use craft_ui::testing::audit_replays;
+
+    let command = CommandRef::from(Bound::Apply);
+    let room = Rect::from_min_size(Pos2::new(30.0, 40.0), Vec2::new(250.0, 80.0));
+
+    let new_frames = |audit: bool| {
+        let mut frames = Frames::new();
+        frames.ctx.disable_accesskit();
+        frames.screen(Vec2::new(400.0, 300.0));
+        audit_replays(&frames.ctx, audit);
+        frames
+    };
+
+    let draw = |frames: &mut Frames, clip: Rect| {
+        frames.frame(vec![], |ui| {
+            in_region(ui, room, |ui| {
+                let outer = ui.clip_rect();
+                ui.set_clip_rect(clip);
+
+                assert_eq!(ui.clip_rect(), clip, "the requested clip must reach the memoized view",);
+
+                MemoView::new("exact-fit-command", Leaves { count: 1 }, leaves).show(ui);
+
+                ui.set_clip_rect(outer);
+            });
+        });
+    };
+
+    let state = |frames: &Frames| {
+        let count = commands::shown_commands(&frames.ctx).iter().filter(|shown| shown.as_ref() == &command).count();
+
+        let rect = commands::shown(&frames.ctx, &command).map(|shown| shown.rect);
+
+        (count, rect)
+    };
+
+    // Obtain the actual component rectangle independently.
+    let mut calibration = new_frames(false);
+
+    for _ in 0..4 {
+        draw(&mut calibration, room);
+    }
+
+    let (count, rect) = state(&calibration);
+    assert_eq!(count, 1);
+
+    let exact = rect.expect("the visible command has a rectangle");
+
+    assert!(exact.is_positive());
+
+    let expanded = exact.expand(8.0);
+
+    println!("EXACT_FIT_GEOMETRY | exact={exact:?} expanded={expanded:?}",);
+
+    // First establish the unaudited behaviour and replay eligibility,
+    // independently of the audited scenario.
+    for audit in [false, true] {
+        let mut frames = new_frames(audit);
+
+        for _ in 0..5 {
+            draw(&mut frames, exact);
+        }
+
+        assert_eq!(state(&frames), (1, Some(exact)), "the command must be wholly visible in its exact-fit clip",);
+
+        let settled = last_frame_memo_runs(&frames.ctx);
+
+        assert!(
+            settled.iter().any(|(name, _, run)| { name.ends_with("Leaves") && *run == MemoRun::Replayed }),
+            "the initial exact-fit view must settle: {settled:?}",
+        );
+
+        println!(
+            "EXACT_FIT_EXPANSION | audit={audit} \
+             initial={:?} settled={settled:?}",
+            state(&frames),
+        );
+
+        // Expand only the surrounding clip; the room and command
+        // geometry remain unchanged.
+        draw(&mut frames, expanded);
+
+        let runs = last_frame_memo_runs(&frames.ctx);
+
+        println!(
+            "EXACT_FIT_RESULT | audit={audit} \
+             state={:?} runs={runs:?}",
+            state(&frames),
+        );
+
+        assert!(
+            runs.iter().any(|(name, _, run)| { name.ends_with("Leaves") && *run == MemoRun::Replayed }),
+            "the expanded clip must actually replay: {runs:?}",
+        );
+
+        assert_eq!(state(&frames), (1, Some(exact)));
+
+        let mut fresh = new_frames(audit);
+        draw(&mut fresh, expanded);
+
+        assert_eq!(state(&frames), state(&fresh), "replayed and fresh command registrations must agree",);
+    }
+}
