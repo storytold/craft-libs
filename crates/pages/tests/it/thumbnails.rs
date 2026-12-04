@@ -2,9 +2,11 @@
 //! move; an Organize check toggles its page.
 
 use craft_behavior::{Selection, SelectionChange};
+use craft_pages::ui::PageSource;
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
 use craft_pages::ui::{PageThumbnails, ThumbnailArrangement, ThumbnailEvent, moved_page};
 use craft_ui::contract::{ReorderMove, Role, Show as _};
+use craft_ui::primitives::textures::{FakeThumbSource, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft_ui::testing::{Fixture, trial};
 use egui::vec2;
 use std::cell::RefCell;
@@ -429,10 +431,45 @@ fn strip_picks_stay_beside_the_current_page() {
     assert_eq!(current.get(), 1, "a Shift-click does not go to the page");
 }
 
-/// The frame of the unselected second page of a two-page grid in `arrangement`, and the colour of
-/// the panel the grid lies on.
-fn frame_of_second_page(arrangement: ThumbnailArrangement) -> (egui::epaint::RectShape, egui::Color32) {
-    let pages = DemoPages::new(2);
+/// Two pages of `width` by `height` points, their pictures rendered in that shape.
+struct SizedPages {
+    fake: FakeThumbSource<usize>,
+    width: u16,
+    height: u16,
+}
+
+impl SizedPages {
+    fn new(width: u16, height: u16) -> Self {
+        SizedPages { fake: FakeThumbSource::new().aspect(u32::from(width), u32::from(height)), width, height }
+    }
+}
+
+impl ThumbSource<usize> for SizedPages {
+    fn revision(&self, key: &usize, request: &ThumbRequest) -> Revision {
+        self.fake.revision(key, request)
+    }
+
+    fn render(&self, key: &usize, request: &ThumbRequest) -> ThumbRender {
+        self.fake.render(key, request)
+    }
+}
+
+impl PageSource for SizedPages {
+    fn page_count(&self) -> usize {
+        2
+    }
+
+    fn page_size(&self, _: usize) -> kurbo::Size {
+        kurbo::Size::new(f64::from(self.width), f64::from(self.height))
+    }
+}
+
+/// The frame and the paper of the unselected second page of a two-page grid in `arrangement`, and the colour of the
+/// panel the grid lies on.
+fn frame_of_second_page(
+    pages: impl PageSource + 'static,
+    arrangement: ThumbnailArrangement,
+) -> (egui::epaint::RectShape, egui::epaint::RectShape, egui::Color32) {
     let mut picked = Selection::default();
     let panel = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
     let seen = Rc::clone(&panel);
@@ -452,22 +489,45 @@ fn frame_of_second_page(arrangement: ThumbnailArrangement) -> (egui::epaint::Rec
         .collect();
     // The picture is the biggest painted fill in the tile; the frame is a visible line stroked round it (not a
     // check box's edge or the selection border, which is clear at rest).
-    let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).expect("the picture");
+    let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned().expect("the picture");
     let frame = rects
         .iter()
         .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.contains_rect(paper.rect))
         .cloned()
         .expect("a visible line round the picture");
-    (frame, panel.get())
+    (frame, paper, panel.get())
 }
 
-/// An unselected thumbnail is framed at rest: a line is stroked round its picture that shows against the panel, so a
-/// white page stays outlined on a light panel instead of fading into it. Both the strip and Organize.
+/// An unselected thumbnail is framed at rest: a line is stroked round its picture that shows against the panel and
+/// against the paper, so a white page stays outlined on a light panel instead of fading into it. Both the strip and
+/// Organize.
 #[trial]
 fn an_unselected_thumbnail_is_framed_at_rest() {
     for arrangement in [ThumbnailArrangement::Strip, ThumbnailArrangement::Organize] {
-        let (frame, panel) = frame_of_second_page(arrangement);
+        let (frame, paper, panel) = frame_of_second_page(DemoPages::new(2), arrangement);
         assert!(frame.stroke.color != panel, "{arrangement:?}: the line differs from the panel it lies on: {frame:?} / {panel:?}");
+        assert!(frame.stroke.color != paper.fill, "{arrangement:?}: the line differs from the paper it frames: {frame:?} / {paper:?}");
+    }
+}
+
+/// Organize gives every page the same portrait cell, but a page's picture is only as large as it fits: the frame
+/// hugs that page on all four sides, for a tall page (A4) and a wide one, with no empty band between line and paper.
+#[trial]
+fn the_organize_frame_hugs_the_page_it_frames() {
+    for (width, height) in [(595, 842), (842, 595)] {
+        let (frame, paper, _) = frame_of_second_page(SizedPages::new(width, height), ThumbnailArrangement::Organize);
+        let off = [
+            frame.rect.left() - paper.rect.left(),
+            frame.rect.top() - paper.rect.top(),
+            frame.rect.right() - paper.rect.right(),
+            frame.rect.bottom() - paper.rect.bottom(),
+        ];
+        assert!(
+            off.iter().all(|gap| gap.abs() <= 1.0),
+            "{width}x{height}: the frame {:?} hugs the paper {:?} (off by {off:?})",
+            frame.rect,
+            paper.rect
+        );
     }
 }
 

@@ -17,7 +17,7 @@ use crate::contract::{
 };
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
-use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap, fit_rect};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
@@ -191,20 +191,18 @@ pub(super) struct AroundPicture {
 }
 
 impl AroundPicture {
-    #[allow(clippy::too_many_arguments)]
     fn of(
         cx: &StyleCx<'_>,
         card: bool,
         text: CardText,
         caption_type: CaptionType,
         regular_card_padding: bool,
-        action_place: TileActionPlace,
+        look: PictureLook,
         name_lines: u8,
-        edge: PictureEdge,
     ) -> AroundPicture {
-        let ring = ring_stands_off(edge, action_place);
+        let (action_place, ring) = (look.action_place, ring_stands_off(look.edge, look.action_place));
         let around = |place: CaptionPlace, detail: bool| {
-            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding, name_lines, ring);
+            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding, name_lines).with_ring(cx, ring);
             let mut around = sizes.around(place, detail);
             if action_place == TileActionPlace::Band {
                 around.start = sizes.glyph + sizes.column(place);
@@ -237,6 +235,13 @@ impl AroundPicture {
     }
 }
 
+/// How a grid draws its tiles' pictures: where the actions go and how the picture's edge looks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PictureLook {
+    pub(super) action_place: TileActionPlace,
+    pub(super) edge: PictureEdge,
+}
+
 /// Whether a selection ring stands off the picture: a framed picture's does, but a band tile shows its selection round
 /// the whole tile.
 fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
@@ -246,7 +251,6 @@ fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
 impl Sizes {
     /// The sizes of a tile with its caption in `place`. A bare tile keeps only the room its selection ring draws in, so
     /// a grid packs bare tiles close.
-    #[allow(clippy::too_many_arguments)]
     fn of(
         cx: &StyleCx<'_>,
         card: bool,
@@ -255,7 +259,6 @@ impl Sizes {
         place: CaptionPlace,
         regular_card_padding: bool,
         plain_lines: u8,
-        ring: bool,
     ) -> Sizes {
         let (tokens, control) = (cx.tokens, cx.control());
         let line = tokens.typography.get(TypeRole::Caption).line_height;
@@ -277,7 +280,7 @@ impl Sizes {
             text,
             inset,
             tight: tokens.space.gap.tight,
-            ring_out: if ring { tokens.space.gap.tight + tokens.stroke.thick } else { 0.0 },
+            ring_out: 0.0,
             bar: control.height,
             glyph: control.icon,
             mark: tokens.size.icon.glyph_sm,
@@ -294,6 +297,12 @@ impl Sizes {
             sheet: tokens.space.gap.tight,
             sheet_room: 2.0 * tokens.space.gap.tight,
         }
+    }
+
+    /// These sizes for a tile whose selection ring stands off the picture (`ring`): the caption starts below it.
+    fn with_ring(self, cx: &StyleCx<'_>, ring: bool) -> Sizes {
+        let ring_out = if ring { cx.tokens.space.gap.tight + cx.tokens.stroke.thick } else { 0.0 };
+        Sizes { ring_out, ..self }
     }
 
     /// What the tile adds around its picture with its caption in `place`, with a detail line reserved or not.
@@ -743,24 +752,23 @@ impl<'a> Tile<'a> {
     }
 
     /// What a tile adds around its picture: its padding, the caption band under the picture or the column at its
-    /// reading start. A tile grid sizes a tile as the picture plus this.
+    /// reading start. A tile grid sizes a tile as the picture plus this. It assumes an open tile (no selection ring
+    /// standing off the picture, as `PictureEdge::Framed` gives): use [`Tile::around`]'s grid sizing for a framed one.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
-        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false, 1, false).around(place, detail)
+        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false, 1).around(place, detail)
     }
 
     /// What a tile adds around its picture for every caption arrangement.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn around(
         cx: &StyleCx<'_>,
         card: bool,
         text: CardText,
         caption_type: CaptionType,
         regular_card_padding: bool,
-        action_place: TileActionPlace,
+        look: PictureLook,
         name_lines: u8,
-        edge: PictureEdge,
     ) -> AroundPicture {
-        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, action_place, name_lines, edge)
+        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, look, name_lines)
     }
 
     /// Whether the caption band holds a detail line.
@@ -979,7 +987,8 @@ impl Component for Tile<'_> {
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
         let ring = ring_stands_off(key.picture_edge, key.action_place);
-        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding, key.name_lines, ring);
+        let sizes =
+            Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding, key.name_lines).with_ring(cx, ring);
         // Band and filled tiles use the collection's selection fill over the whole tile. Otherwise selection and hover
         // are rings around the picture; only a card has a fill of its own.
         let filled = key.picture_edge == PictureEdge::Fill;
@@ -1285,9 +1294,14 @@ impl Component for Tile<'_> {
             // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
             let (ring, halo, gap) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width), cx.resolve(&style.ring_gap));
             let round = UiTokens::corner(cx.resolve(&style.ring_radius));
+            // A band tile's frame hugs the page the picture shows (the picture fitted into its cell), not the cell.
+            let framed_page = match (self.action_place, self.first.is_some() || self.picture.is_some()) {
+                (TileActionPlace::Band, true) => fit_rect(picture, Vec2::new(self.aspect.of(1.0), 1.0)),
+                _ => picture,
+            };
             let draw = ui.draw();
             let outside = |inset: f32, width: f32, color: StyleColor| {
-                let edge = PaintShape::Rect(picture.expand(inset), round);
+                let edge = PaintShape::Rect(framed_page.expand(inset), round);
                 draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
             };
             if halo > 0.0 {

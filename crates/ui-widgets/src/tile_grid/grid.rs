@@ -13,7 +13,7 @@ use super::layout::{
     Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
     normalize_columns, slot_at,
 };
-use super::tile::AroundPicture;
+use super::tile::{AroundPicture, PictureLook};
 use super::{CaptionPlace, CaptionType, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
@@ -249,9 +249,8 @@ impl GridSizes {
                 grid.card_text,
                 grid.caption_type,
                 grid.regular_card_padding,
-                grid.action_place,
+                PictureLook { action_place: grid.action_place, edge: grid.picture_edge },
                 grid.name_lines,
-                grid.picture_edge,
             ),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
