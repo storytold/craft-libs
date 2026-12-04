@@ -209,6 +209,50 @@ fn the_row_menus_label_color_submenu_colours_the_layer() {
     assert_eq!(picked, [(vec![4], Some(LabelColor::Red))]);
 }
 
+/// The sample tree's panel whose tree titles a group's colour submenu Color, with the events it reports.
+fn retitled() -> (Fixture, Seen) {
+    let seen: Seen = Rc::default();
+    let sink = Rc::clone(&seen);
+    let mut sample = FakeLayers::sample();
+    sample.group_color_menu = Some("Color".to_owned());
+    let tree = Tracked::new(sample);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LayersPanel::new(&tree).row_menu(|_| vec![Entry::new(String::from("rename"), "Rename Layer…").into()]).show(ui);
+        sink.borrow_mut().extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// A tree may retitle the colour submenu per row: the group's row reads its title and still colours the group, while
+/// the other rows keep Label Color.
+#[trial]
+fn the_tree_retitles_the_colour_submenu_of_a_groups_row() {
+    let (mut fixture, _) = retitled();
+    let title = node(&fixture, "Title").center();
+    right_click(&mut fixture, title);
+    assert!(fixture.by_label("Label Color").is_some(), "a type layer's row keeps the panel's title");
+
+    let (mut fixture, seen) = retitled();
+    let group = node(&fixture, "Group 1").center();
+    right_click(&mut fixture, group);
+    assert!(fixture.by_label("Label Color").is_none(), "the group's row does not read Label Color");
+    let submenu = node(&fixture, "Color");
+    fixture.click(&submenu).idle(3);
+    let red = node(&fixture, "Red");
+    fixture.click(&red).idle(2);
+    let picked: Vec<(Vec<u32>, Option<LabelColor>)> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::LabelColor { rows, color, .. } => Some((rows.clone(), *color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(picked, [(vec![1], Some(LabelColor::Red))]);
+}
+
 /// A right-click on the empty space below the rows opens the host's menu for no row.
 #[trial]
 fn a_right_click_below_the_rows_opens_the_menu_of_the_empty_space() {

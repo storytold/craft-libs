@@ -200,7 +200,8 @@ fn label_rows<T: LayerTree>(tree: &T, target: &MenuTarget<T::Id>, selected: &[T:
 }
 
 /// Shows the menu the last context request chose, hanging from `opener` (the list). A right-click
-/// on a row opens it at the pointer; a layer row's menu ends with the Label Color submenu where the tree asks for it.
+/// on a row opens it at the pointer; a layer row's menu ends with the Label Color submenu where the tree asks for it,
+/// under the tree's title for it ([`LayerTree::label_color_menu_title`]).
 pub(super) fn show_row_menus<T: LayerTree>(
     ui: &mut Ui,
     cx: &PanelContext<'_, T>,
@@ -215,11 +216,12 @@ pub(super) fn show_row_menus<T: LayerTree>(
             let rows = menu(&target);
             let colored = label_rows(cx.tree, &target, &cx.selection.layers);
             let current = colored.as_deref().and_then(|rows| shared_label(cx.tree, rows));
+            let color_title = cx.tree.label_color_menu_title(&target).unwrap_or_else(|| words.label_color_menu.clone());
             let shown = Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
                 let ran = menu_rows(ui, &rows);
                 let mut color = None;
                 if colored.is_some() {
-                    let _ = Menu::submenu_row(ui, words.label_color_menu.clone(), |ui, _| {
+                    let _ = Menu::submenu_row(ui, color_title.clone(), |ui, _| {
                         if let Some(picked) = eye_rows(ui, cx.list_words, current) {
                             color = Some(picked);
                         }
