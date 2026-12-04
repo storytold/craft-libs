@@ -21,6 +21,7 @@ pub(crate) mod floating;
 pub(crate) mod floating_area;
 pub(crate) mod floating_rail;
 pub(crate) mod hidden;
+pub(crate) mod rail_look;
 pub(crate) mod sources;
 
 pub(crate) mod app_modal;
