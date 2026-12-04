@@ -2,7 +2,7 @@
 
 use craft_svg::tree::draw::{self as svg_draw, tiny_skia};
 use egui::{Color32, ColorImage};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use super::svg_tree;
 
@@ -53,7 +53,9 @@ impl AppIcons {
 /// Registering the same set again is a no-op; a name the built-in catalog or an earlier app set has is refused with a
 /// log line.
 /// Icons follow [`AppIcons`]'s homogeneous root-part convention and paint adjacent equal-colour runs in document
-/// order. Invalid documents are logged and refused individually, so valid siblings remain available.
+/// order. Registration records the names only: each document is parsed the first time its name is looked up. Invalid
+/// documents are logged and refused individually at that lookup, so valid siblings remain available, and a later set's
+/// valid document with the same name is drawn instead.
 pub fn register_app_icons(set: &'static AppIcons) {
     let mut guard = APPS.write().unwrap_or_else(PoisonError::into_inner);
     let registry = &mut *guard;
@@ -62,40 +64,101 @@ pub fn register_app_icons(set: &'static AppIcons) {
     }
     let set_at = registry.sets.len();
     registry.sets.push(set);
-    registry.runs.push(Vec::with_capacity(set.icons.len()));
-    for (icon, (name, svg)) in set.icons.iter().enumerate() {
-        registry.runs[set_at].push(IconRuns::default());
+    registry.runs.push(set.icons.iter().map(|_| OnceLock::new()).collect());
+    for (icon, (name, _)) in set.icons.iter().enumerate() {
         if find(name).is_some() {
             log::warn!("app icon set {:?}: icon {name:?} is refused, the built-in catalog has it", set.name);
             continue;
         }
-        match registry.index.binary_search_by(|(known, ..)| (*known).cmp(name)) {
+        match registry.index.binary_search_by(|named| named.name.cmp(name)) {
             Ok(at) => {
-                let earlier = registry.sets[registry.index[at].1].name;
-                log::warn!("app icon set {:?}: icon {name:?} is refused, set {earlier:?} has it", set.name);
-            }
-            Err(at) => match icon_runs(svg) {
-                Ok(runs) => {
-                    registry.runs[set_at][icon] = runs;
-                    registry.index.insert(at, (name, set_at, icon));
+                let named = &mut registry.index[at];
+                match named.chosen.get() {
+                    Some(Some((earlier, _))) => {
+                        let earlier = registry.sets[*earlier].name;
+                        log::warn!("app icon set {:?}: icon {name:?} is refused, set {earlier:?} has it", set.name);
+                    }
+                    resolved => {
+                        // A name that no earlier document could draw is looked up again, this document included.
+                        if resolved.is_some() {
+                            named.chosen = OnceLock::new();
+                        }
+                        named.candidates.push((set_at, icon));
+                    }
                 }
-                Err(reason) => log::warn!("app icon set {:?}: icon {name:?} is refused: {reason}", set.name),
-            },
+            }
+            Err(at) => registry.index.insert(at, Named { name, candidates: vec![(set_at, icon)], chosen: OnceLock::new() }),
         }
     }
 }
 
-/// The registered sets and the sorted index of their icons: name, set, position in the set.
+/// The registered sets, the sorted index of their icon names, and each icon's runs.
 struct Registry {
     sets: Vec<&'static AppIcons>,
-    index: Vec<(&'static str, usize, usize)>,
-    runs: Vec<Vec<IconRuns>>,
+    index: Vec<Named>,
+    /// Each set's icons' runs in set order, split the first time a lookup reaches the icon; `None` for a refused document.
+    runs: Vec<Vec<OnceLock<Option<IconRuns>>>>,
 }
 
-#[derive(Default)]
+/// An app icon name: the icons that registered it, as set and position in the set in registration order, and the one
+/// the first lookup chose (`None` when none of them parses).
+struct Named {
+    name: &'static str,
+    candidates: Vec<(usize, usize)>,
+    chosen: OnceLock<Option<(usize, usize)>>,
+}
+
+impl Registry {
+    /// The icon the name at `at` draws: the first of its documents that parses. Later documents with the name are refused
+    /// with a log line.
+    fn resolve(&self, at: usize) -> Option<(usize, usize)> {
+        let named = &self.index[at];
+        *named.chosen.get_or_init(|| {
+            let mut chosen: Option<(usize, usize)> = None;
+            for &(set, icon) in &named.candidates {
+                match chosen {
+                    Some((earlier, _)) => log::warn!(
+                        "app icon set {:?}: icon {:?} is refused, set {:?} has it",
+                        self.sets[set].name,
+                        named.name,
+                        self.sets[earlier].name
+                    ),
+                    None if self.runs_at(set, icon).is_some() => chosen = Some((set, icon)),
+                    None => {}
+                }
+            }
+            chosen
+        })
+    }
+
+    /// The runs of icon `icon` of set `set`, split on the first call; `None` for a document that is refused.
+    fn runs_at(&self, set: usize, icon: usize) -> Option<&IconRuns> {
+        self.runs[set][icon]
+            .get_or_init(|| {
+                let (name, svg) = self.sets[set].icons[icon];
+                match icon_runs(svg) {
+                    Ok(runs) => Some(runs),
+                    Err(reason) => {
+                        log::warn!("app icon set {:?}: icon {name:?} is refused: {reason}", self.sets[set].name);
+                        None
+                    }
+                }
+            })
+            .as_ref()
+    }
+}
+
 struct IconRuns {
     documents: Vec<Arc<[u8]>>,
     order: Arc<[(u16, Class)]>,
+}
+
+/// How many icons of the registered set called `name` have been split into runs, refused ones included.
+#[cfg(feature = "suite")]
+pub(crate) fn icons_split(name: &str) -> usize {
+    let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(set) = registry.sets.iter().position(|set| set.name == name) else { return 0 };
+    registry.runs[set].iter().filter(|runs| runs.get().is_some()).count()
 }
 
 fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
@@ -126,8 +189,8 @@ pub(crate) fn lookup(name: &str) -> Option<Entry> {
         return Some(Entry::Catalog(index));
     }
     let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
-    let at = registry.index.binary_search_by(|(known, ..)| (*known).cmp(name)).ok()?;
-    let (_, set, icon) = registry.index[at];
+    let at = registry.index.binary_search_by(|named| named.name.cmp(name)).ok()?;
+    let (set, icon) = registry.resolve(at)?;
     Some(Entry::App { set, icon })
 }
 
@@ -216,11 +279,11 @@ impl Class {
     }
 }
 
-/// The paint order of an icon's runs, split once at registration.
+/// The paint order of an icon's runs, split once, at the first lookup of its name.
 pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
     let Entry::App { set, icon } = entry else { return Arc::from([]) };
     let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(&registry.runs[set][icon].order)
+    registry.runs_at(set, icon).map_or_else(|| Arc::from([]), |runs| Arc::clone(&runs.order))
 }
 
 /// One run under its class sheet, or the whole icon as one silhouette.
@@ -266,7 +329,7 @@ pub(crate) fn rasterise_entry(entry: Entry, set: IconSet, px: u32, stroke_px: f3
             let run = match layer {
                 Layer::Run { run, .. } => {
                     let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
-                    registry.runs[s][icon].documents.get(usize::from(run)).cloned()
+                    registry.runs_at(s, icon).and_then(|runs| runs.documents.get(usize::from(run)).cloned())
                 }
                 Layer::Silhouette => None,
             };

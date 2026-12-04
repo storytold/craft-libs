@@ -949,6 +949,9 @@ pub struct PrintDialog<'a> {
     /// A line of the host's under the preview.
     #[prop(into)]
     message: Option<Label>,
+    /// The dialog's title in place of "Print Settings" ("Print" with [`PrintLayout::Document`]).
+    #[prop(into)]
+    title: Option<Label>,
     /// How the dialog is arranged.
     #[prop]
     layout: PrintLayout,
@@ -1053,6 +1056,7 @@ impl<'a> PrintDialog<'a> {
             answers: Vec::new(),
             sheet_index: None,
             message: None,
+            title: None,
             layout: PrintLayout::default(),
             section: None,
             presets: None,
@@ -1087,6 +1091,7 @@ impl<'a> PrintDialog<'a> {
             answers,
             mut sheet_index,
             message,
+            title,
             layout,
             mut section,
             presets,
@@ -1108,7 +1113,7 @@ impl<'a> PrintDialog<'a> {
         let document = layout == PrintLayout::Document;
         let grayscale = matches!(settings.reborrow().get(), Some(Mixed::Same(Settings { grayscale: true, .. })));
         let to_file = matches!(settings.reborrow().get(), Some(Mixed::Same(Settings { destination: Destination::File, .. })));
-        let title = if document { words.title_document.clone() } else { words.title.clone() };
+        let title = title.unwrap_or_else(|| if document { words.title_document.clone() } else { words.title.clone() });
         let ok = if editor {
             words.save_preset.clone()
         } else if document && to_file {
@@ -1377,6 +1382,8 @@ pub struct HostedPrint {
     presets: Option<HeldPresets>,
     preset_events: Vec<NamedPresetEvent<String>>,
     message: Option<Label>,
+    /// The dialog's title in place of the default.
+    title: Option<Label>,
     /// The title of the shown section; one the list does not have shows the first.
     section: String,
     sheet_index: usize,
@@ -1424,6 +1431,7 @@ impl HostedPrint {
             presets: None,
             preset_events: Vec::new(),
             message: None,
+            title: None,
             section: String::new(),
             sheet_index: 0,
             preset_name: String::new(),
@@ -1444,6 +1452,13 @@ impl HostedPrint {
     #[must_use]
     pub fn mode(mut self, mode: PrintMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// The dialog's title in place of "Print Settings" ("Print" with [`PrintLayout::Document`]).
+    #[must_use]
+    pub fn title(mut self, title: impl Into<Label>) -> Self {
+        self.title = Some(title.into());
         self
     }
 
@@ -1770,6 +1785,9 @@ impl StackDialog for HostedPrint {
         }
         if let Some(message) = &self.message {
             dialog = dialog.message(message.clone());
+        }
+        if let Some(title) = &self.title {
+            dialog = dialog.title(title.clone());
         }
         if let Some(pager) = self.preview_pager.clone() {
             dialog = dialog.preview_pager(pager);
