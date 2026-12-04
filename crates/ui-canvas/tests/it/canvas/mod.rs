@@ -4,13 +4,23 @@ pub(crate) mod crop;
 
 pub(crate) mod editor;
 
+pub(crate) mod focus_on_show;
+
+pub(crate) mod list_reveal;
+
 pub(crate) mod modal_wheel;
 
 pub(crate) mod navigate;
 
 pub(crate) mod navigator;
 
+pub(crate) mod node_graph;
+
 pub(crate) mod opacity_keys;
+
+pub(crate) mod overscroll_off_limit;
+
+pub(crate) mod page_step_overlap;
 
 pub(crate) mod press_focus;
 
@@ -19,6 +29,8 @@ pub(crate) mod pasteboard;
 pub(crate) mod raster;
 
 pub(crate) mod rulers;
+
+pub(crate) mod rotate_compass_overlay;
 
 pub(crate) mod scrollbars;
 

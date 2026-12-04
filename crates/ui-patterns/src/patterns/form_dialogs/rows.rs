@@ -490,13 +490,18 @@ impl Line<'_> {
             field = field.tooltip(tip.clone());
         }
         let options = self.param.option();
-        if options.resettable() {
-            field = field.side(SideLabel::new().reset_dot(true));
-        } else if options.hides_caption() && !heading {
+        let resettable = options.resettable();
+        if options.hides_caption() && !heading && !resettable {
             field = field.side(SideLabel::new().kind(LabelKind::Hidden));
             if own_caption {
                 field = field.layout(FieldLayout::Above);
             }
+        } else if resettable || options.caption_icon.is_some() {
+            let mut side = SideLabel::new().reset_dot(resettable);
+            if let Some(icon) = options.caption_icon.as_ref() {
+                side = side.icon(icon.clone());
+            }
+            field = field.side(side);
         }
         field.show(ui, |ui, _| match options.help_link() {
             None => body(ui),
@@ -1686,9 +1691,12 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
     }
 }
 
-/// The entry of the option `id` of a choice row: disabled with its reason when it has one, and with its description.
+/// The entry of choice option `id`, with its configured icon, description and disabled reason.
 fn option_entry(param: &Param, id: &str, label: &Label) -> Entry<String> {
     let mut entry = Entry::new(id.to_owned(), label.clone()).enabled(param.option_enabled(id));
+    if let Some(icon) = param.icon_of_option(id) {
+        entry = entry.icon(icon.clone());
+    }
     if let Some(reason) = param.disabled_reason(id) {
         entry = entry.disabled_reason(reason.clone());
     }

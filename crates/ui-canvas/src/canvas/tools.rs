@@ -53,9 +53,12 @@ pub enum ViewFit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollBounds {
-    /// Up to the document's edges, as Photoshop's.
+    /// Up to the document's edges.
     #[default]
     Document,
+    /// Image pasteboard bounds: an upright image larger on both axes may move until 100 screen points remain visible.
+    /// Fitting and single-axis images retain document-edge bounds. Select the same policy on the scroll bars.
+    Image,
     /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
     /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
     /// [`ViewFit::EdgeToEdge`] leaves no room.
@@ -92,6 +95,9 @@ pub struct ViewTarget {
     /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
     /// canvas.
     pub(crate) fit_margin: f64,
+    pub(crate) fit_margin_override: Option<f64>,
+    /// The rect fitted for a document with no edges.
+    extent: Option<Rect>,
 }
 
 impl ViewTarget {
@@ -113,6 +119,8 @@ impl ViewTarget {
             fit: ViewFit::Editor,
             scroll: ScrollBounds::Document,
             fit_margin: FIT_MARGIN,
+            fit_margin_override: None,
+            extent: None,
         }
     }
 
@@ -135,6 +143,16 @@ impl ViewTarget {
             }
             _ => (0.0, 0.0),
         }
+    }
+
+    /// A document with no edges: fitting frames the extent, with no overscroll clamp.
+    pub fn unbounded(extent: Rect) -> ViewTarget {
+        ViewTarget { extent: Some(extent), ..Self::new(Size::ZERO) }
+    }
+
+    /// Whether the document has no edges.
+    pub(crate) fn is_unbounded(&self) -> bool {
+        self.extent.is_some()
     }
 
     /// The artboard Fit Artboard on Screen shows.
@@ -162,6 +180,14 @@ impl ViewTarget {
     #[must_use]
     pub fn fit_ceiling(mut self, device: f64) -> Self {
         self.fit_ceiling = device;
+        self
+    }
+
+    /// The room Fit on Screen leaves around the document on each side, in points.
+    #[must_use]
+    pub fn fit_margin(mut self, margin: f64) -> Self {
+        self.fit_margin = margin;
+        self.fit_margin_override = Some(margin);
         self
     }
 
@@ -282,11 +308,21 @@ impl ViewCommands {
                     ViewFit::Editor => (target.fit_ceiling, target.fit_margin),
                     ViewFit::EdgeToEdge => (scheme.max_device(), 0.0),
                 };
-                zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
+                if target.is_unbounded() {
+                    if let Some(extent) = with_area(target.extent) {
+                        zoom::fit_rect_up_to(view, extent, size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                    }
+                } else {
+                    zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
+                }
             }
+            // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
+            ViewCommands::FillScreen if target.is_unbounded() => {}
             ViewCommands::FillScreen => zoom::fill(view, size, pixels_per_point, scheme),
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
+            // A document with no edges has no print size and no artboard.
+            ViewCommands::PrintSize | ViewCommands::FitArtboard if target.is_unbounded() => {}
             ViewCommands::PrintSize => {
                 if let Some(device) = target.print_zoom() {
                     zoom_about_centre(view, device);
@@ -299,7 +335,10 @@ impl ViewCommands {
             }
             ViewCommands::FitLayers => {
                 if let Some(bounds) = with_area(layers.and_then(|layers| layers())) {
-                    zoom::fit_rect(view, bounds, size, pixels_per_point, LAYERS_MARGIN, scheme);
+                    // A graph's layers are capped by the fit ceiling: the scheme's greatest zoom would let one node
+                    // fill the canvas.
+                    let ceiling = if target.is_unbounded() { target.fit_ceiling } else { scheme.max_device() };
+                    zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, LAYERS_MARGIN, scheme);
                 }
             }
             ViewCommands::RotateClockwise => view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(ROTATE_STEP_DEG, view.flip_x)),
@@ -324,8 +363,9 @@ impl ViewCommands {
     ) -> bool {
         match self {
             ViewCommands::ZoomIn | ViewCommands::ZoomOut => self.apply(&mut view.clone(), target, None, pixels_per_point, scheme),
-            ViewCommands::PrintSize => target.print_zoom().is_some(),
-            ViewCommands::FitArtboard => with_area(target.artboard).is_some(),
+            ViewCommands::FillScreen => !target.is_unbounded(),
+            ViewCommands::PrintSize => !target.is_unbounded() && target.print_zoom().is_some(),
+            ViewCommands::FitArtboard => !target.is_unbounded() && with_area(target.artboard).is_some(),
             ViewCommands::FitLayers => layers.is_some(),
             _ => true,
         }
@@ -774,6 +814,12 @@ pub struct RotateViewTool {
 }
 
 impl CanvasTool for RotateViewTool {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if cx.space().is_some_and(|space| space.rotation_reset()) {
+            self.drag = None;
+        }
+    }
+
     fn view_only(&self) -> bool {
         true
     }
@@ -817,7 +863,10 @@ impl CanvasTool for RotateViewTool {
         }
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        super::rotate::paint_drag_compass(draw, style, &space.view);
+    }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
         PaintedCursor::Hand.into()

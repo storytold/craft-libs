@@ -4,10 +4,11 @@
 //! thumbs, step buttons and a corner.
 //! The thumb is the visible fraction of
 //! the scrollable extent (the document, plus wherever the view has been scrolled past it); drag it to scroll, or press
-//! the track to page by one screenful. With overscroll on, the extent also takes in the pasteboard around the document,
-//! as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
+//! the track to page by one view minus 16 screen points. With overscroll on, the extent also takes in the pasteboard
+//! around the document, as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
 //! the opposite edge, whether the document is larger or smaller than the window. With overscroll off the app clamps the
 //! view before it draws ([`CanvasScrollbars::clamp`]).
+//! With [`ScrollBounds::Image`], an upright image larger on both axes uses that range with overscroll off.
 //!
 //! A thumb drag keeps the extent it began with and follows the pointer from the press: the thumb stays under the
 //! pointer, also after the pointer went past a track's end and came back.
@@ -18,6 +19,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use super::ScrollBounds;
 use super::words::CanvasWords;
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
@@ -61,6 +63,11 @@ const TIP: &str = "tip";
 fn bar_size(tokens: &UiTokens, document_chrome: bool) -> (f32, f32) {
     let margin = if document_chrome { 0.0 } else { tokens.space.gap.tight };
     (tokens.size.icon.md, margin)
+}
+
+/// Whether `part` is one of the bars' own parts (a track, its thumb or arrows, or the corner).
+pub(crate) fn is_bar_part(part: PartRef) -> bool {
+    [HORIZONTAL, VERTICAL, CORNER].contains(&part.key)
 }
 
 /// The thumb part that `PartsCx::scroll` declares for the bar `bar`.
@@ -267,6 +274,12 @@ fn aspect(view: &CanvasView) -> f64 {
     if view.aspect.is_finite() && view.aspect > 0.0 { view.aspect } else { 1.0 }
 }
 
+/// The measured Overscroll-off pasteboard range applies to upright documents larger on both axes. Rotated view
+/// limits have their own policy (photocraft#18745).
+fn upright_overflows_both_axes(view: &CanvasView, doc: DocRect) -> bool {
+    view.rotation.abs() < 1e-8 && Bars::spans(view, doc).into_iter().all(|span| span.is_some_and(|span| span.len > span.v1 - span.v0))
+}
+
 impl Bars {
     fn spans(view: &CanvasView, doc: DocRect) -> [Option<Span>; 2] {
         [
@@ -428,6 +441,9 @@ pub struct CanvasScrollbars<'a> {
     /// Tools, Overscroll).
     #[prop]
     overscroll: bool,
+    /// The bounds policy used by the canvas. Image pasteboard bounds are opt-in.
+    #[prop]
+    scroll_bounds: ScrollBounds,
     /// The axes whose scroll bars show.
     #[prop]
     bars: ShownBars,
@@ -455,6 +471,7 @@ impl<'a> CanvasScrollbars<'a> {
             view,
             document,
             overscroll: false,
+            scroll_bounds: ScrollBounds::Document,
             bars: ShownBars::Both,
             document_chrome: false,
             floating: false,
@@ -464,13 +481,26 @@ impl<'a> CanvasScrollbars<'a> {
         .label(label)
     }
 
-    /// Applies overscroll off to `view` over the document `doc`: the view can't leave the document's edges, and a
-    /// document smaller than the view is centred in it. True when the view moved (then repaint).
+    /// Clamps `view` to the document's edges, centring a document that fits. True when the view moved.
     pub fn clamp(view: &mut CanvasView, doc: DocRect) -> bool {
         Self::clamp_with_margin(view, doc, (0.0, 0.0))
     }
 
-    /// [`clamp`](Self::clamp), with a document larger than the view free to scroll `margin` screen points (across, down)
+    /// Applies image pasteboard bounds with Overscroll off. An upright image larger on both axes can move until
+    /// 100 screen points remain visible. Fitting and single-axis images retain document-edge bounds.
+    /// True when the view moved. Pair with [`ScrollBounds::Image`] on the canvas and scroll bars.
+    pub fn clamp_image(view: &mut CanvasView, doc: DocRect) -> bool {
+        let margin = if upright_overflows_both_axes(view, doc) {
+            // Reuse the edge clamp with the room that leaves the same strip as the scrollbar's overscroll range.
+            let size = view.rect.size();
+            ((f64::from(size.x) - KEPT_IN_VIEW).max(0.0), (f64::from(size.y) - KEPT_IN_VIEW).max(0.0))
+        } else {
+            (0.0, 0.0)
+        };
+        Self::clamp_with_margin(view, doc, margin)
+    }
+
+    /// Clamps at the document edges, with a document larger than the view free to scroll `margin` screen points (across, down)
     /// past each edge ([`ScrollBounds::FitMargin`](crate::canvas::ScrollBounds::FitMargin),
     /// [`ScrollBounds::Fitted`](crate::canvas::ScrollBounds::Fitted)).
     pub(crate) fn clamp_with_margin(view: &mut CanvasView, doc: DocRect, margin: (f64, f64)) -> bool {
@@ -533,6 +563,7 @@ impl<'a> CanvasScrollbars<'a> {
 
     fn layout(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         let [x, y] = Bars::spans(view, self.document);
+        let overscroll = self.overscroll || (self.scroll_bounds == ScrollBounds::Image && upright_overflows_both_axes(view, self.document));
         let shown = |axis, span: Option<Span>| {
             // A held thumb keeps its bar through the release, even if the host fits or resizes the view.
             held.is_some_and(|held| held.on(axis))
@@ -540,12 +571,12 @@ impl<'a> CanvasScrollbars<'a> {
                     ShownBars::Both => true,
                     ShownBars::Vertical => axis == Axis::Y,
                     ShownBars::Overflowing => span.is_some_and(|span| {
-                        let content = span.content(self.overscroll);
+                        let content = span.content(overscroll);
                         span.v1 - span.v0 < content.end - content.start
                     }),
                 }
         };
-        Bars::of([x, y], self.overscroll, shown(Axis::X, x), shown(Axis::Y, y), rect, style, held)
+        Bars::of([x, y], overscroll, shown(Axis::X, x), shown(Axis::Y, y), rect, style, held)
     }
 }
 
@@ -687,7 +718,17 @@ impl Component for CanvasScrollbars<'_> {
                 }
                 _ => {
                     let Some(range) = cx.scroll_moved(key) else { continue };
-                    range
+                    if range.start == bar.span.visible.start {
+                        range
+                    } else {
+                        // Keep a strip of the old view when paging, including a track's accessible click. The
+                        // generic scrollbar pages a full span. Thumb drags above keep their original mapping.
+                        let scale = if axis == Axis::X { aspect(&view) } else { 1.0 };
+                        let overlap = 16.0 / (view.zoom * scale);
+                        let page = (bar.span.visible.end - bar.span.visible.start - overlap).max(0.0);
+                        let direction = (range.start - bar.span.visible.start).signum();
+                        craft_behavior::scroll::shifted(&bar.span, direction * page)
+                    }
                 }
             };
             let next = moved(&view, self.document, axis, &range);
