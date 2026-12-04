@@ -803,8 +803,13 @@ mod tests {
         }
     }
 
-    /// A drawing whose block `Group 1` holds a line, placed by one INSERT on `Layer1`.
+    /// A drawing whose block `Group_1` holds a line, placed by one INSERT on `Layer1`.
     fn block_sample(v: Format) -> Drawing {
+        named_block_sample(v, "Group_1")
+    }
+
+    /// A drawing whose block `name` holds a line, placed by one INSERT on `Layer1`.
+    fn named_block_sample(v: Format, name: &str) -> Drawing {
         let h = |i: u32| Handle(fixed::FIRST_FREE + i);
         let mut inner = Codes::new(v);
         let style = EntityStyle { aci: 1, ..EntityStyle::default() };
@@ -812,8 +817,8 @@ mod tests {
         inner.xyz(10, 0.0, 0.0);
         inner.xyz(11, 10.0, 20.0);
         let mut entities = Codes::new(v);
-        entities.insert(h(4), fixed::MODEL_RECORD, "Layer1", "Group 1");
-        let block = Block { name: "Group 1".into(), record: h(1), begin: h(2), end: h(3), entities: inner.into_string() };
+        entities.insert(h(4), fixed::MODEL_RECORD, "Layer1", name);
+        let block = Block { name: name.into(), record: h(1), begin: h(2), end: h(3), entities: inner.into_string() };
         Drawing { blocks: vec![block], entities: entities.into_string(), next: fixed::FIRST_FREE + 5, ..sample(v, false) }
     }
 
@@ -823,22 +828,35 @@ mod tests {
             let bytes = block_sample(v).write();
             let tags = crate::parse(bytes.as_bytes()).unwrap_or_else(|e| panic!("{v:?}: {e}"));
             let doc = crate::model::Document::read(&tags);
-            let block = doc.blocks.iter().find(|b| b.name == "Group 1").unwrap_or_else(|| panic!("{v:?}: no block"));
+            let block = doc.blocks.iter().find(|b| b.name == "Group_1").unwrap_or_else(|| panic!("{v:?}: no block"));
             assert_eq!(block.entities.len(), 1, "{v:?}");
             assert_eq!(block.entities[0].record().kind, "LINE", "{v:?}");
             assert!(block.end.is_some(), "{v:?}");
             let insert = doc.entities.iter().find(|e| e.record().kind == "INSERT").unwrap_or_else(|| panic!("{v:?}: no INSERT"));
-            assert_eq!(insert.groups().s(2).as_deref(), Some("Group 1"), "{v:?}");
+            assert_eq!(insert.groups().s(2).as_deref(), Some("Group_1"), "{v:?}");
             assert_eq!(insert.groups().s(8).as_deref(), Some("Layer1"), "{v:?}");
             if v.handles() {
                 let record = FIRST_RECORD;
                 assert_eq!(block.entities[0].record().owner(), Some(u64::from(record)), "{v:?}");
-                assert!(doc.block_records().iter().any(|r| r.name == "Group 1" && r.handle == Some(u64::from(record))), "{v:?}");
+                assert!(doc.block_records().iter().any(|r| r.name == "Group_1" && r.handle == Some(u64::from(record))), "{v:?}");
                 assert!(doc.blocks.iter().any(|b| b.name == "*Model_Space"), "{v:?}");
                 assert!(bytes.contains("  0\nTABLE\n  2\nBLOCK_RECORD\n  5\n9\n330\n0\n100\nAcDbSymbolTable\n 70\n3\n"), "{v:?}");
             } else {
                 assert_eq!(doc.blocks.len(), 1, "{v:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_block_name_with_a_space_is_read_back_from_r2000_on() {
+        for v in Format::ALL.into_iter().filter(|v| v.r2000()) {
+            let bytes = named_block_sample(v, "Group 1").write();
+            let tags = crate::parse(bytes.as_bytes()).unwrap_or_else(|e| panic!("{v:?}: {e}"));
+            let doc = crate::model::Document::read(&tags);
+            assert!(doc.blocks.iter().any(|b| b.name == "Group 1"), "{v:?}");
+            let insert = doc.entities.iter().find(|e| e.record().kind == "INSERT").unwrap_or_else(|| panic!("{v:?}: no INSERT"));
+            assert_eq!(insert.groups().s(2).as_deref(), Some("Group 1"), "{v:?}");
+            assert!(doc.block_records().iter().any(|r| r.name == "Group 1" && r.handle == Some(u64::from(FIRST_RECORD))), "{v:?}");
         }
     }
 
