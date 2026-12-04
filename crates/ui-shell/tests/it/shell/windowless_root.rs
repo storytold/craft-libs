@@ -159,3 +159,53 @@ fn the_native_options_of_a_windowless_app_have_no_root_window() {
     let windowed = native_options(&AppSpec::new("trial.windowed", "Trial", Defaults::new([800.0, 600.0], [200.0, 100.0])));
     assert_eq!(windowed.root_viewport_mode, eframe::RootViewportMode::Windowed, "windowless is opt-in");
 }
+
+/// A quit of a windowless app while a field in a document window holds typed text: the close is put off until the
+/// document window's pass commits the text, so the app's close decision sees it.
+#[trial]
+fn a_windowless_quit_commits_the_document_windows_draft_first() {
+    use craft_behavior::EditPolicy;
+    use craft_ui::contract::{Bind, Show as _};
+    use craft_ui::testing::pointer;
+    use craft_ui::text::TextField;
+    use std::cell::{Cell, RefCell};
+
+    let windows = windowless();
+    let text = RefCell::new(String::new());
+    let field = Cell::new(None::<egui::Rect>);
+    let decided = RefCell::new(None::<String>);
+    let run = |child: Vec<egui::Event>| {
+        windows.frame(vec![], child, |ui| {
+            embed::logic(ui.ctx(), || {
+                *decided.borrow_mut() = Some(text.borrow().clone());
+                CloseDecision::Close
+            });
+            let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |ui, _| {
+                let out = TextField::new("Name", Bind::bound(&mut *text.borrow_mut()).policy(EditPolicy::OnCommit)).show(ui);
+                field.set(Some(out.response.rect));
+            });
+        })
+    };
+    for _ in 0..3 {
+        run(vec![]);
+    }
+    let document = shown(&run(vec![]))[0];
+    windows.focus(document);
+    let at = field.get().expect("the field showed").center();
+    run(vec![pointer::moved(at), pointer::press(at)]);
+    run(vec![pointer::release(at)]);
+    run(vec![egui::Event::Text("typed".into())]);
+    for _ in 0..2 {
+        run(vec![]);
+    }
+    assert!(text.borrow().is_empty(), "the typed text waits for a commit");
+    // One close request, as the OS sends it: the frames after it report none.
+    windows.root_info(ViewportInfo { focused: Some(false), events: vec![egui::ViewportEvent::Close], ..ViewportInfo::default() });
+    let mut closed = root_closed(&run(vec![]));
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    for _ in 0..4 {
+        closed |= root_closed(&run(vec![]));
+    }
+    assert_eq!(decided.borrow().as_deref(), Some("typed"), "the app decides on the close with the typed text committed");
+    assert!(closed, "the close the app allowed ends the app");
+}

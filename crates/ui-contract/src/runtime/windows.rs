@@ -678,8 +678,9 @@ pub(crate) fn end(ctx: &Context) {
 enum CloseCommit {
     #[default]
     None,
-    /// The close was put off while the draft commits in this frame's pass; the next root frame asks again.
-    Deferred,
+    /// The close was put off while the draft commits in the pass of this viewport, whose focus held it; the next root
+    /// frame asks again.
+    Deferred(ViewportId),
     /// The close was asked again with the draft committed: the OS close an app's `Close` sends asks without a delay.
     Asked,
 }
@@ -694,10 +695,12 @@ pub fn root_close_requested(ctx: &Context) -> bool {
         return false;
     }
     let asked = root_close_asked(ctx);
+    // The focus that holds the draft: a windowless root's is in the document window that takes what is asked of it.
+    let holder = root::target(ctx, ViewportId::ROOT);
     match shared(ctx, |shared| shared.close_commit) {
         // No pass has applied the commit yet (a hidden window runs only `logic`): the document lacks the draft.
-        CloseCommit::Deferred if crate::runtime::focus::commit_pending(ctx) => false,
-        CloseCommit::Deferred => {
+        CloseCommit::Deferred(held) if crate::runtime::focus::commit_pending_in(ctx, held) => false,
+        CloseCommit::Deferred(_) => {
             shared(ctx, |shared| shared.close_commit = CloseCommit::Asked);
             true
         }
@@ -705,14 +708,14 @@ pub fn root_close_requested(ctx: &Context) -> bool {
             shared(ctx, |shared| shared.close_commit = CloseCommit::None);
             true
         }
-        _ if asked && crate::runtime::focus::draft_held(ctx) => {
-            crate::runtime::focus::commit_focused(ctx);
+        _ if asked && crate::runtime::focus::draft_held_in(ctx, holder) => {
+            crate::runtime::focus::commit_focused_in(ctx, holder);
             viewports::cancel_close(ctx);
-            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred);
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred(holder));
             // A hidden or minimized window runs no pass to commit the draft in: it is shown for one. A windowless root
             // never shows: the document that has the focus runs the pass.
             if root::windowless(ctx) || viewports::current(ctx).visible {
-                repaint::request_of(ctx, root::target(ctx, ViewportId::ROOT));
+                repaint::request_of(ctx, holder);
             } else {
                 viewports::raise(ctx, ViewportId::ROOT);
             }
@@ -743,7 +746,7 @@ fn root_close_asked(ctx: &Context) -> bool {
 pub fn hold_close(ctx: &Context) {
     // A close asked again after its delay already committed the draft
     if shared(ctx, |shared| std::mem::take(&mut shared.close_commit)) != CloseCommit::Asked {
-        crate::runtime::focus::commit_focused(ctx);
+        crate::runtime::focus::commit_focused_in(ctx, root::target(ctx, ViewportId::ROOT));
     }
     viewports::cancel_close(ctx);
     viewports::raise(ctx, ViewportId::ROOT);
