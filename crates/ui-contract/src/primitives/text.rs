@@ -439,6 +439,7 @@ impl LayoutQuery<'_> {
                 text: Cow::Owned(span.text.to_string()),
                 italic: span.italic,
                 tabular: span.tabular,
+                no_contextual_alternates: span.no_contextual_alternates,
                 mono: span.mono,
                 muted: span.muted,
                 shortcut: span.shortcut,
