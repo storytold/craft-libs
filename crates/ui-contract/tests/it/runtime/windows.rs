@@ -1389,6 +1389,43 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
     assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(second.scale), "the window takes the second monitor's scale");
 }
 
+#[trial]
+fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1984, -360], [2496, 1512]);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let (id, _) = builder_titled(&frame(), "tool");
+    let mut root = RootEnv::default();
+    root.scale = Scale::new(1.25);
+    windows.root_env(root);
+    frame();
+    // With interface zoom this window starts at x=2250 px, on the second display. Native scale alone places it on the first.
+    let placed = Rect::from_min_size(Pos2::new(900.0, 80.0), Vec2::new(45.0, 60.0));
+    let reports =
+        |scale| ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(scale), ..ViewportInfo::default() };
+    windows.child_info(reports(2.0));
+    frame();
+    frame();
+    let host = WindowHost::of(&windows.ctx);
+    let expected = Rect::from_min_max(Pos2::new(1984.0, -360.0) / 2.5, Pos2::new(4480.0, 1152.0) / 2.5);
+    assert_eq!(host.monitor_work_area(id), Some(expected));
+    assert_eq!(host.monitors().len(), 2, "the work-area query keeps the regular monitor list");
+
+    windows.child_info(reports(1.0));
+    frame();
+    frame();
+    assert_eq!(host.monitor_work_area(id), None, "known display bounds do not stand in for its unknown work area");
+}
+
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland
 /// compositors find the app's icon and rules by it.
 #[trial]
