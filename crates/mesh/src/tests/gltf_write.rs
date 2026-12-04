@@ -776,10 +776,11 @@ fn rotations_accepted_close_to_unit_length_are_written_at_unit_length() {
 
 #[test]
 fn node_parts_are_compared_with_the_transform_at_the_rotation_they_are_written_with() {
-    // a rotation 0.3% short of unit length, with the transform it gives as it is: written at
-    // unit length it would place the node differently, so the transform is written
+    // a rotation 0.5% short of unit length, with the transform it gives as it is: written at
+    // unit length it would place the node differently, so the transform is written. The parts
+    // are binary fractions, so the matrix reads back from JSON exactly.
     let off = |s: &mut Scene| {
-        let trs = crate::Trs { rotation: [0.0, 0.0, 0.7, 0.71], ..s.nodes[1].trs.unwrap() };
+        let trs = crate::Trs { rotation: [0.0, 0.0, 0.6875, 0.71875], ..s.nodes[1].trs.unwrap() };
         (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
     };
     let mut s = animated();
