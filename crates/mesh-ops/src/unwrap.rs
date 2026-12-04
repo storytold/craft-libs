@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
-use crate::{GeomError, Mesh, Result, mesh::WireSourceMap};
+use crate::{GeomError, Mesh, Result};
 
 mod projection;
 
@@ -138,7 +138,6 @@ fn check_input(mesh: &Mesh) -> Result<()> {
         return Err(GeomError::Invalid(format!("submeshes list {listed} triangles; unwrapping accepts at most {MAX_UNWRAP_TRIANGLES}")));
     }
     mesh.validate_indices()?;
-    mesh.validate_wire_sources()?;
     for s in &mesh.submeshes {
         if !s.start.is_multiple_of(3) || !s.count.is_multiple_of(3) {
             return Err(GeomError::Invalid(format!("submesh {} is not triangle-aligned", s.name)));
@@ -378,7 +377,6 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     let mut remap: HashMap<(u32, u32), u32> = HashMap::with_capacity(mesh.positions.len().saturating_mul(2).min(mesh.indices.len()));
     let (mut positions, mut normals, mut uvs, mut colors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut indices = Vec::with_capacity(mesh.indices.len());
-    let mut wire_sources = Vec::new();
     for (t, &c) in chart_of.iter().enumerate() {
         let Some(ch) = charts.get(c as usize) else { continue };
         let (s, res) = scale.get(&ch.material).copied().unwrap_or((0.0, 1.0f32));
@@ -388,7 +386,6 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
                 // Chart y points up; UV v points down the image.
                 let texel = ch.offset + DVec2::splat(f64::from(pad)) + DVec2::new(q.x - ch.lo.x, ch.hi.y - q.y) * s;
                 positions.push(pos(v));
-                wire_sources.push(mesh.wire_source(v as u32));
                 normals.push(old_normals.get(v).copied().unwrap_or(Vec3::Y));
                 if let Some(c) = mesh.colors.get(v) {
                     colors.push(*c);
@@ -402,12 +399,6 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             return Err(GeomError::Invalid(format!("unwrapping would produce more than {MAX_UNWRAP_VERTICES} vertices")));
         }
     }
-    if wire_sources.iter().any(|&source| source as usize >= positions.len()) {
-        let mut source_ids = WireSourceMap::default();
-        for source in &mut wire_sources {
-            *source = source_ids.remap(*source);
-        }
-    }
     let charts = charts.len();
     // The new arrays replace the mesh's only once the tangents and the final check have passed.
     let old = (
@@ -417,11 +408,10 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
         std::mem::replace(&mut mesh.colors, colors),
         std::mem::replace(&mut mesh.indices, indices),
         std::mem::take(&mut mesh.tangents),
-        std::mem::replace(&mut mesh.wire_sources, wire_sources),
     );
     mesh.compute_tangents();
     if let Err(e) = mesh.validate() {
-        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents, mesh.wire_sources) = old;
+        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
         return Err(e);
     }
     Ok(charts)
@@ -782,72 +772,6 @@ mod tests {
         let coverage = covered / (512.0 * 512.0);
         assert!(coverage > min_coverage, "coverage {coverage} with {charts} charts");
         assert!((g.overlaps as f32) < covered * 0.005, "overlaps {} of {covered}", g.overlaps);
-    }
-
-    #[test]
-    fn unwrap_preserves_sources_that_fit_after_dropping_vertices() {
-        for unused_vertex in [false, true] {
-            for explicit_sources in [false, true] {
-                let mut positions = vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
-                if unused_vertex {
-                    positions.push(Vec3::ZERO);
-                }
-                let mut m = Mesh::from_parts(positions, None, Vec::new(), vec![2, 1, 0, 2, 0, 3], "Default").unwrap();
-                if explicit_sources {
-                    m.wire_sources = vec![3, 2, 1, 0];
-                    if unused_vertex {
-                        m.wire_sources.push(4);
-                    }
-                }
-                let expected: Vec<u32> = [2, 1, 0, 3].into_iter().map(|index| m.wire_source(index)).collect();
-                auto_unwrap(&mut m, 4.0, 256).unwrap();
-                m.validate().unwrap();
-                assert_eq!(m.wire_sources, expected);
-            }
-        }
-    }
-
-    #[test]
-    fn unwrap_renumbers_sources_after_dropping_unused_vertices() {
-        for explicit_sources in [false, true] {
-            let mut positions = vec![Vec3::ZERO; 7];
-            positions.extend([Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y]);
-            let mut m = Mesh::from_parts(positions, None, Vec::new(), vec![7, 8, 9, 7, 9, 10], "Default").unwrap();
-            m.diagonals = vec![0b100, 0b001];
-            if explicit_sources {
-                m.wire_sources = vec![0, 1, 2, 3, 4, 5, 6, 10, 8, 9, 7];
-            }
-            m.validate().unwrap();
-            auto_unwrap(&mut m, 4.0, 256).unwrap();
-            m.validate().unwrap();
-            assert_eq!(m.wire_sources, vec![0, 1, 2, 3]);
-            assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (2, 3), (0, 3)]]);
-        }
-    }
-
-    #[test]
-    fn unwrap_rejects_malformed_wire_sources_unchanged() {
-        for (sources, expected) in [
-            (vec![0], "1 wire sources for 3 vertices"),
-            (vec![0, 1, 2, 0], "4 wire sources for 3 vertices"),
-            (vec![0, 1, 3], "wire source 3 out of range (3 vertices)"),
-            (vec![0, 1, u32::MAX], "wire source 4294967295 out of range (3 vertices)"),
-        ] {
-            for missing_normals in [false, true] {
-                let mut mesh = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, Vec::new(), vec![0, 1, 2], "Default").unwrap();
-                mesh.wire_sources = sources.clone();
-                assert!(matches!(mesh.validate(), Err(GeomError::Invalid(message)) if message == expected));
-                let before = mesh.clone();
-                assert!(matches!(mesh.try_flat_normals(), Err(GeomError::Invalid(message)) if message == expected));
-                assert_eq!(mesh, before);
-                if missing_normals {
-                    mesh.normals.clear();
-                }
-                let before = mesh.clone();
-                assert!(matches!(auto_unwrap(&mut mesh, 4.0, 256), Err(GeomError::Invalid(message)) if message == expected));
-                assert_eq!(mesh, before);
-            }
-        }
     }
 
     #[test]

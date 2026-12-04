@@ -9,6 +9,9 @@ pub use label::{Label, Message, Word};
 #[doc(hidden)]
 pub use shell::ShellEntry;
 pub use shell::{BodyMode, PageBandRoom, RevealEdge, ShellCx, ShellRegions, SlotKey, WindowKey};
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use units::reader_builds;
 pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
 
 use crate::runtime::commands::CommandChain;
@@ -215,6 +218,8 @@ pub struct Scoped {
     /// shares (its `fill_body`'s): a child given that axis to fill tells the view (`layout::fill_size`), which then is
     /// a child that fills that body (`contract::lazy`).
     pub(crate) fill_view: Option<(Id, craft_behavior::Axis)>,
+    /// The memoized view and measuring axis its direct content reports filling, independently of shared layout.
+    pub(crate) content_fill_view: Option<(Id, craft_behavior::Axis)>,
     /// The shrink step of the unwrapped `Row` or `Stack` body that encloses the scope, as its direct children in flow
     /// take part in it.
     pub(crate) shrink: Option<Shrink>,
@@ -320,8 +325,35 @@ pub struct Inherited {
     pub(crate) host: Option<Arc<Host>>,
     #[doc(hidden)]
     pub values: AppValues,
-    /// The context the env was built in: the accessors of tracked inputs note their reads into its records.
-    pub(crate) ctx: Context,
+    /// The context's pass-state identity. Its parked state keeps this env, so the env must not own the context.
+    owner: crate::runtime::pass_state::ContextOwner,
+    /// The units built from these values, once asked. A clone starts without them, and `Scoped::inherited_mut`
+    /// drops them.
+    units: UnitsOnce,
+}
+
+/// The units an `Inherited` built from its format, words and values. A clone is empty.
+#[derive(Default)]
+struct UnitsOnce(std::sync::OnceLock<Units>);
+
+impl Clone for UnitsOnce {
+    fn clone(&self) -> Self {
+        UnitsOnce::default()
+    }
+}
+
+impl Inherited {
+    /// The scope's units, built on the first read and shared by every later one: their readers are built once.
+    pub(crate) fn shared_units(&self) -> Units {
+        self.units
+            .0
+            .get_or_init(|| {
+                Units::new(self.format.clone(), self.words.set::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
+                    .inches(self.values.get::<InchSpelling>())
+                    .with_zoom_precision(self.values.get::<ZoomPrecision>())
+            })
+            .clone()
+    }
 }
 
 impl Deref for Scoped {
@@ -510,6 +542,7 @@ impl Scoped {
         self.fill_body = None;
         self.fill_share = None;
         self.fill_view = None;
+        self.content_fill_view = None;
         self.shrink = None;
         self.column = None;
         self.offered = None;
@@ -531,6 +564,7 @@ impl Scoped {
             || self.fill_body.is_some()
             || self.fill_share.is_some()
             || self.fill_view.is_some()
+            || self.content_fill_view.is_some()
             || self.shrink.is_some()
             || self.column.is_some()
             || self.offered.is_some()
@@ -549,9 +583,10 @@ impl Scoped {
     /// shrinking `Row` that does not share its width sizes from its content along x, as the row counted it: a child
     /// that fills there takes its measured width, not the row's flow region a view the row does not narrow is shown in.
     ///
+    /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
     /// keep the gap a `Stack` body around the view leaves before it.
-    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>) {
+    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>, fills: Option<craft_behavior::Axis>) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
@@ -567,6 +602,7 @@ impl Scoped {
         self.view_flow = flow;
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
+        self.content_fill_view = fills.map(|axis| (view, axis));
         if fits {
             self.shrink = Some(Shrink::Fit);
         }
@@ -612,10 +648,10 @@ impl Scoped {
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
     /// whether the key follows every input it holds (`MemoKey::follows`).
-    pub(crate) fn scope_key(&self) -> (u128, bool) {
+    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
         *self.scope_key.get_or_init(|| {
             use crate::contract::{MemoKey, MemoProps as _};
-            let mut key = MemoKey::of_view(&self.ctx);
+            let mut key = MemoKey::of_view(ctx);
             key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
@@ -640,7 +676,7 @@ impl Scoped {
             (&self.format, &self.dates, &self.host).key(&mut key);
             let value_bytes = self.values.key(&mut key);
             #[cfg(feature = "testing")]
-            crate::runtime::measure::count_memo_key_bytes(&self.ctx, key.bytes() + value_bytes);
+            crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes() + value_bytes);
             #[cfg(not(feature = "testing"))]
             let _ = value_bytes;
             (key.finish(), key.follows())
@@ -670,9 +706,12 @@ impl Scoped {
         self.item_facts.as_deref().filter(|facts| facts.item == id)
     }
 
-    /// The inherited values, to change: shared with no other scope from here on.
+    /// The inherited values, to change: shared with no other scope from here on. The units built from the old values
+    /// are dropped.
     pub(crate) fn inherited_mut(&mut self) -> &mut Inherited {
-        Arc::make_mut(&mut self.inherited)
+        let inherited = Arc::make_mut(&mut self.inherited);
+        inherited.units = UnitsOnce::default();
+        inherited
     }
 
     /// Adds `values` over the scope's app values.
@@ -695,6 +734,19 @@ impl EnvCapture {
 }
 
 impl Env {
+    /// The key of everything the scope hands down to content laid out in it: its style inputs (`Scoped::key`) and what a
+    /// memoized view shown in it inherits beyond them (`Scoped::scope_key`). `None` where the scope holds an input a key
+    /// cannot follow, so a value kept under the key would go stale.
+    #[doc(hidden)]
+    pub fn inherited_key(&self, ctx: &Context) -> Option<u128> {
+        let (scope, follows) = self.scope_key(ctx);
+        follows.then(|| {
+            let mut key = crate::contract::MemoKey::new();
+            key.feed_hash(&(self.key, scope));
+            key.finish()
+        })
+    }
+
     /// The word set `L` in the scope's language.
     pub fn words<L: WordSet + Send + Sync + 'static>(&self) -> Arc<L> {
         self.words.set::<L>()
@@ -717,9 +769,7 @@ impl Env {
 
     /// The scope's number format and unit words, to read and write numbers with their unit.
     pub fn units(&self) -> Units {
-        Units::new(self.format.clone(), self.words::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
-            .inches(self.values.get::<InchSpelling>())
-            .with_zoom_precision(self.values.get::<ZoomPrecision>())
+        self.shared_units()
     }
 
     /// How long ago `seconds` was, in the scope's language and digits: "Just now", "3 minutes ago", "Yesterday".
@@ -774,7 +824,8 @@ impl Env {
                     canvas_pattern: root.canvas_pattern,
                     host,
                     values: root.values.clone(),
-                    ctx: ctx.clone(),
+                    owner: crate::runtime::pass_state::context_owner(ctx),
+                    units: UnitsOnce::default(),
                 }),
                 key,
                 scope_key: std::sync::OnceLock::new(),
@@ -811,6 +862,7 @@ impl Env {
                 fill_body: None,
                 fill_share: None,
                 fill_view: None,
+                content_fill_view: None,
                 shrink: None,
                 column: None,
                 least: false,

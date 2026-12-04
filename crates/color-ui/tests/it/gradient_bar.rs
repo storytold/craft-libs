@@ -6,15 +6,77 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, sample};
-use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
+use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, vec2};
+use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
 const BLUE: Srgba = Srgba::rgb(0.0, 0.0, 1.0);
+
+#[trial]
+fn a_diagonal_ramp_covers_a_rect_with_equal_colour_along_each_contour() {
+    let rect = Rect::from_min_size(pos2(-10.0, 20.0), vec2(80.0, 32.0));
+    let mesh = GradientRamp::diagonal_mesh(rect, &[(0.0, Srgba::BLACK), (1.0, Srgba::WHITE)]).unwrap();
+    assert_eq!(mesh.vertices.first().unwrap().pos, rect.left_top());
+    assert_eq!(mesh.vertices.last().unwrap().pos, rect.right_bottom());
+    let (pairs, remainder) = mesh.vertices.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for [a, b] in pairs {
+        assert_eq!(a.color, b.color);
+        for vertex in [a, b] {
+            let at = ((vertex.pos.x - rect.left()) / rect.width() + (vertex.pos.y - rect.top()) / rect.height()) * 0.5;
+            assert!((f32::from(vertex.color.r()) - at * 255.0).abs() <= 1.0);
+        }
+    }
+    let middle: Vec<_> = mesh.vertices.iter().filter(|v| v.pos == rect.right_top() || v.pos == rect.left_bottom()).collect();
+    assert_eq!(middle.len(), 2);
+    assert_eq!(middle[0].color, middle[1].color);
+    let (triangles, remainder) = mesh.indices.as_chunks::<3>();
+    assert!(remainder.is_empty());
+    let area: f32 = triangles
+        .iter()
+        .map(|[a, b, c]| {
+            let (a, b, c) = (mesh.vertices[*a as usize].pos, mesh.vertices[*b as usize].pos, mesh.vertices[*c as usize].pos);
+            let (ab, ac) = (b - a, c - a);
+            (ab.x * ac.y - ab.y * ac.x).abs() * 0.5
+        })
+        .sum();
+    assert!((area - rect.area()).abs() < 0.01, "the bands must cover the rectangle without gaps");
+}
+
+#[trial]
+fn a_diagonal_ramp_keeps_held_ends_premultiplied_colour_and_hard_steps() {
+    let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(64.0, 64.0));
+    let transparent_red = Srgba::new(1.0, 0.0, 0.0, 0.0);
+    let colors = [(0.125, transparent_red), (0.5, BLUE), (0.5, Srgba::WHITE), (0.875, Srgba::WHITE)];
+    let mesh = GradientRamp::diagonal_mesh(rect, &colors).unwrap();
+    assert_eq!(mesh.vertices.first().unwrap().color, Color32::TRANSPARENT);
+    assert_eq!(mesh.vertices.last().unwrap().color, Color32::WHITE);
+    let hard_step: Vec<_> = mesh.vertices.iter().filter(|v| v.pos == rect.right_top()).map(|v| v.color).collect();
+    assert_eq!(hard_step, [Color32::BLUE, Color32::WHITE]);
+    for vertex in &mesh.vertices {
+        let at = ((vertex.pos.x - rect.left()) / rect.width() + (vertex.pos.y - rect.top()) / rect.height()) * 0.5;
+        if at < 0.5 {
+            assert_eq!(vertex.color.r(), 0, "hidden transparent red cannot bleed into blue");
+            assert_eq!(vertex.color.b(), vertex.color.a());
+        }
+    }
+}
+
+#[trial]
+fn a_diagonal_ramp_refuses_invalid_geometry_and_missing_stops() {
+    let colors = [(0.0, Srgba::BLACK), (1.0, Srgba::WHITE)];
+    let point = pos2(10.0, 20.0);
+    let rect = Rect::from_min_size(point, vec2(64.0, 64.0));
+    assert!(GradientRamp::diagonal_mesh(rect, &[]).is_none());
+    assert!(GradientRamp::diagonal_mesh(rect, &[(f32::NAN, Srgba::BLACK)]).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(point, point), &colors).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(point, pos2(f32::NAN, 64.0)), &colors).is_none());
+    assert!(GradientRamp::diagonal_mesh(Rect::from_min_max(pos2(-f32::MAX, 0.0), pos2(f32::MAX, 1.0)), &colors).is_none());
+}
 
 fn red_to_blue() -> GradientStops {
     GradientStops::new(vec![ColorStop::new(0.0, RED).with_tag(7), ColorStop::new(1.0, BLUE).with_tag(9)])
@@ -143,6 +205,23 @@ fn a_double_click_on_a_colour_stop_requests_its_colour() {
     assert_eq!(rig.stops.borrow().color[*index].tag, tag, "the requested stop is the one under the pointer");
     assert!(rect.x_range().contains(marker.center().x), "the picker is anchored under the marker");
     assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
+}
+
+/// The pointer drifting while the second press of a double click is held asks for the stop's color and leaves the
+/// stop where it was; the next drag moves it again.
+#[trial]
+fn a_double_click_that_drifts_requests_the_color_and_leaves_the_stop_in_place() {
+    let mut rig = rig(three(), StopRules::default(), false);
+    let marker = rig.marker("Color stop 2 of 3");
+    let locations = |rig: &Rig| rig.stops.borrow().color.iter().map(|s| s.location).collect::<Vec<_>>();
+    let before = locations(&rig);
+    rig.seen.borrow_mut().events.clear();
+    rig.fixture.click(&marker).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert_eq!(rig.seen.borrow().requested.len(), 1, "the second press asks for the color");
+    assert_eq!(locations(&rig), before, "the drift moves no stop");
+    assert!(rig.seen.borrow().events.is_empty(), "no edit: {:?}", rig.seen.borrow().events);
+    rig.fixture.advance(1.0).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert!(locations(&rig)[1] > before[1], "a drag of its own moves the stop: {:?}", locations(&rig));
 }
 
 #[trial]

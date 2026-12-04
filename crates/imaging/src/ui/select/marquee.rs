@@ -12,7 +12,7 @@ use egui::Pos2;
 use kurbo::{Point, Rect, Vec2};
 
 use super::drag::{InsideDrag, PressRule, cursor_over, drag_kind, moved_selection_snap};
-use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectWords, SelectionProbe, SelectionShape};
+use super::{DragKind, Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectWords, SelectionProbe, SelectionShape};
 
 /// The points that approximate an ellipse's ants.
 const ELLIPSE_SEGMENTS: usize = 96;
@@ -251,11 +251,15 @@ fn outline(rect: Rect, ellipse: bool) -> Vec<Point> {
 
 impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
     /// The crosshair with the operation's badge (live modifiers, or the latched one during the drag); over the
-    /// selection the cursors of [`cursor_over`].
+    /// selection the cursors of [`cursor_over`], except the plain arrow for the whole outline drag, whatever keys
+    /// change during it.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (tool, probe) = (&*self.tool, self.probe);
-        let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx)) else { return CursorIcon::Crosshair.into() };
         let dragging = tool.inside.as_ref().map(InsideDrag::kind);
+        if dragging == Some(DragKind::Outline) {
+            return CursorIcon::Default.into();
+        }
+        let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx)) else { return CursorIcon::Crosshair.into() };
         if tool.press.is_none()
             && let Some(cursor) = cursor_over(probe, place.doc(pointer.pos), cx.mods, tool.bar, PressRule::Drags, dragging)
         {
@@ -265,7 +269,7 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
         let badge = match &tool.press {
             Some(press) => press.operation.badge(),
             None if cx.mods.cmd => None,
-            None => SelectionOperation::resolve(tool.bar, cx.mods, probe.has_selection()).badge(),
+            None => SelectionOperation::hover_badge(tool.bar, cx.mods, probe.has_selection()),
         };
         badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into())
     }

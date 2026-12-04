@@ -57,7 +57,7 @@ pub struct FlatNormals {
 /// An index count that is not a multiple of 3, an index past the last vertex, a non-finite
 /// position or more than [`MAX_TRIANGLES`] triangles is `Invalid`. These checks read the
 /// borrowed slices before any output is allocated.
-/// Failure to reserve memory for the expanded corner buffers is also `Invalid`.
+/// Failure to reserve memory for the expanded corner buffers is `OutOfMemory`.
 pub fn flat_normals(positions: &[glam::Vec3], indices: &[u32]) -> Result<FlatNormals> {
     let corners = mesh::flat_corners(positions, indices)?;
     Ok(FlatNormals { positions: corners.positions, normals: corners.normals, indices: corners.indices, source: corners.source })
