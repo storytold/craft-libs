@@ -2,8 +2,8 @@
 
 use crate::fixtures::options;
 use craft_vdb::{
-    Compression, FloatGrid, GridClass, GridData, GridRef, MetaValue, Transform, Vec3Grid, WriteOptions, f16_to_f32, f32_to_f16, read, read_header,
-    round_to_half, write, write_float_grid,
+    Compression, FloatGrid, GridClass, GridData, GridRef, LeafBlock, MetaValue, Transform, Vec3Grid, WriteOptions, f16_to_f32, f32_to_f16, read,
+    read_header, round_to_half, write, write_float_grid,
 };
 
 /// A grid that exercises every writer path: blocks on both sides of zero and across upper
@@ -185,4 +185,86 @@ fn half_conversion_is_exact_for_every_half_value() {
     // Ties go to even: halfway between 1.0 and the next half rounds down to 1.0.
     assert_eq!(f32_to_f16(1.0 + 1.0 / 2048.0), 0x3c00);
     assert_eq!(f32_to_f16(1.0 + 3.0 / 2048.0), 0x3c02);
+}
+
+#[test]
+fn a_zipped_half_float_grid_with_one_voxel_round_trips() {
+    // Its internal nodes store no values: the writer must leave out their chunks entirely.
+    let mut g = FloatGrid::new("d", 0.0);
+    g.set([1, 2, 3], 0.5);
+    let bytes = write_float_grid(
+        &g,
+        &options(|o| {
+            o.half = true;
+            o.compression = Compression::Zip;
+        }),
+    )
+    .unwrap();
+    let back = only_float(&bytes);
+    assert_eq!(back.probe([1, 2, 3]), (0.5, true));
+    assert_eq!(back.active_voxel_count(), 1);
+}
+
+#[test]
+fn blocks_and_smaller_tiles_hide_the_tiles_they_lie_in() {
+    // A voxel made inactive inside an active 8³ tile: the new block hides the whole tile.
+    let mut g = FloatGrid::new("d", 0.0);
+    g.set_tile(1, [0, 0, 0], 1.0, true).unwrap();
+    g.set_with_state([1, 1, 1], 1.0, false);
+    assert_eq!(g.active_voxel_count(), 511);
+
+    // An active 128³ tile with an inactive 8³ tile and an inactive block inside.
+    let mut n = FloatGrid::new("n", 0.0);
+    n.set_tile(2, [0, 0, 0], 1.0, true).unwrap();
+    n.set_tile(1, [8, 0, 0], 0.0, false).unwrap();
+    n.insert_block([16, 0, 0], LeafBlock::new(0.0));
+    let level2 = 128u64.pow(3) - 2 * 512;
+    assert_eq!(n.active_voxel_count(), level2);
+    // An active 4096³ tile around it loses the 128³ cell and one more block.
+    n.set_tile(3, [0, 0, 0], 2.0, true).unwrap();
+    n.insert_block([200, 0, 0], LeafBlock::new(0.0));
+    assert_eq!(n.active_voxel_count(), level2 + 4096u64.pow(3) - 128u64.pow(3) - 512);
+    assert_eq!(n.probe([0, 0, 0]), (1.0, true));
+    assert_eq!(n.probe([200, 0, 0]), (0.0, false));
+}
+
+#[test]
+fn hidden_tiles_do_not_widen_the_active_bounds() {
+    // An empty block over an active 8³ tile hides all of it.
+    let mut g = FloatGrid::new("d", 0.0);
+    g.set_tile(1, [0, 0, 0], 1.0, true).unwrap();
+    g.insert_block([0, 0, 0], LeafBlock::new(0.0));
+    assert_eq!(g.active_voxel_count(), 0);
+    assert_eq!(g.active_bounds(), None);
+
+    // A 128³ tile whose first 8 voxels along x are hidden by inactive 8³ tiles.
+    let mut p = FloatGrid::new("p", 0.0);
+    p.set_tile(2, [0, 0, 0], 1.0, true).unwrap();
+    for y in (0..128).step_by(8) {
+        for z in (0..128).step_by(8) {
+            p.set_tile(1, [0, y, z], 0.0, false).unwrap();
+        }
+    }
+    assert_eq!(p.active_bounds(), Some(([8, 0, 0], [127, 127, 127])));
+
+    // A 4096³ tile whose first 128-voxel slab along x is hidden by inactive 128³ tiles, except
+    // one 128³ cell where 8³ tiles hide only its first 8 voxels: the bounds start at x = 8.
+    let mut q = FloatGrid::new("q", 0.0);
+    q.set_tile(3, [0, 0, 0], 1.0, true).unwrap();
+    for y in (0..4096).step_by(128) {
+        for z in (0..4096).step_by(128) {
+            if y + z > 0 {
+                q.set_tile(2, [0, y, z], 0.0, false).unwrap();
+            }
+        }
+    }
+    for y in (0..128).step_by(8) {
+        for z in (0..128).step_by(8) {
+            q.set_tile(1, [0, y, z], 0.0, false).unwrap();
+        }
+    }
+    assert_eq!(q.active_bounds(), Some(([8, 0, 0], [4095, 4095, 4095])));
+    assert_eq!(q.active_voxel_count(), 4096u64.pow(3) - 1023 * 128u64.pow(3) - 256 * 512);
+    assert_eq!(q.probe([7, 5, 5]), (0.0, false));
+    assert_eq!(q.probe([8, 5, 5]), (1.0, true));
 }

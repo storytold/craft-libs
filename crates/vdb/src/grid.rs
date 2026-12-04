@@ -1,6 +1,6 @@
 //! The in-memory sparse grid: 8³ leaf blocks plus constant tiles over a background value.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::value::Value;
 use crate::{Result, VdbError};
@@ -244,6 +244,101 @@ pub struct Tile<T: Value> {
     pub active: bool,
 }
 
+/// What hides parts of tiles: a block hides every tile under it, and a smaller tile hides the
+/// larger ones it lies in. Cells nest (8³ in 128³ in 4096³), so each cell is either wholly
+/// inside a larger one or outside it.
+struct Overrides<'a, T: Value> {
+    blocks: &'a BTreeMap<[i32; 3], LeafBlock<T>>,
+    /// 128³ cells that hold a level-2 tile.
+    cells128: HashSet<[i32; 3]>,
+    /// Per 128³ cell, the 8³ cells inside it that hold a block or a level-1 tile.
+    in128: HashMap<[i32; 3], HashSet<[i32; 3]>>,
+    /// Per 4096³ cell, the 128³ cells inside it that hold a level-2 tile or any of `in128`.
+    in4096: HashMap<[i32; 3], HashSet<[i32; 3]>>,
+}
+
+impl<'a, T: Value> Overrides<'a, T> {
+    fn new(grid: &'a Grid<T>) -> Self {
+        let [_, e1, e2, e3] = TILE_EDGE;
+        let cells8 = grid.blocks.keys().chain(grid.tiles[0].keys());
+        let cells128: HashSet<[i32; 3]> = grid.tiles[1].keys().copied().collect();
+        let mut in128: HashMap<[i32; 3], HashSet<[i32; 3]>> = HashMap::new();
+        for c in cells8 {
+            in128.entry(align3(*c, e2)).or_default().insert(align3(*c, e1));
+        }
+        let mut in4096: HashMap<[i32; 3], HashSet<[i32; 3]>> = HashMap::new();
+        for c in cells128.iter().chain(in128.keys()) {
+            in4096.entry(align3(*c, e3)).or_default().insert(*c);
+        }
+        Self { blocks: &grid.blocks, cells128, in128, in4096 }
+    }
+
+    /// Voxels of `tile` that blocks or smaller tiles hide.
+    fn hidden_voxels(&self, tile: &Tile<T>) -> u64 {
+        const CELL8: u64 = LEAF_VOXELS as u64;
+        let cells8_in = |c: &[i32; 3]| self.in128.get(c).map_or(0, |s| s.len() as u64) * CELL8;
+        match tile.level {
+            1 => {
+                if self.blocks.contains_key(&tile.origin) {
+                    CELL8
+                } else {
+                    0
+                }
+            }
+            2 => cells8_in(&tile.origin),
+            _ => self
+                .in4096
+                .get(&tile.origin)
+                .map_or(0, |inside| inside.iter().map(|c| if self.cells128.contains(c) { 128u64.pow(3) } else { cells8_in(c) }).sum()),
+        }
+    }
+
+    /// The inclusive bounds of the voxels of `tile` that nothing hides, `None` when all are.
+    fn visible_bounds(&self, tile: &Tile<T>) -> Option<([i32; 3], [i32; 3])> {
+        let edge = TILE_EDGE.get(usize::from(tile.level)).copied().unwrap_or(1);
+        if tile.level == 1 {
+            let whole = (tile.origin, tile.origin.map(|v| v.saturating_add(edge - 1)));
+            return (!self.blocks.contains_key(&tile.origin)).then_some(whole);
+        }
+        let mut lo = [0; 3];
+        let mut hi = [0; 3];
+        for (axis, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
+            *l = self.extreme(tile.origin, edge, axis, false)?;
+            *h = self.extreme(tile.origin, edge, axis, true)?;
+        }
+        Some((lo, hi))
+    }
+
+    /// The lowest (or, with `high`, the highest) coordinate on `axis` of a voxel of the 128³ or
+    /// 4096³ cell at `origin` that nothing inside it hides, `None` when all are hidden. The cell
+    /// is cut into slabs of child cells across `axis`; a slab with a child nothing touches
+    /// reaches its own edge, and a slab of touched children reaches as far as the partly
+    /// hidden ones do.
+    fn extreme(&self, origin: [i32; 3], edge: i32, axis: usize, high: bool) -> Option<i32> {
+        let [_, e1, e2, e3] = TILE_EDGE;
+        let (child, touched) = if edge == e3 { (e2, self.in4096.get(&origin)) } else { (e1, self.in128.get(&origin)) };
+        let per_axis = edge / child;
+        let mut slabs: HashMap<i32, Vec<[i32; 3]>> = HashMap::new();
+        for c in touched.into_iter().flatten() {
+            slabs.entry((c[axis] - origin[axis]) / child).or_default().push(*c);
+        }
+        let full = usize::try_from(per_axis * per_axis).unwrap_or(usize::MAX);
+        for i in 0..per_axis {
+            let slab = if high { per_axis - 1 - i } else { i };
+            let start = origin[axis].saturating_add(slab * child);
+            let reach = if high { start.saturating_add(child - 1) } else { start };
+            let Some(children) = slabs.get(&slab).filter(|c| c.len() >= full) else { return Some(reach) };
+            // An 8³ child is wholly hidden, and so is a 128³ child holding a level-2 tile.
+            let partly = children.iter().filter(|c| child == e2 && !self.cells128.contains(*c)).filter_map(|c| self.extreme(*c, child, axis, high));
+            let best = if high { partly.max() } else { partly.min() };
+            if best.is_some() {
+                return best;
+            }
+        }
+        None
+    }
+}
+
 /// A sparse volume grid of the standard 5-4-3 layout.
 ///
 /// Voxels live in [`LeafBlock`]s keyed by their origin (a multiple of 8), and in [`Tile`]s for
@@ -416,23 +511,25 @@ impl<T: Value> Grid<T> {
         })
     }
 
-    /// Number of active voxels, counting every voxel of an active tile.
+    /// Number of active voxels, counting every voxel of an active tile that no block or smaller
+    /// tile hides (the precedence [`Grid::probe`] uses).
     #[must_use]
     pub fn active_voxel_count(&self) -> u64 {
         let in_blocks: u64 = self.blocks.values().map(|b| u64::from(b.active_count())).sum();
+        let hiding = Overrides::new(self);
         let in_tiles: u64 = self
             .tiles()
             .filter(|t| t.active)
             .map(|t| {
                 let edge = u64::try_from(TILE_EDGE.get(usize::from(t.level)).copied().unwrap_or(0)).unwrap_or(0);
-                edge * edge * edge
+                (edge * edge * edge).saturating_sub(hiding.hidden_voxels(&t))
             })
             .sum();
         in_blocks.saturating_add(in_tiles)
     }
 
-    /// The inclusive index-space bounds of all active voxels (blocks and tiles), or `None` when
-    /// nothing is active.
+    /// The inclusive index-space bounds of all active voxels (blocks and the parts of active
+    /// tiles that no block or smaller tile hides), or `None` when nothing is active.
     #[must_use]
     pub fn active_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
         let mut bounds: Option<([i32; 3], [i32; 3])> = None;
@@ -445,9 +542,11 @@ impl<T: Value> Grid<T> {
         for (ijk, _) in self.active_voxels() {
             include(ijk, ijk);
         }
+        let hiding = Overrides::new(self);
         for tile in self.tiles().filter(|t| t.active) {
-            let edge = TILE_EDGE.get(usize::from(tile.level)).copied().unwrap_or(1);
-            include(tile.origin, tile.origin.map(|v| v.saturating_add(edge - 1)));
+            if let Some((lo, hi)) = hiding.visible_bounds(&tile) {
+                include(lo, hi);
+            }
         }
         bounds
     }

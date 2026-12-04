@@ -166,7 +166,7 @@ fn hand_built_file_reads_header_metadata_transform_and_voxels() {
 
 /// A leaf stored with the active-mask flag and encoding 4: one stored inactive value, a
 /// selection mask choosing the background where set.
-fn mask_compressed_leaf(chunk_header: Option<i64>, compression: u32) -> Vec<u8> {
+pub fn mask_compressed_leaf(chunk_header: Option<i64>, compression: u32) -> Vec<u8> {
     let mut g = B::default();
     g.u32(compression);
     g.u32(0);
@@ -286,4 +286,32 @@ fn old_file_versions_are_refused_as_unsupported() {
     let mut b = header(221);
     b.u32(0).i32(0);
     assert!(matches!(read(&b.0), Err(VdbError::Unsupported(_))));
+}
+
+/// A half-float grid, zipped with the active-mask flag: one leaf at the origin with voxel 0
+/// active (10.0). The internal nodes store no values, so their buffers have no chunk at all,
+/// not even a chunk header; the leaf's two bytes follow a header marking them uncompressed.
+fn half_leaf() -> Vec<u8> {
+    let mut g = B::default();
+    g.u32(1 | 2).u32(0);
+    transform(&mut g, [0.0; 3], 1.0);
+    g.i32(1).f32(0.0).u32(0).u32(1);
+    g.i32(0).i32(0).i32(0);
+    g.mask(512, &[0]).mask(512, &[]).u8(0);
+    g.mask(64, &[0]).mask(64, &[]).u8(0);
+    g.mask(8, &[0]);
+    g.mask(8, &[0]).u8(0).i64(-2);
+    g.0.extend_from_slice(&0x4900u16.to_le_bytes());
+    g.0
+}
+
+#[test]
+fn empty_half_float_buffers_have_no_chunk() {
+    let bytes = file(&[0, 0, 0, 0], &[GridBody { name: "d".into(), type_name: "Tree_float_5_4_3_HalfFloat".into(), bytes: half_leaf() }]);
+    let f = read(&bytes).unwrap();
+    assert!(f.skipped.is_empty(), "{:?}", f.skipped);
+    let g = f.float_grid("d").unwrap();
+    assert_eq!(g.probe([0, 0, 0]), (10.0, true));
+    assert_eq!(g.probe([0, 0, 1]), (0.0, false));
+    assert_eq!(g.active_voxel_count(), 1);
 }

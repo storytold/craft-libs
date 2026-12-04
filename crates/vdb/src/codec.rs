@@ -148,7 +148,8 @@ pub(crate) fn read_values<T: Value>(cur: &mut Cursor<'_>, count: usize, value_ma
     let stored = if mask_compressed { count_on(value_mask).min(count) } else { count };
     let width = if ctx.half { 2 } else { 4 };
     let byte_len = stored.checked_mul(width * T::COMPONENTS).ok_or(VdbError::LimitExceeded("value buffer size"))?;
-    let raw = read_chunk(cur, byte_len, ctx.compression, budget)?;
+    // A half-float buffer with no values has no chunk at all, not even a chunk header.
+    let raw = if ctx.half && byte_len == 0 { Vec::new() } else { read_chunk(cur, byte_len, ctx.compression, budget)? };
     let values = decode_values::<T>(&raw, ctx.half)?;
     if values.len() != stored {
         return Err(VdbError::Malformed("value buffer length"));
@@ -254,5 +255,9 @@ pub(crate) fn write_values<T: Value>(out: &mut Vec<u8>, values: &[T], value_mask
         let active: Vec<T> = values.iter().enumerate().filter(|(i, _)| bit(value_mask, *i)).map(|(_, v)| *v).collect();
         encode_values(&active, ctx.half)
     };
+    if ctx.half && raw.is_empty() {
+        // An empty half-float buffer is written as nothing, not as an empty chunk.
+        return Ok(());
+    }
     put_chunk(out, &raw, ctx.zip)
 }

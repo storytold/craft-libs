@@ -2,7 +2,7 @@
 
 use craft_vdb::{Compression, Limits, VdbError, WriteOptions, is_vdb, read, read_with_limits, write_float_grid};
 
-use crate::fixtures::{B, GridBody, file, header, limits, options, transform};
+use crate::fixtures::{B, GridBody, file, header, limits, mask_compressed_leaf, options, transform};
 use crate::roundtrip::sample_grid;
 
 fn small_file() -> Vec<u8> {
@@ -175,4 +175,33 @@ fn writer_refuses_what_it_cannot_store() {
     assert!(matches!(write_float_grid(&g, &WriteOptions::default()), Err(VdbError::Encode(_))));
     g.transform.scale = [1.0; 3];
     assert!(matches!(write_float_grid(&g, &options(|o| o.uuid = Some("short".into()))), Err(VdbError::Encode(_))));
+}
+
+/// One parent grid (one leaf block, 512 voxels) and `copies` instance grids of it, each body
+/// only a compression word, empty metadata and a transform.
+fn instanced(copies: usize) -> Vec<u8> {
+    let mut b = header(224);
+    b.u32(0).i32(i32::try_from(copies + 1).unwrap());
+    let grid = |b: &mut B, name: &str, parent: &str, body: &[u8]| {
+        b.str(name).str("Tree_float_5_4_3").str(parent);
+        let pos = b.0.len() as i64 + 24;
+        b.i64(pos).i64(pos).i64(pos + body.len() as i64);
+        b.0.extend_from_slice(body);
+    };
+    grid(&mut b, "parent", "", &mask_compressed_leaf(None, 2));
+    let mut instance = B::default();
+    instance.u32(2).u32(0);
+    transform(&mut instance, [0.0; 3], 1.0);
+    for i in 0..copies {
+        grid(&mut b, &format!("copy{i}"), "parent", &instance.0);
+    }
+    b.0
+}
+
+#[test]
+fn instance_grids_count_their_copies_against_the_limits() {
+    let four_blocks = limits(|l| l.max_voxels = 4 * 512);
+    let f = read_with_limits(&instanced(3), &four_blocks).unwrap();
+    assert_eq!(f.grids.len(), 4);
+    assert_eq!(read_with_limits(&instanced(8), &four_blocks), Err(VdbError::LimitExceeded("voxel count")));
 }

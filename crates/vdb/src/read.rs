@@ -318,6 +318,10 @@ fn parse_typed_grid<T: Value>(cur: &mut Cursor<'_>, opts: &GridOpts<'_>, parent:
     let transform = read_transform(cur, opts.limits)?;
     let mut grid = match parent {
         Some(p) => {
+            // The copy counts against the file's allowances like the grid it copies.
+            let voxels = u64::try_from(p.blocks().len()).unwrap_or(u64::MAX).saturating_mul(LEAF_VOXELS as u64);
+            Budget::take(&mut budget.voxels, voxels, "voxel count")?;
+            Budget::take(&mut budget.tiles, u64::try_from(p.tiles().count()).unwrap_or(u64::MAX), "tile count")?;
             let mut g = p.clone();
             g.metadata.clear();
             g
