@@ -1097,3 +1097,19 @@ fn a_continuation_cell_in_the_first_row_takes_its_own_text() {
     let pos = Pos { story: StoryRef::Body, path: Path(vec![2, 0, 0, 0]), off: 0 };
     assert!(d.insert_text(&pos, "typed", &Default::default()).is_ok());
 }
+
+#[test]
+fn a_covered_cell_nested_in_a_continuation_cell_with_no_cell_above_is_still_covered() {
+    let mut d = merged_column();
+    // An orphan continuation whose paragraph holds a nested table with a merged column.
+    let mut outer = Table::new(1, 1, 100.0);
+    outer.rows[0].cells[0].props.vmerge = crate::props::VMerge::Continue;
+    let mut inner = Table::new(2, 1, 50.0);
+    inner.merge(0, 1, 0, 0);
+    outer.rows[0].cells[0].blocks.insert(0, Arc::new(Block::Table(inner)));
+    d.insert_block(StoryRef::Body, &Path::top(2), Block::Table(outer)).unwrap();
+    let covered = Pos { story: StoryRef::Body, path: Path(vec![2, 0, 0, 0, 1, 0, 0]), off: 0 };
+    d.insert_text(&covered, "typed", &Default::default()).unwrap();
+    assert_eq!(d.para(StoryRef::Body, &covered.path).map(|p| p.text.clone()).unwrap_or_default(), "", "the covered cell holds nothing");
+    assert!(d.split_paragraph(&covered).is_err());
+}

@@ -637,7 +637,7 @@ impl Document {
     /// Whether `pos` is in a cell that a merged cell above covers: `Some` of the start of the merged
     /// cell, where text typed there goes (a covered cell shows nothing and a file has no place for
     /// what it holds), or `Some(None)` when that cell starts with something other than a paragraph.
-    /// `None` when the cell is not covered (a continuation with no cell above it is not).
+    /// `None` when the cell is not covered (a continuation with no cell above it is not, but cells nested in it may be).
     fn covered_target(&self, pos: &Pos) -> Option<Option<Pos>> {
         let mut blocks = self.story(pos.story)?;
         let path: &[u32] = &pos.path.0;
@@ -648,16 +648,17 @@ impl Document {
             let here = t.rows.get(row)?.cells.get(cell)?;
             if here.props.vmerge == VMerge::Continue {
                 let (top, _) = t.vertical_extent(row, cell)?;
-                if top == row {
-                    return None;
+                // A continuation with no cell above it is not covered: its own blocks stay editable, and
+                // a covered cell nested in them still counts.
+                if top != row {
+                    let merged = t.cell_at_grid(top, t.grid_col(row, cell))?;
+                    let first = t.rows.get(top)?.cells.get(merged)?.blocks.first();
+                    return Some(first.filter(|b| matches!(***b, Block::Para(_))).map(|_| {
+                        let mut target: Vec<u32> = path[..depth * 3].to_vec();
+                        target.extend([*block, top as u32, merged as u32, 0]);
+                        Pos { story: pos.story, path: Path(target), off: 0 }
+                    }));
                 }
-                let merged = t.cell_at_grid(top, t.grid_col(row, cell))?;
-                let first = t.rows.get(top)?.cells.get(merged)?.blocks.first();
-                return Some(first.filter(|b| matches!(***b, Block::Para(_))).map(|_| {
-                    let mut target: Vec<u32> = path[..depth * 3].to_vec();
-                    target.extend([*block, top as u32, merged as u32, 0]);
-                    Pos { story: pos.story, path: Path(target), off: 0 }
-                }));
             }
             blocks = &here.blocks;
         }
