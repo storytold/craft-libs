@@ -87,7 +87,7 @@ mod keys;
 mod lead;
 mod measure;
 mod members;
-pub use members::item_node;
+pub use members::{item_node, item_node_in};
 mod output;
 mod press;
 mod rename;
@@ -106,9 +106,10 @@ const SCROLL: craft_behavior::PartKey = craft_behavior::PartKey::new("items_scro
 const SECTION: craft_behavior::PartKey = craft_behavior::PartKey::new("section");
 /// The band of the line between two rows that an edge press takes (`Collection::edge_press`).
 const EDGE: craft_behavior::PartKey = craft_behavior::PartKey::new("items_edge");
-/// The sub-node of a toggle cell of an item row; the index is the hash of the row's key and the column.
+/// The sub-node of a toggle cell of an item row; the index is the hash of the row's item hash (`members::item_hash`)
+/// and the column.
 const TOGGLE_CELL: craft_behavior::PartKey = craft_behavior::PartKey::new("toggle_cell");
-/// The hover-only part over an item row's rect; the index is the hash of the row's key. The parts under the pointer
+/// The hover-only part over an item row's rect; the index is the row's item hash. The parts under the pointer
 /// (`pointer::parts_under`) name the row it is over, under the row's own shapes, so a memoized view around the
 /// collection replays while the pointer moves within one row.
 const ROW: craft_behavior::PartKey = craft_behavior::PartKey::new("items_row");
