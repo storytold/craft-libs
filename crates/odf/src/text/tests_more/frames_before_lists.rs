@@ -87,3 +87,25 @@ fn a_frame_before_a_list_is_written_once_when_the_page_setup_is_not_as_read() {
     assert_frame_before_the_list(&saved);
     assert_eq!(saved.matches("<draw:frame").count(), 1, "the frame is written once: {saved}");
 }
+
+#[test]
+fn a_page_start_stays_on_the_list_after_an_edited_frame() {
+    use craft_wordmodel::{Path, Pos, StoryRef, para::InlineObject};
+    let mut doc = sample();
+    // Page numbering starts at 3 here, and the edited text box is written from the model.
+    doc.last_section.page_num_start = Some(3);
+    let story = doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter());
+    let story = story.filter_map(|o| if let InlineObject::Shape { story, .. } = o { *story } else { None }).next().expect("the text box");
+    doc.insert_text(&Pos { story: StoryRef::Part(story), path: Path::top(0), off: 0 }, "Edited ", &Default::default()).unwrap();
+    let saved = content_of(&export(&doc).unwrap());
+    assert!(saved.contains("Edited Badge"), "{saved}");
+    assert_frame_before_the_list(&saved);
+    // The attributes of the style of the paragraph that holds `text`.
+    let style_of = |text: &str| {
+        let before = &saved[..saved.find(text).unwrap()];
+        let name = before.rsplit_once("<text:p text:style-name=\"").and_then(|(_, s)| s.split('"').next()).unwrap_or_default();
+        saved.split_once(&format!("<style:style style:name=\"{name}\"")).map_or("", |(_, s)| s.split("</style:style>").next().unwrap_or(s))
+    };
+    assert!(style_of("Alpha").contains("style:master-page-name"), "the list lost its page start: {saved}");
+    assert!(!style_of("Edited Badge").contains("style:master-page-name"), "the text box took the page start: {saved}");
+}

@@ -841,7 +841,10 @@ impl Writer {
             return None;
         }
         self.close_ins(out);
+        // The page start waiting for a paragraph is the item's, not a text box's in front of it.
+        let start = self.master.take();
         self.plain_inlines(q.inlines.get(..n).unwrap_or(&[]), out);
+        self.master = start;
         Some(Para { inlines: q.inlines.get(n..).unwrap_or(&[]).to_vec(), ..q.clone() })
     }
 
