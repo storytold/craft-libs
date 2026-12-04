@@ -1060,8 +1060,13 @@ impl Component for Tile<'_> {
                 c(state.selected),
                 c(state.selected),
             ))
-        } else if key.card && matches!(key.card_text, CardText::Page | CardText::Source) {
-            // A page card and a source card lie flat on the surface under them.
+        } else if key.card && key.card_text == CardText::Source {
+            // A source card lies flat on the surface under it and rises to the raised surface under the pointer, the
+            // ground its accent glyph is paired with.
+            let (rest, raised) = (c(clear), c(colors.surface.raised));
+            Stateful::new(rest).off(States::new(rest, raised, raised, rest)).on(States::new(raised, raised, raised, raised))
+        } else if key.card && key.card_text == CardText::Page {
+            // A page card lies flat on the surface under it.
             let (rest, hover, pressed) = (c(clear), c(state.hover), c(state.pressed));
             Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
         } else if key.card && key.card_text == CardText::PageTile {
