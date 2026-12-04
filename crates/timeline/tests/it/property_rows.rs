@@ -544,6 +544,47 @@ fn a_text_field_value_leaves_its_rows_name_showing() {
     );
 }
 
+/// Where the value and the name of a "Scale" row start, in a list `list_width` wide that also shows a row named
+/// `other`.
+fn scale_value_left(other: &'static str, list_width: f32) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(1), RowKind::property(Some(false), None, None, true), "Scale".to_owned())
+                .automation_key("fx.motion.scale"),
+            PropertyRowInfo::new(RowKey::new(2), RowKind::property(Some(false), None, None, true), other.to_owned()),
+        ];
+        let selection = Selection::default();
+        let _ = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(list_width)
+            .show(ui, |ui, key, cell| {
+                if key == RowKey::new(1) && matches!(cell, Cell::Value) {
+                    NumberField::new("Scale", Bind::given(Some(100.0))).automation_key("fx.motion.scale").show(ui);
+                }
+            });
+    });
+    fixture.room(ROOM).settle();
+    let rect = |key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen")).rect
+    };
+    (rect("fx.motion.scale").left(), rect("fx.motion.scale.name").left())
+}
+
+/// The values stand in one column that the list's width sets, not the names of the rows open: opening a row with a
+/// longer name (or closing it) leaves every value where it was, and a wider list moves the column with it.
+#[trial]
+fn the_value_column_stays_put_when_a_longer_named_row_opens() {
+    let (short, short_name) = scale_value_left("Blend", LIST_WIDTH);
+    let (long, long_name) = scale_value_left("Anti-flicker Filter and a much longer name", LIST_WIDTH);
+    assert!((short - long).abs() < 0.5, "the value column did not move: {short} then {long}");
+    assert!((short_name - long_name).abs() < 0.5, "the names did not move");
+    let (wide, _) = scale_value_left("Blend", LIST_WIDTH * 2.0);
+    assert!(wide > short, "a wider list moves its value column away from the names: {short} then {wide}");
+}
+
 /// A keyed property row's keys sit under the row, each keyed by the tail its host names (`<row>.keyframe.<tail>`),
 /// inside the lane keyed `<row>.lane`, left to right in time order; a key without a tail is keyed by its id.
 #[trial]

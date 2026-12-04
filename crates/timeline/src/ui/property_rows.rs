@@ -43,6 +43,9 @@ const HEADING_ROLE: TypeRole = TypeRole::BodyStrong;
 /// A row's value cell is at least this many button sides wide: a row whose parts leave less starts its value
 /// before the value column.
 const LEAST_VALUE_SIDES: f32 = 3.0;
+/// The value column stands at least this many button sides from the list's leading edge, so a narrow list keeps its
+/// names whole, as long as the values keep their least width after it.
+const LEAST_COLUMN_SIDES: f32 = 6.0;
 
 /// A row's stable key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -294,7 +297,8 @@ impl<'a> PropertyRows<'a> {
     pub fn show(self, ui: &mut Ui, mut cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
         let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key } = self;
         let env = Env::of(ui);
-        let sizes = RowSizes::of(&env.tokens).column(value_column(ui, &env, rows, list_width));
+        let sizes = RowSizes::of(&env.tokens);
+        let sizes = sizes.column(sizes.value_column(list_width));
         let words = env.words::<PropertyRowsWords>();
         let key_words = env.words::<KeyframeWords>();
         // A detail row is as tall as the taller of its two cells measures; a heading a control tall, without the gap
@@ -484,6 +488,8 @@ struct RowSizes {
     gap: f32,
     /// The least width of a row's value cell.
     least_value: f32,
+    /// The least distance of the value column from the list's leading edge.
+    least_column: f32,
     /// Where the property values start, from the list cell's leading edge: the value column.
     column: f32,
 }
@@ -493,28 +499,21 @@ impl RowSizes {
         let side = tokens.size.control.sm;
         let pad = tokens.space.pad.regular;
         let md = tokens.size.control.md;
-        RowSizes { side, pad, gap: pad / 2.0, least_value: md * LEAST_VALUE_SIDES, column: 0.0 }
+        RowSizes { side, pad, gap: pad / 2.0, least_value: md * LEAST_VALUE_SIDES, least_column: md * LEAST_COLUMN_SIDES, column: 0.0 }
     }
 
     /// The sizes with the value column at `column`.
     fn column(self, column: f32) -> Self {
         RowSizes { column, ..self }
     }
-}
 
-/// The value column of `rows` in a list `list_width` wide: past the longest property name, so the names show whole
-/// and the values line up, as a form's label column lines its controls up.
-fn value_column(ui: &Ui, env: &Env, rows: &[PropertyRowInfo<'_>], list_width: f32) -> f32 {
-    let sizes = RowSizes::of(&env.tokens);
-    let style = StyleCx::of_env(ui.ctx(), env);
-    let list = Rect::from_min_size(pos2(0.0, 0.0), vec2(list_width, sizes.side));
-    rows.iter()
-        .filter(|row| matches!(row.kind, RowKind::Property { .. }))
-        .filter_map(|row| {
-            let name = Places::of(list, row, &sizes, 0.0, false).name?;
-            Some(name.left() + style.text_width(NAME_ROLE, row.label.as_str()) + sizes.gap)
-        })
-        .fold(0.0, f32::max)
+    /// The value column of a list `list_width` wide: half the list, and no nearer its leading edge than the least
+    /// column while a value keeps its least width (and a row's reset its place) after it. It depends on the list alone,
+    /// so the values stay in one column whatever rows are open or in view; a name longer than its room is elided.
+    fn value_column(&self, list_width: f32) -> f32 {
+        let least = self.least_column.min(list_width - self.least_value - self.side - 2.0 * self.pad);
+        (list_width / 2.0).max(least)
+    }
 }
 
 /// Where the parts of one row sit in its list cell: the one layout the row's painting and the controls shown over it
