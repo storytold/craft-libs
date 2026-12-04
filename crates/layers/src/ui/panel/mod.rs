@@ -526,8 +526,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                     let properties = tree.properties();
                     let modes =
                         tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                    let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
+                        && cx.selection.active.as_ref().is_some_and(|active| {
+                            cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background
+                        });
                     let mut edits = Vec::new();
-                    let props = BlendProps { properties: properties.as_ref(), modes: &modes, edits: Outbox::new(&mut edits) };
+                    let props = BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
@@ -582,11 +586,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
 struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
+    background_percent_hover_only: bool,
     edits: Outbox<'a, LayerPropertyEdit>,
 }
 
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
-    for edit in BlendRows::new(props.properties, props.modes).show(ui).events {
+    let rows = BlendRows::new(props.properties, props.modes).background_percent_hover_only(props.background_percent_hover_only);
+    for edit in rows.show(ui).events {
         props.edits.send(edit);
     }
 }

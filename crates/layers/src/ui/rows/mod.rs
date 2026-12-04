@@ -93,6 +93,7 @@ pub struct BlendRows<'a> {
     /// Whether the Lock and Fill row shows; the default is true.
     #[prop]
     locks: bool,
+    background_percent_hover_only: bool,
 }
 
 /// What [`BlendRows::show`] returns.
@@ -118,12 +119,18 @@ impl<'a> BlendRows<'a> {
     /// The rows for the active layer's `properties` (`None`: no active layer), offering
     /// `blend_modes`.
     pub fn new(properties: Option<&'a LayerProperties>, blend_modes: &'a [Entry<String>]) -> Self {
-        Self { properties, blend_modes, locks: true }
+        Self { properties, blend_modes, locks: true, background_percent_hover_only: false }
+    }
+
+    /// Keeps disabled percent fields out of the keyboard path for a lone Background layer.
+    pub(super) fn background_percent_hover_only(mut self, enabled: bool) -> Self {
+        self.background_percent_hover_only = enabled;
+        self
     }
 
     /// Draws the rows over the available width.
     pub fn show(self, ui: &mut Ui) -> BlendRowsOutput {
-        let Self { properties, blend_modes, locks } = self;
+        let Self { properties, blend_modes, locks, background_percent_hover_only } = self;
         let words = Env::of(ui).words::<BlendRowsWords>();
         let fallback = LayerProperties::new("normal");
         let live = properties.is_some();
@@ -131,6 +138,14 @@ impl<'a> BlendRows<'a> {
         let editable = live && props.editable;
         let no_layer = words.no_layer.clone();
         let unavailable = if live { words.background.clone() } else { no_layer.clone() };
+        let percent_tooltip = |caption: &Label| {
+            if background_percent_hover_only && !editable {
+                // A disabled-text reason keeps an editor focusable. The Background values only need a hover explanation.
+                TooltipSpec::new(unavailable.clone())
+            } else {
+                TooltipSpec::new(caption.clone()).disabled_text(unavailable.clone())
+            }
+        };
 
         let mut events = Vec::new();
         let block = Stack::new().fill_width().show(ui, |ui, _| {
@@ -147,7 +162,8 @@ impl<'a> BlendRows<'a> {
                     .show(ui);
                 events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
                 let caption = words.opacity.clone();
-                events.extend(percent_field(ui, &caption, props.opacity, editable, &unavailable).into_iter().map(LayerPropertyEdit::Opacity));
+                let edits = percent_field(ui, &caption, props.opacity, editable, percent_tooltip(&caption));
+                events.extend(edits.into_iter().map(LayerPropertyEdit::Opacity));
             });
             if !locks {
                 return;
@@ -184,7 +200,8 @@ impl<'a> BlendRows<'a> {
                     });
                 });
                 let caption = words.fill.clone();
-                events.extend(percent_field(ui, &caption, props.fill, editable, &unavailable).into_iter().map(LayerPropertyEdit::Fill));
+                let edits = percent_field(ui, &caption, props.fill, editable, percent_tooltip(&caption));
+                events.extend(edits.into_iter().map(LayerPropertyEdit::Fill));
             });
         });
         BlendRowsOutput { response: block.output, events }
@@ -192,7 +209,7 @@ impl<'a> BlendRows<'a> {
 }
 
 /// A 0 to 100 % field with its pop-up slider and a caption that scrubs it; returns its edits.
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> EditEvents<f64> {
     let mut edit = EditEvents::new();
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
         let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
@@ -201,7 +218,7 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
-            .tooltip(TooltipSpec::new(caption.clone()).disabled_text(reason.clone()))
+            .tooltip(tooltip)
             .show(ui);
         edit = field.edit.events.map(|typed| typed.unwrap_or(value));
     });
