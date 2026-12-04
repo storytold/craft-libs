@@ -207,7 +207,7 @@ fn a_bridge_keeps_its_scale_while_its_own_labels_fit() {
                 .show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(shown.get(), 400.0)));
         });
         fixture.room(vec2(300.0, 450.0));
-        (10..=200)
+        let narrowest = (10..=200)
             .rev()
             .map(|w| w as f32)
             .take_while(|w| {
@@ -216,7 +216,12 @@ fn a_bridge_keeps_its_scale_while_its_own_labels_fit() {
                 !fixture.tree().find_key("meters.scale").is_empty()
             })
             .last()
-            .expect("a wide bridge shows its scale")
+            .expect("a wide bridge shows its scale");
+        width.set(narrowest);
+        fixture.frame(Vec::new());
+        let cut: Vec<&str> = fixture.texts().iter().filter(|text| text.elided).map(|text| text.text.as_str()).collect();
+        assert!(cut.is_empty(), "every scale label it keeps is whole: {cut:?}");
+        narrowest
     };
     assert!(narrowest(-57.0..=0.0) < narrowest(-100.0..=0.0), "two-digit labels keep the scale at a narrower width");
 }

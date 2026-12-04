@@ -256,7 +256,7 @@ pub struct MeterBridgeStyle {
     bad: Stateful<StyleColor>,
     gap: f32,
     line: f32,
-    /// A scale label's widths: one digit's, and the minus sign's.
+    /// A scale label's widths: the widest digit's, and the minus sign's.
     scale_digit: f32,
     scale_sign: f32,
     /// The width of the "dB" under the scale.
@@ -397,7 +397,8 @@ impl Component for MeterBridge<'_> {
             bad: Stateful::new(cx.color(cx.tokens.color.status.bad.fg)),
             gap: control.gap,
             line: cx.tokens.typography.caption.line_height,
-            scale_digit: cx.text_width(TypeRole::Caption, "8"),
+            // The widest of the ten digits: the face's digits are not all one width.
+            scale_digit: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().map(|digit| cx.text_width(TypeRole::Caption, digit)).fold(0.0, f32::max),
             scale_sign: cx.text_width(TypeRole::Caption, "-"),
             unit_width: cx.text_width(TypeRole::Caption, "dB"),
             label_width: cx.text_width(TypeRole::Caption, "TP"),
