@@ -2749,3 +2749,80 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
         }
     }
 }
+
+/// The rects `shapes` fill with `color`, nested shapes included.
+fn filled_with(shapes: &[egui::Shape], color: egui::Color32) -> Vec<egui::Rect> {
+    let mut found = Vec::new();
+    for shape in shapes {
+        match shape {
+            egui::Shape::Rect(rect) if rect.fill == color => found.push(rect.rect),
+            egui::Shape::Vec(inner) => found.extend(filled_with(inner, color)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A selected row lays its tint over its selected fill; a row that is not selected shows none of it, and a selected
+/// row without a tint paints no tint.
+#[trial]
+fn a_selected_row_lays_its_tint_over_the_selection_and_another_row_shows_none() {
+    use craft_behavior::Selection;
+    use craft_ui::contract::Bind;
+    use craft_ui::style::DataColor;
+    const TINT: egui::Color32 = egui::Color32::from_rgba_premultiplied(128, 0, 0, 128);
+    let rig = |tinted: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+            let list = List::new("Artboards").selection(Bind::given(Selection::single(1)));
+            let _ = list.show_items(ui, &source, &mut |key, _| {
+                let row = ListRow::new(NAMES[*key]).layer(true);
+                if tinted { row.selected_tint(DataColor::new(TINT)) } else { row }
+            });
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        fixture
+    };
+    let mut fixture = rig(true);
+    let row = |fixture: &Fixture, at: usize| fixture.by_label(NAMES[at]).expect("each row shows").rect;
+    let (selected, other) = (row(&fixture, 1), row(&fixture, 0));
+    let tints = filled_with(&fixture.frame_shapes(), TINT);
+    assert_eq!(tints.len(), 1, "only the selected row is tinted: {tints:?}");
+    assert!(selected.expand(1.0).contains_rect(tints[0]) && tints[0].height() > selected.height() / 2.0, "the tint covers the selected row");
+    assert!(!tints[0].intersects(other.shrink(1.0)), "another row shows none of it");
+    assert!(filled_with(&rig(false).frame_shapes(), TINT).is_empty(), "a row without a tint paints none");
+}
+
+/// A selected option's tint keeps the option's rounded corners and stays inside its chosen outline.
+#[trial]
+fn a_selected_options_tint_keeps_its_rounded_corners_inside_its_outline() {
+    use craft_behavior::Selection;
+    use craft_ui::contract::Bind;
+    use craft_ui::style::DataColor;
+    const TINT: egui::Color32 = egui::Color32::from_rgba_premultiplied(128, 0, 0, 128);
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let list = List::new("Artboards").selection(Bind::given(Selection::single(1)));
+        let _ = list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).option().selected_tint(DataColor::new(TINT)));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let row = fixture.by_label(NAMES[1]).expect("the row shows").rect;
+    let mut tints = Vec::new();
+    fn collect(shapes: &[egui::Shape], out: &mut Vec<egui::epaint::RectShape>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill == TINT => out.push(rect.clone()),
+                egui::Shape::Vec(inner) => collect(inner, out),
+                _ => {}
+            }
+        }
+    }
+    collect(&fixture.frame_shapes(), &mut tints);
+    assert_eq!(tints.len(), 1, "the selected option is tinted once: {tints:?}");
+    assert!(tints[0].corner_radius != egui::CornerRadius::ZERO, "the tint keeps the option's rounded corners");
+    assert!(row.contains_rect(tints[0].rect) && tints[0].rect != row, "the tint lies inside the option's outline");
+}

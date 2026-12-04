@@ -198,6 +198,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     rename: Option<T::Id>,
     document: Option<u64>,
     look: LayerRowLook,
+    selection_tint: Option<craft_ui::style::DataColor>,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
@@ -278,6 +279,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             rename: None,
             document: None,
             look: LayerRowLook::default(),
+            selection_tint: None,
             drops: None,
             footer: None,
             deletable: false,
@@ -362,6 +364,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The colour laid over the active layer's selected row fill, or `None` (the default) for the theme's selected fill
+    /// alone: PhotoCraft passes the Quick Mask overlay colour while Quick Mask is on. Other selected rows keep the
+    /// theme's fill.
+    pub fn selection_tint(mut self, tint: Option<craft_ui::style::DataColor>) -> Self {
+        self.selection_tint = tint;
+        self
+    }
+
     /// The rows take a `P` dragged from outside the list, before, after or into a layer, wherever `accepts` passes.
     pub fn takes_drop<P: Send + Sync + 'static>(mut self, accepts: impl Fn(&P, &T::Id, LayerPosition) -> bool + 'a) -> Self {
         self.drops = Some(Box::new(HostDrop { accepts, payload: PhantomData::<fn() -> P> }));
@@ -440,6 +450,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             rename,
             document,
             look,
+            selection_tint,
             drops,
             footer: mut host_footer,
             deletable,
@@ -468,6 +479,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing: trailing.as_deref(),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
+            selection_tint,
             deletable,
             drops: drops.as_deref(),
         };

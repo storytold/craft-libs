@@ -291,6 +291,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         }
         row = row.corner_mark(active);
     }
+    if active && let Some(tint) = cx.selection_tint {
+        row = row.selected_tint(tint);
+    }
     if info.dimmed {
         row = row.ink(RowInk::Dimmed);
     }

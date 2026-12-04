@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -607,6 +607,14 @@ impl Component for ListRow<'_> {
         }
         {
             let draw = ui.draw();
+            if let Some(tint) = self.selected_tint
+                && (cx.resolved.selected == Some(true) || cx.env.facts_of(cx.id).is_some_and(|facts| facts.flags.contains(Flags::SELECTED)))
+            {
+                // Inside the outline the surface drew at its edge (a layer row's, an option's) and within its corners.
+                let surface = &style.surface;
+                let inner = if surface.border.is_some() { rect.shrink(surface.border_width) } else { rect };
+                draw.data_fill(&PaintShape::Rect(inner, surface.radius), tint);
+            }
             if self.layer && self.divider_below {
                 draw.edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
             }

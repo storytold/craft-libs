@@ -325,6 +325,8 @@ pub struct ListRow<'a> {
     pub(super) thumbnails_only: bool,
     /// The full-height bar at the start of the row's content (`stripe`).
     pub(super) stripe: Option<(crate::style::DataColor, crate::primitives::StrokeWidth)>,
+    /// The colour a selected row lays over its selected fill (`selected_tint`).
+    pub(super) selected_tint: Option<crate::style::DataColor>,
     /// One outline per run in the divider stroke and `radius.control`, inside each row's rect, for the row at this place
     /// in a run of rows.
     #[prop]
@@ -486,6 +488,15 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// While the row is selected, `color` is laid over its selected fill, under its toggles, marks and text, inside a
+    /// layer row's outline: PhotoCraft's active layer in Quick Mask takes the overlay colour. A row that is not
+    /// selected looks as without it.
+    #[must_use]
+    pub fn selected_tint(mut self, color: crate::style::DataColor) -> Self {
+        self.selected_tint = Some(color);
+        self
+    }
+
     /// Makes the row the divider of a group head under `GroupHeads::Rule`.
     #[must_use]
     pub(super) fn rule_head(mut self) -> Self {
@@ -518,6 +529,7 @@ impl<'a> ListRow<'a> {
             corner_mark: false,
             thumbnails_only: false,
             stripe: None,
+            selected_tint: None,
             run: None,
             rule_head: false,
             label_spans: Vec::new(),
