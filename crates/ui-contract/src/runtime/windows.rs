@@ -571,10 +571,11 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     Some(PopupRoom { origin, room })
 }
 
-/// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `popup` `appeared`
-/// in this one), in a window of the app other than the running viewport (the popup's opener, whose own presses its
-/// layer stack judges) and the popup window and the popup windows opened from it.
-pub(crate) fn pressed_elsewhere(ctx: &Context, popup: ViewportId, appeared: bool) -> bool {
+/// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `appeared` in
+/// this one), in a window of the app other than the running viewport (the popup's opener, whose own presses its layer
+/// stack judges), the windows in `family` (the popup window and the windows of the layers in its family) and the popup
+/// windows opened from any of them.
+pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: bool) -> bool {
     let opener = pass::current_viewport(ctx);
     let frame = pass::root_frame_nr(ctx);
     let presses = shared(ctx, |shared| shared.presses.clone());
@@ -582,8 +583,9 @@ pub(crate) fn pressed_elsewhere(ctx: &Context, popup: ViewportId, appeared: bool
         if viewport == opener {
             return false;
         }
-        // A press in a popup window opened from the popup is inside its family.
-        !in_family(ctx, viewport, popup)
+        // A press in a popup window opened from the popup, or in the window of a layer its family adopted, is inside
+        // its family.
+        !family.iter().any(|window| in_family(ctx, viewport, *window))
     })
 }
 

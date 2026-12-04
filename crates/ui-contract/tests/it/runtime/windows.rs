@@ -478,7 +478,8 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
 }
 
 /// A popup a host's dialog shows in a palette, outside any layer's body, shows in a popup window and is still a child
-/// of the layer the dialog was opened from: it is in that layer's family, so a press in it is no press outside it.
+/// of the layer the dialog was opened from: it is in that layer's family, so a press in its window leaves the opener
+/// open.
 #[trial]
 fn a_hosted_popup_in_a_palette_is_a_child_of_its_opener() {
     use craft_behavior::overlay::{Align, Side};
@@ -491,6 +492,7 @@ fn a_hosted_popup_in_a_palette_is_a_child_of_its_opener() {
     let hosted = Cell::new(None);
     let family = Cell::new(false);
     let parent = Cell::new(None);
+    let closed = RefCell::new(Vec::new());
     let hosted_anchor = Rect::from_min_size(Pos2::new(60.0, 20.0), Vec2::splat(10.0));
     let hosted_layer =
         || ContainerProps::new().mount(Mount::Layer(Overlay::menu().place(Place::anchored(Anchor::Rect(hosted_anchor), Side::Below, Align::Start))));
@@ -501,7 +503,7 @@ fn a_hosted_popup_in_a_palette_is_a_child_of_its_opener() {
                     family.set(overlay::family(ui.ctx(), opener).contains(&hosted));
                     parent.set(overlay::entry(ui.ctx(), hosted).and_then(|entry| entry.parent));
                 }
-                Modal { common: Common::new(), props: menu_layer() }.id_salt("opener").show(ui, |ui, _| {
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("opener").show(ui, |ui, _| {
                     opener.set(overlay::drawing_parent(ui.ctx()));
                 });
                 let (dialog, scope) = (egui::Id::unique("hosted dialog"), egui::Id::unique("hosted dialog scope"));
@@ -520,6 +522,16 @@ fn a_hosted_popup_in_a_palette_is_a_child_of_its_opener() {
     assert!(opener.get().is_some() && hosted.get().is_some(), "both layers ran their bodies");
     assert_eq!(parent.get(), opener.get(), "the hosted popup's parent is the layer its dialog was opened from");
     assert!(family.get(), "the hosted popup is in its opener's family");
+    let shows = |out: &Out, window: ViewportId| out.builders.iter().any(|(id, _)| *id == window);
+    let Some(hosted_id) = hosted.get() else { panic!("the hosted popup ran its body") };
+    let hosted_window = ViewportId::from_hash_of(hosted_id);
+    assert!(shows(&outs[3], hosted_window), "the hosted popup shows in its own window");
+    let inside = Pos2::new(5.0, 5.0);
+    windows.send(hosted_window, vec![moved(inside), press(inside), release(inside)]);
+    frame();
+    let out = frame();
+    assert_eq!(*closed.borrow(), [], "a press in the hosted popup's window leaves its opener open");
+    assert!(shows(&out, hosted_window), "the hosted popup stays open");
 }
 
 /// A layer in a popup window keeps the scroll that a focus move below its view gave it while it is open, and starts at
