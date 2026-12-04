@@ -13,6 +13,7 @@ use craft_keymap::Mods;
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, PlainData, ReorderMove};
 use craft_ui::list::{LabelUnderline, ThumbAspect, ThumbTarget};
+use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
@@ -127,6 +128,14 @@ pub trait LayerTree: PlainData {
     /// PhotoCraft keeps it on the thumbnails of layers whose thumbnail opens the layer menu (type, shape, fill).
     fn label_colors_in_menu(&self, target: &MenuTarget<Self::Id>) -> bool {
         target.part.is_none()
+    }
+
+    /// The title of the label colour submenu that ends the row menu opened at `target`, where
+    /// [`label_colors_in_menu`](LayerTree::label_colors_in_menu) shows it. `None`, the default, keeps the panel's own
+    /// (Label Color); Photoshop's menus for a group and for a selection with a group call it Color.
+    fn label_color_menu_title(&self, target: &MenuTarget<Self::Id>) -> Option<Label> {
+        let _ = target;
+        None
     }
 
     /// The layer under the pointer on the canvas, drawn with the list's hover look.

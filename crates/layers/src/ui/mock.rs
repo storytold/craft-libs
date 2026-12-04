@@ -9,6 +9,7 @@ use craft_ui::style::DataColor;
 use egui::Color32;
 
 use super::filter::{EffectKind, FilterBy, LayerAttribute, LayerFilter, SmartKind, SmartSource};
+use super::panel::MenuTarget;
 use super::tree::LayerRowKey;
 use super::tree::{
     LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerSelection, LayerTree, LayerView, LayersFooterState, MaskInfo, SubRow,
@@ -54,6 +55,8 @@ pub struct FakeLayers {
     /// The [order revision](LayerTree::order_revision) the tree reports; `None` keys the display order by the tracked
     /// revision.
     pub order: Option<u64>,
+    /// The title the tree gives the row menu's label colour submenu on a group's row; `None` keeps the panel's.
+    pub group_color_menu: Option<String>,
 }
 
 impl FakeLayers {
@@ -503,6 +506,12 @@ impl LayerTree for FakeLayers {
 
     fn hovered(&self) -> Option<u32> {
         self.hovered
+    }
+
+    fn label_color_menu_title(&self, target: &MenuTarget<u32>) -> Option<Label> {
+        let Some(LayerRowKey::Layer(id)) = &target.row else { return None };
+        let group = self.layers.iter().any(|l| l.id == *id && l.info.kind == LayerKind::Group);
+        self.group_color_menu.clone().filter(|_| group).map(Label::from)
     }
 
     fn footer(&self) -> LayersFooterState {
