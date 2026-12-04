@@ -138,6 +138,8 @@ pub enum FieldArrangement {
     /// X and W on the first row, Y and H on the second, the link beside them centred across the two rows: Tab runs X,
     /// W, Y, H.
     PositionFirst,
+    /// The same two rows, with focus moving down the position column before the size column.
+    PositionFirstColumnOrder,
 }
 
 /// What the row edits and reports: the box and the V skew it reads with.
@@ -649,7 +651,8 @@ impl Cells<'_> {
     fn rows(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut pass = self.pass(cx);
         match self.arrangement {
-            FieldArrangement::PositionFirst => self.position_first(ui, cx, &mut pass),
+            FieldArrangement::PositionFirst => self.position_first(ui, cx, &mut pass, false),
+            FieldArrangement::PositionFirstColumnOrder => self.position_first(ui, cx, &mut pass, true),
             _ => self.size_first(ui, cx, &mut pass),
         }
         *cx.memory::<Bases>() = pass.bases;
@@ -695,7 +698,7 @@ impl Cells<'_> {
     /// The position-first form of [`rows`](Self::rows): X and W, then Y and H, in a grid beside the link, which stands
     /// centred across their two rows; the reference point, when shown, leads the grid's first row in a column of its
     /// own. The angle and the skews follow in a grid of their own.
-    fn position_first(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass) {
+    fn position_first(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, column_order: bool) {
         let groups = self.groups;
         if groups.position || groups.size || groups.reference {
             let columns: &'static [ColumnWidth] = if groups.reference { &REFERENCE_PAIR_COLUMNS } else { &PAIR_COLUMNS };
@@ -703,9 +706,20 @@ impl Cells<'_> {
                 Grid::new(columns).id_salt("fields").fill_width().show(ui, |ui, _| {
                     let mut first = true;
                     let rows = if groups.position || groups.size { 2 } else { 1 };
-                    for row in [[TransformField::X, TransformField::W], [TransformField::Y, TransformField::H]].into_iter().take(rows) {
+                    let focus_slot = ui.make_persistent_id("position-first-y-focus");
+                    let ctx = ui.ctx().clone();
+                    for (index, row) in
+                        [[TransformField::X, TransformField::W], [TransformField::Y, TransformField::H]].into_iter().take(rows).enumerate()
+                    {
                         self.lead(ui, cx, pass, &mut first);
-                        self.field_or_empty(ui, cx, pass, groups.position, row[0]);
+                        if column_order && groups.position && index == 1 {
+                            craft_ui::runtime::focus::fill_slot(&ctx, focus_slot, || self.field(ui, cx, pass, row[0], Form::Panel));
+                        } else {
+                            self.field_or_empty(ui, cx, pass, groups.position, row[0]);
+                        }
+                        if column_order && groups.position && index == 0 {
+                            craft_ui::runtime::focus::reserve_slot(&ctx, focus_slot);
+                        }
                         self.field_or_empty(ui, cx, pass, groups.size, row[1]);
                     }
                 });
