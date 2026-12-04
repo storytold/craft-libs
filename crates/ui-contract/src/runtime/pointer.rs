@@ -50,6 +50,8 @@ pub struct PointerFrame {
     pub press_mods: Option<Mods>,
     /// The button released in the pass.
     pub release: Option<PointerButton>,
+    /// Every button release of the pass, in order, with the latched modifiers added.
+    pub(crate) releases: Vec<input::PointerRelease>,
     /// The modifiers held, with the ones the app latches for the user (a Modifier Keys panel) added: the app holds
     /// them down for every press and drag. Key chords read the keyboard's own modifiers instead.
     pub mods: Mods,
@@ -379,6 +381,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     });
     let press = press.or_else(|| read.other_press.map(|(button, at)| PressStart::new(at, button, read.time, 1)));
     let (scroll, wheel_zoom) = (wheel.map_or(Vec2::ZERO, |(scroll, ..)| scroll), read.zoom);
+    for released in &mut read.releases {
+        released.mods = with_latched(released.mods, latched);
+    }
     let frame = PointerFrame {
         pos: read.pos,
         delta: read.delta,
@@ -386,6 +391,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         press,
         press_mods,
         release: read.release,
+        releases: read.releases,
         mods,
         pick_mods: read.released_at.map_or(mods, |(_, released)| with_latched(released, latched)),
         click_mods: read.click_mods.map_or(mods, |released| with_latched(released, latched)),
@@ -597,6 +603,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         press: None,
         press_mods: None,
         release: None,
+        releases: Vec::new(),
         mods: Mods::NONE,
         pick_mods: Mods::NONE,
         click_mods: Mods::NONE,

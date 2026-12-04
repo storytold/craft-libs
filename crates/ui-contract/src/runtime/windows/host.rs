@@ -515,6 +515,18 @@ impl WindowHost {
         Some(self.inner_on_desktop(from)?.min - self.inner_on_desktop(to)?.min)
     }
 
+    /// `at` in `viewport`'s window as a desktop point, by the inner rect the window last reported.
+    pub(crate) fn to_desktop(&self, viewport: ViewportId, at: Pos2) -> Option<Pos2> {
+        Some(self.inner_on_desktop(viewport)?.min + at.to_vec2())
+    }
+
+    /// The desktop point `desktop` in the coordinates of `viewport`'s window, when it lies inside that window, as
+    /// [`Self::pointer_in`] maps the desktop pointer.
+    pub(crate) fn desktop_in(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
+        let inner = self.inner_on_desktop(viewport)?;
+        inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    }
+
     /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
     fn inner_on_desktop(&self, viewport: ViewportId) -> Option<Rect> {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))
