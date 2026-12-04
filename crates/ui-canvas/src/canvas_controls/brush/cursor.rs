@@ -82,11 +82,12 @@ impl BrushCursorOptions {
 /// returns from `CanvasTool::cursor` at `CursorPriority::Tool`.
 ///
 /// The rules, in order (Photoshop's Preferences › Cursors):
-/// 1. Caps Lock with [`BrushCursorOptions::caps_lock_precise`]: the crosshair, whatever else is set, except under
-///    Precise, where it is the Normal Brush Tip by the rules below.
-/// 2. Standard: the tool's [`icon`](Self::icon), hotspot at its centre. Precise: the crosshair.
+/// 1. Caps Lock with [`BrushCursorOptions::caps_lock_precise`]: the precise crosshair
+///    ([`PaintedCursor::PreciseCrosshair`]), whatever else is set, except under Precise, where it is the Normal Brush
+///    Tip by the rules below.
+/// 2. Standard: the tool's [`icon`](Self::icon), hotspot at its centre. Precise: the precise crosshair.
 /// 3. While [`painting`](Self::painting) with [`BrushCursorOptions::show_only_crosshair_while_painting`]: the
-///    crosshair.
+///    precise crosshair.
 /// 4. A [`Pixels`](BrushTipOutline::Pixels) tip: the hidden pointer (the tool shows [`tip_cell`](Self::tip_cell)), or
 ///    the crosshair when [`centre`](Self::centre) is on or the cell is narrower than the crosshair on screen.
 /// 5. Otherwise Normal Brush Tip draws the 50 % outline (`normal_radius`, the `normal` rings), Full Size Brush Tip
@@ -187,10 +188,19 @@ impl<'a> BrushCursor<'a> {
         Cursor::Painted(self.painted(cx.reach(), options, view, cx.caps_lock))
     }
 
+    /// The crosshair that stands in for an outline too small to read (rules 4 and 6).
     fn crosshair(&self) -> PaintedCursor {
         match self.badge {
             Some(badge) => PaintedCursor::badged(CursorIcon::Crosshair, badge),
             None => PaintedCursor::Crosshair,
+        }
+    }
+
+    /// The precise crosshair of rules 1 to 3; a badged pointer keeps the badged crosshair, which has the badge's slot.
+    fn precise(&self) -> PaintedCursor {
+        match self.badge {
+            Some(_) => self.crosshair(),
+            None => PaintedCursor::PreciseCrosshair,
         }
     }
 
@@ -199,17 +209,17 @@ impl<'a> BrushCursor<'a> {
         let swap = caps_lock && options.caps_lock_precise;
         let painting = match options.painting {
             PaintingCursor::Precise if swap => PaintingCursor::NormalBrushTip,
-            _ if swap => return self.crosshair(),
+            _ if swap => return self.precise(),
             painting => painting,
         };
         match painting {
-            PaintingCursor::Precise => return self.crosshair(),
+            PaintingCursor::Precise => return self.precise(),
             PaintingCursor::Standard => return PaintedCursor::tool(self.icon.clone(), (Vec2::X + Vec2::Y) * (ICON_BOX / 2.0), self.badge),
             PaintingCursor::NormalBrushTip | PaintingCursor::FullSizeBrushTip => {}
         }
         // Rule 3.
         if self.painting && options.show_only_crosshair_while_painting {
-            return self.crosshair();
+            return self.precise();
         }
         let full = painting == PaintingCursor::FullSizeBrushTip;
         // Rule 5.

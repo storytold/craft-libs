@@ -611,6 +611,13 @@ pub(crate) fn note_input(ctx: &Context, input: Input) {
     with_open(ctx, |facts| facts.inputs.insert(input));
 }
 
+/// An environment can outlive a pass (or its context). Only a live recorder in the originating context gets the read.
+pub(crate) fn note_env_input(owner: &pass_state::ContextOwner, input: Input) {
+    if any_open() {
+        pass_state::with_held_context(owner, |ctx| note_input(ctx, input));
+    }
+}
+
 /// Notes that the command scope instance `id` registered in the running code.
 pub(crate) fn note_instance(ctx: &Context, id: egui::Id) {
     with_open(ctx, |facts| facts.instances.push(id));
