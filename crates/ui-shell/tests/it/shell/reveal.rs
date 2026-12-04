@@ -1,6 +1,7 @@
 //! Tab in a window shell: it hides and shows the chrome, and a screen-mode change clears what it did. A command reveal
 //! pins an edge until the pointer moves, and `chrome_state` reads what the shell left.
 
+use craft_behavior::MotionMode;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::env::{RevealEdge, RootEnv, WindowKey};
@@ -18,8 +19,11 @@ const THERE: Pos2 = pos2(320.0, 210.0);
 
 /// A window whose root lets a bare Tab toggle the chrome, as an app with a document canvas sets it.
 fn window() -> Frames {
+    window_with_root(RootEnv::default())
+}
+
+fn window_with_root(mut root: RootEnv) -> Frames {
     let mut frames = Frames::new();
-    let mut root = RootEnv::default();
     root.tab_toggles_chrome = true;
     frames.root(root);
     frames
@@ -140,7 +144,9 @@ struct Delayed {
 
 impl Delayed {
     fn new(mode: ScreenMode) -> Self {
-        let mut shell = Self { windows: window(), mode, window: Rect::NOTHING };
+        // The reveal still follows the input clock; unrelated slot animations must not mask its wake.
+        let windows = window_with_root(RootEnv::default().motion(MotionMode::Off));
+        let mut shell = Self { windows, mode, window: Rect::NOTHING };
         shell.windows.still_clock();
         shell.frame(vec![moved(HERE)]);
         if mode == ScreenMode::Standard {
@@ -206,13 +212,15 @@ fn returning_to_the_panel_cancels_hide_and_a_later_exit_gets_a_full_delay() {
     let mut shell = Delayed::new(ScreenMode::Standard);
     let start = shell.edge(RevealEdge::Start);
     shell.frame(vec![moved(start)]);
-    let rail = shell.after(0.7).tools.expect("the tool rail is revealed");
+    assert_eq!(shell.after(0.7).slots, ["tools"]);
+    let rail = shell.after(0.2).tools.expect("the revealed rail has settled before exit");
     let inside = rail.center();
     assert!(inside.x > shell.window.left() + 8.0, "return inside the rail, beyond the edge strip");
     shell.frame(vec![moved(HERE)]);
     assert_eq!(shell.after(0.0).slots, ["tools"]);
-    shell.expect_timed_repaint(0.75, 0.86);
-    assert_eq!(shell.after(0.7).slots, ["tools"]);
+    assert_eq!(shell.after(0.2).slots, ["tools"]);
+    shell.expect_timed_repaint(0.55, 0.66);
+    assert_eq!(shell.after(0.5).slots, ["tools"]);
     shell.frame(vec![moved(inside)]);
     assert_eq!(shell.after(0.2).slots, ["tools"], "returning inside the rail canceled the original hide");
     shell.frame(vec![moved(HERE)]);
