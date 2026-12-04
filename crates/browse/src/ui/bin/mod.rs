@@ -977,7 +977,8 @@ where
                             IconButton::command(icon.clone(), command.clone()).show(ui);
                         }
                     });
-                    Text::new(count_text.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                    // The count keeps one line: the search field narrows first.
+                    Text::new(count_text.clone()).sample(count_text.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                 });
             });
             if let Some(header) = header.borrow_mut().as_mut() {

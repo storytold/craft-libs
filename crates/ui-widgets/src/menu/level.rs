@@ -209,7 +209,7 @@ impl MenuLevel {
 
     /// Starts a run of the menu in pass `pass`. A menu that did not run in the pass before (it was closed, and a
     /// closed menu does not run) drops what its last open run left for the next: the letters shown, a typed row, a
-    /// close or a step not yet taken.
+    /// close or a step not yet taken, the open submenu and the active row, so it opens again with no submenu open.
     pub(crate) fn resume(&self, pass: u64) {
         self.with(|state| {
             if state.pass.saturating_add(1) < pass {
@@ -218,6 +218,8 @@ impl MenuLevel {
                 state.run = None;
                 state.close = false;
                 state.step = None;
+                state.open_submenu = None;
+                state.active = None;
             }
         });
     }

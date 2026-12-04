@@ -29,10 +29,18 @@ pub(crate) fn knob_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
 }
 
 /// The size of a tab on a value track along `axis`: the control's icon side long across the track and narrower than
-/// that along it. A fader's cap is a tab in every theme.
+/// that along it.
 pub(crate) fn tab_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
     let across = cx.control().icon;
     let along = across * TAB_WIDTH_IN_HEIGHTS;
+    if axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
+}
+
+/// The size of a fader's cap on a value track along `axis`: the tab's look in every theme, but a mixing desk's cap,
+/// the control's icon side across the track and the control's height along it, so a hand finds it on a long track.
+pub(crate) fn cap_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
+    let control = cx.control();
+    let (across, along) = (control.icon, control.height);
     if axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
 }
 
@@ -51,7 +59,13 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
         },
     };
     let colors = &cx.tokens.color;
-    let disabled = knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(colors.line.divider).egui());
+    // A tab is drawn by its edge (its outline and centre line): disabled, that edge takes the disabled ink, so the cap
+    // still shows where the value stands.
+    let edge = match shape {
+        KnobShape::Round => colors.line.divider,
+        KnobShape::Tab => colors.text.disabled,
+    };
+    let disabled = knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(edge).egui());
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
 }
 
