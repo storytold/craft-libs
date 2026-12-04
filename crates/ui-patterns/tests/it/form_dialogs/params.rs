@@ -1474,6 +1474,24 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+// A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
+#[trial]
+fn a_popup_range_row_reads_with_its_codec() {
+    // A codec that reads a bare number as twice itself.
+    let doubled = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 0);
+    let row = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).popup_slider();
+    let params = vec![row("plain", "Plain"), row("coded", "Coded").codec(doubled)];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    for label in ["Plain", "Coded"] {
+        let field = fixture.by_label(label).expect("the popup range row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    }
+    let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
+    assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
+}
+
 /// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
 /// with a popup one; a bare typed number is in the shown unit.
 #[trial]
