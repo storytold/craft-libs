@@ -22,7 +22,7 @@ use craft_behavior::{
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_click};
-use craft_ui::canvas_controls::{Marquee, MarqueeLook, path_runs};
+use craft_ui::canvas_controls::{Marquee, MarqueeLook, line_run, path_runs};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -510,6 +510,7 @@ fn outlines(paths: &[EditPath], view: &CanvasView) -> Vec<Vec<PaintShape>> {
                 shapes.extend(
                     path_runs(view, &sub.bez_path())
                         .into_iter()
+                        .map(|(points, closed)| line_run(points, closed))
                         .map(|(points, closed)| if closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) }),
                 );
             }
@@ -1734,6 +1735,7 @@ impl Component for BezierOverlay<'_> {
                 && let Some(curve) = path.subpaths.get(s.subpath).and_then(|sub| sub.segment(s.knot))
             {
                 for (points, closed) in path_runs(&view, &segment_path(curve)) {
+                    let (points, closed) = line_run(points, closed);
                     let shape = if closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) };
                     line(&shape, true, color);
                 }

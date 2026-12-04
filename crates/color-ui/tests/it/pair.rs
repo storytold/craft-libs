@@ -10,6 +10,7 @@ use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
 use craft_theme::{Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::primitives::MixedMark;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
@@ -281,4 +282,38 @@ fn each_well_is_named_by_its_own_label() {
     let stroke = fixture.by_label("Stroke").expect("a node is named Stroke");
     assert_eq!(fill.node, wells[0].node, "Fill names the primary well's radio button");
     assert_eq!(stroke.node, wells[1].node, "Stroke names the secondary well's radio button");
+}
+
+/// Every shape of the frame, groups opened.
+fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
+}
+
+/// A mixed well shows the dash unless `mixed_mark` asks for the question mark, which the pair draws in that well's
+/// middle: with both wells mixed and only one asking for it, the frame has one question mark, in the middle of that
+/// well, for either well asking.
+#[trial]
+fn a_mixed_pair_well_shows_the_mark_it_is_given() {
+    for question in [Well::Primary, Well::Secondary] {
+        let mut fixture = Fixture::new(move |ui| {
+            let well = |label: &'static str, well: Well| {
+                let mark = if well == question { MixedMark::Question } else { MixedMark::Dash };
+                PairWell::new(label, Mixed::<Srgba>::Mixed).mixed_mark(mark)
+            };
+            let wells = [well("Fill", Well::Primary), well("Stroke", Well::Secondary)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        });
+        fixture.room(vec2(200.0, 200.0)).settle();
+        let wells = fixture.by_role(Role::RADIO_BUTTON);
+        let asked = wells[if question == Well::Primary { 0 } else { 1 }].rect;
+        let marks: Vec<egui::Pos2> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "?" => Some(Rect::from_min_size(text.pos, text.galley.size()).center()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.len(), 1, "{question:?}: one question mark, for the one well that asks for it");
+        assert!(marks[0].distance(asked.center()) < 1.0, "{question:?}: the question mark is in the middle of its well");
+    }
 }

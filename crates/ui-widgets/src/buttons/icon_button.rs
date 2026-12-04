@@ -11,7 +11,7 @@ use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, Sur
 use craft_behavior::{Metrics, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
-    Stateful, Variant,
+    Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Pos2, Vec2};
@@ -81,12 +81,17 @@ pub struct IconButtonStyle {
     marker_color: StyleColor,
     /// The ring around the marker dot.
     marker_edge: StyleColor,
-    /// The tool group's triangle at the end-bottom corner: its side, which is also its inset from the corner.
+    /// The side of the tool group's triangle at the end-bottom corner.
     mark: f32,
+    /// The triangle's inset from the corner.
+    mark_inset: f32,
     /// The side of the square the menu arrow is drawn in.
     arrow: f32,
-    /// The colour of the triangle and the menu arrow.
+    /// The color of the menu arrow.
     mark_color: StyleColor,
+    /// The tool group's triangle uses the selected face's ink while selected and tool rail ink otherwise.
+    /// Its ink stays enabled when the shown tool is disabled.
+    group_mark_color: Stateful<StyleColor>,
     /// The state layer over the scrim, below the glyph.
     overlay: Option<Stateful<StyleColor>>,
 }
@@ -102,6 +107,18 @@ pub enum PopupMark {
     ToolGroup,
     /// A button that opens a menu: the dropdown arrow under the end edge of its glyph.
     Menu,
+}
+
+impl PopupMark {
+    /// The side of a tool group's corner triangle: about a third of a medium icon, and never under 4 points.
+    pub fn tool_group_side(cx: &StyleCx<'_>) -> f32 {
+        (cx.tokens.size.icon.md * 0.3).round().max(4.0)
+    }
+
+    /// The side of the glyph an icon button styled in `cx` draws, which a corner mark's press area stays clear of.
+    pub fn glyph_side(cx: &StyleCx<'_>) -> f32 {
+        face::icon_face(cx).glyph.side
+    }
 }
 
 /// How an icon button's pointer press affects the focused control.
@@ -207,6 +224,12 @@ impl Component for IconButton<'_> {
             glyph.color = ink;
             surface.fill = fill;
         }
+        let group_mark_ink = glyph.color.on.as_ref().map_or(glyph.color.off.rest, |ink| ink.rest);
+        let group_mark_on = States::new(group_mark_ink, group_mark_ink, group_mark_ink, group_mark_ink);
+        // The triangle keeps the glyph's resting ink, so it reads wherever the glyph does (on a picture's scrim too), and
+        // keeps it while the shown tool is unavailable, since the flyout still opens.
+        let group_mark_rest = glyph.color.off.rest;
+        let group_mark_off = States::new(group_mark_rest, group_mark_rest, group_mark_rest, group_mark_rest);
         IconButtonStyle {
             surface,
             metrics: face.metrics,
@@ -215,9 +238,11 @@ impl Component for IconButton<'_> {
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,
-            mark: cx.tokens.space.gap.tight,
+            mark: PopupMark::tool_group_side(cx),
+            mark_inset: cx.tokens.space.gap.tight,
             arrow: cx.tokens.size.icon.glyph_sm,
             mark_color: cx.color(cx.tokens.color.text.faint),
+            group_mark_color: Stateful::new(group_mark_rest).off(group_mark_off).on(group_mark_on),
             overlay: over_picture.then(|| cx.state_layer()),
         }
     }
@@ -246,15 +271,16 @@ impl Component for IconButton<'_> {
         let rtl = cx.flow.is_rtl();
         match self.popup.map(|_| self.popup_mark) {
             Some(PopupMark::ToolGroup) => {
-                let (end, bottom) = if rtl {
-                    (cx.rect.left() + cx.style.mark, cx.rect.bottom() - cx.style.mark)
-                } else {
-                    (cx.rect.right() - cx.style.mark, cx.rect.bottom() - cx.style.mark)
-                };
-                let reach = if rtl { cx.style.mark } else { -cx.style.mark };
+                // The corner square takes at most a third of the button's side. The inset shrinks before the triangle does.
+                let third = (cx.rect.width().min(cx.rect.height()) / 3.0).max(0.0);
+                let side = cx.style.mark.min(third);
+                let inset = cx.style.mark_inset.min((third - side) / 2.0);
+                let (end, bottom) =
+                    if rtl { (cx.rect.left() + inset, cx.rect.bottom() - inset) } else { (cx.rect.right() - inset, cx.rect.bottom() - inset) };
+                let reach = if rtl { side } else { -side };
                 let corner = Pos2::new(end, bottom);
-                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - cx.style.mark), Pos2::new(end + reach, bottom)]);
-                draw.fill(&triangle, cx.style.mark_color);
+                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
+                draw.fill(&triangle, cx.resolve(&cx.style.group_mark_color));
             }
             Some(PopupMark::Menu) => {
                 // The arrow hangs from the glyph's bottom edge, centred on its end edge, so it never covers the glyph.
