@@ -645,3 +645,24 @@ fn face_sets_carry_bounds_at_every_sample() {
         assert_eq!([u32_at(&bytes, at - 8), u32_at(&bytes, at - 4)], [2, 1]);
     }
 }
+
+#[test]
+fn the_writer_counts_mesh_objects_against_max_nodes_as_reading_does() {
+    // One root node with a mesh: the top object, its Xform and its PolyMesh.
+    let scene = Scene::from_meshes(vec![tri_mesh()], Vec::new());
+    for max_nodes in 1..=4 {
+        let limits = Limits { max_nodes, ..Limits::default() };
+        let written = write(&scene, &limits);
+        assert_eq!(written.is_ok(), max_nodes >= 3, "max_nodes {max_nodes}");
+        match written {
+            Ok(bytes) => {
+                read(&bytes, &limits).unwrap();
+            }
+            Err(e) => {
+                assert!(matches!(e, Error::TooLarge(_)), "{e:?}");
+                // The same file, written without the limit, does not read back under it.
+                assert!(read(&write(&scene, &Limits::default()).unwrap(), &limits).is_err());
+            }
+        }
+    }
+}

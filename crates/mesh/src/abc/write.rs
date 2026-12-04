@@ -86,7 +86,8 @@ pub fn write_animated(scene: &Scene, animated: &Animated, limits: &Limits) -> Re
         positions.insert(*mesh, frames_of);
     }
 
-    let mut w = Writer { b: vec![0; 16], max: limits.max_data_bytes, visits: 0 };
+    // The top object counts as a node, as it does when the file is read.
+    let mut w = Writer { b: vec![0; 16], max: limits.max_data_bytes, visits: 1 };
     let ctx = Ctx { scene, limits, transforms, positions };
     let mut names = Names::default();
     let mut top = Vec::new();
@@ -206,6 +207,7 @@ impl P {
 struct Writer {
     b: Vec<u8>,
     max: usize,
+    /// Objects written that reading counts against `max_nodes`, the top object included.
     visits: usize,
 }
 
@@ -372,14 +374,21 @@ impl Writer {
         Ok(Obj { group: self.group(&kids)?, hash: key(&hashes) })
     }
 
-    fn node(&mut self, ctx: &Ctx, index: usize, depth: usize) -> Result<Obj> {
+    /// Counts one more written object that reading makes a node of (an `Xform` or a `PolyMesh`),
+    /// so a file that would not read back within `limits.max_nodes` is not written.
+    fn count_node(&mut self, limits: &Limits) -> Result<()> {
         self.visits += 1;
-        if self.visits > ctx.limits.max_nodes || depth > ctx.limits.max_depth {
-            return Err(too_large(
-                KIND,
-                format!("the hierarchy is deeper than {} or has more than {} nodes", ctx.limits.max_depth, ctx.limits.max_nodes),
-            ));
+        if self.visits > limits.max_nodes {
+            return Err(too_large(KIND, format!("the file would have more than {} nodes", limits.max_nodes)));
         }
+        Ok(())
+    }
+
+    fn node(&mut self, ctx: &Ctx, index: usize, depth: usize) -> Result<Obj> {
+        if depth > ctx.limits.max_depth {
+            return Err(too_large(KIND, format!("the hierarchy is deeper than {}", ctx.limits.max_depth)));
+        }
+        self.count_node(ctx.limits)?;
         let scene = ctx.scene;
         let node = scene.nodes.get(index).ok_or_else(|| Error::Malformed(format!("{KIND}: node {index} does not exist")))?;
         let (frames, sampling): (&[Mat4], u32) = match ctx.transforms.get(&index) {
@@ -418,6 +427,7 @@ impl Writer {
     }
 
     fn mesh(&mut self, ctx: &Ctx, index: usize) -> Result<Obj> {
+        self.count_node(ctx.limits)?;
         let scene = ctx.scene;
         let mesh = scene.meshes.get(index).ok_or_else(|| Error::Malformed(format!("{KIND}: mesh {index} does not exist")))?;
         if i32::try_from(mesh.positions.len()).is_err() {
