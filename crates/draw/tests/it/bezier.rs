@@ -1265,7 +1265,7 @@ fn add_anchor_reaches_a_segment_within_5_points() {
 
 // The anchor tools' canvas tool: a press off the paths begins nothing (it never starts a path), and off the paths the
 // cursor says what a click does: the arrow for Add Anchor (with "+" under ⌥, PhotoCraft #12709), the pen
-// with "-" for Delete Anchor, the Convert Point icon, the arrow for Direct Selection and under ⌘, the crosshair when
+// for Delete Anchor with a targeted path, the Convert Point icon, the arrow for Direct Selection and under ⌘, the crosshair when
 // the canvas's cursor is precise.
 #[trial]
 fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
@@ -1279,7 +1279,6 @@ fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
         h.fixture.hold(egui::Modifiers::NONE);
         craft_ui::runtime::cursor::current(h.fixture.ctx())
     };
-    let pen = |badge: CursorBadge, cursor: &Option<Cursor>| matches!(cursor, Some(Cursor::Painted(PaintedCursor::Tool { badge: b, .. })) if *b == Some(badge));
     let arrow = Some(Cursor::Painted(PaintedCursor::arrow(false)));
 
     let mut h = two_paths();
@@ -1305,7 +1304,7 @@ fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
         st.canvas_tool = Some(PathTool::DeleteAnchor);
     });
     let delete = cursor_at(&mut h, egui::Modifiers::NONE);
-    assert!(pen(CursorBadge::Subtract, &delete), "{delete:?}");
+    assert_eq!(delete, arrow);
 
     h.update(|st| {
         st.tool = BezierTool::Convert;
@@ -2108,4 +2107,54 @@ fn a_translated_pull_mirrors_around_its_anchor_and_refuses_nonfinite_geometry() 
         assert!(!PathEdit::pull_anchor_moved(7, kr(0), 0.5, by, out, None).apply(&mut path), "{why}");
         assert_eq!(path, before, "{why}: a refused edit changes nothing");
     }
+}
+
+/// The Delete Anchor cursor follows the shown hit and the modifier, through the real canvas overlay.
+#[trial]
+fn delete_anchor_cursor_matches_the_shown_hit_and_modifiers() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::DeleteAnchor;
+        st.canvas_tool = Some(PathTool::DeleteAnchor);
+    });
+    let at = |h: &mut Harness, point: Point, mods: egui::Modifiers| {
+        let screen = h.screen(point);
+        h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+        let cursor = craft_ui::runtime::cursor::current(h.fixture.ctx());
+        h.fixture.hold(egui::Modifiers::NONE);
+        cursor
+    };
+    let (anchor, segment, handle, empty) = (p(160.0, 60.0), p(110.0, 60.0), p(230.0, 20.0), p(320.0, 250.0));
+    assert!(matches!(
+        at(&mut h, anchor, egui::Modifiers::NONE),
+        Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Subtract), .. }))
+    ));
+    for point in [segment, handle, empty] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(false))), "{point:?}");
+    }
+    assert!(matches!(at(&mut h, segment, egui::Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Add), .. }))));
+    assert_eq!(at(&mut h, anchor, egui::Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::arrow(true))));
+    assert_eq!(at(&mut h, empty, egui::Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add))));
+    for point in [anchor, segment] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::COMMAND), Some(Cursor::Painted(PaintedCursor::arrow(false))));
+    }
+    h.update(|st| st.selection = PathSelection::new(Some(2), Vec::new(), None).shown(Some(vec![0])));
+    assert_eq!(
+        at(&mut h, p(200.0, 220.0), egui::Modifiers::NONE),
+        Some(Cursor::Painted(PaintedCursor::arrow(false))),
+        "a hidden anchor is selected before deletion"
+    );
+    h.update(|st| st.anchors = AnchorsShown::Hidden);
+    assert_eq!(
+        at(&mut h, anchor, egui::Modifiers::NONE),
+        Some(Cursor::Painted(PaintedCursor::arrow(false))),
+        "a targeted path with hidden anchors offers no deletion"
+    );
+    h.update(|st| st.paths.clear());
+    for point in [anchor, segment, empty] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(true))), "no path is targeted");
+    }
+    h.update(|st| st.precise = true);
+    assert_eq!(at(&mut h, empty, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
 }

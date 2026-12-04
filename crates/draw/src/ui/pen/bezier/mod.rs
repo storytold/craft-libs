@@ -57,7 +57,7 @@ const INSERT: Chord = Chord::plain(Key::Insert);
 /// ([`LINE_REACH`](craft_behavior::hit::LINE_REACH)).
 const ADD_ANCHOR_REACH: f32 = 5.0;
 
-/// Above this many anchors in the paths shown, the overlay draws outlines only and declares no part (no anchor in
+/// Above this many anchors in the paths shown, the overlay draws outlines only and declares no editable part (no anchor in
 /// the AccessKit tree either) (VectorCraft's `OVERLAY_MAX_ANCHORS`).
 pub const MAX_ANCHORS: usize = 100_000;
 
@@ -1045,7 +1045,7 @@ impl<'a> BezierOverlay<'a> {
             // The part covers the canvas background, so it owns the cursor the host tool shows off the paths too.
             if hover.is_some() {
                 let tool = if self.tool == BezierTool::AddAnchor { PathTool::AddAnchor } else { PathTool::DeleteAnchor };
-                cx.cursor(Cursor::Painted(cursor_of(tool, press.mods, space.precise())), CursorPriority::Part);
+                cx.cursor(Cursor::Painted(cursor_of(tool, press.mods, space.precise(), !paths.is_empty())), CursorPriority::Part);
             }
             if matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary) {
                 self.report.pressed_empty = true;
@@ -1062,7 +1062,7 @@ impl<'a> BezierOverlay<'a> {
         if let Some((_, hit, mods)) = hovered {
             self.report.hover = Some(hit);
             self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
-            if let Some(cursor) = tools::hover_cursor(self.tool, hit, mods, space.precise()) {
+            if let Some(cursor) = tools::hover_cursor(self.tool, hit, mods, space.precise(), self.selection) {
                 cx.cursor(cursor, CursorPriority::Part);
             }
         }
@@ -1434,9 +1434,11 @@ impl Component for BezierOverlay<'_> {
                 .priority(HitPriority::new(HitLevel::Background, 0))
                 .pointer_only("⌘A selects every anchor and the arrows move the selected anchors");
         }
-        if matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) && !scene.limited {
+        if matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) && (!scene.limited || self.tool == BezierTool::DeleteAnchor) {
+            // Hidden or limited anchors still identify an editable target for its cursor, without taking clicks.
+            let sense = if scene.limited { Sense::HOVER } else { Sense::CLICK };
             cx.part(EMPTY, HitShape::Rect(rect))
-                .sense(Sense::CLICK)
+                .sense(sense)
                 .priority(HitPriority::new(HitLevel::Background, 0))
                 .pointer_only("Escape leaves the paths, as a press off them does");
         }
