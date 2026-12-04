@@ -38,10 +38,11 @@ pub struct AppSizes {
 /// list dialog and a table dialog as wide as the app's other dialogs, a
 /// dialog is padded as a panel is, a fader's least track a control high, and a page keeps the rhythm of the gaps its own stand in for. Each size set gives
 /// the follower the value it follows.
-pub(crate) const FOLLOWS: [(&str, &str); 16] = [
+pub(crate) const FOLLOWS: [(&str, &str); 17] = [
     ("size.button", "size.control.md"),
     ("size.row.menu", "size.control.md"),
     ("size.row.item", "size.control.md"),
+    ("size.row.tree", "size.row.item"),
     ("size.dialog.button_height", "size.button"),
     ("size.dialog.list", "size.dialog.least"),
     ("size.dialog.table", "size.dialog.least"),

@@ -171,10 +171,10 @@ pub(super) fn halign(align: ColumnAlign) -> HAlign {
 }
 
 impl ListRow<'_> {
-    /// The height of a control-high row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item
-    /// layout of a list of such rows.
+    /// The height of a list's row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item layout of a
+    /// list of such rows.
     pub fn row_height(cx: &StyleCx<'_>, thumb: ThumbSize, detail: bool) -> f32 {
-        Sizes::of(cx, TypeRole::Body, RowHeight::Control, false).height(thumb, 1.0, detail)
+        Sizes::of(cx, TypeRole::Body, RowHeight::Tree, false).height(thumb, 1.0, detail)
     }
 
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at

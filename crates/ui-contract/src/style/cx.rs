@@ -452,6 +452,15 @@ impl<'a> StyleCx<'a> {
         }
     }
 
+    /// The height of a row of a tree or a plain list at the ambient size: `size.row.tree` at the medium size, grown as a
+    /// control's height is; a small collection's row stands a small control high.
+    pub fn tree_row_height(&self) -> f32 {
+        match self.size {
+            ControlSize::Sm => self.control().height,
+            ControlSize::Md => grown(self.tokens, self.tokens.size.row.tree, self.line_ratio),
+        }
+    }
+
     /// The height of a dialog's footer button at the ambient size: `size.dialog.button_height` at the medium size, grown
     /// as a control's height is; a small button stands a small control high.
     pub fn dialog_button_height(&self) -> f32 {
@@ -648,7 +657,8 @@ impl<'a> StyleCx<'a> {
         if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid, .. } = self.variant
             && self.env::<super::look::DisabledSolidLook>() == super::look::DisabledSolidLook::Neutral
         {
-            let neutral = craft_theme::Variant::look(craft_theme::variant::Emphasis::Filled, craft_theme::variant::Tone::Neutral).resolve(self.tokens);
+            let neutral =
+                craft_theme::Variant::look(craft_theme::variant::Emphasis::Filled, craft_theme::variant::Tone::Neutral).resolve(self.tokens);
             look.fill.disabled = neutral.fill.disabled;
             look.text.disabled = neutral.text.disabled;
             look.muted.disabled = neutral.muted.disabled;

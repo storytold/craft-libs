@@ -211,6 +211,9 @@ pub enum RowHeight {
     Control,
     /// One text line and a tight gap: `size.row.text`.
     Text,
+    /// A row of a tree or a plain list (a list without columns): `size.row.tree` at the collection's medium size,
+    /// which is `size.row.item` unless the app sets it; a small collection's rows stand a small control high.
+    Tree,
 }
 
 impl RowHeight {
@@ -219,6 +222,7 @@ impl RowHeight {
         match self {
             RowHeight::Control => cx.item_row_height(),
             RowHeight::Text => cx.tokens.size.row.text,
+            RowHeight::Tree => cx.tree_row_height(),
         }
     }
 }

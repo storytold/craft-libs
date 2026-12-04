@@ -209,10 +209,11 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.length.strip", len(*strip));
     out.line("size.length.number.sm", len(number.sm));
     out.line("size.length.number.md", len(number.md));
-    let RowSizes { text, menu, item } = row;
+    let RowSizes { text, menu, item, tree } = row;
     out.line("size.row.text", len(*text));
     out.line("size.row.menu", len(*menu));
     out.line("size.row.item", len(*item));
+    out.line("size.row.tree", len(*tree));
     out.line("size.groove", len(*groove));
     let RampSizes { bar, groove: ramp_groove } = ramp;
     out.line("size.ramp.bar", len(*bar));
