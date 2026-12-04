@@ -30,7 +30,7 @@ fn red_pixels(invisible_text: Option<[u8; 3]>) -> usize {
     let doc = open_slice(&pdf, None).unwrap();
     let options = Options { background: [255; 4], invisible_text, ..Default::default() };
     let raster = raster::render(&doc.pages()[0], &RenderCache::new(), &InterpreterSettings::default(), &options).unwrap();
-    raster.bytes().chunks_exact(4).filter(|p| p[0] > 200 && p[1] < 80 && p[2] < 80).count()
+    raster.bytes().as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] < 80 && p[2] < 80).count()
 }
 
 #[test]
