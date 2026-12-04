@@ -217,7 +217,9 @@ pub(crate) fn paint_lines(
 /// the notches. They don't overlap, so a translucent fill stays even, and their edges lie on pixel edges, so no edge
 /// is antialiased.
 fn notched(rect: Rect, notch: f32, ppp: f32) -> Vec<Rect> {
-    let notch = (notch.round() / ppp).min(rect.width() / 2.0).min(rect.height() / 2.0);
+    // At most half of each side, in whole physical pixels, so an odd side doesn't put a band edge on a half pixel.
+    let half = |side: f32| (side * ppp / 2.0).floor() / ppp;
+    let notch = (notch.round() / ppp).min(half(rect.width())).min(half(rect.height()));
     if notch <= 0.0 {
         return vec![rect];
     }

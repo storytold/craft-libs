@@ -140,3 +140,48 @@ fn labels_with_as_many_digits_are_as_wide() {
     }
     assert!(widths[0] > widths[4], "a 3-digit label is wider than a 2-digit one: {widths:?}");
 }
+
+/// Every fill rect of one label that an app's `sizes` (an app's `sizes.json`) paints at `pixels_per_point`; the
+/// distance's own line, far wider than its label, is left out.
+fn label_parts_with_sizes(sizes: &str, pixels_per_point: f32) -> Vec<Rect> {
+    let mut fixture = ToolFixture::with_view("Document", Labels(vec!["4 px"]), view_at(1.0), |_, _| {});
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes.as_bytes()).expect("app sizes"));
+    fixture.fixture().root(root).pixels_per_point(pixels_per_point);
+    fixture
+        .fixture()
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.fill == FILL && rect.rect.width() < 200.0 && rect.rect.height() > 1.5 / pixels_per_point => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An app's sizes can make the notch more than half a short label: it then stops at the most whole pixels that fit, so
+/// a label whose height is an odd number of pixels still has every edge on a pixel edge.
+#[trial]
+fn a_notch_more_than_half_a_label_of_odd_pixel_height_keeps_every_edge_on_a_pixel_edge() {
+    let mut odd = 0;
+    for text in [6, 7, 8, 9, 10, 11] {
+        for pixels_per_point in [1.0_f32, 2.0] {
+            let sizes = format!(r#"{{"all":{{"size.tag.notch":8,"size.tag.text":{text},"space.gap.tight":0}}}}"#);
+            let parts = label_parts_with_sizes(&sizes, pixels_per_point);
+            let what = format!("text {text}, {pixels_per_point} px/pt");
+            let height = (bounds(&parts).height() * pixels_per_point).round() as i32;
+            assert!(height > 0, "{what}: a label shows: {parts:?}");
+            if height % 2 == 1 && height <= 16 {
+                odd += 1;
+            }
+            let on_pixels = |v: f32| ((v * pixels_per_point) - (v * pixels_per_point).round()).abs() < 1e-3;
+            for part in &parts {
+                assert!(
+                    [part.min.x, part.min.y, part.max.x, part.max.y].into_iter().all(on_pixels),
+                    "{what}: a label {height} px tall has every edge on a pixel edge: {part:?} in {parts:?}"
+                );
+            }
+        }
+    }
+    assert!(odd > 0, "some label is an odd number of pixels tall, at most twice the notch");
+}
