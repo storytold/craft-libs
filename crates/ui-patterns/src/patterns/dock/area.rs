@@ -922,7 +922,17 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             for edit in &result.edit {
                 workspace.reborrow().write(body, edit);
             }
-            result.actions.extend(dropped.take());
+            if let Some(action) = dropped.take() {
+                // A drop that moves a native window moves its OS window too: the window records the place the drop marked.
+                let placed = match &action {
+                    Action::MoveFloating { panel, rect, .. } => {
+                        current.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| native::dropped(&ctx, window, *rect))
+                    }
+                    _ => None,
+                };
+                result.actions.push(action);
+                result.actions.extend(placed);
+            }
             if !result.actions.is_empty() {
                 let proposed = std::mem::take(&mut result.actions);
                 let applied = apply_actions(body, workspace.reborrow(), &current, specs, locked, &label, proposed);
