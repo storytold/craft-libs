@@ -2322,3 +2322,32 @@ fn keep_and_keepn_are_read() {
     assert_eq!(paras[2].props.keep_next, None, "a paragraph without the words stays clear");
     assert_eq!(paras[2].props.keep_lines, None, "a paragraph without the words stays clear");
 }
+
+fn keep_flags(d: &Document) -> Vec<(Option<bool>, Option<bool>)> {
+    d.body.iter().filter_map(|b| b.as_para()).map(|p| (p.props.keep_lines, p.props.keep_next)).collect()
+}
+
+#[test]
+fn keep_flags_survive_a_save_and_end_with_the_paragraph() {
+    let d = import(br"{\rtf1\ansi\pard\keep A\par\pard\keepn B\par\pard\keep\keepn C\par\pard D\par}").unwrap();
+    let read = keep_flags(&d);
+    assert_eq!(read[0].0, Some(true));
+    assert_eq!(read[1].1, Some(true));
+    assert_eq!((read[2].0, read[2].1), (Some(true), Some(true)));
+    // `\pard` ends them.
+    assert_ne!(read[3].0, Some(true));
+    assert_ne!(read[3].1, Some(true));
+    assert_eq!(keep_flags(&import(export(&d).as_bytes()).unwrap()), read);
+}
+
+/// A heading's style already keeps it with the next paragraph: its own `\keep` adds the word
+/// for its lines without writing a second `\keepn`.
+#[test]
+fn a_heading_keeps_its_lines_without_a_second_keepn() {
+    let d = import(br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1 heading 1;}}\pard\s1\keep Heading\par\pard Body\par}").unwrap();
+    let out = export(&d);
+    let heading = out.split("\\pard\\plain\\s1").nth(1).and_then(|s| s.split("\\par\n").next()).unwrap();
+    assert_eq!(heading.matches("\\keepn").count(), 1, "{out}");
+    assert!(heading.contains("\\keep\\sb240"), "the heading writes its own \\keep: {out}");
+    assert_eq!(keep_flags(&import(out.as_bytes()).unwrap())[0], (Some(true), Some(true)));
+}
