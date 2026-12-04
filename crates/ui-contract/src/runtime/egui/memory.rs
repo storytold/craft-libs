@@ -91,6 +91,13 @@ pub(crate) fn peek_clone<T: Any + Clone + Send + Sync>(ctx: &Context, id: Id) ->
     peek_with(ctx, id, |slot: Option<&T>| slot.cloned())
 }
 
+/// Runs `read` on the value of type `T` under `id` where it lies, temp or persisted, under the data's read lock; `None`
+/// when no value of that type is there or it is still in its saved form. `read` runs no app code and makes no call that
+/// reaches the context.
+pub(crate) fn read_in_place<T: Any + Send + Sync, R>(ctx: &Context, id: Id, read: impl FnOnce(&T) -> R) -> Option<R> {
+    ctx.data(|data| data.get_temp_raw(RawKey::new::<T>(id)).and_then(|value| value.downcast_ref::<T>()).map(read))
+}
+
 /// Whether a slot of type `T` is stored under `id`.
 pub(crate) fn exists<T: Any + Send + Sync>(ctx: &Context, id: Id) -> bool {
     contains(ctx, RawKey::new::<T>(id))
