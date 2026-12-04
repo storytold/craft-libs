@@ -1,6 +1,6 @@
 //! The Mac layout, its shortcut clashes, and the keys that decide rebuild against update in place.
 
-use craft_menu::{Builtin, Document, Item, ItemKind, LayoutOptions, MenuBar, MenuRole, Node, mac, mac_layout, structure_key, window_key};
+use craft_menu::{Builtin, Document, Item, ItemKind, LayoutOptions, Menu, MenuBar, MenuRole, Node, mac, mac_layout, structure_key, window_key};
 use craft_ui::testing::trial;
 
 use crate::sample::{chord, cmd, ids, sample, titled};
