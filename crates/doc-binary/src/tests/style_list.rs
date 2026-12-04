@@ -97,3 +97,13 @@ fn a_style_with_no_list_over_a_numbered_base_stays_unnumbered_after_a_save() {
     assert!(numbering("Steps").is_some_and(|n| n != 0), "the base keeps its list");
     assert_eq!(numbering("Plain"), Some(0), "the base's list would come back");
 }
+
+#[test]
+fn a_paragraph_replaces_the_list_level_and_the_list_of_its_style_on_their_own() {
+    let mut spec = steps_spec(grpprl(&[(0x260A, &[2])]));
+    spec.styles[1].3 = grpprl(&[(0x260A, &[1]), (0x460B, &3i16.to_le_bytes())]);
+    let item = |spec: &RichSpec| read(&rich_doc(spec)).expect("opens").body[1].as_para().and_then(|p| p.props.numbering);
+    assert_eq!(item(&spec), Some(NumRef { num: 3, level: 2 }), "the style's list at the paragraph's level");
+    spec.papx_entries[1].2 = grpprl(&[(0x460B, &4i16.to_le_bytes())]);
+    assert_eq!(item(&spec), Some(NumRef { num: 4, level: 1 }), "the paragraph's list at the style's level");
+}

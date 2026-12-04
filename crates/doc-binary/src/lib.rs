@@ -738,11 +738,11 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // Only table marks keep their table context; a plain paragraph would carry
                 // a `RowInfo` (about 300 bytes) it never uses.
                 let row = row.is_table().then(|| Box::new(row));
-                let mut ilvl = 0u8;
+                let mut ilvl = None;
                 let mut ilfo = None;
                 for prl in sprm::iter(papx) {
                     if prl.op == P_ILVL {
-                        ilvl = prl.operand.first().copied().unwrap_or(0).min(8);
+                        ilvl = Some(prl.operand.first().copied().unwrap_or(0).min(8));
                         continue;
                     }
                     if prl.op == P_ILFO {
@@ -756,16 +756,17 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         fmt::apply_para(&mut pb.props, &prl);
                     }
                 }
-                if let Some(ilfo) = ilfo {
-                    pb.props.numbering = match num_of(ilfo) {
-                        Some(num) => Some(NumRef { num, level: ilvl }),
+                if ilfo.is_some() || ilvl.is_some() {
+                    // The list and the level each replace the style's on their own.
+                    let style = craft_wordmodel::props::ParaProps { style: pb.props.style.clone(), ..Default::default() };
+                    let of_style = ctx.sheet.resolve_para(&style).numbering.filter(|n| n.num != 0);
+                    let level = ilvl.or(of_style.map(|n| n.level)).unwrap_or(0);
+                    pb.props.numbering = match ilfo.map(num_of) {
+                        Some(Some(num)) => Some(NumRef { num, level }),
                         // A sprm that names no list takes away the list its style supplies: `num: 0` says so,
                         // where `None` would inherit it. With no list from the style, `None` says the same.
-                        None => ctx
-                            .sheet
-                            .resolve_para(&craft_wordmodel::props::ParaProps { style: pb.props.style.clone(), ..Default::default() })
-                            .numbering
-                            .map(|_| NumRef { num: 0, level: 0 }),
+                        Some(None) => of_style.map(|_| NumRef { num: 0, level: 0 }),
+                        None => of_style.filter(|n| n.level != level).map(|n| NumRef { level, ..n }),
                     };
                 }
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
