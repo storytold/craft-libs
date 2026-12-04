@@ -92,3 +92,19 @@ fn a_run_in_a_code_paragraph_that_names_a_proportional_font_keeps_it() {
     let saved = crate::text::tests::export_model(&doc).unwrap();
     assert!(crate::text::tests::entry(&saved, "content.xml").contains("Wide Sans"));
 }
+
+#[test]
+fn a_deletion_inside_a_code_paragraph_keeps_the_font_a_run_names() {
+    // The paragraph before it is formatted in the font the run names. The code paragraph's own
+    // font is another, so the run's is its own and stays.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Preformatted_20_Text" style:display-name="Preformatted Text" style:family="paragraph"><style:text-properties fo:font-family="'Fixed Face'" style:font-pitch="fixed"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:dc="http://purl.org/dc/elements/1.1/"><office:automatic-styles><style:style style:name="P1" style:family="paragraph"><style:text-properties fo:font-family="'Wide Sans'"/></style:style><style:style style:name="T1" style:family="text"><style:text-properties fo:font-family="'Wide Sans'"/></style:style></office:automatic-styles><office:body><office:text><text:tracked-changes text:track-changes="true"><text:changed-region text:id="d1"><text:deletion><office:change-info><dc:creator>Ann</dc:creator><dc:date>2001-02-03T04:05:06</dc:date></office:change-info><text:p>gone</text:p><text:p>gone too</text:p></text:deletion></text:changed-region></text:tracked-changes><text:p text:style-name="P1">before</text:p><text:p text:style-name="Preformatted_20_Text">code <text:span text:style-name="T1">prose</text:span><text:change text:change-id="d1"/></text:p></office:text></office:body></office:document-content>"#
+    );
+    let doc = import(&package(&content, Some(&styles))).unwrap();
+    let p = doc.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.contains("prose")).unwrap();
+    let font_of = p.run_ranges().find(|(r, _)| p.text.get(r.clone()).is_some_and(|t| t.contains("prose"))).and_then(|(_, c)| c.font.clone());
+    assert_eq!(font_of.as_deref(), Some("Wide Sans"), "the run's own font is lost");
+}
