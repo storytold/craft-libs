@@ -1,7 +1,7 @@
 //! The parameter model: the spec-string parser, kinds, defaults and fit rules, and the rows' predicates, read-only
 //! text and tooltips.
 
-use craft_behavior::{EditEvent, GesturePhase};
+use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
@@ -324,6 +324,22 @@ fn a_hidden_caption_keeps_the_controls_name() {
     assert!(paints("Height"), "ordinary rows still paint their caption");
     assert!(paints("Amount"), "resettable rows keep the caption with the reset dot");
     assert!(!paints("Width") && !paints("Range"), "hidden captions use no paint");
+}
+
+#[trial]
+fn a_choice_caption_icon_leaves_room_before_its_named_control() {
+    let presets = vec![("arc".into(), "Arc".into()), ("flag".into(), "Flag".into())];
+    let style = Param::new("style", "Style", ParamKind::choice(presets, None));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let plain = rows(vec![style.clone()], &values);
+    let decorated = rows(vec![style.caption_icon(IconId::new("text_warp"))], &values);
+
+    let caption_left =
+        |fixture: &Fixture| fixture.texts().iter().find(|text| text.text.trim_end_matches(':') == "Style").expect("the visible caption").rect.left();
+    assert!(caption_left(&decorated) > caption_left(&plain), "the icon occupies space before the caption");
+    let choices = decorated.by_role(Role::COMBO_BOX);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(decorated.tree().name_of(choices[0].node), Some("Style"));
 }
 
 /// The opt-in range keeps its numeric value and only opens its slider from the field's arrow.

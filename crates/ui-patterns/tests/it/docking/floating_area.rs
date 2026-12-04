@@ -543,7 +543,7 @@ fn a_floated_panel_fits_its_content_up_to_the_float_height() {
     // The key goes down while the pointer still moves, so the drop target marks the float before the release.
     dragged.fixture.hold(Modifiers::COMMAND);
     dragged.fixture.frame(vec![moved(inside)]);
-    dragged.fixture.frame(vec![release(inside)]);
+    dragged.fixture.frame_held(vec![release(inside)]);
     dragged.fixture.hold(Modifiers::NONE);
     dragged.fixture.settle();
     let short = floated(&dragged, SHORT);
@@ -640,7 +640,7 @@ fn an_icon_floated_in_the_middle_band_lands_collapsed_under_the_pointer() {
     // The key that floats goes down while the pointer still moves, so the drop target marks the float.
     bed.fixture.hold(Modifiers::COMMAND);
     bed.fixture.frame(vec![moved(at)]);
-    bed.fixture.frame(vec![release(at)]);
+    bed.fixture.frame_held(vec![release(at)]);
     bed.fixture.hold(Modifiers::NONE);
     bed.fixture.settle();
     let window = bed.workspace.borrow().layout().floating.first().cloned();

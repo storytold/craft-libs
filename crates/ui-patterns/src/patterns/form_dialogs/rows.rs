@@ -490,13 +490,18 @@ impl Line<'_> {
             field = field.tooltip(tip.clone());
         }
         let options = self.param.option();
-        if options.resettable() {
-            field = field.side(SideLabel::new().reset_dot(true));
-        } else if options.hides_caption() && !heading {
+        let resettable = options.resettable();
+        if options.hides_caption() && !heading && !resettable {
             field = field.side(SideLabel::new().kind(LabelKind::Hidden));
             if own_caption {
                 field = field.layout(FieldLayout::Above);
             }
+        } else if resettable || options.caption_icon.is_some() {
+            let mut side = SideLabel::new().reset_dot(resettable);
+            if let Some(icon) = options.caption_icon.as_ref() {
+                side = side.icon(icon.clone());
+            }
+            field = field.side(side);
         }
         field.show(ui, |ui, _| match options.help_link() {
             None => body(ui),
