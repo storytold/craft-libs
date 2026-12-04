@@ -608,6 +608,9 @@ fn a_small_scrubby_zoom_drag_zooms_a_little_at_any_speed_and_a_still_press_still
             assert!(out < 1.0 && out > 1.0 / click, "a {across} point drag left zooms out less than a click step: {out}");
         }
     }
+    // A diagonal nudge past a point whose horizontal part is a point or less is a small scrub, not a lost press.
+    let diagonal = gesture(egui::vec2(1.0, 1.0), 1, FRAME);
+    assert!(diagonal > 1.0 && diagonal < click, "a small diagonal move zooms in a little: {diagonal}");
     let vertical = gesture(egui::vec2(0.0, 4.0), 9, 0.05);
     assert!((vertical - 1.0).abs() < 1e-9, "a small vertical move neither zooms nor steps: {vertical}");
 }

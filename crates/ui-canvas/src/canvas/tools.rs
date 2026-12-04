@@ -581,7 +581,7 @@ impl CanvasTool for HandTool {
 /// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
 /// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
 /// rectangle ([`ZoomDrag`], Scrubby Zoom), which Space moves while held. With Scrubby Zoom, a press that moves more
-/// than [`PRESS_STILL`] but not past the slop is a small scrub, neither a click nor a hold: across, it zooms as a
+/// than a point but not past the slop is a small scrub, neither a click nor a hold: across, it zooms as a
 /// scrub the slop's length in its direction; up or down only, it leaves the view. Space held since the press (Cmd+Space lends
 /// the tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
 /// zoom limit the view stays put. The tool reads the document's size from
@@ -826,10 +826,10 @@ impl CanvasTool for ZoomTool {
         }
         let stirred = self.stirred || (pointer.pos - anchor).length() > PRESS_STILL;
         if !self.dragged && self.options.scrubby_zoom && stirred {
-            // A small scrub: across, the slop's length in its direction, so the least drag still zooms a little; up or
-            // down only, nothing.
+            // A small scrub: any move across, diagonal included, zooms the slop's length in its direction, so the least
+            // drag still zooms a little; up or down only, nothing.
             let across = pointer.pos.x - anchor.x;
-            if across.abs() > PRESS_STILL {
+            if across.abs() > 0.0 {
                 let mut view = space.view;
                 let mut drag = drag;
                 drag.drag(&mut view, anchor + egui::vec2(across.abs().max(cx.slop).copysign(across), 0.0), size, ppp, &scheme);
