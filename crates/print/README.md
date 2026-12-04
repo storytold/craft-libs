@@ -15,7 +15,10 @@ submits jobs with copies, collation, duplex and color.
 `command_preview` returns diagnostics without creating files or starting a process.
 
 - **macOS/Linux:** CUPS `lpstat`, `lpoptions` and `lp`. Jobs stream through stdin. Exact-size
-  sheets use `fit-to-page=false`; shrink-to-fit uses IPP `print-scaling=auto-fit`.
+  sheets use IPP `print-scaling=none` and the older `fit-to-page=false`; `fit-to-page` alone
+  does not override a queue's `print-scaling-default`, and IPP Everywhere's `auto` shrinks a
+  paper-sized sheet into the printable area (A4 with 3 mm margins at 97 %,
+  storytold/pdfcraft#7207). Shrink-to-fit uses IPP `print-scaling=auto-fit`.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
   the system Print dialog's Paper Feed: Auto Select. Without it CUPS uses the PPD's default
   tray, and a printer whose default tray is empty holds the job while CUPS reports it completed
@@ -239,7 +242,8 @@ that draw their own dialog around the panel use it. `PrintDialog` is Photoshop's
 paper, printable area, image box and marks (when the app gives a `PrintSheet`; without one the dialog shows its
 `message`), the panel, and the app's `PrintSection` rows (`ParamRows`), with Print,
 Cancel and Done in the footer. Dragging the image box reports its total travel from the press in paper points as
-`EditEvents`. `HostedPrint` is the same dialog owned by a `DialogHost`. It holds no discovery closure: it asks with
+`EditEvents`. The window is titled "Print Settings" ("Print" with `PrintLayout::Document`) unless the app sets
+`title`. `HostedPrint` is the same dialog owned by a `DialogHost`. It holds no discovery closure: it asks with
 `take_refresh` (the first pass and each Refresh) and the app answers with `listen`, passing `discover()` or its own
 receiver, so a list that needs the app's session works too. `State::listen` takes the receiver and refuses while a
 discovery or a job runs.

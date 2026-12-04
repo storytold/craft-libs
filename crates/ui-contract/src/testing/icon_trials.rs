@@ -1,7 +1,8 @@
 //! Trials of the icon lookup: the app icon registry (the catalog wins a clashing name, the first set keeps a name two
-//! sets share), the set a theme's icon pack picks, the audio and broadcast icons in every set, app icons' ordered colour
-//! runs and disabled silhouettes, and an app icon's layers by class.
+//! sets share, documents parsed at their first lookup), the set a theme's icon pack picks, the audio and broadcast icons
+//! in every set, app icons' ordered colour runs and disabled silhouettes, and an app icon's layers by class.
 
+use crate::primitives::svg_set::icons_split;
 use crate::primitives::{
     AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, Mirror, PaintRecord, SvgIcon, TextRun, icon_names,
     paint_icon, register_app_icons,
@@ -372,6 +373,35 @@ fn encoded_app_icons_paint_through_draw_and_invalid_siblings_stay_out_of_the_ind
         assert!(silhouette.pixels.iter().any(|pixel| pixel.a() > 0));
     }
     assert_eq!(mask(UTF16_NAME), mask(LATIN1_NAME), "encodings preserve the same geometry");
+}
+
+#[trial]
+fn app_icons_are_parsed_at_their_first_lookup_and_a_later_set_draws_a_name_no_earlier_document_could() {
+    const DRAWN_NAME: &str = concat!("zz_l16_", "drawn");
+    const UNUSED_NAME: &str = concat!("zz_l16_", "unused");
+    const BROKEN_NAME: &str = concat!("zz_l16_", "broken");
+    const LAZY_SET: AppIcons = AppIcons {
+        name: "l16-lazy",
+        stroke_width: None,
+        icons: &[(DRAWN_NAME, DISC), (UNUSED_NAME, SQUARE), (BROKEN_NAME, b"<svg><g>")],
+        fills: &[],
+    };
+    const LATER_SET: AppIcons = AppIcons { name: "l16-later", stroke_width: None, icons: &[(BROKEN_NAME, SQUARE)], fills: &[] };
+
+    register_app_icons(&LAZY_SET);
+    assert_eq!(icons_split(LAZY_SET.name), 0, "registration parses no document");
+    assert!(icon(DRAWN_NAME).is_some());
+    assert_eq!(icons_split(LAZY_SET.name), 1, "a lookup parses only the icon it names");
+    let drawn = mask(DRAWN_NAME);
+    assert!(drawn.is_some_and(|mask| mask.pixels.iter().any(|texel| texel.a() > 0)));
+    assert_eq!(icons_split(LAZY_SET.name), 1, "drawing the icon parses no other icon");
+
+    assert_eq!(icon(BROKEN_NAME), None, "an invalid document is refused at its lookup");
+    assert_eq!(icons_split(LAZY_SET.name), 2);
+    register_app_icons(&LATER_SET);
+    let later = mask(BROKEN_NAME);
+    assert!(later.is_some(), "a later set draws a name no earlier document could draw");
+    assert_eq!(later, mask(UNUSED_NAME), "the later set's own document is drawn");
 }
 
 /// Whether `tint` leaves every colour it multiplies as it is (`ink` and a red, a green and a blue), as a fixed part's

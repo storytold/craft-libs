@@ -65,11 +65,14 @@ impl Lazy {
     /// Runs `add` in a child `Ui` placed in flow in `ui`, or takes the remembered extent there; `None` when it did not
     /// run.
     pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-        let env = Env::of(ui);
-        match self.run_keyed((ui, env), "Lazy", Key::None, |ui, _| add(ui)) {
-            Shown::Ran(out) => Some(out),
-            Shown::Replayed(..) | Shown::OutOfView => None,
-        }
+        let ctx = ui.ctx().clone();
+        crate::runtime::pass_state::in_tree(&ctx, || {
+            let env = Env::of(ui);
+            match self.run_keyed((ui, env), "Lazy", Key::None, |ui, _| add(ui)) {
+                Shown::Ran(out) => Some(out),
+                Shown::Replayed(..) | Shown::OutOfView => None,
+            }
+        })
     }
 
     /// The id of the child in `ui`, whose children are placed under `env`: under its scroll area, or under `ui`'s scope
@@ -172,13 +175,14 @@ impl Lazy {
         };
         // The replay audit runs a view that would replay for real in place of the replay, and compares the two.
         let audited = settled.as_ref().filter(|_| audits(&ctx, real)).map(|replay| replay.shift);
-        if let Some(lazy::Replay { size, fills, fixed, handed, rect: ran_at, shift }) = settled
+        if let Some(lazy::Replay { size, fills, fixed, content_fills, handed, rect: ran_at, shift }) = settled
             && audited.is_none()
         {
             // A real replay is where the run's content went, moved with the room.
             let rect = if real { ran_at } else { Rect::from_min_size(at_start(available, rtl, size), size) };
             // A replayed view whose content filled the axis tells the view around it, as its run did.
             crate::layout::pass_view_fill(&ctx, &env, fills, fill_took(fills, fixed, size));
+            crate::layout::count_content_fill(&ctx, &env, content_fills);
             let fills = fills.filter(|_| !real);
             let took = place_unit(ui, &env, (shrink, fills, fixed), id, rect, rtl);
             let kept = if real {
@@ -227,6 +231,7 @@ impl Lazy {
         // A view whose content filled the axis, shown as a direct child of another view's content, is a child that
         // fills that content: it tells the view around it, as such a child shown without this view would.
         crate::layout::pass_view_fill(&ctx, &env, fills, fill_took(fills, fixed, rect.size()));
+        let content_fills = crate::layout::take_view_content_fill(&ctx, &env, id, memo);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));
         if let Some(shift) = audited {
             return place_audit_run(ui, &env, Audited { name, id, view, rect, record: record.as_ref(), shift }, out, &run);
@@ -248,7 +253,7 @@ impl Lazy {
         }
         if view.is_some() || memo {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
-            let measured = lazy::Measured { size: rect.size(), key, room: available, flow: place.flow, fills, fixed, share: offered };
+            let measured = lazy::Measured { size: rect.size(), key, room: available, flow: place.flow, fills, fixed, share: offered, content_fills };
             lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered);
         }
         if let Some(view) = view
@@ -443,9 +448,10 @@ fn place_view(ui: &mut Ui, env: &Env, rect: Rect) -> Rect {
 /// (`place_in_cell`), a view of one line sits with its centre on the row's line instead: its room moves down by the
 /// whole pixels that put the centre of the extent it took (in this pass's measuring run, else its last real run) there.
 /// A view taller than that reaches, and a view no run measured yet, stays at the row's top. The room keeps its size, so a
-/// kept run replays moved with it.
+/// kept run replays moved with it. Only a direct child of the row moves (`RowLine::places`): a view nested in another
+/// view's content stands in the room the outer view already moved.
 fn on_row_line(ui: &Ui, env: &Env, id: egui::Id, room: Rect) -> Rect {
-    let Some(centre) = env.row_line.and_then(|line| line.centre) else {
+    let Some(centre) = env.row_line.filter(|line| line.places).and_then(|line| line.centre) else {
         return room;
     };
     let Some(size) = lazy::last_extent(ui.ctx(), id) else {
