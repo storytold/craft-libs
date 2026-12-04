@@ -5,7 +5,7 @@
 pub(crate) mod stories;
 
 use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
-use super::recent_list::{RecentList, RecentRemove, recent_body};
+use super::recent_list::{RecentList, RecentRemove, RecentRows, recent_body};
 use super::words::ShellWords;
 use crate::buttons::button::ButtonStyleKey;
 use crate::buttons::{Button, ControlPlace, Link};
@@ -365,8 +365,8 @@ pub struct StartScreen<'a> {
     /// templates only when this is set.
     #[prop(into)]
     templates_title: Option<Label>,
-    /// The heading over the recent files on a [`StartLayout::Greeting`] page, beside the templates' heading; `None`
-    /// shows no heading.
+    /// The heading of the recent files, in place of the built-in word; it also names their grid or list. On a
+    /// [`StartLayout::Greeting`] page it heads the recent files beside the templates' heading.
     #[prop(into)]
     recent_title: Option<Label>,
     /// The heading over the links on a [`StartLayout::Column`] page.
@@ -403,6 +403,13 @@ pub struct StartScreen<'a> {
     /// The heading of the pinned folders section, in place of the built-in word.
     #[prop(into)]
     pinned_title: Option<Label>,
+    /// How a recent file's row draws it in the list view and on a [`StartLayout::Column`] page (default
+    /// [`RecentRows::TwoLines`]). The grid's cards keep their look.
+    #[prop]
+    recent_rows: RecentRows,
+    /// The icon of a recent row that shows no picture, a catalogue name, in place of `file`.
+    #[prop]
+    recent_icon: Option<IconId>,
     /// PdfCraft's section look: the Recent, Pinned Folders and Templates headings in the heading strength and quiet,
     /// a ghost Pin Folder button, and a Clear button among Recent's controls that reports
     /// [`StartAction::ClearRecent`]. By default the sections keep their plain titles and buttons and Recent has no
@@ -507,6 +514,8 @@ impl<'a> StartScreen<'a> {
             open_label: None,
             offers_open: true,
             pinned_title: None,
+            recent_rows: RecentRows::default(),
+            recent_icon: None,
             heading_sections: false,
             pinned_first: false,
             sections: Vec::new(),
@@ -588,6 +597,12 @@ pub(super) struct Page<'p> {
     pub(super) heading_sections: bool,
     /// When a recent row shows its remove button.
     pub(super) remove: RecentRemove,
+    /// The heading of the recent files, in place of the built-in word.
+    pub(super) recent_title: Option<&'p Label>,
+    /// How a recent row of a list draws its file.
+    pub(super) recent_rows: RecentRows,
+    /// The icon of a recent row without a picture, in place of `file`.
+    pub(super) recent_icon: Option<&'p IconId>,
 }
 
 impl<'p> Page<'p> {
@@ -603,6 +618,11 @@ impl<'p> Page<'p> {
     /// The Open button's text: the app's, else the built-in word.
     fn open_label(&self) -> Label {
         self.open_label.cloned().unwrap_or_else(|| self.words.open.clone())
+    }
+
+    /// The recent files' heading, which also names their grid or list: the app's, else the built-in word.
+    pub(super) fn recent_title(&self) -> Label {
+        self.recent_title.cloned().unwrap_or_else(|| self.words.recent.clone())
     }
 
     /// A section of the page titled `title`: in the heading strength and quiet under `heading_sections`.
@@ -635,7 +655,7 @@ impl<'p> Page<'p> {
         match self.thumbnails {
             Some((thumbnails, source)) => tile.thumb(ThumbAspect::new(self.picture.0, self.picture.1), {
                 let paper = self.paper;
-                move |cx, rect| paint_thumb(cx, rect, thumbnails, source, &key, paper)
+                move |cx, rect| paint_thumb(cx, rect, thumbnails, source, &key, paper, &IconId::new("file"))
             }),
             None => tile.icon(IconId::new("file")),
         }
@@ -659,8 +679,8 @@ impl<'p> Page<'p> {
 }
 
 /// The thumbnail of `key` in `rect`, asked for at the size it paints. The store paints the placeholder while the
-/// picture is not ready and the failure mark when it failed; a key the source has no picture for (`Blank`) gets the
-/// file icon on the sunken tile.
+/// picture is not ready and the failure mark when it failed; a key the source has no picture for (`Blank`) gets
+/// `icon` on the sunken tile.
 pub(super) fn paint_thumb(
     cx: &ContentPainterCx,
     rect: Rect,
@@ -668,6 +688,7 @@ pub(super) fn paint_thumb(
     source: &dyn ThumbSource<ThumbKey>,
     key: &ThumbKey,
     paper: Option<DataColor>,
+    icon: &IconId,
 ) {
     if thumbnails.paint_cell(cx, rect, source, key, paper) {
         return;
@@ -676,7 +697,7 @@ pub(super) fn paint_thumb(
         cx.surface(rect, SurfaceKind::Sunken, Corners::None);
     }
     let side = cx.style_cx().tokens.size.icon.lg;
-    cx.icon(Rect::from_center_size(rect.center(), Vec2::splat(side)), &IconSpec::svg(IconId::new("file")));
+    cx.icon(Rect::from_center_size(rect.center(), Vec2::splat(side)), &IconSpec::svg(icon.clone()));
 }
 
 /// The folder a path is in, for the line under a file's name.
@@ -737,6 +758,8 @@ impl StartScreen<'_> {
             open_label,
             offers_open,
             pinned_title,
+            recent_rows,
+            recent_icon,
             heading_sections,
             pinned_first,
             sections,
@@ -762,6 +785,9 @@ impl StartScreen<'_> {
             open_label: open_label.as_ref(),
             heading_sections,
             remove: RecentRemove::Revealed,
+            recent_title: recent_title.as_ref(),
+            recent_rows,
+            recent_icon: recent_icon.as_ref(),
             actions: &actions,
         };
         let view = RefCell::new(view);
@@ -868,7 +894,7 @@ impl StartScreen<'_> {
                         // The recent files as rows in the app's order, only when there are any.
                         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
                         if !files.is_empty() {
-                            let _ = column_section(words.recent.clone())
+                            let _ = column_section(page.recent_title())
                                 .command_scope(StartRecentCommands::SCOPE)
                                 .show(ui, |ui, cx| recent_body(&page, ui, cx, &files, RecentView::List, &words.no_recent, false));
                         }
@@ -1183,20 +1209,19 @@ fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, t
             page.push(StartAction::MoreTemplates);
         }
     }
-    let recent_rows = |ui: &mut Ui| {
-        let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now);
-        if let Some((thumbnails, source)) = page.thumbnails {
-            list = list.thumbnails(thumbnails, source);
-        }
-        for action in list.show(ui).actions {
-            page.push(action);
-        }
-    };
-    match headings.recent {
-        Some(heading) => {
-            let _ = page_section(heading.clone()).show(ui, |ui, _| recent_rows(ui));
-        }
-        None => recent_rows(ui),
+    // The list draws its own section; the app's title heads it and names the list, in place of the built-in word.
+    let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now).rows(page.recent_rows);
+    if let Some((thumbnails, source)) = page.thumbnails {
+        list = list.thumbnails(thumbnails, source);
+    }
+    if let Some(heading) = headings.recent {
+        list = list.heading(heading.clone());
+    }
+    if let Some(icon) = page.recent_icon {
+        list = list.icon(icon.clone());
+    }
+    for action in list.show(ui).actions {
+        page.push(action);
     }
 }
 
@@ -1379,7 +1404,7 @@ fn recent_section(
         Entry::new(RecentSort::Created, words.sort_created.clone()),
     ];
     let _ = page
-        .section(words.recent.clone())
+        .section(page.recent_title())
         .header_gap(Gap::Section)
         .command_scope(StartRecentCommands::SCOPE)
         .controls(|ui, _| {

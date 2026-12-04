@@ -7,8 +7,8 @@ use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::shell::{
-    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentRemove, RecentSort, RecentView, ShellWords,
-    StartAction, StartLayout, StartLink, StartPlace, StartScreen, Template,
+    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentRemove, RecentRows, RecentSort, RecentView,
+    ShellWords, StartAction, StartLayout, StartLink, StartPlace, StartScreen, Template,
 };
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -645,6 +645,136 @@ fn the_pinned_section_takes_the_apps_title() {
     fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
     assert!(fixture.texts().iter().any(|run| run.text == "Folders"), "the app's title heads the section");
     assert!(!fixture.texts().iter().any(|run| run.text == "Pinned Folders"), "the built-in word is replaced");
+}
+
+/// An app may name the recent files itself (`recent_title`), in place of the built-in "Recent", on a Column page and
+/// over the list view; the title also names the list.
+#[trial]
+fn the_recent_section_takes_the_apps_title() {
+    for layout in [StartLayout::Column, StartLayout::default()] {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let (mut view, mut sort) = (RecentView::List, RecentSort::Opened);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).layout(layout).recent_title("Recent Files").show(ui);
+        });
+        fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Recent Files"), "the app's title heads the section in {layout:?}");
+        assert!(!fixture.texts().iter().any(|run| run.text == "Recent"), "the built-in word is replaced in {layout:?}");
+        let list = fixture
+            .by_role(Role::LIST_BOX)
+            .into_iter()
+            .chain(fixture.by_role(Role::LIST))
+            .find(|list| fixture.tree().name_of(list.node) == Some("Recent Files"));
+        assert!(list.is_some(), "the app's title names the list in {layout:?}");
+    }
+}
+
+/// The painted recent rows of `files` on a Column page with `rows`, the accent text color of the page's theme, and the
+/// fixture, in a 1600 by 900 room.
+fn column_rows(files: Vec<RecentFile>, rows: RecentRows) -> (Fixture, Rc<RefCell<egui::Color32>>, Log) {
+    let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
+    let seen_accent = Rc::clone(&accent);
+    let log: Log = Rc::default();
+    let seen = Rc::clone(&log);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen_accent.borrow_mut() = egui::Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.accent.text));
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let out = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+            .layout(StartLayout::Column)
+            .title("Welcome")
+            .recent_rows(rows)
+            .show(ui);
+        seen.borrow_mut().extend(out.actions);
+    });
+    fixture.room(egui::Vec2::new(1600.0, 900.0)).settle();
+    log.borrow_mut().clear();
+    (fixture, accent, log)
+}
+
+/// The color of the run `text` the frame draws inside `within`.
+fn ink_in(fixture: &mut Fixture, text: &str, within: egui::Rect) -> Option<egui::Color32> {
+    fixture.frame_shapes().iter().find_map(|shape| match shape {
+        egui::Shape::Text(shown) if shown.galley.text() == text && within.contains(shown.pos) => {
+            shown.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    })
+}
+
+/// `RecentRows::OneLine` draws each recent file on one line: a row shorter than the two-line row, the folder after the
+/// name on the name's line, the name in the accent ink and the folder in the two-line row's detail ink, at rest and
+/// once the row is selected. The row keeps the two-line row's name and still opens its file on a click.
+#[trial]
+fn one_line_recent_rows_put_the_folder_beside_the_accent_name() {
+    let files = || vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let (mut two, _, _) = column_rows(files(), RecentRows::TwoLines);
+    let (mut one, accent, log) = column_rows(files(), RecentRows::OneLine);
+    let (tall, short) = (target(&two, "Poster.psd, /tmp/work").rect, target(&one, "Poster.psd, /tmp/work").rect);
+    assert!(short.height() < tall.height(), "a one-line row ({short:?}) is shorter than a two-line row ({tall:?})");
+    let flyer = target(&one, "Flyer.psd, /tmp/work").rect;
+    assert!(flyer.top() >= short.bottom() - 0.5, "the rows do not overlap: {short:?} {flyer:?}");
+    let runs = one.texts();
+    let in_row = |text: &str| runs.iter().find(|run| run.text == text && short.contains(run.rect.center())).map(|run| run.rect);
+    let (name, folder) = (in_row("Poster.psd").expect("the name shows"), in_row("/tmp/work").expect("the folder shows in the row"));
+    assert!(folder.left() > name.right(), "the folder follows the name: {name:?} {folder:?}");
+    assert!(folder.center().y > name.top() && folder.center().y < name.bottom(), "the folder is on the name's line: {name:?} {folder:?}");
+
+    let accent = *accent.borrow();
+    assert_eq!(ink_in(&mut one, "Poster.psd", short), Some(accent), "the name is in the accent ink");
+    let detail = ink_in(&mut two, "/tmp/work", tall).expect("the two-line row draws its folder");
+    assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(detail), "at rest the folder is in the detail ink");
+
+    // A click selects the row: its folder takes the selected row's detail ink, as the two-line row's does.
+    let row = target(&one, "Poster.psd, /tmp/work");
+    one.click(&row).idle(2);
+    assert!(log.borrow().contains(&StartAction::OpenRecent(PathBuf::from("/tmp/work/Poster.psd"))), "a click opens the file: {:?}", log.borrow());
+    let row = target(&two, "Poster.psd, /tmp/work");
+    two.click(&row).idle(2);
+    let selected = ink_in(&mut two, "/tmp/work", tall).expect("the selected two-line row draws its folder");
+    assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(selected), "a selected row's folder is in the selected detail ink");
+}
+
+/// The textured meshes a frame paints inside `within`: each one's texture and texture coordinates.
+fn textures_in(shapes: &[egui::Shape], within: egui::Rect, out: &mut Vec<(egui::TextureId, Vec<[u32; 2]>)>) {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => textures_in(inner, within, out),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && within.contains(mesh.calc_bounds().center()) => {
+                out.push((mesh.texture_id, mesh.vertices.iter().map(|vertex| [vertex.uv.x.to_bits(), vertex.uv.y.to_bits()]).collect()));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A two-line recent row whose file has no picture draws the list's `icon` on its thumbnail tile, and the `file` icon
+/// when the list names none.
+#[trial]
+fn a_recent_row_without_a_picture_draws_the_lists_icon_on_its_tile() {
+    use craft_behavior::IconId;
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    use craft_ui::shell::ThumbKey;
+    let files = |name: &str| vec![RecentFile::new(format!("/tmp/{name}/{name}.psd"), format!("{name}.psd"))];
+    let (clock, plain) = (files("clock"), files("plain"));
+    let source = FakeThumbSource::<ThumbKey>::new()
+        .blank([ThumbKey::Recent(PathBuf::from("/tmp/clock/clock.psd")), ThumbKey::Recent(PathBuf::from("/tmp/plain/plain.psd"))]);
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbnails = Thumbnails::<ThumbKey>::in_context(ui.ctx(), "recent-icon", ThumbnailOptions::new());
+        ui.push_id("clock", |ui| {
+            let _ = RecentList::new(&clock).heading("Clock").icon(IconId::new("clock")).thumbnails(&thumbnails, &source).show(ui);
+        });
+        ui.push_id("plain", |ui| {
+            let _ = RecentList::new(&plain).heading("Plain").thumbnails(&thumbnails, &source).show(ui);
+        });
+    });
+    fixture.room(egui::Vec2::new(700.0, 700.0)).settle();
+    let (clock, plain) = (target(&fixture, "clock.psd, /tmp/clock").rect, target(&fixture, "plain.psd, /tmp/plain").rect);
+    let shapes = fixture.frame_shapes();
+    let (mut drawn_clock, mut drawn_plain) = (Vec::new(), Vec::new());
+    textures_in(&shapes, clock, &mut drawn_clock);
+    textures_in(&shapes, plain, &mut drawn_plain);
+    assert!(!drawn_clock.is_empty() && !drawn_plain.is_empty(), "both tiles draw an icon: {drawn_clock:?} {drawn_plain:?}");
+    assert_ne!(drawn_clock, drawn_plain, "the list's icon replaces the file icon on the tile");
 }
 
 fn home_screen(has_recent: bool) -> (Fixture, Log) {
