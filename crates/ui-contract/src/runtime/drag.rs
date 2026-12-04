@@ -344,15 +344,23 @@ pub(crate) struct TargetReach {
 #[derive(Default)]
 pub(crate) struct Targets {
     this: Vec<Registration>,
+    /// How many targets each owner has had in this pass, accepting or not: a target's ordinal is its place among its
+    /// owner's targets, so a target that stops accepting leaves the later ones their ordinals.
+    asked: egui::IdMap<u32>,
     winner: Option<(Id, u32)>,
     /// The winner is a target over a component, not the whole window.
     component: bool,
     winner_window: bool,
     pointer: Option<Pos2>,
-    /// The topmost target of this pass that refused at the release, by layer position, and what it refused: a later
-    /// target on the same layer lies over an earlier one.
-    refused: Option<(usize, Option<Arc<dyn Any + Send + Sync>>)>,
+    /// The targets of this pass that refused at the release, in order, with their layer position, the overlay scope they
+    /// draw in and what they refused: the end hook keeps the topmost one a modal does not hold, and a later target on the
+    /// same layer lies over an earlier one.
+    refused: Vec<Refused>,
 }
+
+/// A target that refused at the release: its layer position, the overlay scope it draws in (`None` for one a modal
+/// never holds) and what it refused.
+type Refused = (usize, Option<Option<Id>>, Option<Arc<dyn Any + Send + Sync>>);
 
 fn board<R>(ctx: &Context, f: impl FnOnce(&mut Board) -> R) -> R {
     pass_state::with::<Board, _>(ctx, f)
@@ -764,20 +772,24 @@ pub(crate) fn show_mark(ctx: &Context, mark: Option<DropMark>) {
 }
 
 /// Records that `owner`'s `ordinal`th target on `layer` accepts at the pointer a drop doing `op`, with its mark in
-/// layer space, the tokens of the target's region and its `reach`.
-pub(crate) fn register(ctx: &Context, owner: Id, layer: Layer, mark: DropMark, op: DropOperation, tokens: Arc<UiTokens>, reach: TargetReach) {
+/// layer space, the tokens of the target's region and its `reach`. A replay registers under the ordinal its target's
+/// replayed [`take_ordinal`] just gave it in this pass.
+pub(crate) fn register(ctx: &Context, key: (Id, u32), layer: Layer, mark: DropMark, op: DropOperation, tokens: Arc<UiTokens>, reach: TargetReach) {
     crate::runtime::replay::journal(
         ctx,
-        || (owner, layer, mark, op, tokens.clone(), reach),
-        |ctx, (owner, layer, mark, op, tokens, reach)| register(ctx, *owner, *layer, *mark, *op, tokens.clone(), *reach),
+        || (key.0, layer, mark, op, tokens.clone(), reach),
+        |ctx, (owner, layer, mark, op, tokens, reach)| {
+            let key = (*owner, next_ordinal(ctx, *owner).saturating_sub(1));
+            register(ctx, key, *layer, *mark, *op, tokens.clone(), *reach);
+        },
     );
+    let (owner, ordinal) = key;
     let mark = match areas::layer_map(ctx, layer) {
         Some(map) => mark.mapped(|point| map.to_screen(point)),
         None => mark,
     };
     let scope = overlay::drawing_parent(ctx);
     PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| {
-        let ordinal = targets.this.iter().filter(|registration| registration.owner == owner).count() as u32;
         targets.this.push(Registration { owner, ordinal, layer, scope, mark, op, tokens, reach });
     });
 }
@@ -788,11 +800,26 @@ pub fn winning(ctx: &Context, owner: Id, ordinal: u32) -> bool {
     PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| targets.winner == Some((owner, ordinal)))
 }
 
-/// The ordinal the next registration of `owner` gets in this pass.
+/// The ordinal the next target of `owner` gets in this pass, whether or not it accepts.
 #[doc(hidden)]
 pub fn next_ordinal(ctx: &Context, owner: Id) -> u32 {
+    PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| targets.asked.get(&owner).copied().unwrap_or(0))
+}
+
+/// Gives the next target of `owner` in this pass its ordinal, before the target decides whether it accepts. A replayed
+/// view takes its targets' ordinals again, refusing ones included.
+pub(crate) fn take_ordinal(ctx: &Context, owner: Id) -> u32 {
+    crate::runtime::replay::journal(
+        ctx,
+        || owner,
+        |ctx, owner| {
+            take_ordinal(ctx, *owner);
+        },
+    );
     PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| {
-        targets.this.iter().filter(|registration| registration.owner == owner).count() as u32
+        let count = targets.asked.entry(owner).or_insert(0);
+        *count += 1;
+        *count - 1
     })
 }
 
@@ -872,15 +899,26 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
     payload_type: TypeId,
     target: &T,
 ) -> Option<T::Drop> {
+    let ordinal = take_ordinal(ctx, owner);
     let (payload, screen) = dragging_of(ctx, payload_type)?;
     let at = areas::layer_map(ctx, zone.layer).map_or(screen, |map| map.to_layer(screen));
     let top = if carries_os_files(ctx) && target.under_modal() {
         // A target that takes OS files under a modal sees through the modal's scrim, not through its body.
         areas::layer_at_under_modal(ctx, screen, overlay::top_modal_in(ctx, pass::current_viewport(ctx)).and_then(|modal| modal.cover))
     } else {
-        match moving_layer(ctx) {
-            Some(moving) => areas::layer_at_without(ctx, screen, moving),
-            None => areas::layer_at(ctx, screen),
+        match (moving_layer(ctx), overlay::top_modal_in(ctx, pass::current_viewport(ctx))) {
+            (Some(moving), _) => areas::layer_at_without(ctx, screen, moving),
+            // Targets outside the last pass's modal see through its body and scrim. The end hook drops registrations
+            // whose overlay scope a modal shown in this pass blocks.
+            (None, Some(modal)) => match overlay::entry(ctx, modal.id).filter(|entry| !areas::within_layer(ctx, zone.layer, entry.layer)) {
+                Some(entry) => areas::interactive_layers(ctx, modal.cover)
+                    .into_iter()
+                    .rev()
+                    .find(|(layer, rect)| rect.contains(screen) && !areas::within_layer(ctx, *layer, entry.layer))
+                    .map(|(layer, _)| layer),
+                None => areas::layer_at_under_modal(ctx, screen, modal.cover),
+            },
+            (None, None) => areas::layer_at(ctx, screen),
         }
     };
     // The owner's own transformed body over the zone is the zone's.
@@ -893,16 +931,13 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
         if released(ctx) {
             let position = areas::layer_position(ctx, zone.layer);
             let refused = target.refusal(&*payload, at);
-            PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| {
-                if targets.refused.as_ref().is_none_or(|(below, _)| position >= *below) {
-                    targets.refused = Some((position, refused));
-                }
-            });
+            // Like a registration, a refusal under a modal counts only for OS files on a target that takes them there.
+            let scope = (!(carries_os_files(ctx) && target.under_modal())).then(|| overlay::drawing_parent(ctx));
+            PerViewport::<Targets>::with(ctx, pass::current_viewport(ctx), |targets| targets.refused.push((position, scope, refused)));
         }
         return None;
     };
-    let ordinal = next_ordinal(ctx, owner);
-    register(ctx, owner, zone.layer, target.mark(&drop), op, tokens, TargetReach { window: false, under_modal: target.under_modal() });
+    register(ctx, (owner, ordinal), zone.layer, target.mark(&drop), op, tokens, TargetReach { window: false, under_modal: target.under_modal() });
     take_drop(ctx, owner, ordinal, op, payload_type).then_some(drop)
 }
 
@@ -978,7 +1013,14 @@ pub(crate) fn end_pass(ctx: &Context) {
     });
     let open: Vec<bool> =
         scopes.iter().map(|(scope, through)| *through || overlay::key_layer_at_end(ctx, scope.as_slice()) != LayerKeys::Blocked).collect();
-    let mut refused = None;
+    let refusals = PerViewport::<Targets>::with(ctx, viewport, |targets| std::mem::take(&mut targets.refused));
+    // The topmost refusing target a modal this pass showed does not hold; on one layer, the one shown last.
+    let refused = refusals
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, scope, _))| scope.is_none_or(|scope| overlay::key_layer_at_end(ctx, scope.as_slice()) != LayerKeys::Blocked))
+        .max_by_key(|(at, (position, _, _))| (*position, *at))
+        .map(|(_, (position, _, refused))| (position, refused));
     let winner = PerViewport::<Targets>::with(ctx, viewport, |targets| {
         // The topmost layer in the order the overlay host handed egui wins, then the target registered last: a target
         // shown later lies over an enclosing one.
@@ -996,7 +1038,7 @@ pub(crate) fn end_pass(ctx: &Context) {
             best.map(|registration| ((registration.owner, registration.ordinal), (registration.mark, registration.op, registration.tokens.clone())));
         targets.winner = best.as_ref().map(|(key, _)| *key);
         targets.this.clear();
-        refused = targets.refused.take();
+        targets.asked.clear();
         best.map(|(_, won)| won)
     });
     let over_this_window = pointer::frame_raw(ctx).pos.is_some();
