@@ -96,6 +96,13 @@ impl ZoomAnimation {
         view
     }
 
+    /// Records the owner's constrained display view so input mapping and a restarted ease use what was drawn.
+    pub(super) fn record_shown(&mut self, shown: Option<CanvasView>) {
+        if let (Some(run), Some(shown)) = (self.run.as_mut(), shown) {
+            run.shown = shown;
+        }
+    }
+
     /// Whether a zoom is easing.
     pub fn running(&self) -> bool {
         self.run.is_some()
