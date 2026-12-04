@@ -941,6 +941,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             self.options.role = self.value_role();
         }
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.commit_before_step = self.commit_typed && self.popup_slider.is_some() && self.presets.is_none();
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         if self.options.placeholder.is_none() {

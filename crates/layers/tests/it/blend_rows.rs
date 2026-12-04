@@ -7,6 +7,7 @@ use craft_behavior::EditEvent;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
 use craft_layers::ui::tree::{LayerProperties, LayerTree as _};
+use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
@@ -67,6 +68,25 @@ fn opacity_and_fill_commit_text_once_and_keep_scrub_preview() {
             _ => unreachable!(),
         }
     }
+
+    for (value, key) in [("80", Key::ArrowUp), ("65", Key::ArrowDown)] {
+        let at = run(&fixture, value).expect("the numeric value is visible").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("40");
+        assert!(seen.borrow().is_empty(), "typing in {value} still leaves the layer unchanged");
+        fixture.key(key, Modifiers::NONE).settle();
+        let edits = std::mem::take(&mut *seen.borrow_mut());
+        match key {
+            Key::ArrowUp => assert!(matches!(edits.last(), Some(LayerPropertyEdit::Opacity(EditEvent::Set { after, .. })) if *after == 41.0)),
+            Key::ArrowDown => assert!(matches!(edits.last(), Some(LayerPropertyEdit::Fill(EditEvent::Set { after, .. })) if *after == 39.0)),
+            _ => unreachable!(),
+        }
+    }
+
+    assert!(fixture.by_role(Role::SLIDER).is_empty());
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "Alt+Down still opens the popup slider");
+    assert!(seen.borrow().is_empty(), "opening the slider does not step the value");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
 
     let label = run(&fixture, "Opacity").expect("the Opacity scrub label is visible").center();
     fixture.drag_at_pausing(label, vec2(-24.0, 0.0), |_| {
