@@ -356,14 +356,28 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
                     // show the overflow, so its bar takes no room: a row that overflows stands as high as one that fits.
                     let owner = row_id(base, key);
                     let scroll = Scroll::horizontal().overlay();
-                    let row = Row::new().id(owner).scroll(scroll).fill_width().least_height(least + title_line).show(ui, |ui, _| {
-                        // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
-                        craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
-                        let mut row =
-                            RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone(), chevron, owner };
-                        body(&mut row, key);
-                        row.groups
-                    });
+                    let row = Row::new()
+                        .id(owner)
+                        .scroll(scroll)
+                        .fill_width()
+                        .least_height(craft_ui::contract::LeastHeight::Points(least + title_line))
+                        .show(ui, |ui, _| {
+                            // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
+                            craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
+                            let mut row = RibbonRow {
+                                ui,
+                                base,
+                                groups: Vec::new(),
+                                title_line,
+                                launcher_side,
+                                icons,
+                                launcher: launcher.clone(),
+                                chevron,
+                                owner,
+                            };
+                            body(&mut row, key);
+                            row.groups
+                        });
                     chevrons(ui, row.output.id, row.output.rect, &row.inner.unwrap_or_default(), chevron);
                 })
                 .inner;

@@ -21,12 +21,32 @@ pub use egui::RawInput;
 pub(crate) struct Arrived {
     pub(crate) event: Event,
     pub(crate) at: Option<f64>,
+    pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(input: &mut RawInput) -> Vec<Arrived> {
-        input.events.drain(..).map(|event| Arrived { event, at: None }).collect()
+    pub(crate) fn take(ctx: &Context, input: &mut RawInput) -> Vec<Arrived> {
+        input
+            .events
+            .drain(..)
+            .map(|event| {
+                let reported = match &event {
+                    Event::AccessKitActionRequest(request)
+                        if matches!(
+                            request.action,
+                            egui::accesskit::Action::SetTextSelection
+                                | egui::accesskit::Action::ReplaceSelectedText
+                                | egui::accesskit::Action::SetValue
+                        ) =>
+                    {
+                        crate::runtime::access::text::reported(ctx, request.target_node.0)
+                    }
+                    _ => None,
+                };
+                Arrived { event, at: None, reported }
+            })
+            .collect()
     }
 
     /// Makes `events` egui's input events.
@@ -69,6 +89,31 @@ impl HeldInput {
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
+    }
+
+    /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
+    /// accepts: they were issued for an edit target the owner no longer has.
+    pub(crate) fn discard_reportless_text_edits(&mut self, mut is_owner: impl FnMut(u64) -> bool) {
+        self.events.retain(|arrived| match &arrived.event {
+            Event::AccessKitActionRequest(request) if arrived.reported.is_none() => {
+                let edits = matches!(
+                    (request.action, &request.data),
+                    (egui::accesskit::Action::SetValue | egui::accesskit::Action::ReplaceSelectedText, Some(egui::accesskit::ActionData::Value(_)))
+                );
+                !(edits && is_owner(request.target_node.0))
+            }
+            _ => true,
+        });
+    }
+
+    pub(crate) fn reset_answers(&self) -> Vec<egui::ImeResetId> {
+        self.events
+            .iter()
+            .filter_map(|arrived| match arrived.event {
+                Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => Some(request_id),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -228,13 +273,13 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
             mods: held,
         },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
-        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone())),
+        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone(), None)),
         _ => KeyEvent::Other,
     }
 }
 
 /// An AccessKit action request, read without naming AccessKit.
-pub(crate) struct Action(accesskit::ActionRequest);
+pub(crate) struct Action(accesskit::ActionRequest, pub(crate) Option<Arc<crate::runtime::access::text::Report>>);
 
 /// What an action request asks for.
 pub(crate) enum ActionKind {
@@ -267,6 +312,18 @@ impl Action {
             (accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(value))) => ActionKind::SetValue(*value),
             _ => ActionKind::Other,
         }
+    }
+
+    /// Whether the request changes a text node's text: `SetValue` or `ReplaceSelectedText` with text.
+    pub(crate) fn edits_text(&self) -> bool {
+        matches!(
+            (self.0.action, &self.0.data),
+            (accesskit::Action::SetValue | accesskit::Action::ReplaceSelectedText, Some(accesskit::ActionData::Value(_)))
+        )
+    }
+
+    pub(crate) fn selects_text(&self) -> bool {
+        matches!((self.0.action, &self.0.data), (accesskit::Action::SetTextSelection, Some(accesskit::ActionData::SetTextSelection(_))))
     }
 
     /// Whether the request asks a node to scroll or to be scrolled into view: it moves no focus.
@@ -944,7 +1001,8 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     scale_wheel(&mut input.events, root.wheel);
     let os = crate::runtime::windows::os_of(ctx);
     let macos = os == Os::Mac;
-    // A chord the key target claims or a capture holds goes to its owner before Alt-code entry.
+    // A chord the key target claims or a capture holds goes to its owner before Alt-code entry, except a keypad digit
+    // under `AltCodeKeys::Keypad`.
     let claimed = crate::runtime::keys::claims_press(ctx, input);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
