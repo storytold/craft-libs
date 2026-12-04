@@ -28,8 +28,8 @@ use crate::runtime::focus::{KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TypeRole, UiTokens};
 use annotation::Layers;
 use craft_behavior::{
-    CanvasTransform, EditEvent, FreeLayout, HitLevel, HitPriority, HitShape, ItemSource, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase,
-    PressState, Selection, SelectionChange, SelectionModel, Sense, Value,
+    CanvasTransform, EditEvent, FreeLayout, GestureId, HitLevel, HitPriority, HitShape, ItemSource, Metrics, Mixed, PartKey, PartRef, PointerButton,
+    PressPhase, PressState, Selection, SelectionChange, SelectionModel, Sense, Value,
 };
 use craft_keymap::Mods;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
@@ -70,6 +70,13 @@ fn opposite(side: PortSide) -> PortSide {
 }
 
 /// The cubic of `controls` cut into `CURVE_SEGMENTS` straight segments: the wire's hit shape and its paint.
+/// Whether a primary press of the graph's own landed on a node, held for the press (`NodeGraph::sweep_marquee`).
+#[derive(Clone, Copy, Default)]
+struct MarqueeFrom {
+    gesture: Option<GestureId>,
+    on_node: bool,
+}
+
 /// Whether the polyline through `points` touches `rect`: a point inside it or a segment through it.
 fn crosses(points: &[Pos2], rect: Rect) -> bool {
     points.iter().any(|point| rect.contains(*point)) || points.windows(2).any(|pair| segment_crosses(pair[0], pair[1], rect))
@@ -403,7 +410,18 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         let to_rows = |at: Pos2| origin + ((at - origin - self.zoom.offset) / self.zoom.scale.max(f32::EPSILON));
         let (from, to) = (to_rows(start.origin), to_rows(pos));
         let rows = |node: &Rect| node.translate(origin.to_vec2());
-        if start.button != PointerButton::Primary || self.positions.iter().any(|node| rows(node).contains(from)) {
+        if start.button != PointerButton::Primary {
+            return;
+        }
+        // Whether the press landed on a node is read where the nodes lay at the drag's start and held for the press:
+        // the app moves a dragged node under the pointer, so a later pass may find its start point outside it.
+        let gesture = GestureId::new(start.time.to_bits());
+        let on_node = self.positions.iter().any(|node| rows(node).contains(from));
+        let held = cx.press_slot::<MarqueeFrom>();
+        if matches!(own.phase, PressPhase::DragStart { .. }) || held.is_none_or(|kept| kept.gesture != Some(gesture)) {
+            *held = Some(MarqueeFrom { gesture: Some(gesture), on_node });
+        }
+        if held.is_some_and(|kept| kept.on_node) {
             return;
         }
         let swept = Rect::from_two_pos(from, to);
