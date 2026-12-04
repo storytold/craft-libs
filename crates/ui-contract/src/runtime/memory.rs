@@ -12,6 +12,7 @@ use craft_settings::Remembered;
 use egui::{Context, Id, IdSet, ViewportId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use smallvec::{SmallVec, smallvec};
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -671,13 +672,13 @@ pub struct MemoryStage {
     owner: Id,
     entries: Vec<Entry>,
     /// Base ids whose `appeared()` was asked this pass; they are marked seen at write-back.
-    touched: RefCell<Vec<Id>>,
+    touched: RefCell<SmallVec<[Id; 2]>>,
     /// Bases this stage claimed (the component's own, its body's, its items').
     claimed: RefCell<Vec<Id>>,
     /// A sizing pass or `measure_in`: reads clone from context data, nothing moves, nothing is written back.
     peek_only: bool,
     /// The stage belongs to another component than its base, so what it writes back is recorded under that owner
-    /// even when the registry holds a record already.
+    /// even when the registry holds a record of it under another one.
     retags: bool,
     /// A face's stage: a `Remember` write is a debug assertion, because a face has no state of its own.
     pub(crate) face: bool,
@@ -723,7 +724,7 @@ impl MemoryStage {
             ctx: ctx.clone(),
             owner,
             entries: Vec::new(),
-            touched: RefCell::new(vec![base]),
+            touched: RefCell::new(smallvec![base]),
             claimed: RefCell::new(Vec::new()),
             peek_only,
             retags: owner != base,
@@ -905,7 +906,8 @@ impl MemoryStage {
 
     /// Step 17, after `finish` returned: every slot goes back to context data, and the registry gains a record
     /// for each slot and `Seen` mark it lacks. A slot the stage found in context data is recorded already; a stage
-    /// owned by another component than its base records everything it wrote under that owner.
+    /// owned by another component than its base records each slot it wrote under that owner, unless the registry
+    /// already records it there.
     #[doc(hidden)]
     pub fn write_back(self) {
         if self.peek_only {
@@ -946,11 +948,16 @@ impl MemoryStage {
                 for key in &ended {
                     reg.slots.remove(key);
                 }
-                #[cfg(feature = "testing")]
-                {
-                    reg.written += record.len();
-                }
                 for (key, remove) in record {
+                    // A retagging stage writes back the same slots under the same owner on every pass: a record that
+                    // names that owner already stays as it is.
+                    if reg.slots.get(&key).is_some_and(|held| held.owner == owner) {
+                        continue;
+                    }
+                    #[cfg(feature = "testing")]
+                    {
+                        reg.written += 1;
+                    }
                     reg.slots.insert(key, SlotRecord { owner, remove });
                 }
             });

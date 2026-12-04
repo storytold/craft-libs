@@ -50,8 +50,14 @@ craft_ui::words! {
         length1: "info.length1" = "L1";
         /// A protractor's second arm.
         length2: "info.length2" = "L2";
+        /// A move's horizontal offset.
+        delta_x: "info.deltaX" = "ΔX";
+        /// A move's vertical offset.
+        delta_y: "info.deltaY" = "ΔY";
         /// The document size template.
         document: template "info.document" = "Doc: {width} x {height}";
+        /// The document memory sizes template, flattened first and with layers second.
+        document_sizes: template "info.documentSizes" = "Doc: {flattened}/{layered}";
         no_document: "info.noDocument" = "No document";
     }
 }
@@ -81,7 +87,7 @@ impl InfoColor {
     }
 }
 
-/// The Ruler tool's measure, its values as the app formats them in the ruler's unit.
+/// A tool's measure, with its values formatted by the app.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InfoMeasure {
@@ -103,6 +109,16 @@ pub enum InfoMeasure {
         /// The second arm's length.
         second: Label,
     },
+    /// An active move, shown in place of the CMYK readout.
+    #[non_exhaustive]
+    Move {
+        /// The horizontal and vertical offsets.
+        delta: [Label; 2],
+        /// The angle of the move.
+        angle: Label,
+        /// The distance moved.
+        length: Label,
+    },
 }
 
 impl InfoMeasure {
@@ -114,6 +130,11 @@ impl InfoMeasure {
     /// A protractor's measure.
     pub fn protractor(angle: impl Into<Label>, first: impl Into<Label>, second: impl Into<Label>) -> Self {
         InfoMeasure::Protractor { angle: angle.into(), first: first.into(), second: second.into() }
+    }
+
+    /// A move's offsets, angle and distance.
+    pub fn move_drag(delta: [impl Into<Label>; 2], angle: impl Into<Label>, length: impl Into<Label>) -> Self {
+        InfoMeasure::Move { delta: delta.map(Into::into), angle: angle.into(), length: length.into() }
     }
 }
 
@@ -127,10 +148,12 @@ pub struct InfoReadings<'a> {
     pub position: Option<[Label; 2]>,
     /// The selection's extent.
     pub extent: Option<[Label; 2]>,
-    /// The Ruler tool's measure, while it has a ruler.
+    /// The current tool's measure.
     pub measure: Option<InfoMeasure>,
-    /// The document's size; `None` is the no-document state.
+    /// The document's dimensions; `None` is the no-document state.
     pub document: Option<[u32; 2]>,
+    /// The document's memory sizes to show in place of its dimensions, when a document is present.
+    pub document_sizes: Option<InfoDocumentSizes>,
     /// The colour samplers' readouts with their position labels.
     pub samplers: &'a [(SamplerReadout, [Label; 2])],
 }
@@ -162,17 +185,24 @@ impl<'a> InfoReadings<'a> {
         self
     }
 
-    /// Sets the Ruler tool's measure.
+    /// Sets the current tool's measure.
     #[must_use]
     pub fn measure(mut self, measure: Option<InfoMeasure>) -> Self {
         self.measure = measure;
         self
     }
 
-    /// Sets the document size.
+    /// Sets the document's dimensions and whether a document is present.
     #[must_use]
     pub fn document(mut self, document: Option<[u32; 2]>) -> Self {
         self.document = document;
+        self
+    }
+
+    /// Sets the optional memory sizes displayed in place of the dimensions.
+    #[must_use]
+    pub fn document_sizes(mut self, sizes: Option<InfoDocumentSizes>) -> Self {
+        self.document_sizes = sizes;
         self
     }
 
@@ -184,10 +214,24 @@ impl<'a> InfoReadings<'a> {
     }
 }
 
+/// The memory sizes of a flattened document and a document with layers, as formatted by the app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InfoDocumentSizes {
+    flattened: Label,
+    layered: Label,
+}
+
+impl InfoDocumentSizes {
+    /// The app's formatted sizes, flattened first and with layers second.
+    pub fn new(flattened: impl Into<Label>, layered: impl Into<Label>) -> Self {
+        InfoDocumentSizes { flattened: flattened.into(), layered: layered.into() }
+    }
+}
+
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
 /// (in percent), the Ruler tool's measure (the angle A beside the length L, or a protractor's arms L1 and L2 stacked
-/// beside it), X/Y beside W/H, the document size, then a position block and a colour block per sampler; a dash for a
-/// missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// beside it), X/Y beside W/H, the document's dimensions or memory sizes, then a position block and a colour block per
+/// sampler; a dash for a missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -221,6 +265,26 @@ fn half(ui: &mut Ui, cells: &[Cell]) {
                 Text::new(value.clone()).show(ui);
             });
         }
+    });
+}
+
+/// The colour block during a move: RGB labels alone, and two sets of values beside their icons.
+fn move_block(ui: &mut Ui, left: &[Cell], offsets: &[Cell], measure: &[Cell]) {
+    use craft_behavior::IconId;
+    use craft_ui::display::Icon;
+    use craft_ui::layout_components::Row;
+
+    let labels: Vec<_> = left.iter().map(|(name, _)| (name.clone(), Some(Label::Empty))).collect();
+    let _ = Grid::new(&HALVES).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+        half(ui, &labels);
+        let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            for (icon, cells) in [("move", offsets), ("gradient_angle", measure)] {
+                let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    Icon::new(IconId::new(icon).into()).show(ui);
+                    half(ui, cells);
+                });
+            }
+        });
     });
 }
 
@@ -296,7 +360,16 @@ impl<'a> InfoPanel<'a> {
                 let color = readings.color;
                 let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
                 let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
-                let mut blocks = vec![[rgb, cmyk]];
+                let colors: Block = [rgb, cmyk];
+                let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
+                    let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
+                    let measure = [(name(&words.angle), Some(angle.clone())), (name(&words.length), Some(length.clone()))];
+                    move_block(ui, &colors[0], &offsets, &measure);
+                    Divider::horizontal().show(ui);
+                    Vec::new()
+                } else {
+                    vec![colors]
+                };
                 match &readings.measure {
                     Some(InfoMeasure::Line { angle, length }) => {
                         blocks.push([vec![(name(&words.angle), Some(angle.clone()))], vec![(name(&words.length), Some(length.clone()))]]);
@@ -307,7 +380,7 @@ impl<'a> InfoPanel<'a> {
                             vec![(name(&words.length1), Some(first.clone())), (name(&words.length2), Some(second.clone()))],
                         ]);
                     }
-                    None => {}
+                    Some(InfoMeasure::Move { .. }) | None => {}
                 }
                 let (position, extent) = (readings.position.as_ref(), readings.extent.as_ref());
                 let axes = [(name(&words.x), name(&words.w)), (name(&words.pos_y), name(&words.h))];
@@ -330,7 +403,10 @@ impl<'a> InfoPanel<'a> {
                         block(ui, readings);
                     }
                 }
-                let size = words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]);
+                let size = match &readings.document_sizes {
+                    Some(sizes) => words.document_sizes.fill(&[("flattened", sizes.flattened.as_str()), ("layered", sizes.layered.as_str())]),
+                    None => words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]),
+                };
                 Divider::horizontal().show(ui);
                 Text::new(Label::from(size)).show(ui);
                 for (readout, position) in readings.samplers {
