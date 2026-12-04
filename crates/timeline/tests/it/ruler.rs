@@ -878,6 +878,22 @@ fn the_author_field_keeps_an_author_longer_than_the_single_line_default() {
     assert_eq!(saved.author, typed, "the whole author reaches the saved draft");
 }
 
+/// The Review's Notes box keeps its height with long notes, which scroll inside it, so the dialog does not grow with
+/// them past the window.
+#[trial]
+fn long_review_notes_scroll_inside_a_notes_box_of_fixed_height() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let notes = MarkerWords::default().notes.as_str().to_owned();
+    let box_height = |comment: String| {
+        let marker = Marker { id: MarkerId(7), start: secs(1.0), comment, ..Marker::default() };
+        let dialog = dialog(review(&marker, format));
+        dialog.fixture.by_label(&notes).expect("the Notes field").rect.height()
+    };
+    let short = box_height("One line".into());
+    let long = box_height(vec!["A line of notes"; 20].join("\n"));
+    assert!(long <= short + 0.5, "twenty lines of notes keep the box's height: {long} against {short}");
+}
+
 /// A keyed Marker dialog's OK is `<key>.apply`, as the apps' automation has always named it, not the form's generic
 /// `<key>.ok`; the keyed button is the one that saves.
 #[trial]

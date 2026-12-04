@@ -267,14 +267,15 @@ impl HeaderColumns {
         // A name is measured with its digits as the widest digit, so a column fits any track number of as many digits:
         // adding, removing or renumbering tracks does not move the lanes.
         let digit = widest_digit(ui, &words, layout);
-        // The pill shows its source's name whole, as wide as the face the row paints.
+        // The pill shows its source's name whole, as wide as the face the row paints patched: patching a track does not
+        // move the lanes.
         let patch = tracks
             .iter()
             .filter_map(|track| track.source_patch)
             .enumerate()
             .map(|(at, patch)| {
                 let sample = digits_as(patch.source, digit);
-                patch_face(&words, layout, &sample, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x
+                patch_face(&words, layout, &sample, true).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x
             })
             .fold(switch, f32::max);
         // The lettered Mute and Solo faces, as wide as their letter with the button's sides.
@@ -433,10 +434,11 @@ fn name_inset(pad: f32, track: &TrackInfo<'_>) -> f32 {
 }
 
 /// The source patch's face under `layout`: a small pill with the source's name, on or off; under
-/// `HeaderLayout::LabelTarget` the targeting switch's tile.
+/// `HeaderLayout::LabelTarget` the targeting switch's tile, empty while the track is unpatched: a slot that shows only
+/// under the pointer, where a click patches it.
 fn patch_face(words: &TimelineWords, layout: HeaderLayout, source: &str, on: bool) -> ToggleButton<'static> {
     match layout {
-        HeaderLayout::LabelTarget => label_tile(source, words.source_patch.clone(), on),
+        HeaderLayout::LabelTarget => label_tile(if on { source } else { "" }, words.source_patch.clone(), on),
         _ => ToggleButton::new(source.to_owned(), Bind::given(on)).size(ControlSize::Sm),
     }
 }

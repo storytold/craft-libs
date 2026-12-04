@@ -30,8 +30,9 @@ use crate::ui::{LabelPalette, TimecodeField, TimelineWords, label_palette};
 
 /// The Comments field's height in lines (EffectCraft `markers_ui.rs:151`).
 const COMMENT_ROWS: usize = 3;
-/// The Review's Notes field's height in lines: FilmCraft's Notes box, about 120 px tall.
-const NOTE_ROWS: usize = 6;
+/// The Review's Notes field's height in lines: FilmCraft's Notes box, about 120 px tall. The box keeps that height and
+/// scrolls longer notes, so the dialog does not grow with them.
+const NOTE_ROWS: usize = 7;
 /// The sixteen label colours. In the colour group's one index space label `n` is member `n` and custom swatch `k` is
 /// member `LABELS + k`.
 const LABELS: u8 = 16;
@@ -418,7 +419,11 @@ impl StackDialog for MarkerDialog {
                         });
                     });
                     Field::new(words.notes.clone()).show(ui, |ui, _| {
-                        keyed(TextField::new(words.notes.clone(), Bind::bound(&mut draft.comment)).lines(NOTE_ROWS), fields.comment.clone()).show(ui);
+                        keyed(
+                            TextField::new(words.notes.clone(), Bind::bound(&mut draft.comment)).lines(NOTE_ROWS).max_lines(NOTE_ROWS),
+                            fields.comment.clone(),
+                        )
+                        .show(ui);
                     });
                     GroupBox::new(words.options.clone(), None).show(ui, |ui, _| {
                         Text::new(words.color_caption.clone()).show(ui);
@@ -509,21 +514,21 @@ struct Swatches<'s> {
 }
 
 impl Swatches<'_> {
-    /// The swatches as one radio group named `name`, choosing the draft's colour. With the Review fields they wrap to
-    /// the room and the custom swatches follow the labels.
+    /// The swatches as one radio group named `name`, choosing the draft's colour: a palette's square wells, not the
+    /// app's lone colour button. With the Review fields they wrap to the room and the custom swatches follow the labels.
     fn show(&self, ui: &mut Ui, name: &Label, draft: &mut MarkerDraft, review: bool) {
         let before = chosen_member(draft, self.custom_colors);
         let mut chosen = before;
         RadioGroup::new(name.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
             Row::new().wrap(review).show(ui, |ui, _| {
                 for n in 0..LABELS {
-                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(self.palette.0[usize::from(n)]));
+                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(self.palette.0[usize::from(n)])).cell().well();
                     keyed(swatch, self.presets[usize::from(n)].clone()).member(u16::from(n)).show(ui);
                 }
                 if review {
                     for (k, ((name, [r, g, b]), key)) in self.custom_colors.iter().zip(self.customs).enumerate() {
                         let member = u16::from(LABELS).saturating_add(u16::try_from(k).unwrap_or(u16::MAX));
-                        let swatch = Swatch::new(name.clone(), srgba(Color32::from_rgb(*r, *g, *b)));
+                        let swatch = Swatch::new(name.clone(), srgba(Color32::from_rgb(*r, *g, *b))).cell().well();
                         keyed(swatch, key.clone()).member(member).show(ui);
                     }
                 }
