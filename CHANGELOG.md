@@ -6,9 +6,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-dwg
 
-- `acadrust` 0.6.6 now comes from the storytold/acadrust fork at tag `storytold/v0.6.6`
-  (upstream v0.6.6, otherwise unmodified) instead of crates.io, so fixes can be carried there and
-  sent upstream. Behaviour is unchanged.
+- Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
+  unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
+  including table styles, proxy objects and text across DXF round trips.
 
 ### Windowless root
 

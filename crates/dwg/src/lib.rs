@@ -419,6 +419,7 @@ mod native {
         table_merges(doc);
         table_cell_heights(doc);
         table_style_rows(doc, false);
+        drop_built_rows(doc);
         keep_sort_handles(doc);
         drop_orphaned_dgn_components(doc)
     }
@@ -426,6 +427,42 @@ mod native {
     /// Runs `f`, turning a panic into an error (the reader and writer are guarded the same way).
     fn guarded<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> Result<R, ()> {
         std::panic::catch_unwind(f).map_err(|_| ())
+    }
+
+    /// Drop only rows which the DXF-to-DWG conversion can regenerate byte-for-byte.
+    /// Real named cell styles, including modified built-in rows, remain in the DXF.
+    fn drop_built_rows(doc: &mut acadrust::CadDocument) {
+        use acadrust::objects::ObjectType;
+        if doc.version < acadrust::DxfVersion::AC1024
+            || !doc.objects.values().any(|object| matches!(object, ObjectType::TableStyle(style) if style.modern_overrides.iter().any(|(_, row)| ROW_NAMES.contains(&row.name.as_str()))))
+        {
+            return;
+        }
+        let mut rebuilt = acadrust::CadDocument::new();
+        rebuilt.version = doc.version;
+        rebuilt.text_styles = doc.text_styles.clone();
+        rebuilt.objects = doc
+            .objects
+            .iter()
+            .filter_map(|(h, o)| {
+                let ObjectType::TableStyle(style) = o else { return None };
+                let mut style = style.clone();
+                style.modern_overrides.retain(|(_, row)| !ROW_NAMES.contains(&row.name.as_str()));
+                Some((*h, ObjectType::TableStyle(style)))
+            })
+            .collect();
+        if table_style_row_margins(&mut rebuilt).is_err() {
+            return;
+        }
+        for (h, object) in &mut doc.objects {
+            let ObjectType::TableStyle(style) = object else { continue };
+            let Some(ObjectType::TableStyle(generated)) = rebuilt.objects.get(h) else { continue };
+            let unique = ROW_NAMES.map(|name| style.modern_overrides.iter().filter(|(_, row)| row.name == name).count() == 1);
+            style.modern_overrides.retain(|(key, row)| {
+                !ROW_NAMES.iter().zip(unique).any(|(name, one)| *name == row.name && one)
+                    || !generated.modern_overrides.iter().any(|(generated_key, generated_row)| key == generated_key && row == generated_row)
+            });
+        }
     }
 
     /// The version a proxy record of a DWG of `version` names its format by (Open Design
@@ -1757,6 +1794,51 @@ mod native {
         use super::*;
         use acadrust::entities::{CellRange, EntityType, Table};
 
+        #[test]
+        fn generated_rows_are_removed_but_custom_rows_are_kept() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                if let Some((_, row)) = style.modern_overrides.iter_mut().find(|(_, row)| row.name == "_HEADER") {
+                    row.cell_style.content_format.text_height += 1.0;
+                }
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 101, name: "Custom".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                assert_eq!(style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect::<Vec<_>>(), ["_HEADER", "Custom"]);
+            }
+            assert!(checked > 0);
+        }
+
+        #[test]
+        fn built_row_cleanup_preserves_aliases_and_reserved_ids() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 1, name: "Custom".into(), ..Default::default() }));
+                style.modern_overrides.push((102, NamedTableCellStyle { id: 102, name: "_title".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                let names: Vec<_> = style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect();
+                assert!(names.contains(&"_TITLE"));
+                assert!(names.contains(&"_title"));
+                assert!(names.contains(&"Custom"));
+            }
+            assert!(checked > 0);
+        }
+
         fn doc_with_table(rows: usize, cols: usize, ranges: usize) -> acadrust::CadDocument {
             let mut t = Table::new(acadrust::types::Vector3::new(0.0, 0.0, 0.0), rows, cols);
             t.merged_ranges = (0..ranges).map(|_| CellRange::new(0, 0, rows - 1, cols - 1)).collect();
@@ -2779,6 +2861,7 @@ mod tests {
             row.fill_enabled = r.fill.0;
             row.fill_color = Color::from_index(r.fill.1);
             row.text_style_name = r.text_style.to_string();
+            row.text_style_handle = None;
             row.alignment = r.alignment;
             row.text_height = r.height;
             row.text_color = Color::from_index(r.text_colour);
