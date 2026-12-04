@@ -35,6 +35,45 @@ impl RawPreviewRequest {
     }
 }
 
+/// The settings that make a spot of the picture neutral: what [`RawDevelopSource::neutral_at`] answers.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RawNeutral {
+    /// The settings with the white balance that makes the spot neutral.
+    pub settings: RawDevelopSettings,
+    /// Whether the white balance reaches the neutral. `false` when the cast is stronger than the controls can
+    /// correct: the settings are the nearest they have, and the spot keeps part of its cast.
+    pub reached: bool,
+}
+
+impl RawNeutral {
+    /// `settings` make the spot neutral.
+    pub fn new(settings: RawDevelopSettings) -> Self {
+        Self { settings, reached: true }
+    }
+
+    /// The settings are the nearest the controls have; the spot keeps part of its cast.
+    #[must_use]
+    pub fn partial(mut self) -> Self {
+        self.reached = false;
+        self
+    }
+}
+
+/// Why a spot of the picture gives no white balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RawNeutralRefusal {
+    /// The source sets no white balance from a spot.
+    Unsupported,
+    /// The spot has no pixel: it is off the picture or transparent.
+    Outside,
+    /// The spot is clipped in a channel, so it no longer shows its cast.
+    Clipped,
+    /// The spot is too dark to show its colour.
+    Dark,
+}
+
 /// The app's develop: GPU or CPU passes, proxies, detail refinement, histograms, clipping masks and samples stay the
 /// app's.
 pub trait RawDevelopSource: Send + Sync {
@@ -49,6 +88,15 @@ pub trait RawDevelopSource: Send + Sync {
 
     /// The settings Auto picks for `settings`.
     fn auto(&self, settings: &RawDevelopSettings) -> RawDevelopSettings;
+
+    /// The `settings` with the white balance that makes the picture neutral around `at`: a click of the White
+    /// Balance tool on something that should be grey. The spot is the square of `side` document pixels centred on
+    /// `at`. The source reads it from the picture before the settings, so the white balance in effect does not
+    /// change the answer, and solves it with its own develop. Default: the source sets no white balance from a spot.
+    fn neutral_at(&self, at: [f64; 2], side: f64, settings: &RawDevelopSettings) -> Result<RawNeutral, RawNeutralRefusal> {
+        let _ = (at, side, settings);
+        Err(RawNeutralRefusal::Unsupported)
+    }
 
     /// Shows what the scope counted of the picture before or after, of the selected region or the whole picture,
     /// with the point `at` marked: `show` gets the frame, `None` while there is none.
