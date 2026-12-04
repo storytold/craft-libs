@@ -342,7 +342,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Drops<'_, P> {
         let space = float_space(&ctx, bounds, &sizes, self.config, self.specs);
         let spec = |panel: &P| spec_in(self.specs, self.unnamed, panel).clone();
         let protected = |panel: &P| (self.permissions)(panel).is_protected();
-        let prune = hide::Prune::new(self.layout, self.hide, shell.as_ref());
+        let prune = hide::Prune::new(self.layout, self.hide, shell.as_ref(), self.config.overlay_edge_reveals);
         let mut target = DockDropTarget::new(&ctx, self.dock, self.layout, self.permissions);
         target.rtl = self.rtl;
         target.space = Some(&space);
@@ -656,13 +656,13 @@ struct DockGeometry {
 type ColumnExtent = (f32, Option<f32>);
 
 impl DockGeometry {
-    fn of<P: Clone + Eq + Hash>(scene: &Scene<'_, P>) -> Self {
+    fn of<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, layout: &Layout<P>) -> Self {
         let spec = |panel: &P| scene.spec(panel).clone();
         let docks = [DockEdge::Start, DockEdge::End]
             .into_iter()
             .filter_map(|edge| {
-                let path = scene.layout.dock_path(edge)?;
-                let Some(Node::Dock { columns, .. }) = node_at(scene.layout.root.as_ref()?, &path) else { return None };
+                let path = layout.dock_path(edge)?;
+                let Some(Node::Dock { columns, .. }) = node_at(layout.root.as_ref()?, &path) else { return None };
                 let cards = columns.iter().enumerate().map(|(at, column)| scene.sizes.card_place(at, column, &spec)).collect();
                 Some((edge, scene.natural(columns), cards))
             })
@@ -684,6 +684,7 @@ struct TreeAt<P> {
     open: Option<P>,
     shell: Option<ShellCx>,
     geometry: Arc<DockGeometry>,
+    claim: [Option<f32>; 2],
     /// The revision of the tree's frames: the layout, the specs, the sizes and the config ([`GeometryKey`]).
     frames: u128,
 }
@@ -1090,8 +1091,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let shell = body.shell();
     let mut memory = body.memory::<AreaMemory<P>>().clone();
     let protected = |panel: &P| rights.get(panel).is_some_and(|rights| rights.is_protected());
-    let prune = PruneKey::new(model, hide, shell.as_ref(), maximized.map(PanelKey::of));
-    let view = derived(ctx, id.with("pruned"), &prune, || hide::shown(current.layout(), maximized, hide, shell.as_ref(), &protected).into_owned());
+    let prune = PruneKey::new(model, hide, shell.as_ref(), maximized.map(PanelKey::of), config.overlay_edge_reveals);
+    let view = derived(ctx, id.with("pruned"), &prune, || hide::shown(current.layout(), maximized, &prune, &protected).into_owned());
     let layout: &Layout<P> = &view.layout;
     let bounds = inset_top(shell.as_ref().map_or(body.rect, ShellCx::float_bounds), top_inset);
     let space = float_space(ctx, bounds, &sizes, config, specs);
@@ -1143,9 +1144,28 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     };
 
     let key = GeometryKey { view: scene.view, sizes, config };
-    let docks = derived(ctx, id.with("geometry"), &key, || DockGeometry::of(&scene));
+    let docks = derived(ctx, id.with("geometry"), &key, || DockGeometry::of(&scene, layout));
+    let revealed = hide::reveal_edges(shell.as_ref(), config.overlay_edge_reveals);
+    let claim: [Option<f32>; 2] = if let Some(shell) = shell.as_ref().filter(|_| revealed.contains(&true)) {
+        let rest = shell.clone().with_edge_reveal(RevealEdge::Start, false).with_edge_reveal(RevealEdge::End, false);
+        let rest_prune = PruneKey::new(model, hide, Some(&rest), maximized.map(PanelKey::of), false);
+        let rest_key = GeometryKey { view: MemoKey::of(&rest_prune), sizes, config };
+        let resting = derived(ctx, id.with("dock claim geometry"), &rest_key, || {
+            let base = hide::shown(current.layout(), maximized, &rest_prune, &protected);
+            DockGeometry::of(&scene, &base.layout)
+        });
+        std::array::from_fn(|index| {
+            let edge = [DockEdge::Start, DockEdge::End][index];
+            revealed[index].then(|| resting.dock(edge).0.iter().map(|(width, _)| *width).sum())
+        })
+    } else {
+        [None; 2]
+    };
     let label = Label::from(body.words::<DockWords>().panels.as_str().to_owned());
-    let tree = TreeAt { room: body.rect, label, open: open.clone(), shell: shell.clone(), geometry: docks, frames: MemoKey::of(&key) };
+    let mut frames = MemoKey::new();
+    key.key(&mut frames);
+    claim.key(&mut frames);
+    let tree = TreeAt { room: body.rect, label, open: open.clone(), shell: shell.clone(), geometry: docks, claim, frames: frames.finish() };
     pass.tree(ui, tree);
     // The host views shown apart from the tree, at the rects the tree reserved (its run's, or its replay's moved with
     // the record): each runs on its own, and what it reads of the pointer is no fact of the tree's record.
@@ -1851,7 +1871,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let limits = |panel: &P| scene.spec(panel).limits;
         let dock_width = |columns: &[Column<P>]| scene.natural(columns).iter().map(|(width, _)| *width).sum::<f32>();
         let stripless = |panel: &P| scene.spec(panel).canvas;
-        let rules = FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(scene.sizes.dock_gap);
+        let dock_claim = |edge| match edge {
+            DockEdge::Start => at.claim[0],
+            DockEdge::End => at.claim[1],
+            _ => None,
+        };
+        let rules =
+            FrameRules::new(&limits).dock_width(&dock_width).dock_claim_width(&dock_claim).stripless(&stripless).dock_gap(scene.sizes.dock_gap);
         let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, at.frames).show(ui, |ui, split| {
             DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
             // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.

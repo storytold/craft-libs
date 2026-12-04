@@ -8,7 +8,7 @@ use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,6 +24,7 @@ const NAVIGATOR: usize = 5;
 /// Records the panels whose bodies ran.
 struct Panels {
     shown: Rc<RefCell<BTreeSet<usize>>>,
+    canvas: Rc<Cell<Option<Rect>>>,
 }
 
 /// Panels named by number; the canvas is protected.
@@ -41,8 +42,11 @@ impl PanelSpecs<usize> for Specs {
 }
 
 impl DockPanels<usize> for Panels {
-    fn body(&mut self, panel: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         self.shown.borrow_mut().insert(*panel);
+        if *panel == CANVAS {
+            self.canvas.set(Some(ui.max_rect()));
+        }
     }
 }
 
@@ -58,22 +62,30 @@ fn layout() -> Layout<usize> {
 
 /// The panels the area shows under `shell`, with the host keeping the toolbar and the palette when `keeps`.
 fn shown_under(shell: ShellCx, keeps: bool) -> BTreeSet<usize> {
+    layout_under(shell, keeps, false).0
+}
+
+fn layout_under(shell: ShellCx, keeps: bool, overlays: bool) -> (BTreeSet<usize>, Rect) {
     let shown: Rc<RefCell<BTreeSet<usize>>> = Rc::default();
     let seen = Rc::clone(&shown);
+    let canvas = Rc::new(Cell::new(None));
+    let canvas_in_view = Rc::clone(&canvas);
     let mut fixture = Fixture::new(move |ui| {
         seen.borrow_mut().clear();
         let mut workspace = Arc::new(Workspace::new(layout()));
-        let mut panels = Panels { shown: Rc::clone(&seen) };
+        canvas_in_view.set(None);
+        let mut panels = Panels { shown: Rc::clone(&seen), canvas: Rc::clone(&canvas_in_view) };
         let specs = Tracked::new(Specs);
         let keep = Tracked::new(BTreeSet::from([PanelKey::of(&TOOLBAR), PanelKey::of(&PALETTE)]));
-        let mut area = DockArea::new("Hidden dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default());
+        let config = DockConfig::default().overlay_edge_reveals(overlays);
+        let mut area = DockArea::new("Hidden dock", Bind::bound(&mut workspace), &specs, &mut panels, config);
         if keeps {
             area = area.hide(HidePanels::Except(&keep));
         }
         area.show(ui);
     });
     fixture.root_value(ShellEntry(Some(shell))).settle();
-    shown.take()
+    (shown.take(), canvas.get().expect("the protected canvas draws"))
 }
 
 #[trial]
@@ -123,4 +135,31 @@ fn a_revealed_edge_shows_its_dock_alone_under_tab_and_shift_tab() {
         assert_eq!(under(Some(RevealEdge::End)), BTreeSet::from([CANVAS, LAYERS]), "{keys}: the end edge shows the end dock alone");
         assert_eq!(under(None), BTreeSet::from([CANVAS]), "{keys}: with no edge revealed no dock shows");
     }
+}
+
+#[trial]
+fn showing_a_transient_edge_keeps_the_hidden_canvas_allocation() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let standard = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room);
+    let only = ShellCx::detached(WindowKey::main(), BodyMode::Only, room);
+    let chrome = standard.clone().with_chrome_hidden(true);
+    for hidden in [chrome, only] {
+        let (base_panels, base_canvas) = layout_under(hidden.clone(), false, true);
+        assert_eq!(base_panels, BTreeSet::from([CANVAS]));
+        for (side, panel) in [(RevealEdge::Start, TOOLBAR), (RevealEdge::End, LAYERS)] {
+            let visible = hidden.clone().with_edge_reveal(side, true);
+            let (panels, canvas) = layout_under(visible.clone(), false, true);
+            assert_eq!(panels, BTreeSet::from([CANVAS, panel]), "the actual edge panel is drawn");
+            assert_eq!(canvas, base_canvas, "its temporary reveal keeps the protected canvas size and origin");
+            assert_ne!(layout_under(visible, false, false).1, base_canvas, "default docks still reserve space");
+        }
+    }
+
+    let shift = standard.with_panels_hidden(true);
+    let (base_panels, base_canvas) = layout_under(shift.clone(), true, true);
+    assert_eq!(base_panels, BTreeSet::from([CANVAS, TOOLBAR, PALETTE]));
+    let end = shift.with_edge_reveal(RevealEdge::End, true);
+    let (panels, canvas) = layout_under(end, true, true);
+    assert_eq!(panels, BTreeSet::from([CANVAS, TOOLBAR, LAYERS, PALETTE]), "only the transient end dock is added");
+    assert_eq!(canvas, base_canvas, "the original toolbar still reserves the same space");
 }
