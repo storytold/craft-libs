@@ -16,8 +16,8 @@ use crate::flow::Axis;
 use craft_keymap::{Mods, Platform};
 use kurbo::{Point, Rect, Vec2};
 
-/// Screen points within which a position snaps (Photoshop).
-pub const SNAP_PX: f64 = 8.0;
+/// Screen points within which a position snaps (Photoshop): 7 still snaps, 8 does not, at any zoom.
+pub const SNAP_PX: f64 = 7.0;
 
 /// What a target is, so an app can filter (Snap To › Guides only) and the lines can be drawn in
 /// the smart-guide colour or the plain one.
@@ -66,8 +66,8 @@ impl SnapKinds {
         SnapKinds(Self::bit(kind))
     }
 
-    /// This set without `kind`.
-    pub fn without(self, kind: SnapKind) -> Self {
+    /// This set without `kind`; `const`, so a tool's rules can name their set (`SnapKinds::ALL.without(..)`).
+    pub const fn without(self, kind: SnapKind) -> Self {
         SnapKinds(self.0 & !Self::bit(kind))
     }
 
@@ -258,6 +258,15 @@ fn line(target: &SnapTarget, a: f64, b: f64) -> SnapLine {
     SnapLine { along: target.along, position: target.position, kind: target.kind, span }
 }
 
+/// The line a moved box's centre at `a..b` along the line draws to `target`: from the centre of another layer
+/// ([`SnapKind::LayerCenter`]) to the box's centre, not across both, when the two lie apart along the line
+/// (Photoshop). `None` for any other target or one the box overlaps, which keeps [`line`].
+fn centre_line(target: &SnapTarget, a: f64, b: f64) -> Option<SnapLine> {
+    let (lo, hi) = target.span.filter(|&(lo, hi)| target.kind == SnapKind::LayerCenter && (b <= lo || hi <= a))?;
+    let (from, to) = ((lo + hi) / 2.0, (a + b) / 2.0);
+    Some(SnapLine { along: target.along, position: target.position, kind: target.kind, span: Some((from.min(to), from.max(to))) })
+}
+
 impl SnapTargets {
     /// No targets.
     pub fn new() -> Self {
@@ -432,6 +441,8 @@ impl SnapTargets {
     fn snap_rect_anchors(&self, rect: Rect, tolerance: f64, kinds: SnapKinds, centres: bool, alongs: &[Axis]) -> (Vec2, Vec<SnapLine>) {
         let mut delta = Vec2::ZERO;
         let mut lines = Vec::new();
+        // The centre guides, drawn once both axes have snapped: their end is the box's centre where it lands.
+        let mut centre_hits = Vec::new();
         let rect = rect.abs();
         for &along in alongs {
             let (lo, hi, other) = match along {
@@ -455,7 +466,7 @@ impl SnapTargets {
                 Axis::Y => delta.x = d,
                 Axis::X => delta.y = d,
             }
-            for &anchor in anchors {
+            for (i, &anchor) in anchors.iter().enumerate() {
                 let moved = anchor + d;
                 let hit = self
                     .targets
@@ -465,8 +476,22 @@ impl SnapTargets {
                     })
                     .min_by_key(|t| u8::from(t.kind != SnapKind::Guide));
                 if let Some(t) = hit {
+                    // The third anchor is the box's centre.
+                    if i == 2 {
+                        centre_hits.push((lines.len(), *t));
+                    }
                     lines.push(line(t, other.0, other.1));
                 }
+            }
+        }
+        let landed = rect + delta;
+        for (at, t) in centre_hits {
+            let (a, b) = match t.along {
+                Axis::Y => (landed.y0, landed.y1),
+                Axis::X => (landed.x0, landed.x1),
+            };
+            if let (Some(centre), Some(slot)) = (centre_line(&t, a, b), lines.get_mut(at)) {
+                *slot = centre;
             }
         }
         (delta, lines)
