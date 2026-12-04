@@ -312,6 +312,7 @@ impl Reader {
             "pghsxn" => sec.page.h = Some(pv),
             "marglsxn" => sec.page.left = Some(pv),
             "margrsxn" => sec.page.right = Some(pv),
+            "guttersxn" => sec.page.gutter = Some(pv),
             "margtsxn" => sec.page.top = Some(pv),
             "margbsxn" => sec.page.bottom = Some(pv),
             "headery" => sec.page.header = Some(pv),
