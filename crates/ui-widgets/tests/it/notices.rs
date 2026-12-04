@@ -3,7 +3,11 @@
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Politeness, Props as _, Show as _};
-use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLayout, PostedNotice, ToastStack};
+use craft_ui::runtime::env::WindowKey;
+use craft_ui::runtime::memory::set_saved_value;
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
 use std::cell::Cell;
@@ -65,6 +69,46 @@ fn a_notice_reports_its_action_and_dismissal_in_a_frame_that_runs_twice() {
     let dismiss = fixture.by_label("Dismiss").expect("the dismiss button");
     fixture.click(&dismiss).settle();
     assert_eq!(taken.get().1, 1, "the dismissal is reported once");
+}
+
+#[trial]
+fn disabled_notice_actions_stay_visible_and_cannot_be_taken() {
+    for layout in [NoticeLayout::Inline, NoticeLayout::Centred] {
+        let taken = Rc::new(Cell::new(None));
+        let can_locate = Rc::new(Cell::new(false));
+        let (seen, available) = (taken.clone(), can_locate.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = Notice::new(Tone::Info, "A library file is missing.")
+                .layout(layout)
+                .action(NoticeAction::new("Locate library").enabled(available.get()))
+                .action(NoticeAction::new("Show details"))
+                .show(ui);
+            if let Some(action) = out.action {
+                seen.set(Some(action));
+            }
+        });
+        fixture.room(Vec2::new(600.0, 250.0)).settle();
+        let locate = fixture.by_label("Locate library").expect("the disabled action is still visible");
+        let tree = fixture.tree();
+        assert!(tree.is_disabled_key(locate.node));
+        assert!(!tree.declares_key(locate.node, Declared::Click));
+        assert!(!tree.declares_key(locate.node, Declared::Focus));
+
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        assert_eq!(fixture.focused_stop().and_then(|(_, part)| part?.index), Some(1), "Tab skips the disabled action");
+        fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+        assert_eq!(taken.replace(None), Some(1), "Enter activates the enabled action at its original index");
+
+        fixture.click(&locate).settle();
+        fixture.access(AccessActionKind::Click, &locate).settle();
+        assert_eq!(taken.get(), None, "pointer and accessibility clicks leave the disabled action inert");
+
+        can_locate.set(true);
+        fixture.settle();
+        assert!(!fixture.tree().is_disabled_key(locate.node));
+        fixture.click(&locate).settle();
+        assert_eq!(taken.get(), Some(0), "enabling the action restores activation");
+    }
 }
 
 #[trial]
@@ -274,4 +318,78 @@ fn a_centred_notice_draws_a_large_icon_above_its_message() {
     fixture.settle();
     let text = fixture.texts().iter().find(|run| run.text.contains("no bookmarks")).map(|run| run.rect).expect("the message is painted");
     assert!(text.min.y >= 30.0, "the icon above the message is large: the message starts at {}", text.min.y);
+}
+
+/// A centered notice keeps the stack gap between its icon, title and message, and the section gap above its actions,
+/// so an empty state's parts do not touch.
+#[trial]
+fn a_centred_notice_spaces_its_parts_by_the_stack_and_section_gaps() {
+    let gaps = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let seen = gaps.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
+        seen.set((tokens.space.gap.stack, tokens.space.gap.section));
+        let _ = Notice::new(Tone::Neutral, "Keep graphics here to use them in any document.")
+            .layout(NoticeLayout::Centred)
+            .title("Local Libraries")
+            .icon(craft_ui::notices::NoticeIcon::Custom(craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("library"))))
+            .action(NoticeAction::new("Create New Library"))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(500.0, 400.0));
+    fixture.settle();
+    let (stack, section) = gaps.get();
+    assert!(stack > 0.0 && section > stack, "the theme gives the gaps: stack {stack}, section {section}");
+    let texts = fixture.texts();
+    let rect_of = |needle: &str| texts.iter().find(|run| run.text.contains(needle)).map(|run| run.rect).expect("the text is painted");
+    let (title, message) = (rect_of("Local Libraries"), rect_of("Keep graphics"));
+    let action = fixture.by_label("Create New Library").expect("the action").rect;
+    assert!(message.min.y - title.max.y >= stack - 0.5, "title {title:?} and message {message:?} are a stack gap apart");
+    assert!(action.min.y - message.max.y >= section - 0.5, "message {message:?} and action {action:?} are a section gap apart");
+}
+
+/// Background senders share the shown center, which applies the policy at delivery and consumes each post once.
+#[trial]
+fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
+    let center = NoticeCenter::new();
+    let sender = center.clone();
+    let deliver = Rc::new(Cell::new(false));
+    let actions = Rc::new(Cell::new(0_usize));
+    let (shown, ended) = (deliver.clone(), actions.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if shown.get() {
+            let output = center.clone().show(ui);
+            ended.set(ended.get() + output.ends.iter().filter(|end| matches!(end, NoticeEnd::Action(_))).count());
+        }
+        ToastStack::show(ui, &WindowKey::main(), ui.max_rect());
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("deliver notices across two layout passes");
+        }
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).motion(craft_behavior::MotionMode::Off).settle();
+
+    let delivered = "Background export complete";
+    let suppressed = "Background format reminder";
+    let action = "Review export";
+    let key = "background-format";
+    sender.enqueue(PostedNotice::new(delivered).action(action).sticky());
+    sender.enqueue(PostedNotice::new(suppressed).dismiss_key(key.to_owned()).sticky());
+    fixture.settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
+
+    // The preference changes after enqueueing, before the center can deliver either notice.
+    set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, vec![key.to_owned()]);
+    deliver.set(true);
+    fixture.settle();
+    assert_eq!(fixture.texts().iter().filter(|text| text.text == delivered).count(), 1);
+    assert!(!fixture.texts().iter().any(|text| text.text == suppressed));
+    let review = fixture.by_label(action).expect("the delivered notice's action");
+    fixture.click(&review).settle();
+    assert_eq!(actions.get(), 1);
+    assert!(!fixture.texts().iter().any(|text| text.text == delivered));
+
+    set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, Vec::<String>::new());
+    fixture.settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
+    assert_eq!(actions.get(), 1);
 }

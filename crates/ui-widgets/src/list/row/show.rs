@@ -8,6 +8,7 @@ use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key};
 use super::{HueTarget, ListRow, RowDragSpot, RowInk};
+use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
     Styled as _, WordSetCx as _,
@@ -55,7 +56,7 @@ pub(super) fn named(pattern: &Label, row: &str) -> String {
 impl Component for ListRow<'_> {
     const ROLE: Role = Role::LIST_ITEM;
     const OVERLAYS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION];
+    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::None];
     type Style = ListRowStyle;
     type Output = RowOutput;
 
@@ -79,11 +80,17 @@ impl Component for ListRow<'_> {
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
         let base = match key.ink {
-            RowInk::Normal => text.normal,
+            RowInk::Normal | RowInk::Accent => text.normal,
             RowInk::Muted => text.muted,
             RowInk::Dimmed => text.faint,
         };
-        let role = key.role.unwrap_or(if key.strong { TypeRole::BodyStrong } else { TypeRole::Body });
+        let label = if key.ink == RowInk::Accent { colors.accent.text } else { base };
+        // A side menu's row names its place in the large body role, as the menu's buttons do.
+        let role = key.role.unwrap_or(match () {
+            _ if key.strong => TypeRole::BodyStrong,
+            _ if cx.env::<ControlPlace>() == ControlPlace::SideMenu && !key.sub_row => TypeRole::BodyLarge,
+            _ => TypeRole::Body,
+        });
         let sizes = Sizes::of(cx, role, key.rows, key.sub_row);
         let muted = if key.ink == RowInk::Dimmed { text.faint } else { text.muted };
         ListRowStyle {
@@ -91,7 +98,7 @@ impl Component for ListRow<'_> {
             // A separator is as high as its rule and the room around it.
             metrics: Metrics::new().min_size(Vec2::new(0.0, if key.separator { 0.0 } else { sizes.row })).gap(sizes.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(role, ink(base)),
+            text: TextLook::new(role, ink(label)),
             icon: IconLook::new(
                 sizes.icon,
                 match key.tone {
@@ -106,14 +113,14 @@ impl Component for ListRow<'_> {
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
-            toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.muted)),
+            // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
+            toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
             detail: TextLook::new(TypeRole::Caption, ink(text.faint)),
             cell: TextLook::new(role, ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
             thumb_frame: c(colors.line.frame),
-            thumb_frame_width: tokens.stroke.thin,
             separator: crate::display::divider::SeparatorRule::of(cx),
             sizes,
         }
@@ -187,9 +194,11 @@ impl Component for ListRow<'_> {
         }
         let label = document.map_or_else(|| cx.layout(&self.label_run(cx.resolved.label).role(cx.style.text.role)).size().x, |size| size.x);
         // The label band holds the detail line under the label, so it is as wide as the wider of the two.
-        let label = match self.detail.as_ref().filter(|_| self.detail_line()) {
-            Some(detail) => label.max(cx.layout(&TextRun::new(detail.as_str()).role(cx.style.detail.role)).size().x),
-            None => label,
+        // A detail after the label adds its width and the gap before it.
+        let label = match (self.detail.as_ref().filter(|_| self.detail_line()), self.detail_after_label()) {
+            (Some(detail), _) => label.max(cx.layout(&TextRun::new(detail.as_str()).role(cx.style.detail.role)).size().x),
+            (None, Some(detail)) => label + sizes.gap + cx.layout(&TextRun::new(detail.as_str()).role(cx.style.detail.role)).size().x,
+            (None, None) => label,
         };
         let label = label.max(self.below_width(sizes));
         let own = probe.ideal_width - sizes.min_label + label.max(sizes.min_label) + self.indent_full(sizes);
@@ -573,9 +582,32 @@ impl Component for ListRow<'_> {
             ui.draw().rule(RuleKind::Divider, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));
             return;
         }
+        self.lead_fill = cx.state().flags.contains(Flags::LEAD).then(|| cx.resolve(&style.surface.fill).egui().into());
         let widths = self.widths(sizes, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;
+        if self.lead_fill.is_some() {
+            // Keep the focus ring inside existing row outlines and clear of the row's color marker.
+            let mut focus_bounds = if self.layer || self.run.is_some() { rect.shrink(ui.draw().width(StrokeWidth::Thin)) } else { rect };
+            if let Some((_, width)) = self.stripe {
+                let width = ui.draw().width(width);
+                if rtl {
+                    focus_bounds.max.x = focus_bounds.max.x.min(placed.band.right() - width);
+                } else {
+                    focus_bounds.min.x = focus_bounds.min.x.max(placed.band.left() + width);
+                }
+            }
+            if self.corner_mark {
+                if rtl {
+                    focus_bounds.min.x = focus_bounds.min.x.max(rect.left() + sizes.handle);
+                } else {
+                    focus_bounds.max.x = focus_bounds.max.x.min(rect.right() - sizes.handle);
+                }
+            }
+            if focus_bounds.is_positive() {
+                self.lead_focus_bounds = Some(focus_bounds);
+            }
+        }
         {
             let draw = ui.draw();
             if self.layer && self.divider_below {
@@ -652,7 +684,15 @@ impl Component for ListRow<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOutput {
-        RowOutput { response: cx.response.clone(), event: self.event, open: self.open, menu: self.menu, label: self.label_rect }
+        RowOutput {
+            response: cx.response.clone(),
+            event: self.event,
+            open: self.open,
+            menu: self.menu,
+            label: self.label_rect,
+            lead_fill: self.lead_fill,
+            lead_focus_bounds: self.lead_focus_bounds,
+        }
     }
 }
 

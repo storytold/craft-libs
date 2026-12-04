@@ -75,9 +75,9 @@ pub(crate) fn report(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn
 /// Registers a component bound to a command as where that command is shown, for `commands::shown`. A measuring run
 /// or a layer that shows nothing records nothing (`parted`), and a component the clip cuts is not shown whole.
 fn register_shown(core: &CxCore<'_>) {
-    let Some(command) = core.command.as_deref().filter(|_| core.parted && core.visible == core.rect) else { return };
+    let Some(command) = core.command.as_deref().filter(|_| core.parted && core.visible.contains_rect(core.rect)) else { return };
     let label = if *core.resolved.label == *command.label { Label::from(command.label.clone()) } else { Label::from(core.resolved.label.to_owned()) };
-    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.visible, label, &command.command);
+    crate::runtime::commands::note_shown(&core.ctx, core.response.layer_id, core.rect, label, &command.command);
 }
 
 /// The message of a validity that warns or refuses as text, registered with the innermost label scope, and whether
@@ -88,6 +88,14 @@ fn register_validity(p: &dyn ErasedPass<'_>) -> Option<(String, bool)> {
     let text = core.env.resolve(&message.text).as_str().to_owned();
     let shown = scope::register_message(&core.ctx, message, message.effective_tone(warns), text.clone());
     Some((text, shown))
+}
+
+/// Records the component's command for the inspected region. Outside a recording nothing keeps it, so the command is
+/// not cloned.
+fn note_command(core: &CxCore<'_>) {
+    if inspect::recording(&core.ctx) {
+        inspect::note_command(&core.ctx, core.id, core.command.as_deref().map(|command| (*command.command).clone()));
+    }
 }
 
 /// `validity` is the validity message as text: the node's description when the component gives none.
@@ -115,7 +123,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     let resolved = core.resolved;
     // Before any return: a component without an AccessKit node (merged, or AccessKit off) still records its command
     // for the inspected region, which keytips place their badges by.
-    inspect::note_command(ctx, id, core.command.as_deref().map(|command| command.command.clone()));
+    note_command(core);
     let paint = core.paint.borrow();
     if role == Role::Merged {
         let facts = scope::Merged {
@@ -195,7 +203,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         id,
         component: facts.name,
         role,
-        rect: core.rect,
+        rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.rect),
         label: resolved.label,
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
         tooltip,
@@ -220,11 +228,19 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         toggle,
         ltr_axis: resolved.ltr_axis,
     };
+    let editor_record = || {
+        let widget = core.editor.as_ref()?.widget;
+        pass_state::with::<EditorRecords, _>(ctx, |records| records.0.remove(&widget))
+    };
+    let text_facts = core.text_access.take().or_else(editor_record);
     if let Some(owner) = inner_of {
         // Shown as the owner's control: the owner's node is the one node, and stands for this root's key focus.
         access::hide(ctx, id);
         scope::leave(ctx, id);
-        access::fold::offer(ctx, owner, access::fold::Folded { inner: id, value: access.value.clone() });
+        // Disabled with its own inner component as well, so the state reaches every owner of a nested `inner`.
+        let disabled =
+            !resolved.enabled || folded.as_ref().is_some_and(|folded| folded.disabled) || text_facts.as_ref().is_some_and(|facts| facts.disabled);
+        access::fold::offer(ctx, owner, access::fold::Folded { inner: id, value: access.value.clone(), disabled });
         if flags.contains(Flags::FOCUSED) {
             access::set_focus(ctx, owner);
         }
@@ -235,13 +251,13 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     if let Some(folded) = &folded {
-        keys::register_node(ctx, id, folded.inner, None, focusable);
+        keys::register_node(ctx, id, folded.inner, None, focusable, false);
+        // Disabled with the inner component it stands for, or with that component's text part.
+        if !resolved.enabled || folded.disabled {
+            keys::register_disabled(ctx, id);
+        }
     }
-    let editor_record = || {
-        let widget = core.editor.as_ref()?.widget;
-        pass_state::with::<EditorRecords, _>(ctx, |records| records.0.remove(&widget))
-    };
-    if let Some(facts) = core.text_access.take().or_else(editor_record) {
+    if let Some(facts) = text_facts {
         crate::runtime::access::text::report_text(ctx, id, &facts, access.unit.as_deref(), access.value.as_deref());
     } else if let Some(editor) = &core.editor {
         crate::runtime::access::text::fold_editor(ctx, editor.widget, id);
@@ -302,14 +318,25 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
     let declared = decls.iter().find(|(decl, _)| (decl.key, decl.index) == key);
     let mut node = node.clone();
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
+    let rect = result.map_or(core.rect, |result| result.rect);
+    let body = declared.is_some_and(|(decl, _)| decl.body);
+    node.ltr_axis |= body && core.body_document;
+    let rect = if body {
+        crate::primitives::sensing::body_rect_in_root(&core.ctx, core.id, rect)
+    } else {
+        crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, rect)
+    };
+    node.bounds = node.bounds.map(|bounds| crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, bounds));
     let decl = SubDecl {
         owner: core.id,
         component: "",
         node: &node,
-        rect: result.map_or(core.rect, |result| result.rect),
-        enabled: core.resolved.enabled && face.is_none_or(|face| face.enabled),
-        focusable: takes_focus(core.resolved) && declared.is_some_and(|(_, extras)| extras.focusable),
-        clickable: core.resolved.enabled && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
+        rect,
+        enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
+        focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
+        clickable: core.resolved.enabled
+            && node.enabled
+            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,
@@ -323,6 +350,10 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
     };
     access::report_sub(&core.ctx, &decl);
+    // A part that takes context requests offers the component's context menu on its own node.
+    if decl.enabled && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)) {
+        crate::runtime::egui::access::offer_part_context_menu(&core.ctx, core.id, access::sub_node_id(core.id, node.part));
+    }
 }
 
 /// A node of a component whose size failed the guard: it shows nothing, so it is an unnamed group. The component's own

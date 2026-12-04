@@ -5,7 +5,9 @@
 //! While a menu is open the pointer moving onto another title switches to that menu, and Left and Right at the top
 //! of the menu move to the previous and next one. Titles that do not fit go into a trailing "…" menu that holds them
 //! as submenus, or all of them into one "Menu". Under `MenuPlacement::ScreenTop` the bar shows nothing: the OS menu
-//! bar takes the same items.
+//! bar takes the same items. A bar that belongs to a view (`in_view`) is always drawn in its window, with the same
+//! hover switching, mnemonics and Tab stop; the app's F10, Alt and Alt+letter keys stay with the app menu, so the
+//! caller turns `keyboard` off on it.
 //!
 //! Keys follow spec 9.7: Alt and a letter open the menu with that mnemonic (also while another is open). F10 or a
 //! lone Alt closes an open menu; with none open it moves focus to the first title, and the next F10 or lone Alt, an
@@ -45,6 +47,7 @@ use craft_host::target::MenuPlacement;
 use craft_keymap::mnemonic;
 use craft_theme::Flags;
 use egui::{Context, Pos2, Rect, Response, Ui, Vec2};
+use std::sync::Arc;
 
 const TITLE: PartKey = PartKey::new("title");
 const MORE: PartKey = PartKey::new("more");
@@ -191,12 +194,15 @@ impl Component for TitleFace {
     }
 }
 
-/// The style of a menu bar: the titles wear row faces, which underline their mnemonics.
+/// The style of a menu bar: the titles wear row faces, which underline their mnemonics, and the title the keyboard is
+/// on is ringed with the focus look.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuBarStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 /// A title's text without its marker, and its mnemonic: the letter and its character index in the text, none for a
@@ -207,7 +213,7 @@ type TitleText = (String, Option<(char, Option<usize>)>);
 pub struct MenuTitle<'a> {
     label: Label,
     body: Box<dyn FnMut(&mut Ui) + 'a>,
-    holds: Vec<CommandRef>,
+    holds: Arc<[CommandRef]>,
     /// The letter that opens the menu in place of the bar's own pick.
     mnemonic: Option<char>,
 }
@@ -215,7 +221,7 @@ pub struct MenuTitle<'a> {
 impl<'a> MenuTitle<'a> {
     /// A menu titled `label` (a `&` marks the mnemonic) whose rows `body` shows.
     pub fn new(label: impl Into<Label>, body: impl FnMut(&mut Ui) + 'a) -> Self {
-        MenuTitle { label: label.into(), body: Box::new(body), holds: Vec::new(), mnemonic: None }
+        MenuTitle { label: label.into(), body: Box::new(body), holds: Arc::default(), mnemonic: None }
     }
 
     /// The letter that opens the menu, in place of the bar's own pick. A letter the title lacks still opens it, with
@@ -228,8 +234,8 @@ impl<'a> MenuTitle<'a> {
 
     /// Records the title's rect for `commands` with `commands::holds` in every pass it is shown.
     #[must_use]
-    pub fn holds(mut self, commands: Vec<CommandRef>) -> Self {
-        self.holds = commands;
+    pub fn holds(mut self, commands: impl Into<Arc<[CommandRef]>>) -> Self {
+        self.holds = commands.into();
         self
     }
 }
@@ -314,12 +320,12 @@ struct BarFact {
 /// Whether a menu of a bar is open. The app leaves the keys to it meanwhile: its shortcuts wait until the menu
 /// closes.
 pub fn is_open(ctx: &Context) -> bool {
-    Facts::<BarFact>::of_last_pass(ctx).iter().any(|fact| fact.open)
+    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.open))
 }
 
 /// Whether the keyboard is on a menu bar's titles.
 pub fn is_focused(ctx: &Context) -> bool {
-    Facts::<BarFact>::of_last_pass(ctx).iter().any(|fact| fact.focused)
+    Facts::<BarFact>::with_last_pass(ctx, |facts| facts.iter().any(|fact| fact.focused))
 }
 
 /// The titles a bar shows in a given room.
@@ -368,6 +374,10 @@ pub struct MenuBar<'a> {
     /// Whether the bar takes F10, Alt and Alt+letter. Off while a dialog or the shortcut recorder owns the keys.
     #[prop]
     keyboard: bool,
+    /// Whether the bar belongs to a view: it is then drawn in its window under every `MenuPlacement`, including
+    /// `ScreenTop`, which hides the app menu's bar. Off by default.
+    #[prop]
+    in_view: bool,
     open: bool,
     /// The width of every title side by side, from this pass's measure or parts step.
     natural: f32,
@@ -378,11 +388,11 @@ pub struct MenuBar<'a> {
 impl<'a> MenuBar<'a> {
     /// A bar named `label` with one title per menu, in reading order.
     pub fn new(label: impl Into<Label>, titles: Vec<MenuTitle<'a>>) -> Self {
-        MenuBar { common: Common::new(), titles, help: None, keyboard: true, open: false, natural: 0.0, opened: false }.label(label)
+        MenuBar { common: Common::new(), titles, help: None, keyboard: true, in_view: false, open: false, natural: 0.0, opened: false }.label(label)
     }
 
-    fn in_window(env: &EnvView<'_>) -> bool {
-        env.shell().menu() == MenuPlacement::InWindow
+    fn in_window(&self, env: &EnvView<'_>) -> bool {
+        self.in_view || env.shell().menu() == MenuPlacement::InWindow
     }
 
     /// Each title's text without its marker, and its mnemonic: the letter and its character index in the text, none
@@ -503,14 +513,14 @@ impl Component for MenuBar<'_> {
     type Style = MenuBarStyle;
     type Output = MenuBarOutput;
 
-    fn style(_: &StyleCx<'_>, _: MenuBarStyleKey) -> MenuBarStyle {
-        MenuBarStyle { metrics: Metrics::new() }
+    fn style(cx: &StyleCx<'_>, _: MenuBarStyleKey) -> MenuBarStyle {
+        MenuBarStyle { metrics: Metrics::new(), focus: cx.focus_look() }
     }
 
     /// Every title's width; at its least (`Proposal::Min`) the width of the "…" title alone. A row that has less room
     /// than every title needs narrows the bar, and the titles that no longer fit go into "…".
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        if !Self::in_window(&cx.env) {
+        if !self.in_window(&cx.env) {
             return Vec2::ZERO;
         }
         let (widths, height, more) = self.widths(cx);
@@ -524,7 +534,7 @@ impl Component for MenuBar<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        if !Self::in_window(&cx.env) {
+        if !self.in_window(&cx.env) {
             return;
         }
         let (widths, _, more) = self.widths(cx);
@@ -550,7 +560,7 @@ impl Component for MenuBar<'_> {
         let slots = Self::slots(found);
         let texts = self.texts(&cx.env);
         let opened = Self::opened(cx, &slots, found);
-        let keys = if self.keyboard && Self::in_window(&cx.env) {
+        let keys = if self.keyboard && self.in_window(&cx.env) {
             cx.register_menu_bar();
             cx.take_menu_keys()
         } else {
@@ -748,7 +758,8 @@ impl Component for MenuBar<'_> {
             };
             let open = cx.core.toggles.iter().any(|toggle| toggle.part == part && toggle.open);
             // Under the pointer a title is the active row, as it is while its menu is open or the keyboard is on it.
-            let lit = open || cx.hover_pos(part).is_some() || cx.part_state(part).flags.contains(Flags::FOCUS_VISIBLE);
+            let lit =
+                open || cx.part_if_declared(part).is_some_and(|result| result.hovered) || cx.part_state(part).flags.contains(Flags::FOCUS_VISIBLE);
             let mnemonic = match slot {
                 Open::Title(at) if underlined => texts[at].1.and_then(|(_, index)| index),
                 _ => None,

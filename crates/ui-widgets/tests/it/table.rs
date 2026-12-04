@@ -505,3 +505,123 @@ fn a_plain_header_menu_lists_no_column_commands() {
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Move Column Right").is_none(), "no column commands");
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Resize Column…").is_none(), "no Resize Column");
 }
+
+fn column_rect(fixture: &Fixture, label: &str) -> Rect {
+    fixture
+        .by_role(Role::COLUMN_HEADER)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .expect("the column header")
+        .rect
+}
+
+fn table_rect(fixture: &Fixture) -> Rect {
+    fixture.by_role(Role::TABLE).first().expect("the table").rect
+}
+
+fn scroll_columns(fixture: &mut Fixture, delta: f32) {
+    let at = table_rect(fixture).center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture
+        .frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::new(delta, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }])
+        .settle();
+}
+
+/// Content columns keep their measured widths while the fill column absorbs spare room and then reaches its least width.
+#[trial]
+fn a_fill_column_takes_the_spare_width_and_gives_it_up_first() {
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![
+            ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(SIZE, "Size", ColumnWidth::Content),
+            ColumnSpec::new(DATE, "Date", ColumnWidth::Content),
+        ];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        Table::new("Files", columns)
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()).cell(SIZE, "123456789 bytes").cell(DATE, "2026-10-01"));
+    });
+    let room = egui::Vec2::new(900.0, 240.0);
+    fixture.room(room).settle();
+    let (wide, size, date) = (column_rect(&fixture, "Name"), column_rect(&fixture, "Size"), column_rect(&fixture, "Date"));
+    let table = table_rect(&fixture);
+    assert!(wide.width() > painted(&fixture, "A").width(), "the fill column is wider than its content");
+    assert!((wide.left() - table.left()).abs() < 0.5 && (date.right() - table.right()).abs() < 0.5, "columns span the table");
+
+    let content = size.width() + date.width();
+    let outside = room.x - table.width();
+    fixture.room(egui::Vec2::new(outside + content + wide.width() / 2.0, room.y)).settle();
+    let narrower = column_rect(&fixture, "Name");
+    assert!(narrower.width() < wide.width(), "the fill column yields room first");
+    assert!((column_rect(&fixture, "Size").width() - size.width()).abs() < 0.5);
+    assert!((column_rect(&fixture, "Date").width() - date.width()).abs() < 0.5);
+    assert!((column_rect(&fixture, "Date").right() - table_rect(&fixture).right()).abs() < 0.5);
+
+    fixture.room(egui::Vec2::new(outside + content, room.y)).settle();
+    let least = column_rect(&fixture, "Name").width();
+    assert!(least < narrower.width(), "the fill column can shrink to its least width");
+    fixture.room(egui::Vec2::new(outside + content * 0.8, room.y)).settle();
+    assert!((column_rect(&fixture, "Name").width() - least).abs() < 0.5, "the fill column stops shrinking");
+    assert!((column_rect(&fixture, "Size").width() - size.width()).abs() < 0.5);
+    assert!((column_rect(&fixture, "Date").width() - date.width()).abs() < 0.5);
+    assert!(column_rect(&fixture, "Date").right() > table_rect(&fixture).right(), "the least widths overflow the room");
+    let start = column_rect(&fixture, "Name").left();
+    scroll_columns(&mut fixture, -least);
+    assert!(column_rect(&fixture, "Name").left() < start, "the remaining shortfall scrolls");
+}
+
+/// A resized width belongs to the column even when scrolling changes its position in the viewport.
+#[trial]
+fn a_dragged_column_width_stays_through_sideways_scrolling() {
+    let width = Rc::new(Cell::new(None::<f32>));
+    let held = width.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let name = held.get().map_or(ColumnWidth::Controls(6.0), ColumnWidth::Fixed);
+        let columns = vec![
+            ColumnSpec::new(NAME, "Name", name).resizable(),
+            ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(6.0)).resizable(),
+            ColumnSpec::new(DATE, "Date", ColumnWidth::Controls(6.0)).resizable(),
+        ];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let out = Table::new("Files", columns)
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()).cell(SIZE, "12").cell(DATE, "2026-10-01"));
+        // Each pass consumes only the column events it receives; the rerun has no resize to replay.
+        for event in out.events {
+            if let CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) = event
+                && key == NAME
+            {
+                held.set(Some(width));
+            }
+        }
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial reruns the pass");
+        }
+    });
+    fixture.room(egui::Vec2::new(800.0, 240.0)).settle();
+    let column = column_rect(&fixture, "Name").width();
+    fixture.room(egui::Vec2::new(column * 1.5, 240.0)).settle();
+    let before = column_rect(&fixture, "Name");
+    let edge = Pos2::new(before.right() - 1.0, before.center().y);
+    fixture.drag_at(edge, egui::Vec2::new(before.width() / 4.0, 0.0)).settle();
+    let dragged = column_rect(&fixture, "Name");
+    assert!(dragged.width() > before.width(), "the edge drag widens its column");
+    assert!(width.get().is_some(), "the real resize path reports the width to the owner");
+    let start = dragged.left();
+    for delta in [-dragged.width() / 4.0, -dragged.width() / 3.0, -dragged.width() / 5.0] {
+        let previous = column_rect(&fixture, "Name").left();
+        scroll_columns(&mut fixture, delta);
+        let scrolled = column_rect(&fixture, "Name");
+        assert!(scrolled.left() < previous, "each wheel input moves to another offset");
+        assert!((scrolled.width() - dragged.width()).abs() < 0.5, "scrolling preserves the dragged width");
+    }
+    let back = table_rect(&fixture).width() * 4.0;
+    scroll_columns(&mut fixture, back);
+    let returned = column_rect(&fixture, "Name");
+    assert!((returned.left() - start).abs() < 0.5, "scrolling back reaches the start");
+    assert!((returned.width() - dragged.width()).abs() < 0.5, "returning preserves the dragged width");
+}

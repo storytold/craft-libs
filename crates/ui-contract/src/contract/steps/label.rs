@@ -1,5 +1,6 @@
 //! Step 9's scrub: a drag on the side label, the body or a part changes the value.
 
+use super::erased::{ScrubSources, ValueSteps};
 use crate::contract::cx::CxCore;
 use crate::contract::{Component, Cx};
 use crate::runtime::access::scope;
@@ -11,8 +12,8 @@ use egui::{Pos2, Vec2};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
 /// is the component's own and is never gated.
-fn scrub_sources<C: Component>(cx: &Cx<'_, C>) -> (bool, bool) {
-    match cx.core.env.get::<ScrubDrags>() {
+fn scrub_sources(core: &CxCore<'_>) -> (bool, bool) {
+    match core.env.get::<ScrubDrags>() {
         ScrubDrags::FieldAndLabel => (true, true),
         ScrubDrags::LabelOnly => (true, false),
         _ => (false, false),
@@ -21,16 +22,15 @@ fn scrub_sources<C: Component>(cx: &Cx<'_, C>) -> (bool, bool) {
 
 /// The press that carries a scrub and the drag it scrubs by: a scrub part's, the side label's, or the field's own
 /// while its text part leaves it the pointer.
-pub(super) fn scrub_press<C: Component>(comp: &C, cx: &Cx<'_, C>) -> Option<(craft_behavior::PressState, ValueDrag)> {
-    let scrub = comp.scrub()?;
-    let (label_on, field_on) = scrub_sources(cx);
+pub(super) fn press_of(scrub: &ScrubSources<'_>, core: &CxCore<'_>) -> Option<(craft_behavior::PressState, ValueDrag)> {
+    let (label_on, field_on) = scrub_sources(core);
     let pressed = |press: &craft_behavior::PressState| press.phase.is_press();
     let part = scrub.parts.iter().find_map(|(part, drag)| {
-        let press = cx.core.results.get(&(part.key, part.index)).map(|result| result.press)?;
+        let press = core.results.get(&(part.key, part.index)).map(|result| result.press)?;
         pressed(&press).then(|| (press, drag.clone()))
     });
-    let label = || (scrub.by_label && label_on).then(|| side_label(cx.core)).flatten().map(|(press, _)| press).filter(pressed);
-    let field = || (scrub.on_field && field_on && !cx.core.text_takes_pointer).then_some(cx.core.press).filter(pressed);
+    let label = || (scrub.by_label && label_on).then(|| side_label(core)).flatten().map(|(press, _)| press).filter(pressed);
+    let field = || (scrub.on_field && field_on && !core.text_takes_pointer).then_some(core.press).filter(pressed);
     part.or_else(|| label().or_else(field).map(|press| (press, scrub.drag.clone())))
 }
 
@@ -78,49 +78,60 @@ fn scrub_warp(core: &mut CxCore<'_>, drag: &ValueDrag, pos: Pos2) -> Vec2 {
 /// Step 9, before the component: a drag on a source of the component's `Component::scrub` (its side label, its body,
 /// a part) scrubs its value. A label scrub registers the control with its label scope so the label senses the drag
 /// from the next pass on.
-pub(crate) fn scrub_by_label<C: Component>(comp: &C, cx: &mut Cx<'_, C>) {
-    use crate::contract::cx::Edit as _;
+pub(crate) fn scrub_by_label<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
+    scrub_by_label_in(&mut cx.steps(comp));
+}
+
+/// [`scrub_by_label`] apart from the component type. It reads the component's scrub twice, once for its sources and
+/// its numbers and once for the press (`ValueSteps::scrub_press`).
+fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     use craft_behavior::{PressCancel, PressPhase};
-    let Some(scrub) = comp.scrub() else { return };
-    let running = cx.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update));
-    if cx.core.resolved.read_only || !cx.core.resolved.enabled {
+    if !v.read_scrub() {
+        return;
+    }
+    let running = v.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update));
+    if v.core_ref().resolved.read_only || !v.core_ref().resolved.enabled {
         if running {
-            cx.cancel(CancelReason::Dismissed);
+            v.cancel(CancelReason::Dismissed);
         }
         return;
     }
-    let (label_on, field_on) = scrub_sources(cx);
+    let Some((scrub, core)) = v.kept_scrub() else { return };
+    let (label_on, field_on) = scrub_sources(core);
     let by_label = scrub.by_label && label_on;
-    if by_label && scope::field_label(&cx.core.ctx).is_some() {
-        scope::register_scrub(&cx.core.ctx);
+    if by_label && scope::field_label(&core.ctx).is_some() {
+        scope::register_scrub(&core.ctx);
     }
-    let label = by_label.then(|| side_label(cx.core)).flatten();
+    let label = by_label.then(|| side_label(core)).flatten();
     // A scrub's source shows the horizontal resize cursor under the pointer.
-    let part_hovered = scrub.parts.iter().any(|(part, _)| cx.core.results.get(&(part.key, part.index)).is_some_and(|result| result.hovered));
-    let field_hovered = scrub.on_field && field_on && !cx.core.text_takes_pointer && cx.core.response.hovered();
+    let part_hovered = scrub.parts.iter().any(|(part, _)| core.results.get(&(part.key, part.index)).is_some_and(|result| result.hovered));
+    let field_hovered = scrub.on_field && field_on && !core.text_takes_pointer && core.response.hovered();
     if part_hovered || field_hovered || label.is_some_and(|(_, hovered)| hovered) {
-        crate::runtime::cursor::request(&cx.core.ctx, Cursor::System(craft_behavior::CursorIcon::ResizeHorizontal), CursorPriority::Part);
+        crate::runtime::cursor::request(&core.ctx, Cursor::System(craft_behavior::CursorIcon::ResizeHorizontal), CursorPriority::Part);
     }
-    let Some((press, drag)) = scrub_press(comp, cx) else { return };
-    let start_id = sub(cx.core.id, "scrub_start");
-    let rtl = cx.core.env.direction().is_rtl();
+    let Some((press, drag)) = v.scrub_press() else { return };
+    let core = v.core();
+    let start_id = sub(core.id, "scrub_start");
+    let rtl = core.env.direction().is_rtl();
     match press.phase {
         PressPhase::DragStart { .. } => {
-            cx.core.memory.shown::<ScrubStart>(start_id).0 = cx.value().map_or(0.0, |value| (scrub.read)(value));
-            *cx.core.memory.shown::<ScrubWarp>(sub(cx.core.id, "scrub_warp")) = ScrubWarp::default();
-            hide_scrub_cursor(cx.core, &drag);
-            cx.begin();
+            let start = v.scrub_start();
+            let core = v.core();
+            core.memory.shown::<ScrubStart>(start_id).0 = start;
+            *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
+            hide_scrub_cursor(core, &drag);
+            v.begin();
         }
         PressPhase::Drag { pos, .. } => {
-            hide_scrub_cursor(cx.core, &drag);
-            let start = cx.core.memory.shown::<ScrubStart>(start_id).0;
-            let shift = scrub_warp(cx.core, &drag, pos);
+            hide_scrub_cursor(core, &drag);
+            let start = core.memory.shown::<ScrubStart>(start_id).0;
+            let shift = scrub_warp(core, &drag, pos);
             if let Some(next) = drag.value_shifted(start, &press, rtl, shift) {
-                cx.propose((scrub.write)(next));
+                v.scrub_to(next);
             }
         }
-        PressPhase::Release { .. } if running => cx.commit(),
-        PressPhase::Cancel { reason, .. } if running => cx.cancel(match reason {
+        PressPhase::Release { .. } if running => v.commit(),
+        PressPhase::Cancel { reason, .. } if running => v.cancel(match reason {
             PressCancel::Escape => CancelReason::Escape,
             PressCancel::Removed => CancelReason::Removed,
             _ => CancelReason::Blur,

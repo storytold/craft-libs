@@ -8,7 +8,8 @@
 //!
 //! - **Unset or empty:** the table is empty and the app uses its own and system fonts.
 //! - **Set:** every selected face in `fonts/manifest.txt` is embedded with `include_bytes!`.
-//! - **Set, but not readable as a checkout:** a `cargo::warning` and an empty table.
+//! - **Set, but not readable as a checkout:** a `cargo::warning` and an empty table. A selected
+//!   font file whose SHA-256 is not the one its manifest line gives counts as unreadable.
 //! - **`CRAFT_FONTS_REQUIRED=1`** (release builds; any other value is ignored): a missing or
 //!   unreadable checkout, no selected face, or a requested script without a face is an [`Error`].
 //!
@@ -56,7 +57,6 @@ mod cmap;
 pub mod coverage;
 mod embed;
 mod manifest;
-#[cfg(feature = "subset")]
 mod sha256;
 #[cfg(test)]
 mod tests;
@@ -87,6 +87,26 @@ pub struct EmbeddedFace {
 }
 
 impl EmbeddedFace {
+    /// A face at index 0 of `bytes` with no `role`, for tests and for tables written by hand. Code
+    /// that builds faces with `new` keeps compiling when a field with a default is added; a struct
+    /// literal does not.
+    ///
+    /// ```
+    /// use craft_fonts_build::EmbeddedFace;
+    ///
+    /// static FACE: EmbeddedFace = EmbeddedFace::new("Sans", "Bold", &["Latn"], b"").with_index(2);
+    /// assert_eq!((FACE.name().as_str(), FACE.index), ("Sans Bold", 2));
+    /// ```
+    pub const fn new(family: &'static str, style: &'static str, scripts: &'static [&'static str], bytes: &'static [u8]) -> Self {
+        Self { family, style, scripts, index: 0, bytes, role: None }
+    }
+
+    /// The same face at `index` in a font collection (`.ttc`).
+    #[must_use]
+    pub const fn with_index(self, index: u32) -> Self {
+        Self { index, ..self }
+    }
+
     /// `"<family> <style>"`, e.g. `"Noto Sans Arabic Regular"`.
     pub fn name(&self) -> String {
         format!("{} {}", self.family, self.style)

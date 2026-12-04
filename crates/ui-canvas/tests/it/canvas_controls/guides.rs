@@ -4,10 +4,11 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
-use craft_ui::canvas_controls::Guides;
 use craft_ui::canvas_controls::reading::{GuideReading, running};
+use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
 use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
-use craft_ui::primitives::Draw;
+use craft_ui::primitives::{Draw, StrokeWidth};
+use craft_ui::style::{DataColor, StyleColor};
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -140,6 +141,19 @@ const BOUNDS: DocRect = DocRect::new(100.0, 100.0, 600.0, 400.0);
 /// showing interactive guides kept inside [`BOUNDS`], in a room that holds the bounds with a margin, so a release outside them
 /// still lands on the canvas.
 fn ruled(zoom: f64, guides: &Shared<Vec<Guide>>) -> ToolFixture<Recorder> {
+    ruled_with(zoom, guides, GuideReadout::Ruler, Some(BOUNDS), false).0
+}
+
+/// The ruler fixture and its scoped words, with the readout, bounds and pass count chosen by the trial.
+fn ruled_with(
+    zoom: f64,
+    guides: &Shared<Vec<Guide>>,
+    readout: GuideReadout,
+    bounds: Option<DocRect>,
+    twice: bool,
+) -> (ToolFixture<Recorder>, Arc<CanvasControlWords>) {
+    let words: Shared<Option<Arc<CanvasControlWords>>> = Rc::default();
+    let seen_words = Rc::clone(&words);
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::X, 224.3, SnapKind::Guide));
     targets.add(SnapTarget::new(Axis::X, 250.3, SnapKind::Guide));
@@ -154,12 +168,102 @@ fn ruled(zoom: f64, guides: &Shared<Vec<Guide>>) -> ToolFixture<Recorder> {
         CanvasView::new(room, Point::new(f64::from(centre.x), f64::from(centre.y)), zoom)
     };
     let mut fixture = ToolFixture::with_rulers("Document", Recorder::default(), view, snap, zero, move |ui, cx| {
+        *seen_words.borrow_mut() = Some(cx.env.words::<CanvasControlWords>());
         moved.set(cx.rect.min.to_vec2());
         let mut guides = shown.borrow_mut();
-        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *guides)).interactive(true).bounds(BOUNDS).show_at(ui, cx.rect);
+        let mut control = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *guides)).interactive(true).readout(readout);
+        if let Some(bounds) = bounds {
+            control = control.bounds(bounds);
+        }
+        let _ = control.show_at(ui, cx.rect);
+        if twice && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the guide trial runs the frame twice");
+        }
     });
     fixture.fixture().room(Vec2::new(700.0, 500.0)).settle();
-    fixture
+    let words = words.borrow().clone().expect("the canvas body resolves its words");
+    (fixture, words)
+}
+
+#[trial]
+fn a_guide_dragged_under_the_centre_readout_names_its_side_and_its_distance_from_the_bounds_centre() {
+    // At zoom 1 the inset-adjusted view makes document and screen points coincide. BOUNDS has centre
+    // (350, 250): x = 230 is 120 left of centre, while y = 130 is 120 above it.
+    let read = |mode, bounds, along, position, pending, twice| {
+        let initial = if along == Axis::Y { 200.0 } else { 180.0 };
+        let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(if pending { Vec::new() } else { vec![guide(1, along, initial)] }));
+        let (mut fixture, words) = ruled_with(1.0, &guides, mode, bounds, twice);
+        let before: Vec<String> = fixture.fixture().texts().iter().map(|run| run.text.clone()).collect();
+        let from = if pending {
+            let room = fixture.canvas().rect;
+            pos2(450.0, room.min.y + 4.0)
+        } else if along == Axis::Y {
+            pos2(initial as f32, 300.0)
+        } else {
+            pos2(450.0, initial as f32)
+        };
+        let to = if along == Axis::Y { pos2(position, 300.0) } else { pos2(450.0, position) };
+        fixture.fixture().frame(vec![pointer::moved(from)]);
+        fixture.fixture().frame(vec![pointer::press(from)]);
+        // Control turns snapping off. It goes down after the press: on macOS a Control press is a secondary click.
+        fixture.fixture().hold(Modifiers::CTRL);
+        fixture.fixture().frame(vec![pointer::moved(from.lerp(to, 0.5))]);
+        fixture.fixture().frame(vec![pointer::moved(to)]);
+        let painted: Vec<String> =
+            fixture.fixture().texts().iter().filter(|run| !run.text.is_empty() && !before.contains(&run.text)).map(|run| run.text.clone()).collect();
+        fixture.fixture().frame(vec![pointer::release(to)]);
+        fixture.fixture().frame(Vec::new());
+        assert!(painted.iter().all(|text| fixture.fixture().texts().iter().all(|run| &run.text != text)), "the readout ends with the drag");
+        let landed = guides.borrow().clone();
+        assert_eq!(landed.len(), 1, "one press places or moves one guide, including a rerun");
+        assert!(landed.iter().any(|guide| guide.along == along && (guide.position - f64::from(position)).abs() < 1e-6));
+        (painted, words)
+    };
+    let ruler = |along| read(GuideReadout::Ruler, None, along, 120.0, false, false);
+    let (horizontal_distance, words) = ruler(Axis::Y);
+    let (vertical_distance, _) = ruler(Axis::X);
+    assert!(horizontal_distance.iter().any(|text| text == words.x.as_str()));
+    assert!(vertical_distance.iter().any(|text| text == words.y.as_str()));
+    let distance = horizontal_distance.iter().find(|text| text.as_str() != words.x.as_str()).expect("the ruler paints its value");
+    assert!(vertical_distance.contains(distance), "both pixel rulers give the distance in the same units");
+    for (along, position, sentence) in [
+        (Axis::Y, 230.0, &words.left_of_centre),
+        (Axis::Y, 470.0, &words.right_of_centre),
+        (Axis::X, 130.0, &words.above_centre),
+        (Axis::X, 370.0, &words.below_centre),
+    ] {
+        let (text, _) = read(GuideReadout::FromCentre, Some(BOUNDS), along, position, false, false);
+        let expected = sentence.fill(&[("distance", distance.as_str())]);
+        assert!(text.contains(&expected), "absolute ruler distance and side: {text:?}");
+    }
+    for (along, centre) in [(Axis::Y, 350.0), (Axis::X, 250.0)] {
+        for position in [centre - 0.01, centre, centre + 0.01] {
+            let (text, scoped_words) = read(GuideReadout::FromCentre, Some(BOUNDS), along, position, false, false);
+            assert!(
+                text.iter().any(|text| text == scoped_words.at_centre.as_str()),
+                "a distance that displays as zero has the centre word: {text:?}"
+            );
+        }
+        assert_eq!(read(GuideReadout::FromCentre, None, along, 120.0, false, false).0, ruler(along).0, "no bounds uses the ruler");
+    }
+    let above = words.above_centre.fill(&[("distance", distance.as_str())]);
+    let (pending, _) = read(GuideReadout::FromCentre, Some(BOUNDS), Axis::X, 130.0, true, false);
+    assert!(pending.contains(&above), "ruler-created guides use the same readout");
+    let (default_pending, _) = read(GuideReadout::Ruler, Some(BOUNDS), Axis::X, 130.0, true, false);
+    assert!(
+        !default_pending.contains(&above) && default_pending.iter().all(|text| text != words.at_centre.as_str()),
+        "centre sentences belong to the named option"
+    );
+    // A rerun paints the held drag once; the release checks in read also guard against placing a second guide.
+    for (along, position, pending, sentence) in [(Axis::Y, 470.0, false, &words.right_of_centre), (Axis::X, 130.0, true, &words.above_centre)] {
+        let (text, _) = read(GuideReadout::FromCentre, Some(BOUNDS), along, position, pending, true);
+        let expected = sentence.fill(&[("distance", distance.as_str())]);
+        assert_eq!(
+            text.iter().filter(|text| text.as_str() == expected.as_str()).count(),
+            1,
+            "the final pass paints one readout for the held drag: {text:?}"
+        );
+    }
 }
 
 /// A drag with `mods` held from `from` to `to`.
@@ -319,4 +423,133 @@ fn a_right_click_on_a_guide_asks_for_the_guide_menu_not_the_tools() {
     };
     assert_eq!(right_click(pos2(200.0, 300.0)), (Some(GuideKey::new(1)), false), "on the guide: its menu, not the tool's");
     assert_eq!(right_click(pos2(400.0, 300.0)), (None, true), "off the guide: the tool's menu");
+}
+
+/// A tool that paints a dashed smart guide extension along y 100 and a line in the theme's dash pattern along y 200.
+struct DashedPair;
+
+impl CanvasTool for DashedPair {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let lines = [SmartLine::new(Point::new(100.0, 100.0), Point::new(500.0, 100.0)).dashed()];
+        cx.paint_smart_guides(&SmartGuides::new(&lines, &[]));
+        draw.dashed(&[pos2(100.0, 200.0), pos2(500.0, 200.0)], draw.dashes(), StrokeWidth::Thin, StyleColor(egui::Color32::RED));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+// A smart guide extension is dashed in the theme's dash pattern, as the guides and every other dashed line, so it reads
+// as a dashed line and not as dots.
+#[trial]
+fn a_smart_guide_extension_takes_the_themes_dash_pattern() {
+    let mut fixture = ToolFixture::with_view("Document", DashedPair, view_at(1.0), |_, _| {});
+    let shapes = fixture.fixture().frame_shapes();
+    let starts = |y: f32| {
+        let mut xs: Vec<f32> = shapes
+            .iter()
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|bounds| bounds.height() < 3.0 && bounds.width() < 20.0 && (bounds.center().y - y).abs() < 1.5)
+            .map(|bounds| bounds.min.x)
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        xs
+    };
+    let pitch = |xs: &[f32]| xs.windows(2).map(|pair| pair[1] - pair[0]).fold(f32::INFINITY, f32::min);
+    let (smart, theme) = (starts(100.0), starts(200.0));
+    assert!(smart.len() > 2 && theme.len() > 2, "both lines are dashed: {smart:?} {theme:?}");
+    assert!((pitch(&smart) - pitch(&theme)).abs() < 0.5, "the extension repeats as the theme's dashes: {smart:?} against {theme:?}");
+}
+
+/// The colour [`Measured`] paints in, so its shapes are told from the fixture's.
+const MEASURED: egui::Color32 = egui::Color32::from_rgb(0x0b, 0xd4, 0x31);
+
+/// A tool that paints a dotted extension down x 300 from y 100 to 140, a level distance along y 200 from x 100 to 300
+/// and an upright one down x 400 from y 100 to 300.
+struct Measured;
+
+impl CanvasTool for Measured {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
+        let lines = [SmartLine::new(Point::new(300.0, 100.0), Point::new(300.0, 140.0)).dotted()];
+        let measures = [
+            Measure::new(Point::new(100.0, 200.0), Point::new(300.0, 200.0)).labelled("200 px"),
+            Measure::new(Point::new(400.0, 100.0), Point::new(400.0, 300.0)).labelled("200 px"),
+        ];
+        cx.paint_smart_guides(&SmartGuides::new(&lines, &measures).color(DataColor::new(MEASURED)));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+// A distance's label sits beside the line's middle, clear of an upright line, and centred on a level one with as many
+// pixels above it as below; a dotted extension is dots as long as the line is wide, with gaps as long.
+#[trial]
+fn a_distance_label_sits_beside_the_middle_and_a_dotted_extension_alternates_dots_and_gaps() {
+    for ppp in [1.0, 2.0] {
+        let mut fixture = ToolFixture::with_view("Document", Measured, view_at(1.0), |_, _| {});
+        fixture.fixture().pixels_per_point(ppp);
+        let shapes = fixture.fixture().frame_shapes();
+        let labels: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == MEASURED => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        let [level, upright] = labels[..] else { panic!("two labels at {ppp}: {labels:?}") };
+        // A line through y (points) covers this physical pixel row or column; a line `ppp` pixels wide is centred on a
+        // pixel's middle when that is odd and on a pixel edge when even.
+        let pixel = |v: f32| (v * ppp).floor();
+        let px = |v: f32| v * ppp;
+        let centre = if ppp % 2.0 == 1.0 { pixel(200.0) + 0.5 } else { px(200.0).round() };
+        // Level line at y 200: the label is centred on the line, beside the middle (x 200), not over it.
+        assert_eq!(centre - px(level.top()), px(level.bottom()) - centre, "as much label above the line as below at {ppp}: {level:?}");
+        assert!(px(level.left()) > pixel(200.0) + 1.0, "the label starts right of the middle at {ppp}: {level:?}");
+        // Upright line at x 400: the label is clear of it, its middle row the line's middle (y 200).
+        assert!(px(upright.left()) > pixel(400.0) + 1.0, "the label leaves the upright line free at {ppp}: {upright:?}");
+        assert_eq!(centre - px(upright.top()), px(upright.bottom()) - centre, "centred on the middle at {ppp}: {upright:?}");
+        assert_eq!(px(level.left()) - pixel(200.0), px(upright.left()) - pixel(400.0), "one rule for both axes at {ppp}");
+        assert!(level.height() > level.width() / 4.0 && (level.min.x * ppp).fract() == 0.0, "a whole-pixel label at {ppp}: {level:?}");
+
+        // The dotted extension: dots down x 300 between y 100 and 140.
+        let mut dots: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|v| v.color == MEASURED) => {
+                    Some(mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        dots.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert!(dots.len() > 5, "the extension is dotted at {ppp}: {dots:?}");
+        assert!(dots.iter().all(|dot| (dot.height() - dot.width()).abs() < 1e-3 && dot.top() >= 100.0 && dot.bottom() <= 140.0), "{dots:?}");
+        for pair in dots.windows(2) {
+            assert!((pair[1].top() - pair[0].bottom() - pair[0].height()).abs() < 1e-3, "each gap is a dot long at {ppp}: {pair:?}");
+        }
+    }
 }

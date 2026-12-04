@@ -132,6 +132,11 @@ and, on Wayland, the compositor's registry. With the `ui` feature it adds `fits(
 whether a window of outer size `outer` fits `monitor`, keeping `TASKBAR` clear at the monitor's
 bottom. egui does not expose the OS work area, so this is an estimate, not an OS query.
 
+`desktop::double_click()` returns what a double click on an app-drawn title bar does: on GNOME,
+`action-double-click-titlebar` (`toggle-maximize` zooms, `minimize` minimizes, `none`, `lower`,
+`menu` and `toggle-shade` do nothing); elsewhere, and when `gsettings` gives no answer, zoom.
+craft-ui-shell's `AppSpec::new` passes it to `ShellInfo::double_click`.
+
 ## The application menu bar
 
 `native_menu` makes the platform's own menu bar (macOS, feature `appkit`, built on muda) from a plain
@@ -141,7 +146,8 @@ application's menu bar, `NativeBar::apply` keeps it in step (a changed `structur
 `windows` key rebuilds only the Windows menu, anything else updates in place; `NativeBar::failed` reports a
 rebuild that failed and left the menus as they were), and the `Handler` set with
 `NativeBar::set_handler` receives each chosen item's `id`, the modifiers held and whether a key press chose it.
-`install_app_menu` installs a minimal app menu whose Quit reports to a handler. Off macOS (and without the
+`install_app_menu` installs a minimal app menu whose Quit reports to a handler, with English titles;
+`install_app_menu_with` takes the titles as an `AppMenu`. Off macOS (and without the
 feature) every call does nothing, so callers need no platform check. craft-menu lowers its menu model to
 this description.
 
@@ -174,6 +180,6 @@ Multi-window apps save the first window under `restore::MAIN`. Share one store b
 - It never touches the connection winit inherits: when `WAYLAND_SOCKET` is set (a compositor handed
   the app an open descriptor), the probe skips connecting and keeps the desktop frame, so it can't
   consume the socket winit needs.
-- The GNOME `button-layout` lookup (`gsettings`) runs behind the same bounded worker, so a stalled
-  `gsettings` can't block startup either.
+- The GNOME `button-layout` and `action-double-click-titlebar` lookups (`gsettings`) run behind the
+  same bounded worker, so a stalled `gsettings` can't block startup either.
 - `#![forbid(unsafe_code)]`, and the never-crash lints the workspace requires.

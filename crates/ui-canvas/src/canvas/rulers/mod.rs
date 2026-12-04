@@ -147,6 +147,12 @@ pub struct RulersStyle {
     shade: StyleColor,
     label: TextLook,
     marker: StyleColor,
+    /// The zero point's cross hairs over the view.
+    cross: StyleColor,
+    /// The halo under the cross hairs, so they read on the paper, the pasteboard and any art.
+    halo: StyleColor,
+    /// The side of the "+" the corner shows to mark the draggable zero point.
+    origin_mark: f32,
 }
 
 /// The type role of the tick labels.
@@ -193,8 +199,9 @@ enum MenuRow {
 /// - A drag on the top ruler reports a horizontal guide in [`RulersOutput::guide`] and to the canvas's body
 ///   ([`ruler_guide`](super::ruler_guide)), one on the left ruler a vertical guide; Alt turns it, Shift snaps it to the ticks, and a release over a ruler or off the document reports no
 ///   position, which removes the guide.
-/// - A drag out of the corner moves the zero point: cross hairs show where it lands, Shift snaps to the ticks
-///   (otherwise the canvas's [`Snap`]), dropped back on the corner it stays, Esc cancels. A double click
+/// - The corner shows a "+" that marks the zero point. A drag out of the corner moves the zero point: cross hairs show
+///   where it lands, Shift snaps to the ticks (otherwise the canvas's [`Snap`]), dropped back on the corner it stays,
+///   Esc cancels. A double click
 ///   on the corner and the menu's Reset Zero Point put the zero point back at the document's origin, one edit through the zero bind. The arrow keys move the focused corner. [`origin_locked`](Rulers::origin_locked)
 ///   turns the drag and the reset off.
 /// - A secondary click on a strip or the corner, or the Menu key or Shift+F10 on the focused corner, opens the units
@@ -382,6 +389,9 @@ impl Component for Rulers<'_> {
             shade: cx.color(c.surface.canvas),
             label: TextLook::new(LABEL_ROLE, Stateful::new(cx.color(c.text.muted))),
             marker: cx.color(c.text.normal),
+            cross: cx.color(c.overlay.stroke),
+            halo: cx.color(c.overlay.halo),
+            origin_mark: cx.tokens.size.handle.md,
         }
     }
 
@@ -496,8 +506,10 @@ impl Component for Rulers<'_> {
         let numbers = cx.env.units();
         let words = cx.words::<CanvasWords>();
         let shown = self.published().x.kind;
+        // A menu row's `&` marks its mnemonic, so the `&` of a unit's name ("Feet & Inches") is doubled to show as written.
+        let row_name = |kind: UnitKind| Label::from(numbers.name(kind).as_str().replace('&', "&&"));
         let mut entries: Vec<Entry<MenuRow>> =
-            units.iter().map(|&kind| Entry::new(MenuRow::Unit(kind), Label::from(numbers.symbol(kind))).checked(kind == shown)).collect();
+            units.iter().map(|&kind| Entry::new(MenuRow::Unit(kind), row_name(kind)).checked(kind == shown)).collect();
         entries.push(Entry::separator());
         entries.push(Entry::new(MenuRow::ResetZero, Label::from(words.ruler_reset_zero.as_str().to_owned())).enabled(!self.origin_locked));
         let name = Label::from(words.ruler_menu.as_str().to_owned());
@@ -526,7 +538,9 @@ impl Component for Rulers<'_> {
             for (from, to) in
                 [(Point::new(zero.x, visible.y0), Point::new(zero.x, visible.y1)), (Point::new(visible.x0, zero.y), Point::new(visible.x1, zero.y))]
             {
-                draw.stroke(&PaintShape::Path(vec![space.view.to_screen(from), space.view.to_screen(to)]), StrokeWidth::Thin, style.marker);
+                let path = PaintShape::Path(vec![space.view.to_screen(from), space.view.to_screen(to)]);
+                draw.stroke(&path, StrokeWidth::Thick, style.halo);
+                draw.stroke(&path, StrokeWidth::Thin, style.cross);
             }
             if let Some(at) = crate::runtime::pointer::frame(&cx.core.ctx).pos {
                 let numbers = cx.env.units();
@@ -542,8 +556,16 @@ impl Component for Rulers<'_> {
         draw.fill(&rect(top), style.fill);
         draw.fill(&rect(left), style.fill);
 
-        let Some(space) = space else {
+        // The corner: its fill and the "+" that marks the zero point a drag from it moves.
+        let paint_corner = || {
             draw.fill(&rect(corner), style.fill);
+            let (c, arm) = (corner.center(), style.origin_mark / 2.0);
+            for (from, to) in [(c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)), (c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm))] {
+                draw.stroke(&PaintShape::Path(vec![from, to]), StrokeWidth::Thin, style.marker);
+            }
+        };
+        let Some(space) = space else {
+            paint_corner();
             return;
         };
         let face = style.face;
@@ -609,6 +631,21 @@ impl Component for Rulers<'_> {
         for (((part, strip, edge), bar), bands) in parts.into_iter().zip(bars).zip(&margin_bands) {
             let vertical = part == RulerPart::Vertical;
             let ticks = Self::axis_ticks(&text_of(part), &level, strip, part, zero);
+            // A label as long along the strip as the room between labelled ticks would run into the next one.
+            let majors: Vec<f32> = ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major).map(|(_, at)| *at).collect();
+            let room = majors.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(f32::INFINITY, f32::min);
+            let origin = if vertical { bar.top() } else { bar.left() };
+            let marks: Vec<Tick> = ticks.iter().map(|(tick, at)| Tick::new(*at - origin, tick.rank)).collect();
+            let fits = |label: Rect| (if vertical { label.height() } else { label.width() }) + style.pad < room;
+            // The edge face keeps every tick, so a stacked vertical number is also left out where a shorter tick runs
+            // into its column (a half-unit tick between the "1" and the "0" of 10), which would cut it in two.
+            let crossed = |column: Rect| {
+                face == RulerFace::Edge
+                    && marks.iter().any(|mark| {
+                        let (from, to) = mark.span(bar, edge, face);
+                        Rect::from_two_pos(from, to).intersects(column)
+                    })
+            };
             let mut galleys = Vec::new();
             for (tick, at) in ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major) {
                 let text = text_of(part).tick_label(&numbers, tick.value, tick.step);
@@ -633,6 +670,9 @@ impl Component for Rulers<'_> {
                         })
                         .collect();
                     let column = placed.iter().fold(Rect::NOTHING, |all, (at, layout)| all.union(Rect::from_min_size(*at, layout.size())));
+                    if !fits(column) || crossed(column) {
+                        continue;
+                    }
                     if face == RulerFace::Centred && (!shows(strip, column) || bands.iter().any(|band| band.intersects(column))) {
                         continue;
                     }
@@ -648,13 +688,11 @@ impl Component for Rulers<'_> {
                         RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()),
                     };
                     let clear = face == RulerFace::Edge || !bands.iter().any(|band| band.intersects(boxed));
-                    if shows(strip, boxed) && clear {
+                    if shows(strip, boxed) && clear && fits(boxed) {
                         galleys.push((boxed.min, layout));
                     }
                 }
             }
-            let origin = if vertical { bar.top() } else { bar.left() };
-            let marks: Vec<Tick> = ticks.iter().map(|(tick, at)| Tick::new(*at - origin, tick.rank)).collect();
             let boxes: Vec<Rect> = galleys.iter().map(|(at, layout)| Rect::from_min_size(*at, layout.size())).collect();
             let marks = face.beside_numbers(edge, origin, marks, &boxes, style.pad);
             painter.ticks(bar, edge, face, &marks);
@@ -670,7 +708,7 @@ impl Component for Rulers<'_> {
             }
         }
 
-        draw.fill(&rect(corner), style.fill);
+        paint_corner();
         draw.edge_rule(RuleKind::Divider, top, RectSide::Bottom);
         draw.edge_rule(RuleKind::Divider, left, RectSide::Right);
     }
