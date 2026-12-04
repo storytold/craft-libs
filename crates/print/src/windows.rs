@@ -773,7 +773,9 @@ pub(crate) fn submit_observing(
 
 fn copy_order_refusal(keep_one_job: bool) -> Failure {
     if keep_one_job {
-        return Failure::not_submitted("the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent");
+        return Failure::not_submitted(
+            "the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent",
+        );
     }
     Failure::not_submitted("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
 }

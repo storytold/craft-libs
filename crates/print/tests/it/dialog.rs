@@ -730,7 +730,6 @@ fn the_paper_stands_inset_in_the_preview_well() {
     assert!(paper.top() > room.top() + 2.0 && room.bottom() > paper.bottom() + 2.0, "the well shows above and below the sheet: {room:?} {paper:?}");
 }
 
-
 /// In the sectioned dialog the two native actions share a single host event.
 /// Properties must not also render a second button for the same action.
 #[trial]
