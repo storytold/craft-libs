@@ -311,10 +311,13 @@ impl<'a> BlackWhiteEditor<'a> {
             }
             cx.memory::<BlackWhiteMemory>().began = run.began();
             let edit = run.finish();
-            if picked.is_none()
+            // The Default button forgets a manual edit even when the value already has the default mix and so no edit.
+            if reset {
+                manual = None;
+            } else if picked.is_none()
                 && let Some(after) = edit.events.committed()
             {
-                manual = (!reset).then(|| (*after).into());
+                manual = Some((*after).into());
             }
             out = Some((edit, pick_color, auto));
         });

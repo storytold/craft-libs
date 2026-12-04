@@ -293,6 +293,13 @@ fn black_white_manual_edits_show_custom_until_a_preset_or_reset() {
     fixture.click(&button).settle();
     assert_eq!(host.borrow().value, BlackWhite::default());
     assert_eq!(preset_shown(&fixture), "Default", "the Default button is no manual edit");
+
+    pick_preset(&mut fixture, "Custom");
+    assert_eq!(preset_shown(&fixture), "Custom");
+    host.borrow_mut().edits.clear();
+    fixture.click(&button).settle();
+    assert!(host.borrow().edits.is_empty(), "the value already has the default mix");
+    assert_eq!(preset_shown(&fixture), "Default", "the Default button forgets Custom without an edit");
 }
 
 // ---------------------------------------------------------------------------------------------
