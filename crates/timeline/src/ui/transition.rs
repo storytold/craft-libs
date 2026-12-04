@@ -210,7 +210,9 @@ pub const TRANSITION: PartKey = PartKey::new("transition");
 pub const TRANSITION_IN: PartKey = PartKey::new("transition.in");
 /// The zone at a transition span's end in a clip lane, at the transition's id: a press on it resizes the end.
 pub const TRANSITION_OUT: PartKey = PartKey::new("transition.out");
-const CUT: PartKey = PartKey::new("transition.cut");
+/// The cut inside a transition span in a clip lane, at the transition's id: a press on it rolls the cut under the
+/// transition.
+pub const TRANSITION_CUT: PartKey = PartKey::new("transition.cut");
 const COPY: PartKey = PartKey::new("transition.copy");
 const CUT_A: PartKey = PartKey::new("cut.a");
 const CUT_B: PartKey = PartKey::new("cut.b");
@@ -300,7 +302,7 @@ impl<'a> TransitionSpans<'a> {
                 LANE_IN.into()
             } else if key == TRANSITION_OUT {
                 LANE_OUT.into()
-            } else if key == CUT {
+            } else if key == TRANSITION_CUT {
                 LANE_CUT.into()
             } else {
                 key.into()
@@ -337,7 +339,7 @@ impl<'a> TransitionSpans<'a> {
                     .intersect(Rect::from_min_max(pos2(rect.left() + zone, row.top()), pos2(rect.right() - zone, row.bottom())))
                     .intersect(row);
                 if area.is_positive() {
-                    cx.part(self.part(CUT, info.id), area)
+                    cx.part(self.part(TRANSITION_CUT, info.id), area)
                         .sense(sense)
                         .priority(HitPriority::new(HitLevel::Edge, 2))
                         .cursor(CursorIcon::ResizeHorizontal)
@@ -373,7 +375,7 @@ impl<'a> TransitionSpans<'a> {
                 (TRANSITION, "", rect),
                 (TRANSITION_IN, ".in", Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom()))),
                 (TRANSITION_OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
-                (CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
+                (TRANSITION_CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
             ] {
                 if !area.intersect(row).is_positive() {
                     continue;
@@ -396,7 +398,7 @@ impl<'a> TransitionSpans<'a> {
                 (TRANSITION, Grab::Slide),
                 (TRANSITION_IN, Grab::In),
                 (TRANSITION_OUT, Grab::Out),
-                (CUT, Grab::Cut),
+                (TRANSITION_CUT, Grab::Cut),
                 (CUT_A, Grab::Cut),
                 (CUT_B, Grab::Cut),
             ] {
