@@ -302,9 +302,22 @@ pub(crate) fn select_row<V: Value + 'static, C>(
     sizing: Option<Sizing>,
     change: impl Fn(V) -> C,
 ) -> EditEvents<C> {
+    dressed_select_row(ui, label, side, value, entries, change, |select| sized(select, sizing))
+}
+
+/// A row with a select over `entries`, which `dress` sets up further (its sizing, its mixed word); its pick as a change.
+pub(crate) fn dressed_select_row<V: Value + 'static, C>(
+    ui: &mut Ui,
+    label: &Label,
+    side: SideLabel,
+    value: Mixed<V>,
+    entries: &[Entry<V>],
+    change: impl Fn(V) -> C,
+    dress: impl for<'s> Fn(Select<'s, V>) -> Select<'s, V>,
+) -> EditEvents<C> {
     let shown = Field::new(label.clone())
         .side(side)
-        .show(ui, |ui, _| sized(Select::new(label.clone(), Bind::given(value.clone()), entries).placeholder("—"), sizing).show(ui).events);
+        .show(ui, |ui, _| dress(Select::new(label.clone(), Bind::given(value.clone()), entries).placeholder("—")).show(ui).events);
     shown.inner.unwrap_or_default().map(&change)
 }
 
