@@ -1579,6 +1579,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             if scene.config.titled_headers {
                 group = group.titled();
+                if scene.config.centered_titled_headers || spec.menu_at_start {
+                    group = group.centered_title().menu_at_start(spec.menu_at_start);
+                }
             }
             if scene.config.wheel_selects_tabs {
                 group = group.wheel_selects_tabs();

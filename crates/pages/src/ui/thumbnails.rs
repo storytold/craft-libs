@@ -231,6 +231,7 @@ pub struct PageThumbnails<'a> {
     paper: DataColor,
     editable: bool,
     zoom: Option<&'a mut f64>,
+    size_row_sizing: Sizing,
     caption: CaptionPlace,
     sections: &'a [ThumbnailSection],
     marks: Option<&'a dyn Fn(usize) -> ThumbnailMarks>,
@@ -258,6 +259,7 @@ impl<'a> PageThumbnails<'a> {
             paper,
             editable: true,
             zoom: None,
+            size_row_sizing: Sizing::default(),
             caption: CaptionPlace::Below,
             sections: &[],
             marks: None,
@@ -366,6 +368,13 @@ impl<'a> PageThumbnails<'a> {
         self
     }
 
+    /// How the size row uses the available width of the strip.
+    #[must_use]
+    pub fn size_row_sizing(mut self, sizing: Sizing) -> Self {
+        self.size_row_sizing = sizing;
+        self
+    }
+
     /// Where page labels go (default [`CaptionPlace::Below`], Acrobat; [`CaptionPlace::Start`] is PowerPoint's number
     /// at the left).
     #[must_use]
@@ -408,6 +417,7 @@ impl<'a> PageThumbnails<'a> {
             paper,
             editable,
             zoom,
+            size_row_sizing,
             caption,
             sections,
             marks,
@@ -430,7 +440,7 @@ impl<'a> PageThumbnails<'a> {
 
         let mut zoom = zoom;
         if !organize && let Some(zoom) = zoom.as_deref_mut() {
-            ThumbnailSlider::new(words.size.clone(), Bind::bound(zoom), THUMBNAIL_ZOOM).show(ui);
+            ThumbnailSlider::new(words.size.clone(), Bind::bound(zoom), THUMBNAIL_ZOOM).sizing(size_row_sizing).show(ui);
         }
         let range = if organize { ORGANIZE_ZOOM } else { THUMBNAIL_ZOOM };
         let grid_zoom = match zoom {

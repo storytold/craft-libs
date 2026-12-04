@@ -254,6 +254,8 @@ pub struct PanelSpec {
     /// The panel has a footer pinned under its body, which `DockPanels::footer` fills: it stays in view while the
     /// body scrolls.
     pub footer: bool,
+    /// Centers the title and shows the panel menu at the reading start of a titled header.
+    pub menu_at_start: bool,
     /// A number after the panel's name on its tab, in faint type and in its accessible name ("Comments, 3"): what
     /// the panel lists.
     pub count: Option<usize>,
@@ -291,12 +293,20 @@ impl PanelSpec {
             grid: None,
             command: None,
             footer: false,
+            menu_at_start: false,
             count: None,
             caption: None,
             swatch: None,
             documents: Vec::new(),
             host_body: false,
         }
+    }
+
+    /// Centers the title and puts the panel menu at the reading start of a titled header.
+    #[must_use]
+    pub fn menu_at_start(mut self) -> Self {
+        self.menu_at_start = true;
+        self
     }
 
     /// Shows `n` after the panel's name on its tab.

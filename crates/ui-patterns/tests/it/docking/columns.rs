@@ -660,6 +660,127 @@ fn a_flyout_opened_again_during_its_fade_is_above_the_window_over_it() {
     assert_eq!(ctx.layer_id_at(tab), Some(flyout_layer), "the flyout opened again during its fade is above the window over it");
 }
 
+/// A titled column with a long label keeps its title centered beside both header buttons.
+#[trial]
+fn centered_titled_headers_leave_room_for_the_panel_menu_and_close() {
+    use craft_ui::menu::PanelRow;
+
+    #[derive(PlainData)]
+    struct ThumbnailPanels;
+
+    impl PanelSpecs<u32> for ThumbnailPanels {
+        fn spec(&self, panel: &u32) -> PanelSpec {
+            PanelSpec::new(if *panel == 10 { "Page thumbnails" } else { "Canvas" })
+        }
+    }
+
+    impl DockPanels<u32> for ThumbnailPanels {
+        fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+        fn panel_rows(&mut self, panel: &u32) -> Vec<PanelRow> {
+            if *panel == 10 { vec![PanelRow::Separator] } else { Vec::new() }
+        }
+    }
+
+    let side = Column::new(vec![Group::new(vec![10], 0)]).with_width(340.0);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(ThumbnailPanels);
+    let mut fixture = Fixture::new(move |ui| {
+        let config = DockConfig::default().iconic_mode(IconicMode::Rail).titled_headers(true).tab_close_buttons(true).centered_titled_headers(true);
+        DockArea::new("Rail dock", Bind::bound(&mut workspace), &specs, &mut ThumbnailPanels, config).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+
+    let named = |role| {
+        fixture
+            .by_role(role)
+            .into_iter()
+            .find(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails"))
+            .expect("the Page thumbnails pane and title")
+    };
+    let (pane, title) = (named(Role::TAB_PANEL), named(Role::LABEL));
+    let menu = fixture.by_label("Panel Menu").expect("the host's separate menu");
+    let close = fixture.by_label("Close Page thumbnails").expect("the trailing close button");
+    assert!((title.rect.center().x - pane.rect.center().x).abs() <= 1.0, "the title is centered across the pane");
+    assert!(title.rect.right() < menu.rect.left() && menu.rect.right() < close.rect.left(), "the title and controls do not overlap");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &close).settle();
+    assert_eq!(fixture.tree().focused_key(), close.node);
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &close).settle();
+    assert!(!fixture.by_role(Role::TAB_PANEL).iter().any(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails")));
+}
+
+#[trial]
+fn a_leading_panel_menu_leaves_header_text_and_actions_available_at_both_widths() {
+    use craft_ui::contract::Entry;
+    use craft_ui::docking::PanelDocument;
+    use craft_ui::menu::{GroupItem, PanelRow};
+    use craft_ui::testing::focus::AccessActionKind;
+
+    #[derive(PlainData)]
+    struct ThumbnailPanels;
+
+    impl PanelSpecs<u32> for ThumbnailPanels {
+        fn spec(&self, panel: &u32) -> PanelSpec {
+            if *panel == 10 {
+                PanelSpec::new("Page thumbnails").menu_at_start().documents(vec![PanelDocument::new(1, "Review.pdf").shown(true)]).count(12)
+            } else {
+                PanelSpec::new("Canvas").canvas()
+            }
+        }
+    }
+
+    impl DockPanels<u32> for ThumbnailPanels {
+        fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+        fn panel_rows(&mut self, panel: &u32) -> Vec<PanelRow> {
+            if *panel == 10 { vec![PanelRow::Item(Entry::new(GroupItem::CollapseToIcons, "Page options"))] } else { Vec::new() }
+        }
+    }
+
+    let mut normal_count_width = None;
+    for width in [380.0, 300.0] {
+        let side = Column::new(vec![Group::new(vec![10], 0)]).with_width(width);
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+        let specs = Tracked::new(ThumbnailPanels);
+        let config = DockConfig::default().iconic_mode(IconicMode::Rail).titled_headers(true).tab_close_buttons(true);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Rail dock", Bind::bound(&mut workspace), &specs, &mut ThumbnailPanels, config.clone()).show(ui);
+        });
+        fixture.room(Vec2::new(900.0, 500.0)).settle();
+
+        let named = |role, name| fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name);
+        let pane = named(Role::TAB_PANEL, "Page thumbnails").rect;
+        let title = named(Role::LABEL, "Page thumbnails").rect;
+        let document = named(Role::LABEL, "Review.pdf").rect;
+        let count = named(Role::LABEL, "12").rect;
+        let menu = fixture.by_label("Panel Menu").expect("the leading menu");
+        let close = fixture.by_label("Close Page thumbnails").expect("the trailing Close");
+        let title_midpoint = (title.left() + count.right()) / 2.0;
+        if width == 380.0 {
+            assert!((title_midpoint - pane.center().x).abs() <= 1.0, "normal pane {pane:?}, heading midpoint {title_midpoint}");
+            normal_count_width = Some(count.width());
+        } else {
+            assert!(title_midpoint < pane.center().x - 1.0, "narrow pane {pane:?}, heading midpoint {title_midpoint}");
+            assert!((count.width() - normal_count_width.expect("normal width was checked")).abs() <= 1.0, "the narrow header keeps the full count");
+        }
+        assert!(menu.rect.right() < title.left() && title.right() < document.left());
+        assert!(document.right() < count.left() && count.right() < close.rect.left());
+        assert!((menu.rect.center().y - close.rect.center().y).abs() <= 1.0);
+
+        fixture.access(AccessActionKind::Focus, &menu).settle();
+        assert_eq!(fixture.tree().focused_key(), menu.node);
+        fixture.access(AccessActionKind::Click, &menu).settle();
+        assert!(fixture.by_label("Page options").is_some());
+        fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+        fixture.access(AccessActionKind::Focus, &close).settle();
+        assert_eq!(fixture.tree().focused_key(), close.node);
+        fixture.access(AccessActionKind::Click, &close).settle();
+        assert!(!fixture.by_role(Role::TAB_PANEL).iter().any(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails")));
+    }
+}
+
 #[derive(PlainData)]
 struct RailWithMenu;
 

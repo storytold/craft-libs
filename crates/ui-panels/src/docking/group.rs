@@ -13,7 +13,9 @@ use crate::contract::{
     HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
     PopupKind, Props as _, Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
-use crate::display::{Shade, Text};
+use crate::display::{Elide, Shade, Text};
+use crate::layout::RowAlign;
+use crate::layout_components::Row;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
@@ -24,7 +26,7 @@ use crate::runtime::memory::sub;
 use crate::sections::FooterBar;
 use crate::style::{ComponentStyle, Corners, FocusLook, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
-use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Sense, keyed};
+use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Proposal, Sense, keyed};
 use craft_theme::{ControlSize, GripMark, GripShape, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -242,6 +244,8 @@ fn host_items_key(body: Id) -> Id {
 
 /// The panel menu button at the header's end edge.
 pub(super) const MENU: PartKey = PartKey::new("panel_menu");
+/// The close button at the trailing edge of a centered header.
+const CLOSE: PartKey = PartKey::new("close");
 /// Where the group menu hangs while a context request on a tab holds it open: the request's point.
 const MENU_AT: &str = "menu_at";
 /// The point of a context request on a tab in the last pass, which opens the group menu.
@@ -399,6 +403,7 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
     /// single titled panel does: the panels are shown from a rail, not by tabs.
     titled: bool,
+    centered_title: bool,
     /// The tab row takes key focus in this pass: [`take_focus`](DockGroup::take_focus).
     take_focus: bool,
     /// The dock whose drop registry the group's spots go to.
@@ -422,6 +427,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
+    /// Places the menu at the reading start of a centered header.
+    #[prop]
+    menu_at_start: bool,
     /// The panel menu button's icon: `more` unless the dock gives another (`DockConfig::panel_menu_icon`).
     #[prop]
     panel_menu_icon: IconId,
@@ -460,6 +468,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             wheel_selects_tabs: false,
             tab_look: PanelTabLook::Plain,
             titled: false,
+            centered_title: false,
             take_focus: false,
             dock: None,
             zones: ZoneRule::Fraction,
@@ -467,6 +476,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             host_body: false,
             menu: None,
             panel_menu_shown: true,
+            menu_at_start: false,
             panel_menu_icon: IconId::new("more"),
             command_states: Vec::new(),
             extra: None,
@@ -485,6 +495,13 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             header.inset = crate::contract::Pad::Regular;
         }
         self
+    }
+
+    /// Centers the panel title over the whole group and puts Close at the trailing edge.
+    #[must_use]
+    pub fn centered_title(mut self) -> Self {
+        self.centered_title = true;
+        self.titled()
     }
 
     /// The shown panel's footer: the closure fills a footer bar pinned under the body, across the group, that stays in
@@ -526,7 +543,35 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).popup(PopupKind::Menu).label(name)
     }
 
-    /// The room the panel menu button takes past the drag band, with the gap before it; none when it does not show.
+    fn centered_close(&self) -> Option<&PanelTitle> {
+        let panels = self.panels.as_slice();
+        panels.iter().find(|panel| panel.key == self.active && panel.closable).filter(|_| self.centered_title && self.closable)
+    }
+
+    fn close_face(panel: &PanelTitle, words: &DockWords) -> IconButton<'static> {
+        let name = Label::from(words.close_panel.fill(&[("name", panel.title.as_str())]));
+        IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name)
+    }
+
+    fn close_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        self.centered_close().map_or(0.0, |panel| cx.tokens.space.gap.item + cx.face(Self::close_face(panel, &cx.words::<DockWords>())).x)
+    }
+
+    fn header_grip_width(&self, tokens: &Tokens) -> f32 {
+        let width = grip_width(tokens);
+        if self.centered_title && self.shows_menu_button() {
+            // A separate menu and close control both need room beside the title.
+            width.min(tokens.size.control.sm.max(tokens.size.hit.target))
+        } else {
+            width
+        }
+    }
+
+    fn menu_edge(&self) -> HeaderEdge {
+        if self.centered_title && self.menu_at_start { HeaderEdge::Start } else { HeaderEdge::End }
+    }
+
+    /// The room the panel menu button takes, including the gap beside it.
     fn menu_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
         if self.shows_menu_button() { cx.tokens.space.gap.item + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
     }
@@ -575,27 +620,49 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         Sense::SURFACE
     }
 
-    /// The band the group is dragged by and the panel menu button, at the end of the header: the band first. The
-    /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did; beside
-    /// [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`] and [`PanelTabLook::Block`] tabs, in the strip's middle.
+    /// The drag band and Close stay at the end; a leading panel menu aligns vertically with Close.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
         let flow = craft_behavior::Flow::new(slot, cx.flow.is_rtl());
+        let (slot, flow) = if let Some(panel) = self.centered_close() {
+            let room = self.close_room(cx);
+            let (end, rest) = flow.take_end(room);
+            let width = (room - cx.tokens.space.gap.item).max(0.0);
+            let end = craft_behavior::Flow::new(end, cx.flow.is_rtl()).take_end(width).0;
+            let button = Rect::from_center_size(end.center(), Vec2::new(end.width(), width.min(slot.height())));
+            let _ = cx
+                .header_part(HeaderEdge::End, CLOSE, button)
+                .sense(Sense::CLICK | Sense::FOCUS)
+                .focusable()
+                .tooltip(Label::from(words.close_panel.fill(&[("name", panel.title.as_str())])));
+            (rest.rect(), rest)
+        } else {
+            (slot, flow)
+        };
         // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
-        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, grip_width(cx.tokens));
+        let edge = self.menu_edge();
+        let trailing_menu = if edge == HeaderEdge::End { self.menu_room(cx) } else { 0.0 };
+        let width = (slot.width() - trailing_menu).clamp(0.0, self.header_grip_width(cx.tokens));
         let (band, rest) = flow.take_start(width);
         let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
         let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
         if self.shows_menu_button() {
-            // An icon button is square: its side is the slot's room past the band and the gap.
-            let side = (slot.width() - width - cx.tokens.space.gap.item).max(0.0);
-            let end = rest.take_end(side).0;
-            let height = side.min(slot.height());
-            let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
-            let button = Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height));
+            let gap = cx.tokens.space.gap.item;
+            let button = if edge == HeaderEdge::Start {
+                let Some(start) = cx.header_slot(edge) else { return };
+                let side = (start.width() - gap).max(0.0);
+                let area = craft_behavior::Flow::new(start, cx.flow.is_rtl()).take_start(side).0;
+                Rect::from_center_size(area.center(), Vec2::new(area.width(), side.min(area.height())))
+            } else {
+                let side = (slot.width() - width - gap).max(0.0);
+                let end = rest.take_end(side).0;
+                let height = side.min(slot.height());
+                let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
+                Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height))
+            };
             let _ = cx
-                .header_part(HeaderEdge::End, MENU, button)
+                .header_part(edge, MENU, button)
                 .sense(Sense::CLICK | Sense::FOCUS)
                 .focusable()
                 .toggles("panel_menu")
@@ -613,6 +680,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let words = cx.words::<DockWords>();
         if cx.part_if_declared(GRIP).is_some() {
             access.node(GRIP, Role::BUTTON).name = Name::Text(words.move_group.fill(&[]));
+        }
+        if let Some(panel) = self.centered_close().filter(|_| cx.part_if_declared(CLOSE).is_some()) {
+            access.node(CLOSE, Role::BUTTON).name = Name::Text(words.close_panel.fill(&[("name", panel.title.as_str())]));
         }
         if cx.part_if_declared(MENU).is_some() {
             access.node(MENU, Role::BUTTON).name = Name::Text(words.panel_menu.as_str().to_owned());
@@ -651,11 +721,17 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         if cx.part_if_declared(MENU).is_some() {
             ui.face(MENU, self.menu_face(cx.words::<DockWords>().panel_menu.clone()));
         }
+        if let Some(panel) = self.centered_close().filter(|_| cx.part_if_declared(CLOSE).is_some()) {
+            ui.face(CLOSE, Self::close_face(panel, &cx.words::<DockWords>()));
+        }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.size = cx.rect.size();
+        if let Some(panel) = self.centered_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
+            self.reported.closed.push(panel.key);
+        }
         // A context request on a tab in the last pass opens the group menu at its point.
         let asked = std::mem::take(&mut cx.core.memory.shown::<MenuAsked>(sub(cx.core.id, MENU_ASKED)).0);
         if self.menu.is_some() {
@@ -749,8 +825,14 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     /// visible. The host's items count with the width the header last handed forward for them; before it has, they
     /// count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
-        let button = self.menu_room(cx);
-        let parts = HeaderParts::NONE.end(grip_width(cx.tokens) + button);
+        let menu = self.menu_room(cx);
+        let close = self.close_room(cx);
+        let band = self.header_grip_width(cx.tokens);
+        if self.menu_edge() == HeaderEdge::Start {
+            return HeaderParts::NONE.start(menu).end(band + close);
+        }
+        let button = menu + close;
+        let parts = HeaderParts::NONE.end(band + button);
         if self.titled {
             return parts;
         }
@@ -794,15 +876,23 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             .with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing.x = gap; // design: allow[style-mutation](the header lays its title cells with an egui layout and sets that layout's gap)
                 let shown = self.panels.as_slice().iter().find(|panel| panel.key == self.active);
-                if titled && let Some(panel) = shown {
-                    Text::new(panel.title.clone()).role(TypeRole::Title).show(ui);
-                    if let Some(document) = panel.documents.iter().find(|document| document.shown) {
-                        Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).show(ui);
+                let document = shown.and_then(|panel| panel.documents.iter().find(|document| document.shown));
+                let count = shown.and_then(|panel| panel.count).map(|count| env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
+                let title = |ui: &mut Ui, panel: &PanelTitle| {
+                    let elide = if self.centered_title { Elide::End } else { Elide::Off };
+                    Text::new(panel.title.clone()).role(TypeRole::Title).elide(elide).show(ui);
+                    if let Some(document) = document {
+                        Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).elide(elide).show(ui);
                     }
-                    if let Some(count) = panel.count {
-                        let count = env.format().integer(u64::try_from(count).unwrap_or(u64::MAX));
-                        Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                    if let Some(count) = &count {
+                        Text::new(count.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                     }
+                };
+                if titled
+                    && !self.centered_title
+                    && let Some(panel) = shown
+                {
+                    title(ui, panel);
                 }
                 if let Some(hook) = extra.as_mut() {
                     // The cursor moves past each item and the gap after it, so the distance it moves is the room the
@@ -813,9 +903,30 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     let took = if rtl { before.max.x - after.max.x } else { after.min.x - before.min.x };
                     layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took.max(0.0));
                 }
+                if self.centered_title
+                    && let Some(panel) = shown
+                {
+                    let mut room = Rect::from_x_y_ranges(ui.available_rect_before_wrap().x_range(), cx.rect.y_range());
+                    if room.is_positive() {
+                        let center = cx.rect.center().x;
+                        let half = (center - room.left()).min(room.right() - center);
+                        let proposal = Proposal::Width(room.width());
+                        let name_width = Text::new(panel.title.clone()).role(TypeRole::Title).measure_in(ui, proposal).x;
+                        let document_width =
+                            document.map_or(0.0, |document| gap + Text::new(document.label.clone()).role(TypeRole::Title).measure_in(ui, proposal).x);
+                        let count_width =
+                            count.as_ref().map_or(0.0, |count| gap + Text::new(count.clone()).role(TypeRole::Caption).measure_in(ui, proposal).x);
+                        // On a narrow panel, keep the full row for the title, document and count before eliding.
+                        if half > 0.0 && half * 2.0 >= name_width + document_width + count_width {
+                            room.min.x = center - half;
+                            room.max.x = center + half;
+                        }
+                        Row::new().fill_width().align(RowAlign::Center).show_at(ui, room, |ui, _| title(ui, panel));
+                    }
+                }
                 if titled {
                     let close_name = cx.words::<DockWords>().close_panel.clone();
-                    if let Some(panel) = shown.filter(|panel| self.closable && panel.closable) {
+                    if let Some(panel) = shown.filter(|panel| !self.centered_title && self.closable && panel.closable) {
                         let name = Label::from(close_name.fill(&[("name", panel.title.as_str())]));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if crate::contract::clicked(&IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name).show(ui)) {
