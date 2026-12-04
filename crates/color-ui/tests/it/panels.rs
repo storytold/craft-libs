@@ -1615,6 +1615,114 @@ fn a_swatch_table_cell_reports_its_colour_selects_on_click_and_shows_its_name() 
     assert!(fixture.texts().iter().any(|run| run.text == "Red"), "the pointer's rest on a cell shows its name");
 }
 
+/// Equal readouts remain distinct, with a field's own unit, value or dash. Each numbered sampler
+/// supplies its own pair, including a point for which colour sampling failed.
+#[trial]
+fn selected_info_readouts_replace_both_pointer_and_sampler_colors() {
+    use craft_color_ui::ui::{InfoColorRows, InfoMeasure, InfoPanel, InfoReadings, InfoSamplerRows, SamplerReadout};
+    let mut fixture = Fixture::new(|ui| {
+        let pair = |left: Option<&'static str>, right: Option<&'static str>| {
+            InfoColorRows::Columns([left, right].map(|v| vec![(Label::from("Opacity"), v.map(Label::from))]))
+        };
+        let pointers = pair(Some("50%"), Some("50%"));
+        let samplers = [
+            InfoSamplerRows { number: 4, position: ["11", "12"].map(Label::from), colors: pair(Some("100%"), Some("100%")) },
+            InfoSamplerRows { number: 7, position: ["21", "22"].map(Label::from), colors: pair(None, None) },
+        ];
+        let legacy = [(SamplerReadout::from_values(9, [1, 2], [5; 3], [0; 4]), ["1", "2"].map(Label::from))];
+        let readings = InfoReadings::new().document(Some([32, 48])).measure(Some(InfoMeasure::line("30°", "10 px"))).samplers(&legacy);
+        let _ = InfoPanel::new("Info", &readings).color_rows(&pointers, &samplers).show(ui);
+    });
+    fixture.room(Vec2::new(240.0, 650.0)).settle();
+    let tree = fixture.tree();
+    let values: Vec<_> = tree.keys().into_iter().filter(|&n| tree.name_of(n) == Some("Opacity")).filter_map(|n| tree.value_of(n)).collect();
+    for expected in ["50%", "100%", "–"] {
+        assert_eq!(values.iter().filter(|&&v| v == expected).count(), 2, "{expected}: {values:?}");
+    }
+    assert!(fixture.by_label("R").is_none() && fixture.by_label("C").is_none());
+    assert!(fixture.by_label("#9").is_none());
+    for label in ["30°", "10 px", "Doc: 32 x 48"] {
+        assert!(fixture.by_label(label).is_some(), "{label} remains visible");
+    }
+    let [pointer, first, value, second] = ["50%", "#4", "100%", "#7"].map(|name| run(&fixture, name));
+    assert!(pointer.bottom() <= first.top() && first.bottom() <= value.top() && value.bottom() <= second.top());
+}
+
+/// Named channels use the full column in a compact panel, including below a sampler position.
+/// Swapping which side has the long names preserves the requested first/second order.
+#[trial]
+fn stacked_info_readouts_keep_named_channels_and_units_in_order() {
+    use craft_color_ui::ui::{InfoColorRows, InfoPanel, InfoReadings, InfoSamplerRows};
+    let mut fixture = Fixture::new(|ui| {
+        const SPOT: &str = "Warm red spot ink with a very long name that exceeds the whole panel width";
+        let channel = |value| vec![(Label::from(SPOT), Some(Label::from(value))), (Label::from("Alpha"), Some(Label::from("9%")))];
+        let hue = |value| vec![(Label::from("H"), Some(Label::from(value)))];
+        let pointer = InfoColorRows::Stacked([channel("37%"), hue("210°")]);
+        let sampler =
+            InfoSamplerRows { number: 3, position: ["8", "9"].map(Label::from), colors: InfoColorRows::Stacked([hue("42°"), channel("81%")]) };
+        let readings = InfoReadings::new().document(Some([320, 240]));
+        let _ = InfoPanel::new("Info", &readings).color_rows(&pointer, &[sampler]).show(ui);
+    });
+    fixture.room(Vec2::new(220.0, 580.0)).settle();
+    let [ink, hue, point, other_hue, other_ink] = ["37%", "210°", "#3", "42°", "81%"].map(|name| run(&fixture, name));
+    assert!(ink.bottom() <= hue.top() && hue.bottom() <= point.top() && point.bottom() <= other_hue.top() && other_hue.bottom() <= other_ink.top());
+    let name = fixture.texts().iter().find(|r| r.text.starts_with("Warm red")).expect("the spot label").rect;
+    let alpha = run(&fixture, "Alpha");
+    let alpha_value = run(&fixture, "9%");
+    assert!(
+        name.y_range().intersects(ink.y_range()) && alpha.y_range().intersects(alpha_value.y_range()),
+        "each value stays on its channel row: {name:?} {ink:?} {alpha:?} {alpha_value:?}"
+    );
+    assert!(
+        fixture
+            .tree()
+            .keys()
+            .into_iter()
+            .any(|n| fixture.tree().name_of(n).is_some_and(|s| s.ends_with("whole panel width")) && fixture.tree().value_of(n) == Some("37%"))
+    );
+    assert!(name.right() < ink.left() && ink.right() <= 220.0 && other_ink.right() <= 220.0);
+    assert!((alpha_value.right() - ink.right()).abs() < 1.0, "values align at the trailing edge: {alpha_value:?} {ink:?}");
+}
+
+/// Legacy callers keep the labelled RGB and CMYK values of the sampler, independent of the pointer.
+#[trial]
+fn default_info_sampler_keeps_its_rgb_and_percentages() {
+    use craft_color_ui::ui::{InfoPanel, InfoReadings, SamplerReadout};
+    let mut fixture = Fixture::new(|ui| {
+        let samplers = [(SamplerReadout::from_values(5, [4, 8], [123, 32, 240], [12, 34, 56, 78]), ["4", "8"].map(Label::from))];
+        let readings = InfoReadings::new().document(Some([32, 48])).samplers(&samplers);
+        let _ = InfoPanel::new("Info", &readings).show(ui);
+    });
+    fixture.room(Vec2::new(240.0, 600.0)).settle();
+    let tree = fixture.tree();
+    for (name, value) in [("R", "123"), ("G", "32"), ("B", "240"), ("C", "12%"), ("M", "34%"), ("Y", "56%"), ("K", "78%")] {
+        assert!(tree.keys().into_iter().any(|n| tree.name_of(n) == Some(name) && tree.value_of(n) == Some(value)), "{name} {value}");
+    }
+}
+
+/// A localized value has the same spelling in the read-only field node and the painted text.
+#[trial]
+fn info_fields_expose_translated_values() {
+    use craft_color_ui::ui::{InfoColorRows, InfoPanel, InfoReadings};
+    use craft_host::{AppInfo, Host, InlineJobs};
+    use craft_ui::runtime::env::Word;
+    use std::sync::Arc;
+    let (catalog, errors) = craft_i18n::I18n::from_owned([("de".into(), "\tUnavailable\tFehlt\n".into(), String::new())], &["de"]);
+    assert!(errors.is_empty(), "{errors:?}");
+    let lang = catalog.from_code("de").expect("the installed German catalog");
+    let host = Host::builder(AppInfo { id: "test", name: "Test", version: "0" }).i18n(Arc::new(catalog)).jobs(Arc::new(InlineJobs)).build();
+    let mut fixture = Fixture::new(|ui| {
+        let fields = vec![(Label::from("Status"), Some(Word::plain("Unavailable").into()))];
+        let colors = InfoColorRows::Columns([fields, vec![]]);
+        let readings = InfoReadings::new().document(Some([32, 32]));
+        let _ = InfoPanel::new("Info", &readings).color_rows(&colors, &[]).show(ui);
+    });
+    fixture.host(Arc::new(host.with_lang(lang))).settle();
+    assert!(fixture.texts().iter().any(|r| r.text == "Fehlt"));
+    let tree = fixture.tree();
+    assert!(tree.keys().into_iter().any(|n| tree.name_of(n) == Some("Status") && tree.value_of(n) == Some("Fehlt")));
+}
+
 /// Whether the Info panel over `measure` shows each of the names "A", "L", "L1", "L2".
 fn measure_names(measure: Option<craft_color_ui::ui::InfoMeasure>) -> [bool; 4] {
     let mut fixture = Fixture::new(move |ui| {
