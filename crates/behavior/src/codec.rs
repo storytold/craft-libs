@@ -357,6 +357,19 @@ impl NumberCodec {
         self
     }
 
+    /// Read only ASCII digits, minus signs and the reader's decimal separator. Other characters
+    /// are discarded before parsing one absolute number. For example, `"a7%"` reads as 7 and
+    /// `"33.6"` reads as 336 with a decimal comma. A malformed result is rejected.
+    /// This policy applies to parsing and leaves the field's typing filter and formatting intact.
+    pub fn filtered_decimal(self) -> Self {
+        let decimal = self.reader.decimal_separator();
+        self.parse_with(move |text| {
+            let allowed = |&c: &char| c.is_ascii_digit() || c == '-' || c == decimal;
+            let kept: String = text.chars().filter(allowed).map(|c| if c == decimal { '.' } else { c }).collect();
+            kept.parse().ok()
+        })
+    }
+
     fn parse_builtin(&self, trimmed: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         if self.zoom {
             return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));
