@@ -36,7 +36,7 @@ use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::missing::{DocumentFont, FontStatus, MissingFontsWords, document_fonts};
+use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
@@ -898,15 +898,17 @@ impl<'a> FontPicker<'a> {
         all
     }
 
+    /// The replacement face when `family` is missing from the ready catalog and no host row is shown.
+    fn missing_face(&self, family: &str) -> Option<&'a str> {
+        let face = self.shown_as.filter(|_| !family.is_empty() && self.catalog.is_ready() && self.host_name().is_none())?;
+        self.catalog.resolve(family, "").is_none().then_some(face)
+    }
+
     /// The note for `family` when it is shown in another face because the catalog lacks it, by the rule the Missing
     /// Fonts dialog uses: the missing-font sentence, then the advice the host chose. A host row shown as the value
     /// has none.
     fn missing_note(&self, family: &str, words: &MissingFontsWords) -> Option<Label> {
-        let face = self.shown_as.filter(|_| self.catalog.is_ready() && self.host_name().is_none())?;
-        let status = document_fonts(self.catalog, &[DocumentFont::new(family, "", None)]).into_iter().next()?.status;
-        if status != FontStatus::Missing {
-            return None;
-        }
+        let face = self.missing_face(family)?;
         let mut note = words.shown_as.fill(&[("family", family), ("face", face)]);
         if self.advice == MissingAdvice::AddFont {
             note.push(' ');
@@ -1039,12 +1041,16 @@ impl Component for FontPicker<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
-        let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
-        let widest = if compact { Vec2::new(cx.tokens.size.length.short, widest.y) } else { widest };
+        let widest = if compact {
+            let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
+            Vec2::new(cx.tokens.size.length.short, height)
+        } else {
+            [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max)
+        };
         let name = cx.words::<FontPickerWords>().list.clone();
-        let note = self.missing_note(current, &cx.words::<MissingFontsWords>());
-        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, note.is_some(), cx.env.get())), widest.y)
+        let has_note = self.missing_face(current).is_some();
+        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get())), widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1210,7 +1216,7 @@ impl Component for FontPicker<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let name = cx.words::<FontPickerWords>().list.clone();
         let family = cx.value().cloned().unwrap_or_default();
-        let missing = self.missing_note(&family, &cx.words::<MissingFontsWords>()).is_some();
+        let missing = self.missing_face(&family).is_some();
         let trailing = Self::trailing(name.clone(), missing, cx.env.get());
         let placed = place(cx.content_rect, &cx.style.field, &[], &trailing, cx.env.direction().is_rtl());
         if let (true, Some(at)) = (missing, placed.trailing.first()) {
