@@ -235,7 +235,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
-    /// Keep typed numbers in the draft until the field commits.
+    /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
     #[prop]
     commit_typed: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
@@ -453,13 +453,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn scrub_by_label(mut self) -> Self {
         self.scrub = true;
-        self
-    }
-
-    /// Apply typed numbers when text commits. Scrubbing, sliders and steps still edit as they move.
-    #[must_use]
-    pub fn commit_typed(mut self) -> Self {
-        self.commit_typed = true;
         self
     }
 
