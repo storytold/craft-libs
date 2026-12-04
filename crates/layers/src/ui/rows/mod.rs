@@ -11,6 +11,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::text::NumberField;
 use egui::{Response, Ui};
 
@@ -84,7 +85,8 @@ craft_ui::words! {
 ///   a reason; the locks stay.
 /// - **Values**: the app passes its value back each pass; a field shows the value it is given.
 /// - **Keyboard**: each control is a Tab stop; the fields take arrows (with Shift by 10) and
-///   typing; Escape during a scrub cancels it.
+///   typing; Escape during a scrub cancels it. While both fields are editable and shown, Tab and Shift+Tab in
+///   Opacity or Fill commit it and move to the other field with its whole value selected.
 #[must_use = "show the rows with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct BlendRows<'a> {
@@ -131,6 +133,17 @@ impl<'a> BlendRows<'a> {
         let editable = live && props.editable;
         let no_layer = words.no_layer.clone();
         let unavailable = if live { words.background.clone() } else { no_layer.clone() };
+        // Tab and Shift+Tab in Opacity or Fill move to the other of the two, its whole value selected:
+        // the pair is a cycle of its own. The field that Tab leaves for is focused in the next pass, so a Tab in Fill
+        // reaches Opacity, drawn before it.
+        let cycles = editable && locks;
+        let pending = ui.make_persistent_id("blendRows.percentTab");
+        let next = ui.data_mut(|data| {
+            let next = data.get_temp::<Percent>(pending);
+            data.remove::<Percent>(pending);
+            next
+        });
+        let mut tabbed = None;
 
         let mut events = Vec::new();
         let block = Stack::new().fill_width().show(ui, |ui, _| {
@@ -147,7 +160,11 @@ impl<'a> BlendRows<'a> {
                     .show(ui);
                 events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
                 let caption = words.opacity.clone();
-                events.extend(percent_field(ui, &caption, props.opacity, editable, &unavailable).into_iter().map(LayerPropertyEdit::Opacity));
+                let shown = percent_field(ui, &caption, props.opacity, editable, &unavailable, cycles.then_some(next == Some(Percent::Opacity)));
+                events.extend(shown.edit.into_iter().map(LayerPropertyEdit::Opacity));
+                if shown.tabbed {
+                    tabbed = Some(Percent::Fill);
+                }
             });
             if !locks {
                 return;
@@ -184,26 +201,57 @@ impl<'a> BlendRows<'a> {
                     });
                 });
                 let caption = words.fill.clone();
-                events.extend(percent_field(ui, &caption, props.fill, editable, &unavailable).into_iter().map(LayerPropertyEdit::Fill));
+                let shown = percent_field(ui, &caption, props.fill, editable, &unavailable, cycles.then_some(next == Some(Percent::Fill)));
+                events.extend(shown.edit.into_iter().map(LayerPropertyEdit::Fill));
+                if shown.tabbed {
+                    tabbed = Some(Percent::Opacity);
+                }
             });
         });
+        if let Some(to) = tabbed {
+            ui.data_mut(|data| data.insert_temp(pending, to));
+            ui.ctx().request_repaint();
+        }
         BlendRowsOutput { response: block.output, events }
     }
 }
 
-/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it; returns its edits.
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
-    let mut edit = EditEvents::new();
+/// One of the two percent fields that Tab cycles between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Percent {
+    Opacity,
+    Fill,
+}
+
+/// What [`percent_field`] returns.
+struct PercentShown {
+    /// The field's edits.
+    edit: EditEvents<f64>,
+    /// Tab or Shift+Tab was pressed in the field, which kept the focus for the caller to move.
+    tabbed: bool,
+}
+
+/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it; returns its edits. With `cycle` the field
+/// reports Tab instead of moving focus along the panel, and `Some(true)` takes the focus with the whole value selected.
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label, cycle: Option<bool>) -> PercentShown {
+    let mut shown = PercentShown { edit: EditEvents::new(), tabbed: false };
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-        let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
+        let mut field = NumberField::new(caption.clone(), Bind::given(Some(value)))
             .range(0.0..=100.0)
             .unit_kind(UnitKind::Percent)
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
-            .tooltip(TooltipSpec::new(caption.clone()).disabled_text(reason.clone()))
-            .show(ui);
-        edit = field.edit.events.map(|typed| typed.unwrap_or(value));
+            .tooltip(TooltipSpec::new(caption.clone()).disabled_text(reason.clone()));
+        if let Some(arrives) = cycle {
+            field = field.tab_reports();
+            if arrives {
+                field = field.select_all(true).request_focus(FocusRequest::Take);
+            }
+        }
+        let field = field.show(ui);
+        shown.tabbed = field.edit.tab.is_some();
+        shown.edit = field.edit.events.map(|typed| typed.unwrap_or(value));
     });
-    edit
+    shown
 }
