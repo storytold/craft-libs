@@ -109,3 +109,21 @@ fn a_page_start_stays_on_the_list_after_an_edited_frame() {
     assert!(style_of("Alpha").contains("style:master-page-name"), "the list lost its page start: {saved}");
     assert!(!style_of("Edited Badge").contains("style:master-page-name"), "the text box took the page start: {saved}");
 }
+
+#[test]
+fn a_frame_inside_the_first_item_is_written_once_when_another_item_is_edited() {
+    let frame = r#"<draw:frame draw:name="Badge" text:anchor-type="page" text:anchor-page-number="1" svg:x="1cm" svg:y="1cm" svg:width="2cm" svg:height="1cm"><draw:text-box><text:p>Badge</text:p></draw:text-box></draw:frame>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"><office:automatic-styles><text:list-style style:name="Steps"><text:list-level-style-number text:level="1" style:num-format="1"/></text:list-style></office:automatic-styles><office:body><office:text><text:list text:style-name="Steps"><text:list-item><text:p>{frame}Alpha</text:p></text:list-item><text:list-item><text:p>Beta</text:p></text:list-item></text:list></office:text></office:body></office:document-content>"#
+    );
+    let mut doc = import(&package(&content, None)).unwrap();
+    let second = doc.body.iter().position(|b| b.as_para().is_some_and(|p| p.text == "Beta")).unwrap();
+    doc.insert_text(&craft_wordmodel::Pos::body(second, 0), "Edited ", &Default::default()).unwrap();
+    let saved = content_of(&export(&doc).unwrap());
+    assert!(saved.contains("Alpha") && saved.contains("Edited Beta"), "{saved}");
+    assert_eq!(saved.matches("<draw:frame").count(), 1, "the frame is written once: {saved}");
+    // With the page numbering changed too, the item is written from the model.
+    doc.last_section.page_num_start = Some(3);
+    let saved = content_of(&export(&doc).unwrap());
+    assert_eq!(saved.matches("<draw:frame").count(), 1, "the frame is written once: {saved}");
+}

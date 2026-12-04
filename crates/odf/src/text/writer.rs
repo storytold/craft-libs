@@ -826,8 +826,11 @@ impl Writer {
             && let Some(xml) = q.kept.as_deref()
         {
             let lead = super::kept::leading_drawings(xml);
+            // Its drawings, if any, stood inside its paragraph: they stay there.
+            if lead == 0 {
+                return None;
+            }
             if let (Some(before), Some(rest)) = (xml.get(..lead), xml.get(lead..))
-                && lead > 0
                 && self.kept_markup(before, out)
             {
                 // Its model's inlines hold them too, for the item written from the model.
@@ -845,7 +848,8 @@ impl Writer {
         let start = self.master.take();
         self.plain_inlines(q.inlines.get(..n).unwrap_or(&[]), out);
         self.master = start;
-        Some(Para { inlines: q.inlines.get(n..).unwrap_or(&[]).to_vec(), ..q.clone() })
+        // Its markup kept as read, if any, still holds the drawings just written.
+        Some(Para { kept: None, inlines: q.inlines.get(n..).unwrap_or(&[]).to_vec(), ..q.clone() })
     }
 
     /// Paragraph `p` (`chain`: the paragraphs a tracked deletion joins it to) with the sections
