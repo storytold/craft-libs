@@ -3035,3 +3035,60 @@ fn job_cards_stand_apart() {
     let (upper, lower) = (card(first), card(second));
     assert!(upper.bottom() + 1.0 < lower.top(), "the cards stand apart: {upper:?} over {lower:?}");
 }
+
+/// FilmCraft's log lists (`LogListLook::Plain`) lay their rows straight on the panel: no fill lies under the whole event
+/// or findings list, where the default look lays each on its sunken well.
+#[trial]
+fn plain_log_lists_lay_their_rows_on_the_panel_with_no_well() {
+    use craft_ui::contract::Role;
+    use craft_ui::list::{EventList, FindingsList, LogListLook};
+    fn rect_fills(shapes: &[egui::Shape], out: &mut Vec<egui::Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 => out.push(rect.rect),
+                egui::Shape::Vec(inner) => rect_fills(inner, out),
+                _ => {}
+            }
+        }
+    }
+    // The fills that cover a list whole and stay inside it: its well. A row's stripe is one row tall; the room around
+    // the list is larger than it.
+    let wells = |look: LogListLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let keys = [0_u64, 1];
+                    let source = keyed(&keys, |key: &u64| *key);
+                    ui.allocate_ui(Vec2::new(200.0, 120.0), |ui| {
+                        let _ = EventList::new("Events").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+                    });
+                    ui.allocate_ui(Vec2::new(200.0, 120.0), |ui| {
+                        let _ = FindingsList::new("Findings").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+                    });
+                },
+            );
+        });
+        fixture.settle();
+        let mut fills = Vec::new();
+        rect_fills(&fixture.frame_shapes(), &mut fills);
+        let lists: Vec<egui::Rect> = fixture.by_role(Role::LIST).into_iter().map(|node| node.rect).collect();
+        assert_eq!(lists.len(), 2, "both lists show");
+        lists
+            .iter()
+            .map(|list| {
+                fills
+                    .iter()
+                    .filter(|fill| list.expand(0.5).contains_rect(**fill) && fill.width() > list.width() - 2.0 && fill.height() > list.height() - 2.0)
+                    .count()
+            })
+            .collect::<Vec<_>>()
+    };
+    let well = wells(LogListLook::Well);
+    assert!(well.iter().all(|count| *count > 0), "the default look lays each list on a well: {well:?}");
+    let plain = wells(LogListLook::Plain);
+    assert!(plain.iter().all(|count| *count == 0), "the plain look lays no well under either list: {plain:?}");
+}
