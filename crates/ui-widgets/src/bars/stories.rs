@@ -340,6 +340,30 @@ fn status_progress_with_time_left(ui: &mut Ui, _: &mut StoryData) -> StoryOutput
     .into()
 }
 
+/// The same export under `StatusProgressLayout::Caption`: the name, percentage and time left read as one caption
+/// before the bar, FilmCraft's job status.
+#[story(StatusProgress, covers = [], drive = Drive::Never)]
+fn status_progress_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_width(STATUS_WIDTH.min(ui.available_width()));
+        crate::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(super::StatusProgressLayout::Caption);
+            },
+            |ui| {
+                Bar::new("Status", BarKind::Status)
+                    .trailing(|ui, _| {
+                        StatusProgress::new("Exporting…", Some(0.4)).remaining(Some(std::time::Duration::from_secs(95))).cancel("Cancel").show(ui);
+                    })
+                    .show(ui, |_, _| {})
+                    .output
+            },
+        )
+    })
+    .into()
+}
+
 #[story(BarItems, covers = [Default], drive = Drive::Never)]
 fn bar_items(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let labelled = items().into_iter().map(|item| item.display(ItemDisplay::IconText)).take(2);

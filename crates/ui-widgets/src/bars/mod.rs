@@ -19,6 +19,6 @@ pub use constraint_fields::{ConstraintFields, ConstraintFieldsOutput};
 pub use craft_behavior::fit::FitKeep;
 pub use items::{BarItem, BarItems, BarItemsOutput, BarItemsStyle, ItemDisplay, MoreMenu};
 pub use lead::{BarHome, BarTool, BarToolOutput};
-pub use status::{StatusMessage, StatusProgress, StatusProgressOutput};
+pub use status::{StatusMessage, StatusProgress, StatusProgressLayout, StatusProgressOutput};
 pub use status_readout::{StatusItem, StatusReadout, StatusReadoutOutput, StatusValues};
 pub use words::BarWords;
