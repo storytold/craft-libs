@@ -891,6 +891,8 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
         }
         0x023E => {
+            // Scl and Pane follow their own Window2: a later window does not inherit them, even a truncated one.
+            (st.scl, st.pane) = (None, None);
             let flags = if c.remaining() >= WINDOW2_MIN_LEN { c.u16().ok() } else { None };
             let Some(flags) = flags else { return Ok(()) };
             let on = |bit: u16| flags & bit != 0;
@@ -904,8 +906,6 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 freeze: None,
             });
             st.win_frozen = on(0x0008);
-            // Scl and Pane follow their own Window2: a later window does not inherit them.
-            (st.scl, st.pane) = (None, None);
         }
         // Scl: the zoom as a numerator and a denominator.
         0x00A0 if c.remaining() >= 4 => st.scl = Some((c.u16()?, c.u16()?)),

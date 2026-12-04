@@ -56,3 +56,10 @@ fn a_second_window_does_not_inherit_the_first_ones_zoom_or_split() {
     let v = view_of(&[window2(0), scl(3, 2), pane(2, 3), window2(FROZEN)]).unwrap();
     assert_eq!((v.zoom, v.freeze), (None, None));
 }
+
+#[test]
+fn a_truncated_window_does_not_keep_the_zoom_or_split_of_the_one_before() {
+    let short_window = rec(0x023E, &u16s(&[FROZEN | 0x0002, 0]));
+    let v = view_of(&[window2(FROZEN), scl(3, 2), pane(2, 3), short_window]).map(|v| (v.zoom, v.freeze));
+    assert_eq!(v, Some((None, None)));
+}
