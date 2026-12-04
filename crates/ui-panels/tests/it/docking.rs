@@ -6,7 +6,7 @@ use craft_behavior::dock::{Layout, Node, PanelPlace, Permissions, SplitSize, Wor
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::FrameRules;
-use craft_ui::docking::{DockCommands, DockScene, DockSizes, FloatSpace, actions};
+use craft_ui::docking::{DockCommands, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, actions, dock_states, move_actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::style::{tokens, with_cx};
@@ -28,10 +28,14 @@ fn workspace() -> Workspace<usize> {
     Workspace::new(Layout::new(Some(root), Vec::new()))
 }
 
+fn space() -> FloatSpace<usize> {
+    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
+    FloatSpace::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 825.0)), &sizes)
+}
+
 /// Runs `command` on Library's tab menu as the dock does: over the workspace's layout and floated records.
 fn run(workspace: &mut Workspace<usize>, command: DockCommands) {
-    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
-    let space = FloatSpace::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 825.0)), &sizes);
+    let space = space();
     let actions = {
         let scene = DockScene::new(workspace.layout(), &space, false, &allow).floated(workspace.floated());
         actions(&scene, command, &LIBRARY).expect("the command applies to Library")
@@ -112,4 +116,27 @@ fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     run(&mut workspace, DockCommands::DockPanel);
     assert_eq!(workspace.layout().root, docked.root, "Library is back below Explorer in its own frame, at the split size it had");
     assert!(workspace.layout().floating.is_empty(), "its window closes");
+}
+
+/// Whether Library's tab menu offers Float and Float Tab Group.
+fn floats_offered(workspace: &Workspace<usize>) -> (bool, bool) {
+    let space = space();
+    let states = dock_states(&DockScene::new(workspace.layout(), &space, false, &allow), &LIBRARY);
+    let enabled = |command| states.iter().any(|(c, state)| *c == command && state.is_enabled());
+    (enabled(DockCommands::FloatPanel), enabled(DockCommands::FloatGroup))
+}
+
+#[trial]
+fn float_is_off_for_a_panel_or_group_that_floats_alone_in_its_window() {
+    let mut workspace = workspace();
+    assert_eq!(floats_offered(&workspace), (true, true), "a docked panel and its group float");
+    run(&mut workspace, DockCommands::FloatPanel);
+    assert_eq!(floats_offered(&workspace), (false, false), "Library already floats alone in its window");
+    let joins = {
+        let space = space();
+        let scene = DockScene::new(workspace.layout(), &space, false, &allow);
+        move_actions(&scene, &DragUnit::Panel(EXPLORER), DockTo::tabs(LIBRARY, None)).expect("Explorer joins Library's tabs")
+    };
+    workspace.apply_all(joins, false, allow).expect("the workspace takes the move");
+    assert_eq!(floats_offered(&workspace), (true, false), "Library can leave its group, but the group is the whole window");
 }
