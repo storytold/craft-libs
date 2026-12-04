@@ -28,7 +28,7 @@ pub(crate) fn open_url(ctx: &Context, url: &str, new_tab: bool) {
         }
         return;
     }
-    ctx.open_url(if new_tab { egui::OpenUrl::new_tab(url) } else { egui::OpenUrl::same_tab(url) });
+    super::root::open_url(ctx, url, new_tab);
 }
 
 fn egui_icon(icon: CursorIcon) -> egui::CursorIcon {

@@ -17,6 +17,10 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+/// Identity of one context's pass state, without a reference back to egui's context.
+#[derive(Clone, Default)]
+pub(crate) struct ContextOwner(Arc<()>);
+
 /// A service the pipeline touches on every run: a field of [`PassState`].
 pub(crate) trait PassLocal: Sized + 'static {
     fn cell(state: &PassState) -> &RefCell<Self>;
@@ -31,6 +35,7 @@ macro_rules! pass_state {
         /// The pass-local services of one context, one cell each, so two of them may be borrowed at once.
         #[derive(Default)]
         pub(crate) struct PassState {
+            owner: ContextOwner,
             $($(#[$service_attr])* $service: RefCell<$service_ty>,)*
             $($record: RefCell<PerViewport<$record_ty>>,)*
             $($stamped: RefCell<PerViewport<Stamped<$stamped_ty>>>,)*
@@ -216,6 +221,26 @@ pub(crate) fn in_component_tree() -> bool {
 
 fn bound(ctx: &Context) -> bool {
     RUNNING.is_set() && RUNNING.with(|entry| entry.ctx == *ctx)
+}
+
+/// Gives an environment its context's identity, not ownership of the context.
+pub(crate) fn context_owner(ctx: &Context) -> ContextOwner {
+    with_state(ctx, |state| state.owner.clone())
+}
+
+/// Routes a detached environment's read to its context on this thread, if held here. An unrelated nested context
+/// is never a substitute. The caller only records the read; it must not start or end a pass here.
+pub(crate) fn with_held_context(owner: &ContextOwner, read: impl FnOnce(&Context)) {
+    let ours = |entry: &Held| Arc::ptr_eq(&owner.0, &entry.state.owner.0);
+    if RUNNING.is_set() && RUNNING.with(ours) {
+        RUNNING.with(|entry| read(&entry.ctx));
+    } else {
+        HELD.with(|held| {
+            if let Some(entry) = held.borrow().entries.iter().find(|entry| ours(entry)) {
+                read(&entry.ctx);
+            }
+        });
+    }
 }
 
 /// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
@@ -437,8 +462,10 @@ fn park(held: Held) {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod binding_tests {
-    use super::{PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
+    use super::{Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
+    use crate::runtime::egui::memory::Service;
     use crate::runtime::frame::PassFacts;
+    use crate::runtime::windows::WindowHost;
     use crate::testing::trial;
     use egui::{Context, ViewportId};
 
@@ -505,5 +532,21 @@ pub(crate) mod binding_tests {
         end_running(&outer);
         release(&outer);
         assert!(running(&outer).is_none());
+    }
+
+    /// A timed wake from a thread that runs no pass of the context (the control server's `WindowHost::repaint_in`, as
+    /// an app starts) leaves the context's state with the pass that holds it: the runtime's records live in the pass
+    /// state, so only the pass's thread may touch them.
+    #[trial]
+    fn a_record_first_used_off_the_pass_thread_leaves_the_state_with_the_pass() {
+        let ctx = Context::default();
+        hold(&ctx);
+        let held = address(&ctx);
+        let other = ctx.clone();
+        let woke = std::thread::spawn(move || WindowHost::of(&other).repaint_in(ViewportId::ROOT, 0.5)).join();
+        assert!(woke.is_ok(), "the other thread's wake returns");
+        assert!(Service::<Parked>::run(&ctx, |parked| parked.0.is_none()), "nothing went back to the context meanwhile");
+        assert_eq!(address(&ctx), held, "the pass's thread still holds its state");
+        release(&ctx);
     }
 }

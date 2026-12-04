@@ -138,6 +138,11 @@ pub fn allocate(ui: &mut Ui, size: Vec2) -> egui::Rect {
     crate::runtime::egui::alloc::space(ui, size)
 }
 
+/// The owner of scrolling and document focus inherited by a component from its containing body.
+pub fn scroll_owner(env: &crate::runtime::env::EnvView<'_>) -> Option<Id> {
+    env.scroll_owner()
+}
+
 /// The innermost scroll area `ui` lays content out for, as the area keys its scroll state.
 pub fn scroll_area(ui: &Ui) -> Option<Id> {
     crate::runtime::env::Env::of(ui).view().lazy_view().map(|view| view.owner)
