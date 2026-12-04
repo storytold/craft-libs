@@ -52,6 +52,19 @@ pub enum NamedPresetCommands {
     Delete,
 }
 
+/// How a [`NamedPresetRow`]'s picker names a built-in preset. An app sets it once at its root (`RootEnv::values`).
+/// Either way a built-in preset cannot be renamed or deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum BuiltInMark {
+    /// "(built-in)" after its name.
+    #[default]
+    Tagged,
+    /// Its name alone, as a user preset's: FilmCraft's preset menus.
+    Untagged,
+}
+
 /// How a [`NamedPresetRow`] lays out its commands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -232,7 +245,8 @@ enum Ask {
 /// - **Prompt.** New opens the name field, focused, with the suggestion; Rename opens it with the current name. The host's
 ///   `check_name` refuses a name, and the message shows through the field. A name equal to the current name, ignoring
 ///   case, is no clash with itself, and the same name changes nothing.
-/// - **Built-in presets.** `built_in` presets show "(built-in)" after their name and cannot be renamed or deleted.
+/// - **Built-in presets.** `built_in` presets cannot be renamed or deleted, and show "(built-in)" after their name
+///   unless the scope's [`BuiltInMark`] is `Untagged`.
 /// - **Files.** `files` adds its Load, Replace and Save entries.
 /// - **Style.** `Buttons` (the default) puts the file entries and New… as buttons after the picker, with Rename… and
 ///   Delete as the picker's context menu; `Menu` puts them all in one "Manage presets" menu; `Icons` puts Save and
@@ -295,6 +309,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let common = env.words::<CommonWords>();
+        let mark = env.get::<BuiltInMark>();
         let kept = picker.preset_source().rows(ui.ctx(), &env);
         let rows = kept.as_slice();
         let is_built_in = |key: &K| built_in.as_ref().is_some_and(|test| test.passes(key));
@@ -316,6 +331,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             let current = held.as_ref().and_then(|key| rows.iter().find(|row| !row.is_group() && row.key == *key));
             let user = current.filter(|row| !is_built_in(&row.key));
             if let Some(row) = current.filter(|row| is_built_in(&row.key))
+                && mark == BuiltInMark::Tagged
                 && let Some(shown) = picker.take()
             {
                 picker = Some(shown.display_name(words.built_in.fill(&[("name", row.label.as_str())])));

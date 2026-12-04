@@ -24,7 +24,7 @@ pub use kbd::{ChordWrite, Kbd, KbdStyle};
 pub use picture::{Picture, PictureSize, PictureStyle};
 pub use progress::{Progress, ProgressStyle, bar_track};
 pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
-pub use status_card::{StatusCard, StatusCardStyle};
+pub use status_card::{StatusCard, StatusCardStyle, StatusCardTitleSize};
 pub use target_mark::{TargetMark, TargetMarkStyle};
 pub use text::{Elide, Shade, Text, TextStyle, grown_role};
 pub use words::DisplayWords;

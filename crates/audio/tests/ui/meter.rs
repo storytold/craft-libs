@@ -192,3 +192,69 @@ fn a_level_shows_its_share_in_its_zones_and_a_hot_peak_turns_bad() {
     let silent = painted(&mut fixture);
     assert!(silent.len() < warm.len(), "a non-finite level leaves its zones empty");
 }
+
+/// A scale takes the room its own labels need: a bridge whose range ends at -57 keeps its scale narrower than one whose
+/// labels run to -100.
+#[trial]
+fn a_bridge_keeps_its_scale_while_its_own_labels_fit() {
+    let narrowest = |range: std::ops::RangeInclusive<f32>| {
+        let width = Rc::new(Cell::new(200.0_f32));
+        let shown = width.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            MeterBridge::new("Meters", &CHANNELS[..2])
+                .scale(MeterScale { range: range.clone(), steps: &[3.0, 6.0, 12.0, 24.0, 48.0], side: ScaleSide::End })
+                .automation_key("meters")
+                .show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(shown.get(), 400.0)));
+        });
+        fixture.room(vec2(300.0, 450.0));
+        let narrowest = (10..=200)
+            .rev()
+            .map(|w| w as f32)
+            .take_while(|w| {
+                width.set(*w);
+                fixture.frame(Vec::new());
+                !fixture.tree().find_key("meters.scale").is_empty()
+            })
+            .last()
+            .expect("a wide bridge shows its scale");
+        width.set(narrowest);
+        fixture.frame(Vec::new());
+        let cut: Vec<&str> = fixture.texts().iter().filter(|text| text.elided).map(|text| text.text.as_str()).collect();
+        assert!(cut.is_empty(), "every scale label it keeps is whole: {cut:?}");
+        narrowest
+    };
+    assert!(narrowest(-57.0..=0.0) < narrowest(-100.0..=0.0), "two-digit labels keep the scale at a narrower width");
+}
+
+/// The ink of the painted text run whose text starts with `start`.
+fn ink_of(shapes: &[Shape], start: &str) -> Option<Color32> {
+    shapes.iter().find_map(|shape| match shape {
+        Shape::Vec(shapes) => ink_of(shapes, start),
+        Shape::Text(text) if text.galley.text().starts_with(start) => {
+            let vertex = text.galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter()).map(|vertex| vertex.color).next();
+            Some(text.override_text_color.or(vertex.filter(|color| *color != Color32::PLACEHOLDER)).unwrap_or(text.fallback_color))
+        }
+        _ => None,
+    })
+}
+
+/// A true peak over the readout's danger line reads in a red ink on the panel, apart from the plain readout rows; one
+/// under it reads as they do.
+#[trial]
+fn a_true_peak_over_its_limit_reads_red_on_the_panel() {
+    let ink = |true_peak: f64| {
+        let mut fixture = Fixture::new(move |ui| {
+            MeterBridge::new("Meters", &CHANNELS[..2])
+                .readout(LoudnessReadout { momentary: -18.0, short_term: -19.0, integrated: -20.0, true_peak, true_peak_danger: -1.0 })
+                .show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(220.0, 400.0)));
+        });
+        fixture.room(vec2(300.0, 450.0));
+        let shapes = fixture.frame_shapes();
+        (ink_of(&shapes, &format!("{true_peak:.1}")).expect("the true peak is shown"), ink_of(&shapes, "-18.0").expect("the momentary row"))
+    };
+    let (under, plain) = ink(-2.0);
+    assert_eq!(under, plain, "a true peak under the limit reads as the other rows");
+    let (over, plain) = ink(-0.4);
+    assert_ne!(over, plain, "a true peak over the limit stands apart");
+    assert!(over.r() > over.g() && over.r() > over.b(), "and reads red: {over:?}");
+}

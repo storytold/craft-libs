@@ -3,8 +3,9 @@
 
 use craft_ui::contract::{Bind, Role, ShowContainer as _};
 use craft_ui::dialog::Dialog;
+use craft_ui::runtime::env::with_env;
 use craft_ui::patterns::presets::{
-    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetPicker, PresetRow,
+    BuiltInMark, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetPicker, PresetRow,
     PresetSource, PresetState,
 };
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -129,6 +130,35 @@ fn the_file_entries_of_a_row_inside_a_modal_dialog_stay_enabled() {
         events.iter().any(|event| matches!(event, NamedPresetEvent::File(PresetFileRequest::Open { replace: false, .. }))),
         "Load… inside the dialog asks to open a file: {events:?}"
     );
+}
+
+/// An untagged scope names a built-in pick as a user preset's name is named, and still keeps it from being deleted;
+/// the default scope tags it.
+#[trial]
+fn an_untagged_scope_names_a_built_in_pick_alone_and_keeps_it() {
+    for mark in [BuiltInMark::Tagged, BuiltInMark::Untagged] {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(LINEAR, "Linear", 0), PresetRow::item(MINE, "Mine", 0)]));
+        let mut value = Some(LINEAR);
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(mark);
+                },
+                |ui| {
+                    let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
+                    let _ = NamedPresetRow::new("Contour preset", picker).style(NamedPresetStyle::Icons).built_in(|key| *key == LINEAR).show(ui);
+                },
+            );
+        });
+        fixture.settle();
+        let tagged = fixture.texts().iter().any(|painted| painted.text.contains("Linear") && painted.text.contains("built-in"));
+        assert_eq!(tagged, mark == BuiltInMark::Tagged, "{mark:?}: the built-in pick's name");
+        assert!(fixture.texts().iter().any(|painted| painted.text.contains("Linear")), "{mark:?}: the pick is named");
+        let delete = fixture.by_label("Delete").expect("the Icons style shows Delete");
+        assert!(fixture.tree().is_disabled_key(delete.node), "{mark:?}: a built-in preset is not deleted");
+    }
 }
 
 #[trial]

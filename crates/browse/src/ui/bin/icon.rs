@@ -3,17 +3,17 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use craft_behavior::{DisplayOrder, ItemSource};
+use craft_behavior::{DisplayOrder, IconId, ItemSource};
 use craft_i18n::Collator;
 use craft_ui::contract::{
     CollectionEvent, ColumnSort, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, SelectMode, ShowCollection as _, request_rename,
 };
 use craft_ui::list::ThumbAspect;
-use craft_ui::primitives::ContentPainterCx;
-use craft_ui::primitives::textures::{Priority, TextureKey, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails};
+use craft_ui::primitives::textures::{Priority, TextureKey, ThumbPaint, ThumbRequest};
+use craft_ui::primitives::{ContentPainterCx, IconSpec};
 use craft_ui::style::DataColor;
 use craft_ui::tile_grid::{BadgeLook, CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
-use egui::{Color32, Rect, Ui};
+use egui::{Color32, Rect, Ui, Vec2};
 
 use super::list::{drop_items, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sort_entries, stack_event};
 use super::{BinEntry, BinEvent, BinModel, BinState, BinWords, FOLDER_ZOOM, ThumbPair, ViewIn, ViewOut};
@@ -22,12 +22,26 @@ use craft_ui::runtime::env::Env;
 /// The tiles' picture is 16:9.
 pub(super) const ASPECT: f32 = 16.0 / 9.0;
 
-/// Paints the picture of `key` into `rect` from the app's thumbnails.
-pub(super) fn paint_thumb<K: TextureKey>(cx: &ContentPainterCx<'_>, rect: Rect, thumbs: &Thumbnails<K>, source: &dyn ThumbSource<K>, key: &K) {
+/// Paints the picture of `key` into `rect` from the app's thumbnails. An item with no picture (the source has none
+/// for it: a sound) shows its kind's `glyph` centred instead, a large icon in the faint text ink, so its tile does not
+/// stand blank.
+pub(super) fn paint_thumb<K: TextureKey>(
+    cx: &ContentPainterCx<'_>,
+    rect: Rect,
+    (thumbs, source): ThumbPair<'_, K>,
+    key: &K,
+    glyph: Option<&IconId>,
+) {
     let ctx = cx.painter.ctx().clone();
     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
     let state = thumbs.state(&ctx, source, key, &request, Priority::VISIBLE);
-    thumbs.paint(cx, rect, &state, &ThumbPaint::default().checker(false));
+    if !thumbs.paint(cx, rect, &state, &ThumbPaint::default().checker(false))
+        && let Some(glyph) = glyph
+    {
+        let side = cx.style_cx().tokens.size.icon.lg.min(rect.height());
+        let faint = cx.with_draw(|draw| draw.role(|colors| colors.text.faint));
+        cx.icon(Rect::from_center_size(rect.center(), Vec2::splat(side)), &IconSpec::from(glyph.clone()).color(faint));
+    }
 }
 
 /// What the shared tile builder reads.
@@ -85,9 +99,9 @@ where
         tile = tile.scrub(*fraction);
     }
     match (facts.thumbnails, item.icon) {
-        (Some((thumbs, source)), _) => {
+        (Some(pair), glyph) => {
             let key = key.clone();
-            tile.thumb(ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, thumbs, source, &key))
+            tile.thumb(ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, pair, &key, glyph.as_ref()))
         }
         (None, Some(icon)) => tile.icon(icon),
         (None, None) => tile,

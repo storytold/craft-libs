@@ -186,9 +186,9 @@ where
         // The row's marks are keyed under the row's key, as the tile's are under the tile's.
         let part_key = |part: &str| row_key.as_ref().map(|row| format!("{row}.{part}"));
         match thumbnails {
-            Some((thumbs, source)) if !row.group && thumb != ThumbSize::None => {
-                let key = key.clone();
-                line = line.thumb_aspect(thumb, ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, thumbs, source, &key));
+            Some(pair) if !row.group && thumb != ThumbSize::None => {
+                let (key, glyph) = (key.clone(), item.icon.clone());
+                line = line.thumb_aspect(thumb, ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, pair, &key, glyph.as_ref()));
             }
             _ => {
                 let glyph = item.icon.clone().or_else(|| row.group.then(|| IconId::new("folder")));

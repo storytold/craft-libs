@@ -390,6 +390,9 @@ pub struct TileStyle {
     /// The glyph of a glyph badge on a plate (`BadgeLook::Plate`).
     #[style(icon)]
     plate_icon: IconLook,
+    /// The glyph ink of a glyph badge in each tone of `Tone::ALL`, in its order: a badge in a tone other than the
+    /// neutral one draws its glyph in that tone's ink ([`TileBadge::tone`]).
+    tone_glyphs: [StyleColor; 6],
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
     placeholder: StyleColor,
     placeholder_on_sunken: StyleColor,
@@ -1152,6 +1155,7 @@ impl Component for Tile<'_> {
             face: IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken)),
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
             plate_icon: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
+            tone_glyphs: Tone::ALL.map(|tone| cx.tone(tone)),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
             dim: c(if framed { colors.surface.panel } else { colors.surface.scrim }.faded(DIM_VEIL)),
@@ -1712,7 +1716,9 @@ impl Tile<'_> {
                     };
                     draw.fill(&PaintShape::Rect(*rect, radius), fill);
                     let icon = Rect::from_center_size(rect.center(), Vec2::splat(look.side));
-                    draw.icon(icon, &IconSpec::svg(id.clone()).color(cx.resolve(&look.color)));
+                    let toned = Tone::ALL.iter().position(|tone| *tone == badge.tone).filter(|_| badge.tone != Tone::Neutral);
+                    let color = toned.map_or_else(|| cx.resolve(&look.color), |at| style.tone_glyphs[at]);
+                    draw.icon(icon, &IconSpec::svg(id.clone()).color(color));
                 }
             }
         }

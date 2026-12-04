@@ -6,7 +6,7 @@ use crate::contract::{
     Show as _, ShowContainer as _, Styled as _,
 };
 use crate::primitives::{HAlign, TextRun, Wrap};
-use crate::runtime::env::Label;
+use crate::runtime::env::{EnvValue, Label};
 use crate::style::{ComponentStyle, Corners, Insets, Stateful, States, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Metrics, Proposal, Sense};
 use craft_theme::variant::Tone;
@@ -25,6 +25,33 @@ pub struct StatusCardStyle {
     metrics: Metrics,
     #[style(text)]
     text: TextLook,
+    /// The factor on the `Title` role's size the card sets its title words at ([`StatusCardTitleSize`]).
+    title_scale: f32,
+}
+
+/// How large a status card sets the words it says in the `Title` role (a recording's phase words), as a percentage of
+/// that role's size, so the words still follow the user's text size. An app sets it once at its root
+/// (`RootEnv::values`); the default, 100, keeps the role's size. FilmCraft sets 143: its production card's 20-pixel
+/// phase words over its 14-pixel title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub struct StatusCardTitleSize {
+    /// The percentage of the `Title` role's size.
+    pub percent: u16,
+}
+
+impl StatusCardTitleSize {
+    /// The title words at `percent` of the `Title` role's size.
+    pub const fn new(percent: u16) -> Self {
+        StatusCardTitleSize { percent }
+    }
+}
+
+impl Default for StatusCardTitleSize {
+    fn default() -> Self {
+        StatusCardTitleSize { percent: 100 }
+    }
 }
 
 /// A card with a popup surface, roomy padding and centred text; with a `tone` a thick edge in its colour. It is a
@@ -99,6 +126,7 @@ impl Component for StatusCard {
             surface,
             metrics: Metrics::new().padding(Insets::uniform(cx.tokens.space.pad.roomy)),
             text: TextLook::new(key.role, Stateful::new(color).off(off)),
+            title_scale: f32::from(cx.env::<StatusCardTitleSize>().percent.max(1)) / 100.0,
         }
     }
 
@@ -110,7 +138,8 @@ impl Component for StatusCard {
             }
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
-        let size = |text: &str, role| cx.layout_at(&TextRun::new(text).role(role).wrap(Wrap::Wrap).align(HAlign::Center), width).size();
+        let scale = cx.style.title_scale;
+        let size = |text: &str, role| cx.layout_at(&run(text, role, scale), width).size();
         self.reserve.iter().fold(size(cx.resolved.label, self.role), |most, (text, role)| most.max(size(cx.env.resolve(text).as_str(), *role)))
     }
 
@@ -125,15 +154,18 @@ impl Component for StatusCard {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.draw().text(
-            cx.content_rect,
-            &TextRun::new(cx.resolved.label).role(self.role).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Wrap).align(HAlign::Center),
-        );
+        ui.draw().text(cx.content_rect, &run(cx.resolved.label, self.role, cx.style.title_scale).color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }
+}
+
+/// The card's centred, wrapping run of `text` in `role`; words in the `Title` role at the card's title scale.
+fn run(text: &str, role: TypeRole, title_scale: f32) -> TextRun<'_> {
+    let run = TextRun::new(text).role(role).wrap(Wrap::Wrap).align(HAlign::Center);
+    if role == TypeRole::Title { run.size_scale(title_scale) } else { run }
 }
 
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]

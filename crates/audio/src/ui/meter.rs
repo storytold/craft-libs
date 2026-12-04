@@ -256,7 +256,11 @@ pub struct MeterBridgeStyle {
     bad: Stateful<StyleColor>,
     gap: f32,
     line: f32,
-    scale_width: f32,
+    /// A scale label's widths: the widest digit's, and the minus sign's.
+    scale_digit: f32,
+    scale_sign: f32,
+    /// The width of the "dB" under the scale.
+    unit_width: f32,
     label_width: f32,
     value_width: f32,
     units_width: f32,
@@ -279,6 +283,15 @@ const SCALE: PartKey = PartKey::new("scale");
 const LOUDNESS: PartKey = PartKey::new("loudness");
 
 impl MeterBridge<'_> {
+    /// The room the scale's labels take: its widest label, the end of its range further from zero, as production sized
+    /// its scale column, so a narrow bridge keeps the scale while its labels fit.
+    fn scale_width(&self, style: &MeterBridgeStyle) -> f32 {
+        let label = |value: f32| {
+            format!("{value}").chars().map(|c| if c.is_ascii_digit() { style.scale_digit } else { style.scale_sign }).sum::<f32>()
+        };
+        self.scale.as_ref().map_or(0.0, |scale| label(*scale.range.start()).max(label(*scale.range.end())))
+    }
+
     // Each scale label is one line high. The first candidate step with enough space between centres fits.
     fn arrange(&self, room: Rect, style: &MeterBridgeStyle, rtl: bool) -> Arrangement {
         let gap = style.gap;
@@ -286,6 +299,7 @@ impl MeterBridge<'_> {
         let width = room.width().max(0.0);
         let height = room.height().max(0.0);
         let n = self.channels.len();
+        let label_width = self.scale_width(style);
         // A narrow bridge keeps its scale and narrows its bars, down to half their thickness, before the scale goes.
         let min_bars = n as f32 * style.track.thickness / 2.0 + n.saturating_sub(1) as f32 * gap;
         let plain = style.label_width + style.value_width + style.readout_padding;
@@ -309,7 +323,7 @@ impl MeterBridge<'_> {
             scale.range.start().is_finite()
                 && scale.range.end().is_finite()
                 && scale.range.end() > scale.range.start()
-                && width >= min_bars + gap + style.scale_width
+                && width >= min_bars + gap + label_width
         });
         let available_height = (bars_bottom - room.min.y).max(0.0);
         let step = scale.and_then(|scale| {
@@ -320,7 +334,7 @@ impl MeterBridge<'_> {
                     && available_height >= style.scale_height
             })
         });
-        let scale_width = if step.is_some() { style.scale_width + gap } else { 0.0 };
+        let scale_width = if step.is_some() { label_width + gap } else { 0.0 };
         let scale_start = scale.is_some_and(|s| matches!(s.side, ScaleSide::Start)) != rtl;
         let (bars_left, bars_right) = if scale_start { (room.min.x + scale_width, room.max.x) } else { (room.min.x, room.max.x - scale_width) };
         let bar_gap = if n > 1 { gap.min((bars_right - bars_left).max(0.0) / (2 * n - 1) as f32) } else { 0.0 };
@@ -347,13 +361,13 @@ impl MeterBridge<'_> {
                 if y + line / 2.0 > bars_bottom {
                     break;
                 }
-                labels.push((format!("{value}"), Rect::from_min_size(pos2(x, y - line / 2.0), Vec2::new(style.scale_width, line))));
+                labels.push((format!("{value}"), Rect::from_min_size(pos2(x, y - line / 2.0), Vec2::new(label_width, line))));
                 value -= step;
             }
         }
         let unit = if step.is_some() && feet_height > 0.0 {
             let x = if scale_start { room.min.x } else { bars_right + gap };
-            Some(Rect::from_min_size(pos2(x, bars_bottom), Vec2::new(style.scale_width, line)))
+            Some(Rect::from_min_size(pos2(x, bars_bottom), Vec2::new(label_width.max(style.unit_width), line)))
         } else {
             None
         };
@@ -378,10 +392,15 @@ impl Component for MeterBridge<'_> {
             track: craft_ui::display::bar_track(cx),
             text: look.text,
             accent: Stateful::new(cx.ink(Ink::Accent)),
-            bad: cx.with_variant(Variant::look(Emphasis::Solid, Tone::Bad)).variant_look().text,
+            // The readout is text on the panel, so an over-limit value takes the bad tone's text colour, not the text
+            // that reads on its solid fill.
+            bad: Stateful::new(cx.color(cx.tokens.color.status.bad.fg)),
             gap: control.gap,
             line: cx.tokens.typography.caption.line_height,
-            scale_width: cx.text_width(TypeRole::Caption, "−888"),
+            // The widest of the ten digits: the face's digits are not all one width.
+            scale_digit: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().map(|digit| cx.text_width(TypeRole::Caption, digit)).fold(0.0, f32::max),
+            scale_sign: cx.text_width(TypeRole::Caption, "-"),
+            unit_width: cx.text_width(TypeRole::Caption, "dB"),
             label_width: cx.text_width(TypeRole::Caption, "TP"),
             value_width: cx.text_width(TypeRole::Caption, "−88.8"),
             units_width: cx.text_width(TypeRole::Caption, "−88.8 dBTP"),
@@ -396,7 +415,7 @@ impl Component for MeterBridge<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         Vec2::new(
             self.channels.len() as f32 * (cx.style.track.thickness + cx.style.gap)
-                + if self.scale.is_some() { cx.style.scale_width + cx.style.gap } else { 0.0 },
+                + if self.scale.is_some() { self.scale_width(cx.style) + cx.style.gap } else { 0.0 },
             if self.readout.is_some() { cx.style.readout_height + cx.style.gap } else { 0.0 }
                 + if self.names.is_empty() { 0.0 } else { cx.style.line },
         )

@@ -98,6 +98,19 @@ impl StatusMessage {
     }
 }
 
+/// How a [`StatusProgress`] arranges its words around its bar. An app sets it once at its root (`RootEnv::values`);
+/// the default is `Bar`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum StatusProgressLayout {
+    /// The name, then the bar, then the percentage and the time left after it.
+    #[default]
+    Bar,
+    /// The name, the percentage and the time left as one caption before the bar ("Exporting… 40%"): FilmCraft's job
+    /// status.
+    Caption,
+}
+
 /// What a task's progress reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -161,10 +174,36 @@ impl StatusProgress {
         self
     }
 
-    /// Shows the name and the bar, the percentage, the time left and the cancel button, in reading order.
+    /// Shows the name and the bar, the percentage, the time left and the cancel button, in reading order; under
+    /// [`StatusProgressLayout::Caption`] the name, the percentage and the time read as one caption before the bar.
     pub fn show(self, ui: &mut Ui) -> StatusProgressOutput {
-        Text::new(self.label.clone()).shade(Shade::Muted).show(ui);
+        let env = Env::of(ui);
+        let layout = env.get::<StatusProgressLayout>();
         let fraction = self.fraction;
+        let percent = |fraction: f32| env.format().percent(f64::from(Progress::clamped(fraction)), 0);
+        let words = env.words::<StatusWords>();
+        let clock = |seconds: u64| words.time_left.fill(&[("time", env.format().clock(Duration::from_secs(seconds)).as_str())]);
+        // A part second still to go reads as a whole one: the clock never shows 0:00 for a task that runs.
+        let seconds = self.left.map(|left| left.as_secs().saturating_add(u64::from(left.subsec_nanos() > 0)));
+        // The room is the longest clock's (`99:59:59`), not the widest of the shown unit, so a time that drops from
+        // hours to minutes keeps the start where it was.
+        let (time, time_room) = if self.estimates {
+            (seconds.map(clock).unwrap_or_default(), clock(seconds.map_or(LONGEST_LEFT, |seconds| seconds.max(LONGEST_LEFT))))
+        } else {
+            (String::new(), String::new())
+        };
+        if layout == StatusProgressLayout::Caption {
+            // One caption, its room the widest it says (100 % and the longest time), so the bar stays put.
+            let name = self.label.resolved(&env.words);
+            let join = |percent: Option<String>, time: &str| {
+                [name.as_str(), percent.as_deref().unwrap_or_default(), time].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+            };
+            let shown = join(fraction.map(percent), &time);
+            let room = join(fraction.map(|_| percent(1.0)), &time_room);
+            Text::new(shown).shade(Shade::Muted).sample(room).show(ui);
+        } else {
+            Text::new(self.label.clone()).shade(Shade::Muted).show(ui);
+        }
         let bar = match fraction {
             Some(fraction) => Progress::new(fraction),
             None => Progress::indeterminate(),
@@ -177,23 +216,15 @@ impl StatusProgress {
             None => bar,
         };
         let response = bar.show(ui);
-        let env = Env::of(ui);
-        if let Some(fraction) = fraction {
-            let percent = env.format().percent(f64::from(Progress::clamped(fraction)), 0);
-            let text = Text::new(percent).role(TypeRole::Mono).shade(Shade::Muted);
-            let text = if self.estimates { text.sample(env.format().percent(1.0, 0)) } else { text };
-            text.show(ui);
-        }
-        if self.estimates {
-            let words = env.words::<StatusWords>();
-            let clock = |seconds: u64| words.time_left.fill(&[("time", env.format().clock(Duration::from_secs(seconds)).as_str())]);
-            // A part second still to go reads as a whole one: the clock never shows 0:00 for a task that runs.
-            let seconds = self.left.map(|left| left.as_secs().saturating_add(u64::from(left.subsec_nanos() > 0)));
-            // The room is the longest clock's (`99:59:59`), not the widest of the shown unit, so a time that drops from
-            // hours to minutes keeps the start where it was.
-            let room = clock(seconds.map_or(LONGEST_LEFT, |seconds| seconds.max(LONGEST_LEFT)));
-            let shown = seconds.map(clock).unwrap_or_default();
-            Text::new(shown).role(TypeRole::Mono).shade(Shade::Muted).sample(room).show(ui);
+        if layout == StatusProgressLayout::Bar {
+            if let Some(fraction) = fraction {
+                let text = Text::new(percent(fraction)).role(TypeRole::Mono).shade(Shade::Muted);
+                let text = if self.estimates { text.sample(percent(1.0)) } else { text };
+                text.show(ui);
+            }
+            if self.estimates {
+                Text::new(time).role(TypeRole::Mono).shade(Shade::Muted).sample(time_room).show(ui);
+            }
         }
         let (cancel, refused) = (self.cancel, self.refused);
         let cancelled = cancel.is_some_and(|label| {

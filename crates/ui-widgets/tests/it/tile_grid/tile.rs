@@ -916,3 +916,34 @@ fn a_tile_with_two_name_lines_wraps_its_name_and_grows_by_a_line() {
     assert_eq!(two_rows, 2, "the long name wraps onto the second line");
     assert!(two.height() > one.height(), "the tile grows by the second line: {one:?} -> {two:?}");
 }
+
+/// A glyph badge on a plate in a tone other than the neutral one draws its glyph in that tone's ink, as a media bin's
+/// accent kind glyphs; a neutral one keeps the plate's light glyph.
+#[trial]
+fn a_toned_glyph_badge_draws_its_glyph_in_its_tone() {
+    use craft_behavior::IconId;
+    use craft_theme::variant::Tone;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{BadgeKind, BadgeLook, BadgeSlot, TileBadge};
+    fn colours(shapes: &[Shape], out: &mut Vec<Color32>) {
+        for shape in shapes {
+            match shape {
+                Shape::Vec(inner) => colours(inner, out),
+                Shape::Mesh(mesh) => out.extend(mesh.vertices.iter().map(|vertex| vertex.color)),
+                _ => {}
+            }
+        }
+    }
+    let painted = |tone: Tone| {
+        let mut fixture = Fixture::new(move |ui| {
+            let badge = TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new("film")), tone, Some("Video".into()));
+            let _ = Tile::new("Clip.mov").thumb(ThumbAspect::new(16, 9), |_, _| {}).badge(badge).badge_look(BadgeLook::Plate).show(ui);
+        });
+        fixture.settle();
+        let mut out = Vec::new();
+        colours(&fixture.frame_shapes(), &mut out);
+        out
+    };
+    let (neutral, accent) = (painted(Tone::Neutral), painted(Tone::Accent));
+    assert!(accent.iter().any(|colour| !neutral.contains(colour)), "the accent badge paints a glyph ink the neutral one does not");
+}
