@@ -12,7 +12,7 @@ pub use shell::{BodyMode, PageBandRoom, RevealEdge, ShellCx, ShellRegions, SlotK
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use units::reader_builds;
-pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
+pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, SignSpacing, UnitKind, UnitWords, Units, ZoomPrecision};
 
 use crate::runtime::commands::CommandChain;
 use crate::runtime::egui::memory::{self, FastMap};
@@ -392,6 +392,7 @@ impl Inherited {
                 Units::new(self.format.clone(), self.words.set::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
                     .inches(self.values.get::<InchSpelling>())
                     .with_zoom_precision(self.values.get::<ZoomPrecision>())
+                    .sign_spacing(self.values.get::<SignSpacing>())
             })
             .clone()
     }

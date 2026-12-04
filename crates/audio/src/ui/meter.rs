@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{Axis, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{
     Stateful, Variant,
     variant::{Emphasis, Tone},
@@ -256,6 +256,10 @@ pub struct MeterBridgeStyle {
     accent: Stateful<StyleColor>,
     bad: Stateful<StyleColor>,
     gap: f32,
+    /// The least gap between two bars of a narrow bridge: `stroke.thin`.
+    hairline: f32,
+    /// The least thickness of a bar of a narrow bridge: `stroke.heavy`.
+    thinnest: f32,
     line: f32,
     /// A scale label's widths: the widest digit's, and the minus sign's.
     scale_digit: f32,
@@ -300,8 +304,10 @@ impl MeterBridge<'_> {
         let height = room.height().max(0.0);
         let n = self.channels.len();
         let label_width = self.scale_width(style);
-        // A narrow bridge keeps its scale and narrows its bars, down to half their thickness, before the scale goes.
-        let min_bars = n as f32 * style.track.thickness / 2.0 + n.saturating_sub(1) as f32 * gap;
+        // A narrow bridge keeps its scale and narrows its bars, down to a heavy stroke, and the gaps between them, down
+        // to a hairline, before the scale goes: a surround strip's six bars stand beside their scale.
+        let least_bars = n as f32 * style.thinnest.min(style.track.thickness);
+        let min_bars = least_bars + n.saturating_sub(1) as f32 * style.hairline;
         let plain = style.label_width + style.value_width + style.readout_padding;
         let with_units = style.label_width + style.units_width + style.readout_padding;
         let read_height = style.readout_height;
@@ -337,7 +343,14 @@ impl MeterBridge<'_> {
         let scale_width = if step.is_some() { label_width + gap } else { 0.0 };
         let scale_start = scale.is_some_and(|s| matches!(s.side, ScaleSide::Start)) != rtl;
         let (bars_left, bars_right) = if scale_start { (room.min.x + scale_width, room.max.x) } else { (room.min.x, room.max.x - scale_width) };
-        let bar_gap = if n > 1 { gap.min((bars_right - bars_left).max(0.0) / (2 * n - 1) as f32) } else { 0.0 };
+        // The gaps give way first: they narrow toward a hairline while the bars keep their least.
+        let span = (bars_right - bars_left).max(0.0);
+        let bar_gap = if n > 1 {
+            let between = (n - 1) as f32;
+            gap.min(((span - least_bars) / between).max(style.hairline)).min(span / (2 * n - 1) as f32)
+        } else {
+            0.0
+        };
         let bar_width = if n == 0 { 0.0 } else { ((bars_right - bars_left - bar_gap * n.saturating_sub(1) as f32) / n as f32).max(0.0) };
         let mut bars = Vec::with_capacity(n);
         let mut feet = Vec::with_capacity(n);
@@ -396,6 +409,8 @@ impl Component for MeterBridge<'_> {
             // that reads on its solid fill.
             bad: Stateful::new(cx.color(cx.tokens.color.status.bad.fg)),
             gap: control.gap,
+            hairline: cx.tokens.stroke.thin,
+            thinnest: cx.tokens.stroke.heavy,
             line: cx.tokens.typography.caption.line_height,
             // The widest of the ten digits: the face's digits are not all one width.
             scale_digit: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
@@ -416,11 +431,22 @@ impl Component for MeterBridge<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let style = cx.style;
+        let n = self.channels.len() as f32;
+        let scale = if self.scale.is_some() { self.scale_width(style) + style.gap } else { 0.0 };
+        // At its least the bars stand a heavy stroke wide with hairline gaps, as `arrange` narrows them; offered less
+        // room than its full bars take, the bridge takes the room, down to that least, so a row that holds it (a
+        // surround strip's six bars beside a fader) keeps it, scale and all, inside the row.
+        let least = n * style.thinnest.min(style.track.thickness) + (n - 1.0).max(0.0) * style.hairline;
+        let full = n * (style.track.thickness + style.gap);
+        let bars = match (cx.proposal, cx.room) {
+            (Proposal::Min, _) => least,
+            (_, Some(room)) => full.min(room - scale).max(least),
+            _ => full,
+        };
         Vec2::new(
-            self.channels.len() as f32 * (cx.style.track.thickness + cx.style.gap)
-                + if self.scale.is_some() { self.scale_width(cx.style) + cx.style.gap } else { 0.0 },
-            if self.readout.is_some() { cx.style.readout_height + cx.style.gap } else { 0.0 }
-                + if self.names.is_empty() { 0.0 } else { cx.style.line },
+            bars + scale,
+            if self.readout.is_some() { style.readout_height + style.gap } else { 0.0 } + if self.names.is_empty() { 0.0 } else { style.line },
         )
     }
     fn fills(&self) -> Option<Axis> {
@@ -483,11 +509,17 @@ impl Component for MeterBridge<'_> {
         if let Some(rect) = parts.unit {
             draw.text(rect, &TextRun::new("dB").role(TypeRole::Caption).color(color));
         }
-        for (name, rect) in self.names.iter().zip(&parts.feet) {
-            let name = cx.env.resolve(name);
-            let run = TextRun::new(name.as_str()).role(TypeRole::Caption).color(color);
-            if draw.layout(&run, f32::INFINITY).size().x <= rect.width() {
-                draw.text(*rect, &run);
+        // The names stand under their bars all together or not at all: a row missing some (a surround bridge's LFE, Ls
+        // and Rs under narrow bars) would name the wrong channels to a glance.
+        let names: Vec<_> = self
+            .names
+            .iter()
+            .zip(&parts.feet)
+            .map(|(name, rect)| (TextRun::new(cx.env.resolve(name).as_str().to_owned()).role(TypeRole::Caption).color(color), *rect))
+            .collect();
+        if names.iter().all(|(run, rect)| draw.layout(run, f32::INFINITY).size().x <= rect.width()) {
+            for (run, rect) in &names {
+                draw.text(*rect, run);
             }
         }
         if let (Some(readout), Some((rect, units))) = (self.readout, parts.readout) {

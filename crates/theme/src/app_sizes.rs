@@ -38,7 +38,7 @@ pub struct AppSizes {
 /// list dialog and a table dialog as wide as the app's other dialogs, a
 /// dialog is padded as a panel is, a fader's least track a control high, and a page keeps the rhythm of the gaps its own stand in for. Each size set gives
 /// the follower the value it follows.
-pub(crate) const FOLLOWS: [(&str, &str); 17] = [
+pub(crate) const FOLLOWS: [(&str, &str); 19] = [
     ("size.button", "size.control.md"),
     ("size.row.menu", "size.control.md"),
     ("size.row.item", "size.control.md"),
@@ -56,6 +56,8 @@ pub(crate) const FOLLOWS: [(&str, &str); 17] = [
     ("size.page.gap.link", "space.gap.stack"),
     ("size.pane.gap", "space.gap.tight"),
     ("size.fader.least", "size.control.md"),
+    ("typography.page_title.size", "typography.heading.size"),
+    ("typography.page_title.line_height", "typography.heading.line_height"),
 ];
 
 /// The base paths an app may override: sizes, spacing, corner radii, strokes and type sizes, not the

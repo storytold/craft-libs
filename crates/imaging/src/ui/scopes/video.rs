@@ -28,7 +28,8 @@ pub enum ScopeCells {
     #[default]
     Framed,
     /// Each plot fills its cell edge to edge, its name a muted caption over the plot's top start corner, as an
-    /// editor's scopes panel shows them (FilmCraft's).
+    /// editor's scopes panel shows them (FilmCraft's). The histogram stands on the level graticule as the waveform and
+    /// parade do, its numbers at both sides.
     Plot,
 }
 
@@ -161,7 +162,8 @@ pub struct VideoScopes<'a> {
     /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
-    /// Strokes the scopes' whole area outside its edge in this tone's ink, as a monitor's picture outline does.
+    /// With a tone, strokes the scopes' whole area just inside its edge at a hairline in the quiet focus line
+    /// (`line.focus_weak`), as a ganged monitor's view outline does.
     #[prop]
     outline: Option<Tone>,
 }
@@ -255,11 +257,23 @@ impl<'a> VideoScopes<'a> {
                                     self.frame.histogram.and_then(|set| resolve_channel(set, COLORS_CHANNEL).map(|shown| (set, shown)))
                                 {
                                     let data = plot_data(set, shown, true, words.colors.as_str()).data.scale(HistogramScale::Sqrt);
-                                    let mut plot = Histogram::new(name.clone(), &data).axis(HistogramAxis::LevelsUp).gain(self.frame.gain);
-                                    if let Some(key) = &plot_key {
-                                        plot = plot.automation_key(key.clone());
+                                    if look == ScopeCells::Plot {
+                                        // An editor's histogram stands on the level cells' graticule, its numbers at
+                                        // both sides, so the cells read on one scale.
+                                        let mut plot =
+                                            LevelPlot::histogram(name.clone(), &data, self.frame.scale).gain(self.frame.gain).caption(name.clone());
+                                        if let Some(key) = &plot_key {
+                                            plot = plot.automation_key(key.clone());
+                                        }
+                                        captioned = true;
+                                        plot.show_at(ui, plot_rect);
+                                    } else {
+                                        let mut plot = Histogram::new(name.clone(), &data).axis(HistogramAxis::LevelsUp).gain(self.frame.gain);
+                                        if let Some(key) = &plot_key {
+                                            plot = plot.automation_key(key.clone());
+                                        }
+                                        plot.show_at(ui, plot_rect);
                                     }
-                                    plot.show_at(ui, plot_rect);
                                 } else {
                                     no_data(ui, look, &words.no_data, plot_rect);
                                 }
@@ -353,7 +367,7 @@ impl Component for ScopeWell {
     }
 }
 
-/// The scopes' outline: the area's edge stroked outside in a tone's ink. Not interactive, and no node of its own.
+/// The scopes' outline: the area's edge stroked inside in the quiet focus line. Not interactive, and no node of its own.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(sample = ScopesOutline::sample)]
 struct ScopesOutline {
@@ -364,7 +378,7 @@ struct ScopesOutline {
 }
 
 impl ScopesOutline {
-    /// The outline of a ganged monitor's scopes, in the accent's ink.
+    /// The outline of a ganged monitor's scopes.
     fn sample() -> Self {
         ScopesOutline { common: Common::new(), tone: Some(Tone::Accent) }
     }
@@ -388,7 +402,8 @@ impl Component for ScopesOutline {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: ScopesOutlineStyleKey) -> ScopesOutlineStyle {
-        ScopesOutlineStyle { metrics: Metrics::new(), ink: key.tone.map(|tone| cx.tone(tone)) }
+        // The mark of a view that follows another, as FramePreview's view outline: the quiet focus line whatever the tone.
+        ScopesOutlineStyle { metrics: Metrics::new(), ink: key.tone.map(|_| cx.color(cx.tokens.color.line.focus_weak)) }
     }
 
     fn sense(&self) -> Sense {
@@ -401,7 +416,8 @@ impl Component for ScopesOutline {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(ink) = cx.style.ink {
-            ui.draw().stroke_placed(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Medium, ink);
+            // Inside the area: the outline paints within its own rect, as a ganged monitor's picture view's does.
+            ui.draw().stroke_placed(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Hairline, ink);
         }
     }
 

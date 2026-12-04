@@ -131,8 +131,9 @@ pub enum NumberPrecision {
     /// trailing zeros ("1.39 in", "0.75 pt"): a presentation app's sizes and line widths.
     Hundredths,
     /// A field with a step writes every decimal its step has, zeros included ("0.0" by tenths, "1.00" by hundredths,
-    /// "100.0%"), and a field with a codec of its own every decimal the codec has; a field without either reads as at
-    /// the standard precision: a media app's parameter values, which show how finely they move.
+    /// "100.0%"), and a field with a codec of its own every decimal the codec has, or from the fewest it sets
+    /// (`NumberCodec::at_least`) to its most; a field without either reads as at the standard precision: a media app's
+    /// parameter values, which show how finely they move.
     Stepped,
 }
 
@@ -576,7 +577,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The text the number's run holds around the number: the status zoom's sign; in the inline look the unit kind's
     /// unit word, else the field's own unit, against the number when it is one sign ("%", "°") and after a space
-    /// otherwise.
+    /// otherwise, or always after a space where the app spaces its signs ([`SignSpacing::Spaced`](crate::runtime::env::SignSpacing)).
     fn affixes(&self, env: &EnvView<'_>) -> Option<(String, String)> {
         if self.status_zoom {
             return Some((String::new(), env.units().symbol(UnitKind::Percent)));
@@ -587,9 +588,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         match (&self.unit, self.unit_kind) {
             (Some(unit), _) => {
                 let unit = env.resolve(unit);
-                let mut chars = unit.as_str().chars();
-                let sign = chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none();
-                Some((String::new(), if sign { unit.as_str().to_owned() } else { format!(" {}", unit.as_str()) }))
+                Some((String::new(), env.get::<crate::runtime::env::SignSpacing>().suffix(unit.as_str())))
             }
             (None, Some(kind)) => Some(env.units().affixes(kind)),
             (None, None) => None,
@@ -679,9 +678,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// [`number_codec`](Self::number_codec) before the field's sign rule.
     fn own_codec(&self, units: &Units) -> NumberCodec {
-        // At the stepped precision a caller's codec writes each of its decimals in full, as a stepped field does.
+        // At the stepped precision a caller's codec writes each of its decimals in full, as a stepped field does, unless it
+        // sets the fewest it writes itself (a drag number's, `NumberCodec::at_least`).
         if let Some(codec) = self.codec.clone().filter(|_| self.precision == NumberPrecision::Stepped) {
-            return codec.fixed();
+            return if codec.least().is_some() { codec } else { codec.fixed() };
         }
         self.codec.clone().unwrap_or_else(|| {
             let reader = match self.lengths {
@@ -703,7 +703,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             return percent..=percent;
         }
         match (&self.codec, self.fixed_decimals, self.max_decimals, self.unit_kind) {
-            (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.decimals()..=codec.decimals(),
+            (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.least().unwrap_or(codec.decimals())..=codec.decimals(),
             (Some(codec), _, _, _) => 0..=codec.decimals(),
             (None, Some(fixed), _, _) => fixed..=fixed,
             (None, None, Some(max), _) => 0..=max.min(12),

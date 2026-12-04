@@ -687,3 +687,35 @@ fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
     assert!(rulers_hidden < rulers_shown, "and every row's label moves with it: {rulers_hidden} against {rulers_shown}");
     assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
 }
+
+/// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.
+fn cut_start(checkable: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(MenuIcons::Hidden);
+            },
+            |ui| {
+                let opener = Button::new("Clip").show(ui);
+                Menu::new("Clip menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Cut").show(ui);
+                    let enable = MenuItem::new("Enable");
+                    if checkable { enable.check(false) } else { enable }.show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Clip").expect("the opener");
+    fixture.click(&opener).settle();
+    run(&fixture, "Cut").expect("the label Cut shows").left()
+}
+
+/// A menu none of whose rows can be checked reserves no mark column: its labels start nearer the menu's edge than
+/// beside a check row, unchecked as it may be (FilmCraft's menus only mark the rows that can be checked).
+#[trial]
+fn a_menu_without_check_rows_reserves_no_mark_column() {
+    let (plain, beside_check) = (cut_start(false), cut_start(true));
+    assert!(plain < beside_check, "with no check row the label starts nearer the edge: {plain} against {beside_check}");
+}

@@ -460,14 +460,18 @@ fn fitted_strip(origin: Option<Tick>) -> (TimeView, f32) {
     (settled, width.get())
 }
 
-/// A fitted strip given its source's origin shows exactly the origin to the end, with no room past it; without one it
-/// shows the whole sequence from zero.
+/// A fitted strip given its source's origin shows its span, the origin to the end, with only a sliver of room (for a
+/// head or flag) at each end; without one it shows the whole sequence from zero with room past its end.
 #[trial]
-fn a_fitted_strip_from_an_origin_shows_exactly_its_span() {
+fn a_fitted_strip_from_an_origin_shows_its_span_with_a_sliver_at_each_end() {
     let (exact, width) = fitted_strip(Some(seconds(10.0)));
-    assert_eq!(exact.start, seconds(10.0), "the fit starts at the origin");
+    assert!(exact.start < seconds(10.0), "the fit leaves room before the origin: {:?}", exact.start);
+    let before = (seconds(10.0) - exact.start).seconds() * exact.points_per_second;
     let shown = f64::from(width) / exact.points_per_second;
-    assert!((shown - 20.0).abs() < 0.05, "the strip's width holds exactly the 20 s span: {shown}");
+    let after = (shown - 20.0) * exact.points_per_second - before;
+    assert!(after > 0.0, "the fit leaves room past the end: {after}");
+    assert!((before - after).abs() < 0.5, "the room is the same at both ends: {before} and {after}");
+    assert!(before < f64::from(width) / 20.0, "the room is a sliver of the strip, which the span fills: {before} of {width}");
     let (whole, _) = fitted_strip(None);
     assert_eq!(whole.start, Tick::ZERO, "the plain fit starts at zero");
     assert!(whole.points_per_second < exact.points_per_second, "the plain fit shows more time");

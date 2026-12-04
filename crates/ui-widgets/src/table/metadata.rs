@@ -3,6 +3,7 @@
 
 use super::Table;
 use super::words::MetadataWords;
+use crate::contract::ActivateOn;
 use crate::contract::{
     Bind, CollectionEvent, CollectionResponse, ColumnSpec, Gap, NoValue, Outcome, Pad, Pattern, Props, Remember as _, RowHeight, SelectMode,
     Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
@@ -141,7 +142,8 @@ pub struct MetadataTable<'a> {
     #[prop]
     filter: Option<Bind<'a, String>>,
     /// The keys of the chosen fields; a check column shows before each field while it is set. Checking appends the
-    /// key and unchecking removes it. A locked field shows checked whatever the list holds.
+    /// key and unchecking removes it; a plain click on a field's row flips its check, as a check box's label does. A
+    /// locked field shows checked whatever the list holds.
     #[prop]
     choose: Option<Bind<'a, Vec<String>>>,
     /// The most rows the table shows: past them it is as tall as that many rows and scrolls the rest (the
@@ -298,6 +300,8 @@ impl<'a> MetadataTable<'a> {
                 Some(most) => table.max_rows(most),
                 None => table,
             };
+            // A picker's row is its field's check box: each click on it flips the check (`choose`).
+            let table = if checks { table.activate(ActivateOn::Click) } else { table };
             // A check column makes each field a row to pick from, an item row; a listing of values is read, a text row
             // apiece.
             let (size, row_height) = if checks { (ControlSize::Md, RowHeight::Control) } else { (ControlSize::Sm, RowHeight::Text) };
@@ -338,14 +342,29 @@ impl<'a> MetadataTable<'a> {
         let mut checked = Vec::new();
         if let (Some(mut choose), Some(before), Some(table)) = (choose, held, &table) {
             let mut chosen = before.clone();
+            // A field's check flips by its check cell, and by a plain click anywhere on its row, as a check box flips by
+            // its label: the row is the field's check box. A click on the cell itself flips it once.
+            let cells: Vec<FieldKey> = table
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    CollectionEvent::Toggle(edit) => edit.value().map(|toggle| toggle.key),
+                    _ => None,
+                })
+                .collect();
             for event in &table.events {
-                let CollectionEvent::Toggle(edit) = event else { continue };
-                let Some(toggle) = edit.value() else { continue };
-                let FieldKey::Field(group, row) = toggle.key else { continue };
+                let toggle = match event {
+                    CollectionEvent::Toggle(edit) => edit.value().map(|toggle| (toggle.key, Some(toggle.on))),
+                    // Every primary click on a row activates it (`ActivateOn::Click`), as Enter on the lead does.
+                    CollectionEvent::Activate(key) if !cells.contains(key) => Some((*key, None)),
+                    _ => None,
+                };
+                let Some((FieldKey::Field(group, row), on)) = toggle else { continue };
                 let row = &groups[group].rows[row];
                 let key = row.picker_key();
                 let at = chosen.iter().position(|candidate| candidate == key);
-                if row.locked || at.is_some() == toggle.on {
+                let on = on.unwrap_or(at.is_none());
+                if row.locked || at.is_some() == on {
                     continue;
                 }
                 match at {
@@ -354,7 +373,7 @@ impl<'a> MetadataTable<'a> {
                     }
                     None => chosen.push(key.to_owned()),
                 }
-                checked.push(Checked { key: key.to_owned(), on: toggle.on });
+                checked.push(Checked { key: key.to_owned(), on });
             }
             if chosen != before {
                 let name: Arc<str> = Arc::from(label.as_str());

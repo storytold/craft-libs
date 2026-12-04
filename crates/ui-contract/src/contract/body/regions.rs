@@ -58,6 +58,7 @@ pub fn pad_of(tokens: &UiTokens, pad: Pad) -> f32 {
         Pad::Dialog => pads.dialog,
         Pad::Roomy => pads.roomy,
         Pad::Page => pads.roomy * 2.5,
+        Pad::PageMargin => tokens.tokens().space.inset.page_margin,
         _ => 0.0,
     }
 }

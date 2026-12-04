@@ -619,6 +619,10 @@ pub(crate) struct RowOptions {
     full_width: bool,
     hide_caption: bool,
     pub(crate) caption_icon: Option<IconId>,
+    /// The caption is hidden only while each of these fields holds one of its values ([`Param::hide_caption_when`]).
+    hide_caption_when: Vec<(String, Vec<FieldValue>)>,
+    /// A radio row's options past this many scroll in a view this many options high ([`Param::options_scroll_after`]).
+    options_scroll_after: Option<u32>,
     /// The row or section stands beside the one before it ([`Param::beside`]).
     beside: bool,
     /// The field pairs with the next one in its section ([`Param::beside_next`]).
@@ -629,6 +633,8 @@ pub(crate) struct RowOptions {
     options_in_row: bool,
     /// A radio row's options stand in one row after its caption ([`Param::options_after_caption`]).
     options_after_caption: bool,
+    /// A radio row's options stand in one row under its title ([`Param::options_under_caption`]).
+    options_under_caption: bool,
     /// A check row's caption, before the box that keeps its own text ([`Param::check_caption`]).
     check_caption: Option<Label>,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
@@ -663,6 +669,8 @@ pub(crate) struct RowOptions {
     option_icons: Vec<(String, IconSpec<'static>)>,
     /// The row's select has a search field.
     searchable: bool,
+    /// The row's open list shows every option down to the screen's edge (`Select::lists_every_option`).
+    lists_every_option: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
     /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
@@ -692,6 +700,8 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
+    keep_decimals: bool,
     /// The labelled marks of a range row's slider.
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
@@ -720,9 +730,16 @@ pub(crate) enum Head {
 }
 
 impl RowOptions {
-    /// Whether the field's label names it without drawing a caption.
-    pub(crate) fn hides_caption(&self) -> bool {
+    /// Whether the field's label names it without drawing a caption, with `fields` as they are.
+    pub(crate) fn hides_caption(&self, fields: &DialogFields) -> bool {
         self.hide_caption
+            || (!self.hide_caption_when.is_empty()
+                && self.hide_caption_when.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held))))
+    }
+
+    /// How many of a radio row's options show before the rest scroll ([`Param::options_scroll_after`]).
+    pub(crate) fn options_scroll_after(&self) -> Option<u32> {
+        self.options_scroll_after
     }
 
     /// Whether the row or section stands beside the one before it.
@@ -758,6 +775,11 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row writes every decimal of its step, zeros included.
+    pub(crate) fn keeps_decimals(&self) -> bool {
+        self.keep_decimals
     }
 
     /// The labelled marks of a range row's slider.
@@ -1056,6 +1078,14 @@ impl Param {
         self
     }
 
+    /// A choice row's open list shows every option down to the screen's edge, past the dropdown's share of the window
+    /// (`Select::lists_every_option`): a short list of standard values that reads as a whole (FilmCraft's Timebase).
+    #[must_use]
+    pub fn lists_every_option(mut self) -> Self {
+        self.options.get_or_insert_default().lists_every_option = true;
+        self
+    }
+
     /// Draws a separator line before the option at `index` in a choice row's open list, between two groups of options
     /// (standard and custom paper sizes). Repeat the call for each group start. An `index` of 0, or past the last
     /// option, draws nothing: a separator sits between options.
@@ -1297,6 +1327,15 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// For a [`ParamKind::Number`] row: in an app whose fields write their step's decimals
+    /// ([`NumberPrecision::Stepped`](crate::text::NumberPrecision::Stepped)), the row writes each of them, zeros
+    /// included ("0.0 dB" by tenths), where a form's number rows otherwise trim their trailing zeros ("0 dB").
+    #[must_use]
+    pub fn keep_decimals(mut self) -> Self {
+        self.options.get_or_insert_default().keep_decimals = true;
         self
     }
 
@@ -1551,6 +1590,25 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Radio`] row of options in a column: the options stand in a view `rows` options high and the
+    /// rest scroll in it, so a long list (production's Interpret Footage colour spaces) keeps the dialog its size
+    /// instead of growing it down the window. Other kinds and options in a row are unchanged.
+    #[must_use]
+    pub fn options_scroll_after(mut self, rows: u32) -> Self {
+        self.options.get_or_insert_default().options_scroll_after = Some(rows);
+        self
+    }
+
+    /// [`hide_caption`](Param::hide_caption) only while `fields[key]` equals `value`, as
+    /// [`visible_when`](Param::visible_when) shows a row: one field that is a bare criterion in one mode of a form and a
+    /// captioned field in another (production's Find, whose text has no caption beside the project's criteria and
+    /// "Find:" in the timeline's).
+    #[must_use]
+    pub fn hide_caption_when(mut self, key: impl Into<String>, value: impl Into<FieldValue>) -> Self {
+        self.options.get_or_insert_default().hide_caption_when.push((key.into(), vec![value.into()]));
+        self
+    }
+
     /// For a [`ParamKind::Range`] row: the slider asks for a short field's length and the number field is as wide as
     /// its widest value, so the row takes its content's width rather than the form's (production's Opacity). Other
     /// kinds and a popup slider are unchanged.
@@ -1575,6 +1633,15 @@ impl Param {
     #[must_use]
     pub fn options_after_caption(mut self) -> Self {
         self.options.get_or_insert_default().options_after_caption = true;
+        self
+    }
+
+    /// For a [`ParamKind::Radio`] row: the options stand side by side in one row under the row's title, as a group
+    /// title stands over its options (production's Create Multi-Camera Source Sequence: Audio and Camera Names). Other
+    /// kinds are unchanged.
+    #[must_use]
+    pub fn options_under_caption(mut self) -> Self {
+        self.options.get_or_insert_default().options_under_caption = true;
         self
     }
 
@@ -1874,6 +1941,11 @@ impl RowOptions {
         self.options_in_row
     }
 
+    /// Whether a radio row's options stand in one row under its title.
+    pub(crate) fn options_under_caption(&self) -> bool {
+        self.options_under_caption
+    }
+
     /// Whether a radio row's options stand in one row after its caption.
     pub(crate) fn options_after_caption(&self) -> bool {
         self.options_after_caption
@@ -1922,6 +1994,11 @@ impl RowOptions {
     /// Whether a choice row's select has a search field.
     pub(crate) fn searchable(&self) -> bool {
         self.searchable
+    }
+
+    /// Whether a choice row's open list shows every option.
+    pub(crate) fn lists_every_option(&self) -> bool {
+        self.lists_every_option
     }
 
     /// Whether a choice row's list has a separator before the option at `index`.

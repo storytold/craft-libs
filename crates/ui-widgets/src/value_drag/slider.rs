@@ -184,7 +184,8 @@ pub enum SliderThumb {
     /// A pointer under the track, as colour channel sliders draw it: a track face shows as a colour band
     /// (`size.ramp.bar`) over the pointer, not at the groove's thickness.
     Triangle,
-    /// A rectangular cap lying across the track, a tab in every theme, with a centre line; accent while held.
+    /// A fader's rectangular cap over the track, a tab's look in every theme, longer along the track than across it,
+    /// with a centre line; accent while held.
     Cap,
 }
 
@@ -344,7 +345,7 @@ impl Component for Slider<'_> {
         let (knob, thumb, shape) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
             (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md), KnobShape::Round)
         } else if key.thumb == SliderThumb::Cap {
-            (track::knob(cx, KnobShape::Tab), track::tab_size(cx, key.axis), KnobShape::Tab)
+            (track::knob(cx, KnobShape::Tab), track::cap_size(cx, key.axis), KnobShape::Tab)
         } else {
             let shape = cx.tokens.shape.knob;
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
@@ -372,7 +373,7 @@ impl Component for Slider<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let labels = if self.axis == Axis::X { self.marks.least_width(&self.track_scale()) } else { 0.0 };
         let along = if cx.proposal == Proposal::Min { labels } else { cx.style.length.max(labels) };
         let across =
@@ -389,9 +390,9 @@ impl Component for Slider<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         if let Some(fallback) = &mut self.fallback_marks {
-            fallback.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+            fallback.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         }
         self.thinned = None;
         let scale = self.track_scale();

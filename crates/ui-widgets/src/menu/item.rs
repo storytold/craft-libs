@@ -691,11 +691,13 @@ impl Component for MenuItem<'_> {
             // The rest starts at the pointer's last move over the row.
             if hovered && moving {
                 rest.since = Some(now);
+                rest.opened = false;
                 0.0
             } else if hovered {
                 now - *rest.since.get_or_insert(now)
             } else {
                 rest.since = None;
+                rest.opened = false;
                 0.0
             }
         };
@@ -715,7 +717,13 @@ impl Component for MenuItem<'_> {
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
-            self.opens = asked || (enabled && forward) || (enabled && takes_over);
+            // The pointer opens the submenu once per stay: one Escape closed under a resting pointer stays closed until
+            // the pointer moves again.
+            let pointed = enabled && takes_over && !cx.memory::<Rest>().opened;
+            if pointed {
+                cx.memory::<Rest>().opened = true;
+            }
+            self.opens = asked || (enabled && forward) || pointed;
             if self.opens {
                 let replaces_sibling = level.sibling_submenu_open(cx.id);
                 if level.open_submenu(cx.id) {
@@ -903,6 +911,8 @@ impl Component for MenuItem<'_> {
 #[derive(Clone, Default)]
 struct Rest {
     since: Option<f64>,
+    /// Whether the pointer opened the row's submenu since its last move over the row.
+    opened: bool,
     focused: bool,
     /// Whether the keyboard drove the menu in the last pass.
     keyboard: bool,

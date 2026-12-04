@@ -41,13 +41,14 @@ fn point_picker_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PointPicker::new(data.bind("point", Mixed::each(CENTER)), RANGE, RANGE).label("Blur center").show(ui).into()
 }
 
+/// A surround panner's plot: a relative drag of the puck (`PointMark::Puck`).
 #[story(PointPicker<'static>, covers = [], drive = Drive::Drag(Grip::new(PointPicker::WELL)))]
 fn point_picker_relative(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let reset = Mixed::each([0.0, 100.0]);
     PointPicker::new(data.bind("point", reset).reset(reset), -100.0..=100.0, 100.0..=-100.0)
         .label("Surround")
         .drag(PointDrag::Relative)
-        .mark(PointMark::Ring)
+        .mark(PointMark::Puck)
         .show(ui)
         .into()
 }
@@ -80,4 +81,10 @@ fn point_picker_y_up(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(PointPicker<'static>, covers = [], drive = Drive::Never)]
 fn point_picker_disabled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PointPicker::new(data.bind("point", Mixed::each(CENTER)), RANGE, RANGE).label("Blur center").enabled(false).show(ui).into()
+}
+
+/// A colour field's ring (`PointMark::Ring`), which leaves the colour under the point in view.
+#[story(PointPicker<'static>, covers = [], drive = Drive::Never)]
+fn point_picker_ring(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    PointPicker::new(data.bind("point", Mixed::each(RIGHT)), RANGE, RANGE).label("Hue and saturation").mark(PointMark::Ring).show(ui).into()
 }

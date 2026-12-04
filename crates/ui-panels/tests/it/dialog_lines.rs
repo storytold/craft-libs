@@ -146,6 +146,54 @@ fn radio_options_in_a_dialog_wrap_at_the_line_length() {
     assert!(dialog.width() < line * 1.5, "the options do not widen the dialog past the line length: {dump}");
 }
 
+/// More column headings, which with [`COLUMNS`] make a row wider than a dialog may grow in the trials' room, as a table
+/// of long file names is.
+const MORE_COLUMNS: [&str; 14] = [
+    "Media End",
+    "Clip Identity",
+    "Audio Channels",
+    "Sample Rate",
+    "Colour Space",
+    "Pixel Aspect",
+    "Status",
+    "Camera",
+    "Lens",
+    "Scene",
+    "Take",
+    "Shot Date",
+    "Comment",
+    "Label",
+];
+
+/// Trial F: in a dialog a table makes as wide as a dialog may grow (its most width), a row of options wider than the
+/// line length lays its options across the dialog's width, as it does in a dialog the table widens less. It used to
+/// break them at the line length there, leaving most of the dialog beside them empty (Link Media's long names).
+#[trial]
+fn options_in_a_dialog_at_its_most_width_wrap_at_the_dialogs_width() {
+    let Shown { dialog, text, first, last, line } = shown(|ui| {
+        let (table_first, table_last) = row_of(ui, &[COLUMNS.as_slice(), MORE_COLUMNS.as_slice()].concat());
+        let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        let _ = RadioGroup::new("Grid", Bind::given(0u8)).show(ui, |ui, cx| {
+            let after = SideLabel::new().layout(FieldLayout::After);
+            Row::new().wrap(true).show(ui, |ui, _| {
+                for (value, option) in (0u8..).zip(OPTIONS) {
+                    let rect = cx.labelled(ui, option, option.into(), after.clone(), Radio::new(value)).rect;
+                    let (first, _) = rects.get();
+                    rects.set((if value == 0 { rect } else { first }, rect));
+                }
+            });
+        });
+        let (first, last) = rects.get();
+        (table_first.union(table_last), first, last)
+    });
+    let options = first.union(last);
+    let dump = format!("dialog {dialog:?}, table {text:?}, first option {first:?}, last option {last:?}, line length {line}");
+    // The room is 1600 wide: a dialog well short of it with its table across its whole inside stopped at its most width.
+    assert!(dialog.width() < 1600.0 * 0.9 && text.width() > dialog.width() * 0.95, "the table holds the dialog at its most width: {dump}");
+    assert!(options.width() > line + 0.5, "the options run past the line length: {dump}");
+    assert!(last.top() < first.bottom(), "the options stay on one line across the dialog: {dump}");
+}
+
 /// A sentence longer than the paragraph line and shorter than the message line.
 const SENTENCE: &str = "FilmCraft quit unexpectedly while the wedding cut had unsaved changes.";
 

@@ -1,6 +1,6 @@
 //! Stories of the frame preview.
 
-use super::{FrameFit, FramePreview, Letterbox};
+use super::{FrameFit, FramePreview, Letterbox, OutlineAround};
 use craft_theme::variant::Tone;
 use craft_ui::contract::Show as _;
 use craft_ui::primitives::TextureCache;
@@ -48,6 +48,16 @@ fn frame_preview_offline(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn frame_preview_outlined(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let frame = Some(card(ui));
     staged(ui, FramePreview::new("Program frame", frame).outline(Tone::Warn))
+}
+
+/// [`OutlineAround::View`]: a view ganged to another, outlined round the whole view at a hairline, not round the
+/// picture.
+#[story(FramePreview<'static>, covers = [], drive = Drive::Never, title = "Outlined round the view")]
+fn frame_preview_outlined_view(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let frame = Some(card(ui));
+    let preview = FramePreview::new("Reference frame", frame).fit(FrameFit::Letterbox).outline(Tone::Accent).outline_around(OutlineAround::View);
+    let stage = stage_fitting(ui, |width| width * 3.0 / 4.0);
+    preview.show_at(ui, stage).into()
 }
 
 /// The app-wide [`Letterbox::Surface`]: no bars beside the frame, which stands on the surface under the preview, its

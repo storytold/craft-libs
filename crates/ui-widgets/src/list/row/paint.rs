@@ -109,6 +109,8 @@ impl ListRow<'_> {
                         let spec = IconSpec::svg(id.clone());
                         let spec = if toggle.fill.is_some() {
                             spec.ink(Ink::OnDark)
+                        } else if toggle.state == ToggleState::On && toggle.on_tone != craft_theme::variant::Tone::Neutral {
+                            spec.color(ui.with_style(cx.resolved.variant, |scx| scx.tone(toggle.on_tone)))
                         } else {
                             spec.color(glyph_ink(cx, part, toggle.state == ToggleState::On))
                         };

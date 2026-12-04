@@ -342,6 +342,50 @@ fn a_choice_caption_icon_leaves_room_before_its_named_control() {
     assert_eq!(decorated.tree().name_of(choices[0].node), Some("Style"));
 }
 
+/// A caption hidden while a field holds a value (`hide_caption_when`) shows again when the field changes, the field
+/// keeping its name both ways: production's Find, a bare criterion for the project and "Find:" for the timeline.
+#[trial]
+fn a_caption_hidden_in_one_mode_shows_in_another() {
+    let painted = |scope: &str| {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("scope", scope);
+        let fixture = rows(
+            vec![
+                Param::new("scope", "Scope", ParamKind::text("")),
+                Param::new("text", "Find", ParamKind::text("")).hide_caption_when("scope", "project"),
+            ],
+            &values,
+        );
+        let named = fixture.by_role(Role::TEXT_INPUT).iter().any(|target| fixture.tree().name_of(target.node) == Some("Find"));
+        assert!(named, "the field keeps its name with the {scope} scope");
+        fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == "Find")
+    };
+    assert!(!painted("project"), "the project's criterion has no caption");
+    assert!(painted("timeline"), "the timeline's field is captioned");
+}
+
+/// A long radio list that scrolls after a few options (`options_scroll_after`) keeps the form short: its options stand
+/// in a view a few options high, where the same list without it runs the form down past every option.
+#[trial]
+fn a_long_radio_list_scrolls_in_a_short_view() {
+    let options: Vec<(String, Label)> = (0..30).map(|n| (format!("o{n}"), Label::from(format!("Option {n}")))).collect();
+    let tall = |scroll: bool| {
+        let row = Param::new("space", "Space", ParamKind::radio(options.clone(), Some("o0".to_owned())));
+        let fixture = rows(vec![if scroll { row.options_scroll_after(5) } else { row }], &Rc::new(RefCell::new(DialogFields::new())));
+        let first = fixture.by_label("Option 0").expect("the first option shows").rect;
+        // Only what shows counts: an option scrolled out of the view lies outside the clip it was painted under.
+        let shown = fixture
+            .texts()
+            .iter()
+            .filter(|run| run.text.starts_with("Option ") && run.clip.intersects(run.rect))
+            .map(|run| run.rect.bottom().min(run.clip.bottom()))
+            .fold(first.bottom(), f32::max);
+        shown - first.top()
+    };
+    let (capped, full) = (tall(true), tall(false));
+    assert!(capped * 3.0 < full, "the scrolling list is a few options high ({capped}), not the whole list ({full})");
+}
+
 /// The opt-in range keeps its numeric value and only opens its slider from the field's arrow.
 #[trial]
 fn a_popup_slider_opens_from_a_typed_range_row() {
@@ -640,6 +684,23 @@ fn a_radio_row_in_a_row_stands_its_options_side_by_side_without_a_caption() {
     let mut fixture = rows(vec![Param::new("layout", "Layout", layouts()).options_in_row()], &values);
     let (first, second) = (fixture.by_label("Diagonal").expect("the first option"), fixture.by_label("Horizontal").expect("the second option"));
     assert!(!painted(&fixture, "Layout"), "no caption over the options");
+    assert!(second.rect.left() >= first.rect.right(), "the second option stands after the first");
+    assert!((second.rect.center().y - first.rect.center().y).abs() < 1.0, "the options share one line");
+    fixture.click(&second).settle();
+    assert_eq!(values.borrow().text("layout"), Some("horizontal"));
+}
+
+// With `options_under_caption` a radio row keeps its caption, over the options, and stands the options side by side on
+// one line under it, as a group title stands over its options.
+#[trial]
+fn a_radio_row_under_its_caption_stands_its_options_on_one_line_under_the_caption() {
+    let layouts =
+        || ParamKind::radio(vec![("diagonal".into(), "Diagonal".into()), ("horizontal".into(), "Horizontal".into())], Some("diagonal".into()));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![Param::new("layout", "Layout", layouts()).options_under_caption()], &values);
+    let caption = fixture.texts().iter().find(|painted| painted.text == "Layout").map(|painted| painted.rect).expect("the caption is painted");
+    let (first, second) = (fixture.by_label("Diagonal").expect("the first option"), fixture.by_label("Horizontal").expect("the second option"));
+    assert!(first.rect.top() >= caption.bottom() - 0.5, "the options stand under the caption");
     assert!(second.rect.left() >= first.rect.right(), "the second option stands after the first");
     assert!((second.rect.center().y - first.rect.center().y).abs() < 1.0, "the options share one line");
     fixture.click(&second).settle();

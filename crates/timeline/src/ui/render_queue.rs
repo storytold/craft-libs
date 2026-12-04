@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection, SelectionChange};
-use craft_theme::{ControlSize, Variant, variant::Tone};
+use craft_theme::{ControlSize, variant::Tone};
 use craft_ui::buttons::{Button, ButtonOutput, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
@@ -486,8 +486,8 @@ impl<'a> RenderQueueList<'a> {
         let footer = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             Row::new().show(ui, |ui, _| {
                 let mut out_events = events.borrow_mut();
-                let start =
-                    keyed(Button::new(words.start.clone()).variant(Variant::PRIMARY).enabled(!running && ready), key.as_ref(), "start").show(ui);
+                // The footer's three buttons are plain alike, as the queue's commands are peers (production's footer).
+                let start = keyed(Button::new(words.start.clone()).enabled(!running && ready), key.as_ref(), "start").show(ui);
                 if clicked(&start) {
                     out_events.push(RenderQueueEvent::Start);
                 }

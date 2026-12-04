@@ -139,7 +139,7 @@ impl Component for WaveformStrip<'_> {
             focus: cx.focus_look(),
             shade: cx.color(c.state.selected),
             wave: cx.color(c.data.green),
-            head: cx.color(c.accent.solid),
+            head: cx.color(c.line.focus),
             text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(c.text.faint))),
         }
     }

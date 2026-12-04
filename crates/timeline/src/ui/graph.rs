@@ -853,7 +853,7 @@ impl Component for GraphEditor<'_> {
                 Stateful::new(normal).on(States::new(selected, selected, selected, selected))
             },
             handle: cx.color(c.data.yellow),
-            playhead: cx.color(c.accent.solid),
+            playhead: cx.color(c.line.focus),
             marquee_fill: cx.color(c.accent.soft),
             marquee_edge: cx.color(c.accent.border),
             bar_fill: cx.color(c.surface.panel),
