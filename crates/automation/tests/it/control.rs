@@ -264,6 +264,13 @@ fn silent_refused_peers_do_not_delay_the_next_refusal() {
     let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
     // More silent peers than drains may run at once; drained one after another they would take seconds.
     let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
+    // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on. Once the last
+    // has its refusal the server has accepted every connection before the next, and the wait below is that one
+    // refusal's alone, however long a loaded machine takes to accept and spawn for the backlog.
+    for (at, peer) in silent.iter().enumerate() {
+        let refused = read_json(&mut BufReader::new(peer)).expect("a silent peer's refusal");
+        assert_eq!(refused["error"], "connection limit reached", "silent peer {at}: {refused}");
+    }
     let started = motion::now();
     let mut reader = BufReader::new(connect());
     let refused = read_json(&mut reader).expect("a refusal");
