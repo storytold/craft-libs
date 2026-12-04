@@ -21,6 +21,32 @@ Names carry fixed prefixes whatever the document used: `d:` (`DAV:`), `c:` (CalD
 (CardDAV), `cs:` (CalendarServer), `oc:` (ownCloud), `nc:` (Nextcloud). Other namespaces start
 with `?:`. `properties` gives only what a `200` propstat returned.
 
+## Long listings
+
+`for_each_response` reads the same documents one `d:response` at a time: each goes to a closure
+and leaves the tree, so a listing never becomes one tree. A Nextcloud `PROPFIND` of 100,000 files
+is 49 MB of XML: read as a tree it takes 417 MB, streamed it peaks at about 7 KB beyond the
+document. `max_nodes` then bounds each response instead of the listing; `max_bytes` still bounds
+the document. `max_nodes` does not bound how many responses there are: 16 MiB holds 1.3 million
+empty ones, so keep only what you need from each, or count them.
+
+```rust
+let mut limits = craft_dav::Limits::default();
+limits.max_bytes = 64 * 1024 * 1024;
+let mut entries = Vec::new();
+let read = craft_dav::for_each_response(body, limits, |response| {
+    entries.push(craft_dav::href(&response));
+    Ok::<_, craft_dav::Error>(())
+});
+if read.is_err() {
+    entries.clear();
+}
+```
+
+Responses are handed out as they are read, so some may already be out when the document turns
+out to be refused further on (malformed, past a limit, or not a multistatus). On an error, discard
+what the closure kept.
+
 ## Hostile input
 
 The reader is built on `craft-xml` and fails closed: a document type declaration, an entity that

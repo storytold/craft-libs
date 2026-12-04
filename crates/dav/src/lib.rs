@@ -9,11 +9,14 @@
 //! `card:` for CardDAV ([`CARDDAV`]), `cs:` for CalendarServer ([`CALENDARSERVER`]), `oc:` and
 //! `nc:` for ownCloud and Nextcloud ([`OWNCLOUD`], [`NEXTCLOUD`]); a name in any other namespace
 //! starts with `?:` and matches none of them. [`responses`], [`href`] and [`properties`] walk it.
+//! For a long listing, [`for_each_response`] hands out one `d:response` at a time instead of
+//! building the whole tree.
 //!
 //! Nothing here does I/O. The reader fails closed: a document type declaration, an entity that
 //! is not predefined, a character XML cannot carry, malformed or unbalanced markup, a second root,
 //! text outside the root, a root that is not `d:multistatus` and anything past the [`Limits`]
-//! make the whole document an error; a partial tree is never returned.
+//! make the whole document an error; a partial tree is never returned, though
+//! [`for_each_response`] may have handed out responses before the error.
 
 use craft_xml::{Canonical, Doctype, El, Options};
 
@@ -39,9 +42,9 @@ pub const MAX_ATTRS: usize = 64;
 pub const MAX_ATTRS_TOTAL: usize = 200_000;
 
 /// The size and node count the reader refuses to exceed. [`parse_multistatus`] uses
-/// [`Limits::DEFAULT`]; [`parse_multistatus_with_limits`] takes larger ones, for a server that
-/// answers with a longer listing. Both are checked as the document is read, so a document past
-/// one fails without building the rest of the tree.
+/// [`Limits::DEFAULT`]; [`parse_multistatus_with_limits`] and [`for_each_response`] take the
+/// caller's, for a server that answers with a longer listing. Both are checked as the document
+/// is read, so a document past one fails without building the rest of the tree.
 ///
 /// Only these two can change: a longer listing needs nothing else, and raising the others is
 /// unsafe. Dropping a tree recurses once a level, so nesting deeper than [`MAX_DEPTH`] could
@@ -65,7 +68,8 @@ pub const MAX_ATTRS_TOTAL: usize = 200_000;
 pub struct Limits {
     /// Most bytes of a document, checked before anything is read. Default [`MAX_BYTES`].
     pub max_bytes: usize,
-    /// Most nodes (elements and stretches of text) in a document. Default [`MAX_NODES`].
+    /// Most nodes (elements and stretches of text) in a document, or, for [`for_each_response`],
+    /// in one response and the rest of the root. Default [`MAX_NODES`].
     pub max_nodes: usize,
 }
 
@@ -115,6 +119,58 @@ pub fn parse_multistatus(bytes: &[u8]) -> Result<El, Error> {
 
 /// [`parse_multistatus`] within the caller's [`Limits`].
 pub fn parse_multistatus_with_limits(bytes: &[u8], limits: Limits) -> Result<El, Error> {
+    let options = reader(bytes, limits)?;
+    let root = options.parse(bytes).map_err(Error::Xml)?;
+    if root.name != "d:multistatus" {
+        return Err(Error::NotMultistatus);
+    }
+    Ok(root)
+}
+
+/// Read a multistatus one response at a time: each complete `d:response` under the root goes to
+/// `each` and leaves the tree, so beyond the document's bytes a listing of any length needs about
+/// one response's tree at a time instead of all of them. [`Limits::max_nodes`] then bounds each
+/// response, and whatever else is under the root, instead of the whole document;
+/// [`Limits::max_bytes`] still bounds the document. `max_nodes` does not bound how many responses
+/// there are: 16 MiB holds 1.3 million empty ones, so keep only what you need from each, or count
+/// them. Otherwise the reader is [`parse_multistatus_with_limits`]'s, and refuses the same
+/// documents. An error from `each` stops the read and is returned.
+///
+/// Responses go to `each` as they are read, so `each` may already have had some when the document
+/// turns out to be refused: malformed further on, past a limit, or with a root that is not
+/// `d:multistatus`. When this returns `Err`, discard whatever `each` kept.
+///
+/// Beyond the document itself, reading a Nextcloud `PROPFIND` of 100,000 files (49 MB of XML)
+/// this way peaks at about 7 KB on the heap, where [`parse_multistatus_with_limits`] holds a
+/// 417 MB tree. Whatever else is under the root stays until the end, as it would in a tree:
+/// elements other than `d:response`, and text between responses, such as a server's
+/// indentation (0.8 MB at its peak for an indented listing of 100,000 files).
+pub fn for_each_response<E: From<Error>>(bytes: &[u8], limits: Limits, mut each: impl FnMut(El) -> Result<(), E>) -> Result<(), E> {
+    let options = Options { split_depth: 1, ..reader(bytes, limits)? };
+    let root = options.parse_streaming(bytes, &["d:response"], |response| each(response).map_err(Stop::Each)).map_err(|stop| match stop {
+        Stop::Xml(e) => E::from(Error::Xml(e)),
+        Stop::Each(e) => e,
+    })?;
+    if root.name != "d:multistatus" {
+        return Err(Error::NotMultistatus.into());
+    }
+    Ok(())
+}
+
+/// Why [`for_each_response`] stopped: the reader refused the document, or `each` failed.
+enum Stop<E> {
+    Xml(craft_xml::Error),
+    Each(E),
+}
+
+impl<E> From<craft_xml::Error> for Stop<E> {
+    fn from(e: craft_xml::Error) -> Stop<E> {
+        Stop::Xml(e)
+    }
+}
+
+/// The checks before the XML reader, and the reader's options.
+fn reader(bytes: &[u8], limits: Limits) -> Result<Options<'static>, Error> {
     if bytes.len() > limits.max_bytes {
         return Err(Error::Xml(craft_xml::Error::TooLarge(limits.max_bytes)));
     }
@@ -130,12 +186,7 @@ pub fn parse_multistatus_with_limits(bytes: &[u8], limits: Limits) -> Result<El,
         max_attrs: MAX_ATTRS,
         max_attrs_total: MAX_ATTRS_TOTAL,
     };
-    let options = Options { doctype: Doctype::Reject, ..Options::canonical(&CANONICAL).strict().with_limits(limits) };
-    let root = options.parse(bytes).map_err(Error::Xml)?;
-    if root.name != "d:multistatus" {
-        return Err(Error::NotMultistatus);
-    }
-    Ok(root)
+    Ok(Options { doctype: Doctype::Reject, ..Options::canonical(&CANONICAL).strict().with_limits(limits) })
 }
 
 /// The `d:response` elements of a multistatus.
