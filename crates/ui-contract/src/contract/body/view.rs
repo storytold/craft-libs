@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub(super) trait ContainerView {
     /// `HasProps::props`.
     fn container_props(&self) -> &ContainerProps;
+    /// The body's fill weight: its share of the room against fill siblings (`layout::body::weight_of`).
+    fn fill_weight(&self) -> f32;
     /// `Container::open`.
     fn open_binding(&mut self) -> Option<BindMut<'_, bool>>;
     /// `Component::scroll`.
@@ -47,6 +49,10 @@ pub(super) trait ContainerView {
 impl<C: Container> ContainerView for C {
     fn container_props(&self) -> &ContainerProps {
         self.props(Internal::new())
+    }
+
+    fn fill_weight(&self) -> f32 {
+        crate::layout::body::weight_of(self.common(Internal::new()))
     }
 
     fn open_binding(&mut self) -> Option<BindMut<'_, bool>> {
