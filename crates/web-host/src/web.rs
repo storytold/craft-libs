@@ -167,7 +167,7 @@ impl FontIndexView {
         match self {
             Self::Bytes(view) => FontIndex::from_bytes(copy_bytes(view, crate::MAX_FONT_INDEX_BYTES).map_err(|refused| match refused {
                 BytesRefused::TooLarge { .. } | BytesRefused::NoMemory { .. } => FontsProblem::TooLarge,
-                _ => FontsProblem::NoBytes,
+                BytesRefused::Unreadable | BytesRefused::NotBytes => FontsProblem::NoBytes,
             })?),
             Self::Url { url, sha256 } => FontIndex::from_url(url, sha256),
         }
