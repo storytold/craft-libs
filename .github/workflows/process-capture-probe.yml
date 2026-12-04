@@ -1,0 +1,23 @@
+name: Native process capture probe
+
+# Focused diagnostic for the feature-enabled native capture tests at the exact PR source.
+on:
+  push:
+    branches: [fredapps/4149-native-process-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    name: Process capture
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-latest","windows-latest","macos-latest"]'
+      select-os: '[]'
+      timeout-minutes: 30
+      tools: ""
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      command: |
+        cargo test -p craft-platform --locked --features process-capture --lib process::tests:: -- --nocapture
