@@ -477,6 +477,61 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
 }
 
+/// Opens a menu layer in a palette's popup window, then runs `frames` frames in which no window of the app has the
+/// focus, as on macOS between the palette's window giving up the focus and the new popup window taking it. When the
+/// layer still shows, the popup window then takes the focus for a while. Returns whether the layer shows at the end and
+/// the reasons it closed.
+fn open_popup_with_no_window_focused(frames: usize) -> (bool, Vec<CloseReason>) {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let (open, closed) = (Cell::new(false), RefCell::new(Vec::new()));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if open.get() {
+                    Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let palette = builder_titled(&frame(), "tool").0;
+    // The palette's window keeps the focus through the frame the popup window opens in.
+    windows.focus(palette);
+    open.set(true);
+    let popup = popup_window(&frame(), palette).expect("the layer opened in the palette shows in a popup window");
+    windows.focus(ViewportId::from_hash_of("between windows"));
+    let mut out = frame();
+    for _ in 1..frames {
+        out = frame();
+    }
+    if popup_window(&out, palette).is_some() {
+        windows.focus(popup);
+        for _ in 0..PAST_THE_WAIT {
+            out = frame();
+        }
+    }
+    let shown = popup_window(&out, palette).is_some();
+    (shown, closed.take())
+}
+
+/// A popup window that takes the focus as it opens stays open through the frames in which neither its opener nor
+/// itself has the focus yet, and stays open once it has it.
+#[trial]
+fn a_popup_window_stays_open_while_the_focus_moves_to_it() {
+    let (shown, closed) = open_popup_with_no_window_focused(2);
+    assert_eq!(closed, [], "no rule closed the layer while the focus moved to its window");
+    assert!(shown, "the layer still shows in its popup window once that window has the focus");
+}
+
+/// A popup window that opened while the focus left the app closes once the wait for the focus to reach it is over.
+#[trial]
+fn a_popup_window_closes_when_the_focus_never_reaches_it() {
+    let (shown, closed) = open_popup_with_no_window_focused(PAST_THE_WAIT);
+    assert!(!shown, "the layer closed");
+    assert_eq!(closed.first(), Some(&CloseReason::Outside), "the app being away closed it");
+}
+
 /// A layer in a popup window keeps the scroll that a focus move below its view gave it while it is open, and starts at
 /// the top when it opens again.
 #[trial]
