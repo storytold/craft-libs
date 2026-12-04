@@ -69,3 +69,14 @@ fn a_page_number_in_a_merged_away_cell_stays() {
     assert_eq!(pages(&t.rows[0].cells[0]), 1, "{t:?}");
     assert_eq!(pages(&t.rows[1].cells[0]), 0, "{t:?}");
 }
+
+#[test]
+fn text_merged_up_follows_the_cell_edges_when_the_grid_is_coarsened() {
+    // A one-twip column in the lower row is folded into the grid, which moves where its cells start; the
+    // continuation still belongs to the cell above it by its own edges.
+    let t = cells(
+        r"{\rtf1\ansi\trowd\cellx2000\clvmgf\cellx3000\cellx4000\cellx5000 \pard\intbl One\cell Top\cell Three\cell Four\cell\row\trowd\cellx1999\cellx2000\clvmrg\cellx3000\cellx5000 \pard\intbl A\cell B\cell Below\cell Other\cell\row\pard\par}",
+    );
+    let owner = t[0].iter().position(|c| c.contains("Below")).expect("the text is kept");
+    assert!(t[0][owner].contains("Top"), "{t:?}");
+}

@@ -563,19 +563,30 @@ impl Reader {
                         .collect()
                 })
                 .collect();
+            // The cell edges as written, in twips: the owner is chosen from these, as the grid above is
+            // coarser and can shift which cell starts at a column.
+            let raw = |r: usize, i: usize| -> Option<(i32, i32)> {
+                let x = rights.get(r)?;
+                let right = *x.get(i)?;
+                let left = if i == 0 { 0 } else { *x.get(i - 1)? };
+                (right > left && left >= 0).then_some((left, right))
+            };
             for r in 1..rows.len() {
                 for ci in 0..rows[r].len() {
                     if !rows[r][ci].covered || !holds_content(&rows[r][ci]) {
                         continue;
                     }
                     let col = starts[r][ci];
-                    // Up the column to the cell that starts the merge: the cell of each row above whose
-                    // span holds the column, while those are continuations too.
+                    let mid = raw(r, ci).map(|(l, h)| l + (h - l) / 2);
+                    // Up the column to the cell that starts the merge: the cell of each row above that
+                    // holds the column, while those are continuations too.
                     let mut top = None;
                     for up in (0..r).rev() {
-                        let Some(k) =
-                            (0..rows[up].len()).find(|&k| (starts[up][k]..starts[up][k] + rows[up][k].colspan.max(1) as usize).contains(&col))
-                        else {
+                        let holds = |k: usize| match (mid, raw(up, k)) {
+                            (Some(m), Some((l, h))) => (l..h).contains(&m),
+                            _ => (starts[up][k]..starts[up][k] + rows[up][k].colspan.max(1) as usize).contains(&col),
+                        };
+                        let Some(k) = (0..rows[up].len()).find(|&k| holds(k)) else {
                             break;
                         };
                         if !rows[up][k].covered {
