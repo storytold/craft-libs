@@ -11,7 +11,7 @@ pub(crate) mod stories;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, Mixed, Value, decimals_for_step};
+use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Value, decimals_for_step};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::form::{FieldGroup, SliderField};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
@@ -53,12 +53,14 @@ pub struct AdjustField {
     pub step: Option<f64>,
     /// The track behind the slider.
     pub track: AdjustTrack,
+    /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
+    pub unreadable: Option<f64>,
 }
 
 impl AdjustField {
     /// A row with a plain track, no unit and the range's own step.
     pub fn new(key: &'static str, label: impl Into<Label>, range: RangeInclusive<f64>, default: f64) -> Self {
-        Self { key, label: label.into(), range, default, unit_kind: None, step: None, track: AdjustTrack::Plain }
+        Self { key, label: label.into(), range, default, unit_kind: None, step: None, track: AdjustTrack::Plain, unreadable: None }
     }
 
     /// What the number counts.
@@ -79,6 +81,13 @@ impl AdjustField {
     #[must_use]
     pub fn track(mut self, track: AdjustTrack) -> Self {
         self.track = track;
+        self
+    }
+
+    /// Typed text that holds a letter and no digit ("abc") commits as `x`, held in the range, instead of being refused.
+    #[must_use]
+    pub fn unreadable_as(mut self, x: f64) -> Self {
+        self.unreadable = Some(x);
         self
     }
 
@@ -103,13 +112,20 @@ impl AdjustField {
     }
 
     /// The row's slider over `value`, with its colour track while `context` shows tracks.
-    fn slider(&self, value: f64, context: AdjustContext) -> SliderField<'_> {
+    fn slider(&self, ui: &Ui, value: f64, context: AdjustContext) -> SliderField<'_> {
         // A wheel notch moves at least 0.01: a notch of 0.0001 across Offset's range would not move the thumb.
         let mut slider = SliderField::new(self.label.clone(), Bind::given(value).reset(self.default), self.range.clone())
             .step(self.stride())
             .wheel_step(self.stride().max(0.01));
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
+        }
+        if let Some(unreadable) = self.unreadable {
+            // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`.
+            let reader = Env::of(ui).units().reader(self.unit_kind);
+            let codec = NumberCodec::new(reader, decimals_for_step(self.stride()))
+                .or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
+            slider = slider.number_codec(codec);
         }
         match &self.track {
             AdjustTrack::Colors(stops) if context.dynamic_color_sliders() => slider.track_face(TrackFace::new(ToneRamp::new(stops))),
@@ -310,7 +326,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// the number rounded to the field's step.
     pub(super) fn slider_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, set: impl Fn(&V, f64) -> V) {
         let context = self.context;
-        let mut edit = field.slider(field.clamp(value), context).id_salt(field.key).show(ui).edit;
+        let mut edit = field.slider(ui, field.clamp(value), context).id_salt(field.key).show(ui).edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
