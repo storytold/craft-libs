@@ -57,13 +57,13 @@ impl<'a> SurroundPanner<'a> {
                 .ltr_axis()
                 .aspect(1.0)
                 .drag(PointDrag::Relative)
-                .mark(PointMark::Ring)
+                .mark(PointMark::Puck)
                 .backdrop(|painter: &ContentPainterCx<'_>, plot: Rect| {
+                    // The plot is the puck's travel: the speakers stand at its corners and front centre.
                     let style = painter.style_cx();
-                    let inner = plot.shrink(style.tokens.space.pad.control);
                     let side = style.tokens.size.handle.sm;
                     for (x, y) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                        let at = pos2(egui::lerp(inner.x_range(), x), egui::lerp(inner.y_range(), y));
+                        let at = pos2(egui::lerp(plot.x_range(), x), egui::lerp(plot.y_range(), y));
                         painter.with_draw(|draw| {
                             draw.fill(
                                 &PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO),

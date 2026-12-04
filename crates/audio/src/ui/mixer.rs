@@ -106,7 +106,8 @@ impl<'a> ChannelStrip<'a> {
                         value(ui, cx);
                     }
                     Divider::horizontal().show(ui);
-                    Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                    // The track's tag and its name are two words apart, as a bar's neighbouring items.
+                    Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
                         Text::new(label.clone()).show(ui);
                         Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
                     });

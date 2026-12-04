@@ -1287,7 +1287,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let mut pressed = false;
                 let both = !panes[1].1.is_empty() && !panes[2].1.is_empty();
                 let share = divider.filter(|share| share.is_finite()).map_or(DIVIDER_SHARE_DEFAULT, |share| share.clamp(0.0, 1.0));
-                let mut show_pane = |ui: &mut Ui, side: Side, indices: &[usize]| {
+                // With both panes, the Mix row stands in the audio pane's frame of the split, so the divider shares the
+                // room under the captions with it in (FilmCraft `timeline.rs:326`): the video pane gets half of it all.
+                let mut show_pane = |ui: &mut Ui, side: Side, indices: &[usize], mix: bool| {
                     let pane: Vec<TrackInfo<'_>> = indices.iter().map(|&i| tracks[i].clone()).collect();
                     let out = shared.show(ui, side, &pane, indices, scrolls[pane_index(side)].as_mut());
                     pane_rects.push((side, out.response.rect));
@@ -1305,6 +1307,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     if let Some(room) = empty_room(pane_rect, &out.shown, columns, pane_rect.right()) {
                         edits.extend(HeaderRoom::new(Some(ContextTarget::Room)).show_at(ui, room).edits);
                     }
+                    if let (true, Some(volume)) = (mix, &master) {
+                        edits.extend(mix_row(ui, &words, volume, &header, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
+                    }
                 };
                 // The video and audio panes are the two bodies of one split area: its divider shares the room.
                 let limits = |_: &Side| SizeLimits::default();
@@ -1314,7 +1319,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     if indices.is_empty() || (both && matches!(side, Side::Upper | Side::Lower)) {
                         continue;
                     }
-                    show_pane(ui, *side, indices);
+                    show_pane(ui, *side, indices, false);
                 }
                 if both {
                     // The rules read nothing that changes: their revision is fixed.
@@ -1323,7 +1328,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         .show(ui, |ui, body| {
                             for (side, rect) in body.group_frames::<Side>() {
                                 let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
-                                Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
+                                Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices, side == Side::Lower));
                             }
                         });
                     let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
@@ -1469,7 +1474,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 zoom = reports.zoom;
                 pan = reports.pan;
                 scroll_panes(&mut scrolls, &reports.scroll, &mut memory.pane_scrolls, model_keeps);
-                if let Some(volume) = &master {
+                if let (false, Some(volume)) = (both, &master) {
                     edits.extend(mix_row(ui, &words, volume, &header, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
                 }
                 if tracks.is_empty() {

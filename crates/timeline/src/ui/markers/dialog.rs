@@ -509,21 +509,21 @@ struct Swatches<'s> {
 }
 
 impl Swatches<'_> {
-    /// The swatches as one radio group named `name`, choosing the draft's colour. With the Review fields they wrap to
-    /// the room and the custom swatches follow the labels.
+    /// The swatches as one radio group named `name`, choosing the draft's colour: a palette's square wells, not the
+    /// app's lone colour button. With the Review fields they wrap to the room and the custom swatches follow the labels.
     fn show(&self, ui: &mut Ui, name: &Label, draft: &mut MarkerDraft, review: bool) {
         let before = chosen_member(draft, self.custom_colors);
         let mut chosen = before;
         RadioGroup::new(name.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
             Row::new().wrap(review).show(ui, |ui, _| {
                 for n in 0..LABELS {
-                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(self.palette.0[usize::from(n)]));
+                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(self.palette.0[usize::from(n)])).cell().well();
                     keyed(swatch, self.presets[usize::from(n)].clone()).member(u16::from(n)).show(ui);
                 }
                 if review {
                     for (k, ((name, [r, g, b]), key)) in self.custom_colors.iter().zip(self.customs).enumerate() {
                         let member = u16::from(LABELS).saturating_add(u16::try_from(k).unwrap_or(u16::MAX));
-                        let swatch = Swatch::new(name.clone(), srgba(Color32::from_rgb(*r, *g, *b)));
+                        let swatch = Swatch::new(name.clone(), srgba(Color32::from_rgb(*r, *g, *b))).cell().well();
                         keyed(swatch, key.clone()).member(member).show(ui);
                     }
                 }

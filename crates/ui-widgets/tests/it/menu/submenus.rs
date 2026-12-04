@@ -64,6 +64,26 @@ fn an_open_submenu_stays_open_while_the_pointer_heads_for_it_across_another_row(
     assert!(fixture.by_label("Blank").is_some(), "the crossed row takes over once the pointer rests on it");
 }
 
+/// A menu closed with its submenu open opens again with no submenu open: the level drops the submenu it left open.
+#[trial]
+fn a_reopened_menu_shows_no_submenu_left_open_when_it_closed() {
+    let mut fixture = open_menu();
+    let recent = fixture.by_label("Recent").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(recent)]).idle(1);
+    assert!(fixture.by_label("Report.txt").is_some(), "premise: the submenu is open");
+    // A click away from the menu closes it, submenu and all, and leaves the pointer off its rows.
+    // Just past the opener's end, on its line: the menu hangs below the opener.
+    let away = fixture.by_label("Open").expect("the opener").rect.right_center() + egui::vec2(8.0, 0.0);
+    fixture.click_at(away);
+    fixture.settle();
+    assert!(fixture.by_label("Recent").is_none(), "premise: the menu closed");
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener);
+    fixture.settle();
+    assert!(fixture.by_label("Recent").is_some(), "premise: the menu opened again");
+    assert!(fixture.by_label("Report.txt").is_none(), "the reopened menu shows no submenu");
+}
+
 /// The filled rects a frame painted over most of `row`: a lit row's highlight.
 fn fills_in(shapes: &[egui::Shape], row: egui::Rect) -> usize {
     shapes

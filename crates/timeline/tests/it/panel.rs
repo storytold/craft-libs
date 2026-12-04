@@ -1562,6 +1562,27 @@ fn a_row_scrolled_out_of_its_pane_is_visible_only_inside_it() {
     assert_eq!(whole.visible, whole.rect, "a row wholly in its pane is visible whole");
 }
 
+/// The divider shares the room under the ruler with the Mix row on the audio side (FilmCraft `timeline.rs:326`): the
+/// Mix row takes its height from the audio pane, and the video pane keeps the height it has without one.
+#[trial]
+fn the_mix_row_takes_its_room_from_the_audio_pane() {
+    let extents = |master: Option<f32>| {
+        let panel = panel_with(many(SCROLLED_TRACKS, SCROLLED_TRACKS), master);
+        let rows = panel.sequence.borrow().rows.clone();
+        let extent = |kind: TrackKind| {
+            let shown = rows.iter().filter(|row| row.kind == kind && row.visible.height() > 0.0);
+            let (top, bottom) =
+                shown.fold((f32::INFINITY, f32::NEG_INFINITY), |(top, bottom), row| (top.min(row.visible.top()), bottom.max(row.visible.bottom())));
+            bottom - top
+        };
+        (extent(TrackKind::Video), extent(TrackKind::Audio))
+    };
+    let (video, audio) = extents(Some(0.0));
+    let (plain_video, plain_audio) = extents(None);
+    assert!(audio < plain_audio - 1.0, "the Mix row takes room from the audio pane: {audio} with it, {plain_audio} without");
+    assert!((video - plain_video).abs() < 1.0, "the video pane keeps its height beside a Mix row: {video} with it, {plain_video} without");
+}
+
 /// A drop just above the audio pane, over the divider or the video pane, lands on no audio row scrolled up out of its
 /// pane: that row's laid-out rect reaches there, but only its visible part takes a point.
 #[trial]

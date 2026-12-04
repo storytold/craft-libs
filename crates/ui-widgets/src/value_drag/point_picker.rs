@@ -10,12 +10,13 @@ use crate::contract::{
 use crate::primitives::{ContentPainterCx, Marker, PaintShape};
 use crate::runtime::access::Name;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, MarkerLook, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, MarkerLook, StyleColor, StyleCx};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_until_changed, step_value};
 use craft_behavior::{
     AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, Proposal, Sense, ValueDrag, Wheel,
     decimals_for_step, wheel_step,
 };
+use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::ops::RangeInclusive;
 
@@ -57,6 +58,10 @@ pub struct PointPickerStyle {
     thumb: f32,
     /// The ring at the point.
     marker: MarkerLook,
+    /// The fill of the puck: the accent, the colour a value under the hand reads in.
+    puck: StyleColor,
+    /// How far a puck's travel stands in from the plot's edge, so it stays whole at the ends: `space.pad.control`.
+    puck_inset: f32,
     /// The side of the square that grabs the point.
     hit: f32,
 }
@@ -70,6 +75,9 @@ pub enum PointMark {
     Cross,
     /// A ring that leaves the colour under the point in view, for a colour field.
     Ring,
+    /// A filled disc in the accent, for a plot that shows no colour of its own: a surround panner's puck among its
+    /// speakers.
+    Puck,
 }
 
 /// Whether two points are the same value to the caller: `PointPicker::same`.
@@ -136,6 +144,9 @@ pub struct PointPicker<'a> {
     /// pointer's travel.
     #[prop]
     drag: PointDrag,
+    /// How far the point's travel stands in from the plot's edge: a puck's room (`PointPickerStyle::puck_inset`),
+    /// taken from the style each pass the picker lays out, input or paints; none for the other marks.
+    inset: f32,
 }
 
 /// What a drag on a [`PointPicker`] does.
@@ -187,6 +198,7 @@ impl<'a> PointPicker<'a> {
             same: None,
             mark: PointMark::Cross,
             drag: PointDrag::default(),
+            inset: 0.0,
         }
         .ltr_axis()
     }
@@ -295,15 +307,21 @@ impl<'a> PointPicker<'a> {
         Some((axis, self.moved(placed, axis, |from| notch(from).unwrap_or(from))))
     }
 
-    /// The image fitted in `well`, else the well.
+    /// The image fitted in `well`, else the well; a puck's travel stands in from it by the puck's room.
     pub fn plot(&self, well: Rect) -> Rect {
-        match self.aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0) {
+        let plot = match self.aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0) {
             Some(aspect) => {
                 let width = well.width().min(well.height() * aspect);
                 Rect::from_center_size(well.center(), Vec2::new(width, width / aspect))
             }
             None => well,
-        }
+        };
+        plot.shrink(self.inset)
+    }
+
+    /// Takes the puck's room from `style` for this pass.
+    fn take_inset(&mut self, style: &PointPickerStyle) {
+        self.inset = if self.mark == PointMark::Puck { style.puck_inset } else { 0.0 };
     }
 
     /// Where `value` stands in `plot`.
@@ -368,6 +386,8 @@ impl Component for PointPicker<'_> {
             focus: cx.focus_look(),
             thumb: cx.tokens.size.icon.md,
             marker: cx.marker(),
+            puck: cx.tone(Tone::Accent),
+            puck_inset: cx.tokens.space.pad.control,
             hit: cx.tokens.size.hit.target,
         }
     }
@@ -404,6 +424,7 @@ impl Component for PointPicker<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        self.take_inset(cx.style);
         let placed = self.placed(cx.value().unwrap_or(&ALL_MIXED));
         let thumb = Rect::from_center_size(self.position(placed, self.plot(rect)), Vec2::splat(cx.style.hit));
         let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
@@ -422,6 +443,7 @@ impl Component for PointPicker<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.take_inset(cx.style);
         let rect = cx.rect;
         for key in [THUMB, Self::WELL] {
             if self.drag == PointDrag::Jump {
@@ -512,6 +534,7 @@ impl Component for PointPicker<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.take_inset(cx.style);
         let painter = ui.content_painter(cx);
         let inside = painter.plot_frame(cx.rect);
         let plot = self.plot(cx.rect);
@@ -528,6 +551,7 @@ impl Component for PointPicker<'_> {
                     }
                 }
                 PointMark::Ring => ui.draw().marker(&cx.style.marker, &Marker::hollow(center)),
+                PointMark::Puck => ui.draw().marker(&cx.style.marker, &Marker::filled(center, cx.style.puck.egui())),
             }
         }
     }

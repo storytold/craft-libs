@@ -73,6 +73,47 @@ fn a_narrowing_bridge_drops_readout_units_then_readout_then_scale() {
     assert_eq!(stages, [0, 1, 2, 3]);
 }
 
+/// A surround bridge narrows the gaps between its six bars before its scale goes: it keeps the scale in a width where
+/// six bars with full gaps between them would not leave the scale room (a 5.1 Mix strip's meter).
+#[trial]
+fn a_narrow_surround_bridge_keeps_its_scale_by_narrowing_its_gaps() {
+    let width = Rc::new(Cell::new(220.0));
+    let shown = width.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        bridge(6).show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(shown.get(), 400.0)));
+    });
+    fixture.room(vec2(300.0, 450.0));
+    // The narrowest width at which the bridge still shows its scale.
+    let mut least_with_scale = None;
+    for w in (10..=220).rev() {
+        width.set(w as f32);
+        fixture.frame(Vec::new());
+        let tree = fixture.tree();
+        if tree.find_key("meters.scale").is_empty() {
+            break;
+        }
+        let bars: Vec<Rect> = ["L", "R", "C", "LFE", "Ls", "Rs"]
+            .iter()
+            .map(|name| tree.bounds_of(tree.find_key(&format!("meters.channel.{name}"))[0]).expect("bar bounds"))
+            .collect();
+        let narrowest_gap = bars.windows(2).map(|pair| pair[1].left() - pair[0].right()).fold(f32::INFINITY, f32::min);
+        least_with_scale = Some((w as f32, narrowest_gap, bars[0].width()));
+    }
+    let (least, gap, bar) = least_with_scale.expect("the bridge shows its scale when wide");
+    let stereo_gap = {
+        let mut wide = Fixture::new(|ui| {
+            bridge(2).show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(220.0, 400.0)));
+        });
+        wide.room(vec2(300.0, 450.0));
+        wide.frame(Vec::new());
+        let tree = wide.tree();
+        let [l, r] = ["L", "R"].map(|name| tree.bounds_of(tree.find_key(&format!("meters.channel.{name}"))[0]).expect("bar bounds"));
+        r.left() - l.right()
+    };
+    assert!(gap < stereo_gap, "at its narrowest with a scale the surround bridge's gaps have narrowed: {gap} against {stereo_gap}");
+    assert!(gap > 0.0 && bar > 0.0, "its bars stay apart and shown: gap {gap}, bar {bar} at width {least}");
+}
+
 /// A shorter bridge uses fewer scale labels and eventually hides the scale and feet.
 #[trial]
 fn a_shortening_bridge_thins_its_scale_then_hides_it_and_the_feet() {

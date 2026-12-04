@@ -255,6 +255,10 @@ pub struct MeterBridgeStyle {
     accent: Stateful<StyleColor>,
     bad: Stateful<StyleColor>,
     gap: f32,
+    /// The least gap between two bars of a narrow bridge: `stroke.thin`.
+    hairline: f32,
+    /// The least thickness of a bar of a narrow bridge: `stroke.heavy`.
+    thinnest: f32,
     line: f32,
     scale_width: f32,
     label_width: f32,
@@ -286,8 +290,10 @@ impl MeterBridge<'_> {
         let width = room.width().max(0.0);
         let height = room.height().max(0.0);
         let n = self.channels.len();
-        // A narrow bridge keeps its scale and narrows its bars, down to half their thickness, before the scale goes.
-        let min_bars = n as f32 * style.track.thickness / 2.0 + n.saturating_sub(1) as f32 * gap;
+        // A narrow bridge keeps its scale and narrows its bars, down to a heavy stroke, and the gaps between them, down
+        // to a hairline, before the scale goes: a surround strip's six bars stand beside their scale.
+        let least_bars = n as f32 * style.thinnest.min(style.track.thickness);
+        let min_bars = least_bars + n.saturating_sub(1) as f32 * style.hairline;
         let plain = style.label_width + style.value_width + style.readout_padding;
         let with_units = style.label_width + style.units_width + style.readout_padding;
         let read_height = style.readout_height;
@@ -323,7 +329,14 @@ impl MeterBridge<'_> {
         let scale_width = if step.is_some() { style.scale_width + gap } else { 0.0 };
         let scale_start = scale.is_some_and(|s| matches!(s.side, ScaleSide::Start)) != rtl;
         let (bars_left, bars_right) = if scale_start { (room.min.x + scale_width, room.max.x) } else { (room.min.x, room.max.x - scale_width) };
-        let bar_gap = if n > 1 { gap.min((bars_right - bars_left).max(0.0) / (2 * n - 1) as f32) } else { 0.0 };
+        // The gaps give way first: they narrow toward a hairline while the bars keep their least.
+        let span = (bars_right - bars_left).max(0.0);
+        let bar_gap = if n > 1 {
+            let between = (n - 1) as f32;
+            gap.min(((span - least_bars) / between).max(style.hairline)).min(span / (2 * n - 1) as f32)
+        } else {
+            0.0
+        };
         let bar_width = if n == 0 { 0.0 } else { ((bars_right - bars_left - bar_gap * n.saturating_sub(1) as f32) / n as f32).max(0.0) };
         let mut bars = Vec::with_capacity(n);
         let mut feet = Vec::with_capacity(n);
@@ -380,6 +393,8 @@ impl Component for MeterBridge<'_> {
             accent: Stateful::new(cx.ink(Ink::Accent)),
             bad: cx.with_variant(Variant::look(Emphasis::Solid, Tone::Bad)).variant_look().text,
             gap: control.gap,
+            hairline: cx.tokens.stroke.thin,
+            thinnest: cx.tokens.stroke.heavy,
             line: cx.tokens.typography.caption.line_height,
             scale_width: cx.text_width(TypeRole::Caption, "−888"),
             label_width: cx.text_width(TypeRole::Caption, "TP"),
