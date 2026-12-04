@@ -685,7 +685,7 @@ impl<'a> SaveForWebDialog<'a> {
         let mut form = FormDialog::new(words.title.clone(), options)
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
-            .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other)])
+            .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
             .outer_gesture(true)
             .answers(answers)
             .on_reset(|cx| cx.memory::<Live>().reset())

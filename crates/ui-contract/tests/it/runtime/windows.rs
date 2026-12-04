@@ -1170,6 +1170,85 @@ fn a_viewport_mount_stays_in_a_full_screen_or_wayland_maximized_window() {
     assert!(!own_window(&out) && in_root(&out), "the main window went full screen: the dialog shows in it and is still open");
 }
 
+/// A viewport mount whose spec opens over a full-screen window (a presenter's window beside its show) keeps a window
+/// of its own from a full-screen, or on Wayland maximized, main window, where a mount without it shows in that window.
+#[trial]
+fn a_viewport_mount_that_opens_over_full_screen_keeps_its_own_window() {
+    let frame = |windows: &Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("Presenter", Some(WindowSpec::tool().over_full_screen(true))).show(ui, |_, _| {});
+            Palette::new("Tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let own_window = |out: &Out, title: &str| out.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some(title));
+    for (backend, fullscreen, maximized) in [(Backend::X11, true, false), (Backend::Wayland, true, false), (Backend::Wayland, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { fullscreen: Some(fullscreen), maximized: Some(maximized), ..ViewportInfo::default() });
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(frame(&windows));
+        }
+        let out = out.expect("the frames ran");
+        let case = format!("{backend:?}, full screen {fullscreen}, maximized {maximized}");
+        assert!(own_window(&out, "Presenter"), "{case}: the window that opens over full screen has its own");
+        assert!(!own_window(&out, "Tool"), "{case}: another mount shows in the main window");
+    }
+}
+
+/// A container whose header the OS title bar stands for, recording whether its header ran.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Titled {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    header: Rc<Cell<bool>>,
+}
+
+impl Component for Titled {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TitledStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Titled {
+    fn header(&mut self, _: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        self.header.set(true);
+    }
+}
+
+/// A header the OS title bar stands for is left out in an OS window of its own whose frame the OS draws, and kept in
+/// a window the app frames and in the layer that stands in for the window over a full-screen main window.
+#[trial]
+fn the_os_title_bar_stands_for_a_header_only_in_an_os_framed_window() {
+    let header_ran = |windows: &Windows, chrome: WindowChrome| {
+        let ran = Rc::new(Cell::new(false));
+        for _ in 0..3 {
+            ran.set(false);
+            windows.frame(vec![], vec![], |ui| {
+                let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::document().chrome(chrome));
+                let props = ContainerProps::new().mount(mount).header(craft_ui::contract::HeaderRegion::new().os_title(true));
+                Titled { common: Common::new(), props, header: Rc::clone(&ran) }.label("Second").id_salt("second").show(ui, |_, _| {});
+            });
+        }
+        ran.get()
+    };
+    assert!(!header_ran(&Windows::new(), WindowChrome::Native), "the OS title bar stands for the header");
+    assert!(header_ran(&Windows::new(), WindowChrome::Integrated), "a window the app frames keeps the header");
+    let layer = Windows::new();
+    layer.root_info(ViewportInfo { fullscreen: Some(true), ..ViewportInfo::default() });
+    assert!(header_ran(&layer, WindowChrome::Native), "the layer keeps the header");
+}
+
 /// A window sized by its content sends no size before it has reported its place, so it never opens at what its body
 /// took in room the OS has not given; once it has reported, it takes its content's size.
 #[trial]
@@ -1363,31 +1442,36 @@ fn a_window_focus_loss_releases_injected_held_keys() {
 }
 
 /// A withdrawal after a step whose pass ran keeps the rest of that step's request (a key press's own release, when the
-/// press opened a dialog that changed the document) and drops the requests queued behind it.
+/// press opened a dialog that changed the document), drops the click at a point queued behind it, whose point now
+/// means another place, and keeps the key queued behind that, which goes to the focus current when it runs.
 #[trial]
-fn a_withdrawal_keeps_the_rest_of_the_request_whose_step_ran() {
+fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
-    let (a_down, b_pressed) = (Cell::new(false), Cell::new(false));
+    let (a_down, b_pressed, clicked) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
             ui.ctx().input(|input| {
                 a_down.set(input.key_down(egui::Key::A));
                 b_pressed.set(b_pressed.get() || input.key_pressed(egui::Key::B));
+                clicked.set(clicked.get() || input.pointer.primary_pressed());
             });
         });
     };
     frame();
     host.inject_key(ViewportId::ROOT, Key::A, Mods::NONE, false);
+    host.inject_click(ViewportId::ROOT, Pos2::new(40.0, 40.0), PointerButton::Primary, 1, Mods::NONE, false);
     host.inject_key(ViewportId::ROOT, Key::B, Mods::NONE, false);
     frame();
     assert!(a_down.get(), "the press of A ran");
     host.withdraw_injected(ViewportId::ROOT);
-    for _ in 0..6 {
+    for _ in 0..8 {
         frame();
     }
     assert!(!a_down.get(), "A's own release still came");
-    assert!(!b_pressed.get(), "the request behind it was dropped");
+    assert!(!clicked.get(), "the click at a point behind it was dropped");
+    assert!(b_pressed.get(), "the key behind the click still ran");
+    assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
 }
 
@@ -1640,6 +1724,78 @@ fn a_palette_hides_while_the_root_shows_a_modal_or_popup_and_returns_when_it_clo
     assert_eq!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened meanwhile opens hidden");
     let back = (0..3).filter_map(|_| visibility(&frame(false, false))).reduce(|_, latest| latest);
     assert_eq!(back, Some(true), "the palette returns once the modal closed");
+}
+
+/// A window-rank layer of the root window with a focus scope of its own (a floating pane, a bar over a canvas) is no
+/// modal or popup: a palette that opens while it shows opens visible, and one already open stays.
+#[trial]
+fn a_palette_stays_while_the_root_shows_a_floating_pane() {
+    let windows = Windows::new();
+    let frame = |pane: bool, second: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if pane {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating()));
+                Modal { common: Common::new(), props }.id_salt("pane").show(ui, |_, _| {});
+            }
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if second {
+                Palette::new("second", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+        })
+    };
+    let hidden = |out: &Out| out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && *command == ViewportCommand::Visible(false));
+    let first = frame(false, false);
+    assert_ne!(builder_titled(&first, "tool").1.visible, Some(false), "the palette opens visible");
+    assert!(!hidden(&first), "the palette shows before the pane opens");
+    for _ in 0..3 {
+        assert!(!hidden(&frame(false, false)), "the palette shows before the pane opens");
+    }
+    for _ in 0..4 {
+        assert!(!hidden(&frame(true, false)), "the palette does not hide when the pane opens beside it");
+    }
+    let out = frame(true, true);
+    assert!(!hidden(&out), "neither palette hides in the frame that opens the second");
+    assert_ne!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened beside the pane opens visible");
+    for _ in 0..3 {
+        assert!(!hidden(&frame(true, true)), "neither palette hides under the pane");
+    }
+}
+
+/// A palette window stays shown while the root window shows a floating, modeless layer, as a canvas's contextual task bar
+/// is: it takes keys within its own focus scope, but it is neither a popup nor a modal, so a click on the palette cannot
+/// bring the palette over anything it guards.
+#[trial]
+fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
+    let windows = Windows::new();
+    let frame = |floating: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if floating {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().modeless()));
+                Modal { common: Common::new(), props }.id_salt("bar").show(ui, |_, _| {});
+            }
+        })
+    };
+    // The palette's visibility as its window would have it: opened as its builder says, then each Visible command.
+    let first = frame(false);
+    let (tool, builder) = builder_titled(&first, "tool");
+    let mut shown = builder.visible != Some(false);
+    let follow = |shown: &mut bool, out: Out| {
+        for (id, command) in out.commands {
+            if let (true, ViewportCommand::Visible(visible)) = (id == tool, command) {
+                *shown = visible;
+            }
+        }
+    };
+    follow(&mut shown, first);
+    for _ in 0..3 {
+        follow(&mut shown, frame(false));
+    }
+    assert!(shown, "the palette shows before the floating layer opens");
+    for _ in 0..4 {
+        follow(&mut shown, frame(true));
+    }
+    assert!(shown, "the palette is not hidden beside the floating layer");
 }
 
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed

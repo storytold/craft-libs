@@ -126,6 +126,63 @@ fn the_horizontal_bar_shows_only_when_the_pages_are_wider_than_the_view() {
 }
 
 #[trial]
+fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
+    let measure = |align: bool, ppp: f32| {
+        let pages = DemoPages::new(1);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.873;
+        });
+        let rects = Rc::new(RefCell::new((egui::Rect::NOTHING, egui::Rect::NOTHING)));
+        let result = Rc::clone(&rects);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_pixels_per_point(ppp);
+            let view = PageView::new("Pages", &pages, &mut state, PAPER);
+            let view = if align { view.pixel_aligned_pages() } else { view };
+            let out = view.show(ui, |_, body| result.borrow_mut().0 = body.pages[0].rect);
+            result.borrow_mut().1 = out.pages[0].rect;
+        });
+        fixture.room(vec2(907.0, 631.0)).idle(4);
+        *rects.borrow()
+    };
+    for ppp in [1.0, 1.25, 2.0] {
+        let (tool, draw) = measure(true, ppp);
+        let (_, original) = measure(false, ppp);
+        assert_eq!(tool, draw);
+        for edge in [draw.left(), draw.top()] {
+            assert!((edge * ppp - (edge * ppp).round()).abs() < 0.0001);
+        }
+        assert!((draw.size() - original.size()).length() < 0.001);
+    }
+}
+
+#[trial]
+fn gapless_raster_pages_meet_on_device_pixels() {
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        let pages = DemoPages::new(3);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.43;
+            s.page_gaps = false;
+            s.continuous = true;
+        });
+        let rects = Rc::new(RefCell::new(Vec::new()));
+        let result = Rc::clone(&rects);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_pixels_per_point(ppp);
+            let out = PageView::new("Pages", &pages, &mut state, PAPER).pixel_aligned_pages().show(ui, |_, _| {});
+            *result.borrow_mut() = out.pages.iter().map(|p| p.rect).collect();
+        });
+        fixture.room(vec2(907.0, 831.0)).idle(4);
+        let rects = rects.borrow();
+        assert!(rects.len() >= 2);
+        for pair in rects.windows(2) {
+            assert_eq!(pair[0].bottom(), pair[1].top());
+        }
+    }
+}
+
+#[trial]
 fn floating_page_scrollbars_use_narrower_tracks_and_keep_the_same_page_layout() {
     let measure = |floating: bool| {
         let pages = DemoPages::new(4);
@@ -290,6 +347,48 @@ fn wheel_zoom_keeps_a_point_on_a_wide_page_under_the_pointer() {
             );
         }
     }
+}
+
+#[trial]
+fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
+    let run = |pan: egui::Vec2| {
+        let start = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 1.0;
+            s.offset = (700.0, 200.0);
+        });
+        let mut navigation = NavigationOptions::default();
+        navigation.touch_gestures = true;
+        navigation.pinch_zooms = true;
+        navigation.animated_zoom = false;
+        let Rig { mut fixture, state, out, .. } = rig_over(UnequalPages(DemoPages::new(2)), start, navigation, true);
+        let at = out.borrow().view.center();
+        // egui starts a touch gesture with the preceding frame's pointer position.
+        fixture.frame(vec![pointer::moved(at)]);
+        let fingers = |phase, center: egui::Pos2, half: f32| {
+            let span = vec2(half, 0.0);
+            [(0, center - span), (1, center + span)]
+                .map(|(id, pos)| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None })
+                .into()
+        };
+        let before = state.borrow().zoom;
+        fixture.frame(fingers(egui::TouchPhase::Start, at - pan, 50.0));
+        fixture.frame(fingers(egui::TouchPhase::Move, at, 55.0));
+        fixture.frame(fingers(egui::TouchPhase::End, at, 55.0));
+        let (zoom, offset) = (state.borrow().zoom, state.borrow().offset);
+        assert!(zoom > before, "the fingers changed zoom");
+        fixture.idle(4);
+        let idle = state.borrow().offset;
+        assert!((idle.0 - offset.0).abs() < 0.1 && (idle.1 - offset.1).abs() < 0.1, "idle frames must not reapply the pan");
+        (zoom, offset)
+    };
+
+    let pan = vec2(30.0, -24.0);
+    let (plain_zoom, plain) = run(egui::Vec2::ZERO);
+    let (mixed_zoom, mixed) = run(pan);
+    assert!((plain_zoom - mixed_zoom).abs() < 1e-9, "the two samples have the same pinch");
+    assert!((plain.0 - mixed.0 - f64::from(pan.x)).abs() < 0.1, "horizontal pan: {plain:?} vs {mixed:?}");
+    assert!((plain.1 - mixed.1 - f64::from(pan.y)).abs() < 0.1, "vertical pan: {plain:?} vs {mixed:?}");
 }
 
 #[trial]
@@ -684,7 +783,6 @@ fn the_pictures_a_view_holds_stay_bounded_as_it_scrolls_through_many_pages() {
     assert!(drawn > 0, "the view drew pages");
     // The pages of the last two passes, in view and one row either side, are never evicted.
     let bound = budget + 2 * (drawn + 2);
-    eprintln!("DIAG pictures_bounded: budget {budget}, count {count}, held {held}, drawn {drawn}");
     assert!(held > 0 && held <= bound, "{held} pictures held over {count} pages scrolled through, at most {bound} expected");
 }
 
@@ -1629,6 +1727,47 @@ impl PageSource for Regions {
     fn page_size(&self, page: usize) -> kurbo::Size {
         self.pictures.page_size(page)
     }
+}
+
+/// In a discrete layout only one spread is painted, but the vertical thumb can reach every spread.
+#[trial]
+fn discrete_scrollbar_turns_pages_and_spreads_in_both_directions() {
+    for (display, cover, last) in [(PageDisplay::Single, false, 6), (PageDisplay::TwoUp, true, 5)] {
+        let Rig { mut fixture, state, .. } = rig(
+            7,
+            state_with(|s| {
+                s.display = display;
+                s.cover = cover;
+                s.continuous = false;
+                s.fit = Fit::Page;
+            }),
+        );
+        let bar = fixture.by_role(Role::SCROLL_BAR).into_iter().find(|b| b.rect.height() > b.rect.width()).expect("discrete document bar").rect;
+        let top = pos2(bar.center().x, bar.top() + 4.0);
+        let bottom = pos2(bar.center().x, bar.bottom() - 4.0);
+        fixture.drag_at(top, bottom - top).settle();
+        assert_eq!(state.borrow().current, last, "end of {display:?} document");
+        fixture.drag_at(bottom, top - bottom).settle();
+        assert_eq!(state.borrow().current, 0, "return to first page or cover");
+    }
+}
+
+#[trial]
+fn discrete_scrollbar_pans_tall_pages_before_turning() {
+    let Rig { mut fixture, state, .. } = rig(
+        4,
+        state_with(|s| {
+            s.continuous = false;
+            s.fit = Fit::None;
+            s.zoom = 3.0;
+        }),
+    );
+    let bar = fixture.by_role(Role::SCROLL_BAR).into_iter().find(|b| b.rect.height() > b.rect.width()).unwrap().rect;
+    let start = pos2(bar.center().x, bar.top() + 4.0);
+    let before = state.borrow().offset.1;
+    fixture.drag_at(start, vec2(0.0, bar.height() / 18.0)).settle();
+    assert_eq!(state.borrow().current, 0);
+    assert!(state.borrow().offset.1 > before, "the first part of the track pans the first tall page");
 }
 
 #[trial]

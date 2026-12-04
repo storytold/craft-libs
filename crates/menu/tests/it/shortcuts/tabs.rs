@@ -146,3 +146,32 @@ fn app_tabs_keep_overflow_when_the_labels_do_not_fit() {
     frames.idle(2, &mut show);
     assert!(frames.texts().iter().any(|text| text.text == "Toolbar tool visibility"), "the overflow choice opens the Toolbar page");
 }
+
+#[trial]
+fn the_controls_under_the_set_row_show_on_the_shortcuts_page_only() {
+    for (tab, shown) in [(None, true), (Some("menus"), false)] {
+        let drawn = Rc::new(Cell::new(false));
+        let controls_drawn = drawn.clone();
+        let mut keys = fixture::keymap(Platform::Mac);
+        let mut profiles = Profiles::default();
+        let builtins = fixture::builtins();
+        let mut state = match tab {
+            Some(tab) => DialogState::new().with_tab(tab),
+            None => DialogState::new(),
+        };
+        let mut fixture = Fixture::new(move |ui| {
+            let mut tabs = [DialogTab::new("menus", "Menus", |_| false)];
+            let controls_drawn = controls_drawn.clone();
+            ShortcutsDialog::new(&mut keys)
+                .sets(&mut profiles, &builtins)
+                .tabs(&mut tabs)
+                .under_sets(move |ui| {
+                    ui.label("Read at the next launch");
+                    controls_drawn.set(true);
+                })
+                .show(ui, &mut state);
+        });
+        fixture.settle();
+        assert_eq!(drawn.get(), shown, "{tab:?}");
+    }
+}

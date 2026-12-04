@@ -528,7 +528,7 @@ impl Component for PrintPreview<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let width = cx.tokens.size.plot.width;
+        let width = cx.room.unwrap_or(cx.tokens.size.plot.width).min(cx.tokens.size.plot.width).max(1.0);
         let paper = self.sheet.paper;
         let aspect = if paper.x > 0.0 && paper.y > 0.0 { paper.y / paper.x } else { 1.0 };
         // A message takes the lines it wraps to at this width, so a larger text size grows the part instead of
@@ -1120,7 +1120,7 @@ impl<'a> PrintDialog<'a> {
         let titles: Vec<String> = sections.iter().map(|section| section.title.as_str().to_owned()).collect();
         let mut form = FormDialog::new(title, fields).ok_label(ok).ok_enabled(editor || (ready && !busy)).accept_stays_open(hold_ok).answers(answers);
         if !editor && !document {
-            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other)]);
+            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)]);
         }
         if let Some(opened) = opened {
             form = form.opened(opened);
@@ -1235,9 +1235,10 @@ impl<'a> PrintDialog<'a> {
                             });
                         }
                         PrintLayout::Document => {
-                            Row::new().show(ui, |ui, _| {
-                                Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| printer_setup(ui, values, form.requests()));
-                                Stack::new().show(ui, |ui, _| preview_step = sheet_column(ui, &mut moved));
+                            ui.columns_const(|[left, right]| {
+                                let (options, preview) = if env.direction.is_rtl() { (right, left) } else { (left, right) };
+                                Stack::new().fill_width().scroll(Scroll::both()).show(options, |ui, _| printer_setup(ui, values, form.requests()));
+                                Stack::new().fill_width().show(preview, |ui, _| preview_step = sheet_column(ui, &mut moved));
                             });
                         }
                         PrintLayout::Sections => {
