@@ -80,3 +80,12 @@ fn text_merged_up_follows_the_cell_edges_when_the_grid_is_coarsened() {
     let owner = t[0].iter().position(|c| c.contains("Below")).expect("the text is kept");
     assert!(t[0][owner].contains("Top"), "{t:?}");
 }
+
+#[test]
+fn text_merged_up_does_not_go_to_a_cell_without_width() {
+    let t = cells(
+        r"{\rtf1\ansi\trowd\cellx2000\cellx2000\clvmgf\cellx4000 \pard\intbl One\cell Thin\cell Top\cell\row\trowd\cellx2000\clvmrg\cellx3000\cellx4000 \pard\intbl A\cell Below\cell Other\cell\row\pard\par}",
+    );
+    let owner = t[0].iter().position(|c| c.contains("Below")).expect("the text is kept");
+    assert!(t[0][owner].contains("Top"), "{t:?}");
+}

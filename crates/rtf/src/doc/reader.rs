@@ -582,11 +582,11 @@ impl Reader {
                     // holds the column, while those are continuations too.
                     let mut top = None;
                     for up in (0..r).rev() {
-                        let holds = |k: usize| match (mid, raw(up, k)) {
-                            (Some(m), Some((l, h))) => (l..h).contains(&m),
-                            _ => (starts[up][k]..starts[up][k] + rows[up][k].colspan.max(1) as usize).contains(&col),
-                        };
-                        let Some(k) = (0..rows[up].len()).find(|&k| holds(k)) else {
+                        // By the edges as written first, and by the grid only where none of them hold it.
+                        let by_edges = mid.and_then(|m| (0..rows[up].len()).find(|&k| raw(up, k).is_some_and(|(l, h)| (l..h).contains(&m))));
+                        let by_grid =
+                            || (0..rows[up].len()).find(|&k| (starts[up][k]..starts[up][k] + rows[up][k].colspan.max(1) as usize).contains(&col));
+                        let Some(k) = by_edges.or_else(by_grid) else {
                             break;
                         };
                         if !rows[up][k].covered {
