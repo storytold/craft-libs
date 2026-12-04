@@ -1,0 +1,17 @@
+name: Broadcast Wave publication validation
+on:
+  push:
+    branches: [fredapps/4725-media-publication-validation]
+permissions:
+  contents: read
+jobs:
+  publish:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-latest","windows-latest","macos-latest"]'
+      select-os: '[]'
+      timeout-minutes: 45
+      tools: ""
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      command: cargo test --locked -p craft-media-catalog --all-features
