@@ -578,7 +578,9 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let hidden = props.hidden.unwrap_or(false) || props.del.is_some();
         // Formats that keep hidden text get it, marked hidden.
         let hidden_text = (props.hidden.unwrap_or(false) && !opts.chars) || (props.del.is_some() && !tracked);
-        let hidden_obj = (props.hidden.unwrap_or(false) && !opts.chars) || props.del.is_some();
+        // A picture carries no hidden mark in the flow: only a format that keeps objects whole (ODT) keeps
+        // a hidden one, the others leave it out rather than show what the author hid.
+        let hidden_obj = (props.hidden.unwrap_or(false) && !(opts.chars && opts.boxes)) || props.del.is_some();
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
@@ -638,8 +640,8 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             let obj = p.objects.get(k);
             k += 1;
             control.interrupt(obj, &mut out, &f);
-            // Hidden text a format leaves out, a deleted object, or a hidden drawing: not in the
-            // copy (a format keeping hidden text keeps its objects too, as it keeps the text).
+            // A hidden object a format cannot mark hidden, a deleted object, or a hidden drawing: not in
+            // the copy.
             if hidden_obj || obj.and_then(InlineObject::frame).is_some_and(|(_, _, f)| f.hidden) {
                 continue;
             }

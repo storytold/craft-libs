@@ -237,7 +237,8 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
 /// The control word of the underline `f` has: its kind where it keeps one, else a single line.
 fn underline_word(f: &Fmt) -> &'static str {
     use craft_wordmodel::props::Underline as U;
-    match f.extra.as_ref().and_then(|x| x.underline).filter(|_| f.underline) {
+    // A link's line is the link's own, its kind kept in the extra formatting.
+    match f.extra.as_ref().and_then(|x| x.underline).filter(|_| f.underline || f.link.is_some()) {
         Some(U::Dotted) => "\\uld",
         Some(U::Dash) => "\\uldash",
         Some(U::DotDash) => "\\uldashd",

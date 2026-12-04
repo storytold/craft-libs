@@ -105,3 +105,71 @@ fn a_single_strike_word_ends_a_double_strike() {
     assert_ne!(props_at(p, "Two").double_strike, Some(true));
     assert_ne!(props_at(p, "Three").double_strike, Some(true));
 }
+
+/// A 1x1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4,
+    0x89, 0, 0, 0, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0xFC, 0xCF, 0xC0, 0x50, 0x0F, 0, 0x04, 0x85, 0x01, 0x80, 0x84, 0xA9, 0x8C, 0x21,
+    0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// How many pictures of `d`'s body and parts are shown, and how many are hidden.
+fn pictures(d: &Document) -> (usize, usize) {
+    let mut paras: Vec<&craft_wordmodel::Paragraph> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    paras.extend(d.parts.values().flat_map(|p| p.blocks.iter().filter_map(|b| b.as_para())));
+    let (mut shown, mut hidden) = (0, 0);
+    for p in paras {
+        for (at, _) in p.object_offsets().into_iter().zip(&p.objects).filter(|(_, o)| matches!(o, craft_wordmodel::para::InlineObject::Image { .. }))
+        {
+            if p.props_of_char(at).hidden == Some(true) {
+                hidden += 1;
+            } else {
+                shown += 1;
+            }
+        }
+    }
+    (shown, hidden)
+}
+
+#[test]
+fn a_hidden_picture_does_not_become_visible_through_a_save() {
+    use craft_wordmodel::para::{InlineObject, NoteKind};
+    let hid = CharProps { hidden: Some(true), ..Default::default() };
+    let mut doc = Document::new();
+    let key = doc.add_media(PNG.to_vec(), "png");
+    let image = || InlineObject::Image {
+        media: key.clone(),
+        w: 20.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Default::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    };
+    // A shown and a hidden picture, in the body and in a note.
+    let mut note = craft_wordmodel::Paragraph::with_text("Note ", CharProps::default());
+    note.push_object(image(), &hid);
+    note.push_object(image(), &CharProps::default());
+    let id = doc.add_part(craft_wordmodel::PartKind::Footnote, vec![craft_wordmodel::para_block(note)]);
+    let mut p = craft_wordmodel::Paragraph::with_text("Body ", CharProps::default());
+    p.push_object(image(), &hid);
+    p.push_object(image(), &CharProps::default());
+    p.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() }, &CharProps::default());
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    let (shown, _) = pictures(&back_of(&doc));
+    assert_eq!(shown, 2, "a hidden picture is shown now");
+}
+
+fn back_of(doc: &Document) -> Document {
+    import(export(doc).as_bytes()).unwrap()
+}
+
+#[test]
+fn a_link_keeps_its_underline_kind_through_a_save() {
+    let link = CharProps { link: Some("https://example.com/".into()), underline: Some(Underline::Double), ..Default::default() };
+    let mut doc = Document::new();
+    doc.body = vec![craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text("Linked", link))];
+    let saved = export(&doc);
+    assert!(saved.contains(r"\uldb"), "{saved}");
+}
