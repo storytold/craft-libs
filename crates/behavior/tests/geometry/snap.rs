@@ -127,3 +127,22 @@ fn a_centre_guide_runs_between_the_two_centres() {
     let line = lines.iter().find(|l| l.along == Axis::Y && l.kind == SnapKind::LayerCenter).expect("a centre guide");
     assert_eq!(line.span, Some((layer.y0, moved.y1)), "an overlapping box's centre guide spans both");
 }
+
+/// A box that snaps on both axes ends its centre guide at its centre where it lands, not where it was before the other
+/// axis snapped.
+#[test]
+fn a_centre_guide_ends_at_the_landed_centre_when_both_axes_snap() {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    let layer = Rect::new(400.0, 100.0, 500.0, 200.0);
+    targets.add_rect(layer, SnapKind::LayerEdge, SnapKind::LayerCenter);
+    // Another layer whose top the moved box's top snaps to.
+    targets.add_rect(Rect::new(0.0, 500.0, 50.0, 560.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+
+    // Its centre 2 units right of the layer's centre, its top 2 units above the other layer's top.
+    let moved = Rect::new(377.0, 498.0, 527.0, 618.0);
+    let (offset, lines) = targets.snap_rect(moved, 4.0);
+    assert!(offset.x != 0.0 && offset.y != 0.0, "both axes snap: {offset:?}");
+    let landed = moved + offset;
+    let line = lines.iter().find(|l| l.along == Axis::Y && l.kind == SnapKind::LayerCenter).expect("a centre guide");
+    assert_eq!(line.span, Some((layer.center().y, landed.center().y)), "the guide ends at the landed centre");
+}
