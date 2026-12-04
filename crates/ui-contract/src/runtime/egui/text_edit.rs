@@ -62,10 +62,15 @@ pub(crate) struct Edit<'a> {
     pub line_break: egui::Modifiers,
     /// The app's colour ranges of the text (`TextOptions::color_ranges`).
     pub colors: Option<&'a ColorRanges>,
+    /// The part has no focus, draft, composition, selection change or press this pass, and AccessKit builds no nodes:
+    /// a single line the widget last ran over under the same conditions is drawn where that run put it, without
+    /// running the widget ([`show_idle`]).
+    pub idle: bool,
 }
 
 /// What the widget did in one pass.
 pub(crate) struct Shown {
+    pub edits: Vec<(usize, usize, usize)>,
     pub changed: bool,
     pub focused: bool,
     pub lost_focus: bool,
@@ -113,6 +118,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         scroll,
         line_break,
         colors,
+        idle,
     } = edit;
     // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
@@ -205,6 +211,20 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // A scrolled multi-line text runs moved up by its offset and shows only inside `rect` (the clip below), so the
     // widget's own hit test, caret and selection follow the text where it is drawn.
     let placed = if multiline && galley.is_none() && scroll > 0.0 { rect.translate(egui::vec2(0.0, -scroll)) } else { rect };
+    // A single line the widget lays out itself, with no hint showing, in a `Ui` the widget does not disable: the place
+    // of an idle run of it is kept, and an idle pass under the same conditions draws the text there.
+    let settles = !multiline && galley.is_none() && !had_focus && settles_idle(text, hint, enabled || focusable);
+    let align = text_align(galley.is_some(), Placing { centred, end_aligned, rtl, top: multiline && top });
+    let run = IdleRun { id, rect, align, interactive: focusable && pointer, focusable, pointer, ink };
+    if idle
+        && settles
+        && let Some(shown) = show_idle(ui, &run, |ui| layouter(ui, &*text, f32::INFINITY))
+    {
+        return shown;
+    }
+    #[cfg(feature = "testing")]
+    crate::runtime::measure::count_text_edit_run(ui.ctx());
+    let mut edits = Vec::new();
     let output = {
         let ui = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(placed));
         super::style::set_text_edit_unfloored(ui);
@@ -244,22 +264,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                     .event_filter(filter)
                     .return_key(if multiline { Some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)) } else { None })
                     .layouter(&mut layouter)
-                    // A laid-out galley sits at the rect's corner, as a painted run does; the lines of a multi-line text
-                    // start at the top of its part when the part asks (`top`), whatever room is left below them.
-                    .align(match (centred, rtl) {
-                        _ if galley.is_some() => egui::Align2::LEFT_TOP,
-                        (centred, rtl) => {
-                            let across = match (centred, end_aligned == rtl) {
-                                (true, _) => egui::Align::Center,
-                                (false, true) => egui::Align::Min,
-                                (false, false) => egui::Align::Max,
-                            };
-                            // A multi-line text starts at the part's top when the part asks (`top`), however many of its
-                            // lines the text fills.
-                            let down = if multiline && top { egui::Align::Min } else { egui::Align::Center };
-                            egui::Align2([across, down])
-                        }
-                    });
+                    .align(align);
                 if let Some(hint) = hint_text.clone() {
                     edit = edit.hint_text(hint);
                 }
@@ -269,7 +274,12 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                 edit.show(ui)
             }};
         }
-        let shown = if read_only { build!(&mut read) } else { build!(&mut *text) };
+        let shown = if read_only {
+            build!(&mut read)
+        } else {
+            let mut tracked = TrackedText { text, edits: &mut edits };
+            build!(&mut tracked)
+        };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
         // interactive; a disabled part whose reason shows on focus, and a part that leaves the pointer to its
         // component, keep both (as `response::widget` does for a root).
@@ -295,11 +305,15 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // so the typing run, caret and selection carry on (egui's `Response::has_focus` is false while the window is in
     // the background).
     let focused = ui.memory(|memory| memory.has_focus(id));
+    if settles && !focused {
+        keep_idle_place(ui, &run, &output);
+    }
     let caret = output.cursor_range.map(|range| {
         let at = output.galley.pos_from_cursor(range.primary);
         at.translate(output.galley_pos.to_vec2())
     });
     Shown {
+        edits,
         changed: output.response.changed(),
         focused,
         lost_focus: output.response.lost_focus() || (had_focus && !focused),
@@ -309,6 +323,196 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         content: output.response.rect.height(),
         galley: output.galley,
         galley_pos: output.galley_pos,
+    }
+}
+
+/// Where the widget's last run without focus put a single line, and the conditions that run had: the rect, how the
+/// widget sensed the pointer, the text's alignment, the scale, the layout and spacing of the `Ui` it ran in, and the
+/// text's extent. egui places an unfocused line without a frame from these alone: the widget's theme sets only its
+/// frame, which the widget does not use, and its height floor, from the spacing.
+#[derive(Clone)]
+struct IdlePlace {
+    rect: Rect,
+    align: egui::Align2,
+    interactive: bool,
+    pixels_per_point: f32,
+    layout: egui::Layout,
+    spacing: egui::style::Spacing,
+    galley_rect: Rect,
+    mesh_bounds: Rect,
+    galley_pos: egui::Pos2,
+    /// The clip the widget painted the text under, before its one-point margin.
+    clip: Rect,
+    /// The widget's hit rect.
+    response: Rect,
+}
+
+/// The key of a widget's [`IdlePlace`] in its temp data.
+fn idle_key(id: Id) -> Id {
+    id.with("craft_text_idle")
+}
+
+/// Whether a line over `text` with the hint `hint`, in a `Ui` the widget leaves enabled (`undisabled`), can be drawn
+/// idle: no hint shows in place of the text.
+fn settles_idle(text: &str, hint: Option<&str>, undisabled: bool) -> bool {
+    undisabled && !(text.is_empty() && hint.is_some_and(|hint| !hint.is_empty()))
+}
+
+/// How a text sits in its part: what [`text_align`] reads besides whether the text was laid out already.
+struct Placing {
+    centred: bool,
+    end_aligned: bool,
+    rtl: bool,
+    /// A multi-line text starts at the part's top (`TextOptions::top`).
+    top: bool,
+}
+
+/// Where the widget aligns its text in the part. A laid-out galley sits at the rect's corner, as a painted run does;
+/// the lines of a multi-line text start at the top of its part when the part asks (`top`), whatever room is left below
+/// them.
+fn text_align(laid_out: bool, placing: Placing) -> egui::Align2 {
+    let Placing { centred, end_aligned, rtl, top } = placing;
+    if laid_out {
+        return egui::Align2::LEFT_TOP;
+    }
+    let across = match (centred, end_aligned == rtl) {
+        (true, _) => egui::Align::Center,
+        (false, true) => egui::Align::Min,
+        (false, false) => egui::Align::Max,
+    };
+    let down = if top { egui::Align::Min } else { egui::Align::Center };
+    egui::Align2([across, down])
+}
+
+/// Keeps where the widget's run without focus `output`, in `ui`, put the line of `run`, for [`show_idle`].
+fn keep_idle_place(ui: &Ui, run: &IdleRun, output: &egui::text_edit::TextEditOutput) {
+    let place = IdlePlace {
+        rect: run.rect,
+        align: run.align,
+        interactive: run.interactive,
+        pixels_per_point: ui.ctx().pixels_per_point(),
+        layout: *ui.layout(),
+        spacing: ui.spacing().clone(),
+        galley_rect: output.galley.rect,
+        mesh_bounds: output.galley.mesh_bounds,
+        galley_pos: output.galley_pos,
+        clip: output.text_clip_rect,
+        response: output.response.rect,
+    };
+    super::memory::put(ui.ctx(), idle_key(run.id), place);
+}
+
+/// What [`show_idle`] reads of the widget.
+struct IdleRun {
+    id: Id,
+    rect: Rect,
+    align: egui::Align2,
+    /// The widget takes the pointer and the focus.
+    interactive: bool,
+    focusable: bool,
+    pointer: bool,
+    ink: Color32,
+}
+
+/// Draws an idle single line where the widget's last unfocused run put it, without running the widget: the galley
+/// `layout` makes, the hit rect and focus stop the widget registers, and nothing else, as egui's widget does for a
+/// line without focus. `None` when the run's conditions changed, the pointer is within reach of the widget (it may
+/// hover, press or paste), or the widget is being dragged: the widget then runs.
+fn show_idle(ui: &mut Ui, run: &IdleRun, layout: impl FnOnce(&Ui) -> std::sync::Arc<egui::Galley>) -> Option<Shown> {
+    let &IdleRun { id, rect, align, interactive, focusable, pointer, ink } = run;
+    let ctx = ui.ctx().clone();
+    let place = super::memory::peek_clone::<IdlePlace>(&ctx, idle_key(id))?;
+    let same = place.rect == rect
+        && place.align == align
+        && place.interactive == interactive
+        && place.pixels_per_point == ctx.pixels_per_point()
+        && place.layout == *ui.layout()
+        && place.spacing == *ui.spacing();
+    if !same || ctx.dragged_id() == Some(id) {
+        return None;
+    }
+    let reach = ui.style().interaction.interact_radius + 1.0;
+    let near = ctx
+        .pointer_latest_pos()
+        .map(|at| ctx.layer_transform_from_global(ui.layer_id()).map_or(at, |to_layer| to_layer * at))
+        .is_some_and(|at| place.response.union(rect).expand(reach).contains(at));
+    if near {
+        return None;
+    }
+    let galley = layout(ui);
+    if galley.rect != place.galley_rect || galley.mesh_bounds != place.mesh_bounds {
+        return None;
+    }
+    let child = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(rect.intersect(child.clip_rect()));
+    let sense = match (interactive, child.input(|input| input.has_touch_screen())) {
+        (false, _) => egui::Sense::hover(),
+        (true, true) => egui::Sense::click(),
+        (true, false) => egui::Sense::click_and_drag(),
+    };
+    let response = child.interact(place.response, id, sense);
+    if interactive {
+        child.memory_mut(|memory| memory.mark_text_candidate(id));
+    }
+    if focusable && (!child.is_enabled() || !pointer) {
+        let layer = child.layer_id();
+        child.memory_mut(|memory| memory.interested_in_focus(id, layer));
+    }
+    // The rect egui paints the text in: the clip without the room it leaves for marks above and below the row.
+    let over = ((galley.rect.top() - galley.mesh_bounds.top()).max(0.0), (galley.mesh_bounds.bottom() - galley.rect.bottom()).max(0.0));
+    let inner = Rect::from_min_max(place.clip.min + egui::vec2(0.0, over.0), place.clip.max - egui::vec2(0.0, over.1));
+    if child.is_rect_visible(inner) {
+        child.painter_at(place.clip.expand(1.0)).galley(place.galley_pos - egui::vec2(galley.rect.left(), 0.0), std::sync::Arc::clone(&galley), ink);
+    }
+    let focused = child.memory(|memory| memory.has_focus(id));
+    Some(Shown {
+        edits: Vec::new(),
+        changed: false,
+        focused,
+        lost_focus: response.lost_focus(),
+        entered: false,
+        clicked: response.clicked(),
+        caret: None,
+        content: place.response.height(),
+        galley,
+        galley_pos: place.galley_pos,
+    })
+}
+
+/// A text buffer that records each insertion and deletion as `(start, removed, inserted)` in characters.
+struct TrackedText<'a> {
+    text: &'a mut String,
+    edits: &'a mut Vec<(usize, usize, usize)>,
+}
+
+impl egui::TextBuffer for TrackedText<'_> {
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<TrackedText<'static>>()
+    }
+
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.text.as_str()
+    }
+
+    fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let inserted = egui::TextBuffer::insert_text(self.text, text, at);
+        if inserted != 0 {
+            self.edits.push((at.0, 0, inserted));
+        }
+        inserted
+    }
+
+    fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
+        let len = self.text.chars().count();
+        let (start, end) = (range.start.0.min(len), range.end.0.min(len));
+        egui::TextBuffer::delete_char_range(self.text, range);
+        if end > start {
+            self.edits.push((start, end - start, 0));
+        }
     }
 }
 
@@ -363,9 +567,18 @@ fn append_run(job: &mut LayoutJob, text: &str, run: Range<usize>, format: &TextF
     }
 }
 
+/// `read` of the widget's state, `None` when it has none. A state in memory is read where it is; loading copies the
+/// whole state, undo history included, and is left for a state still in its saved form.
+fn read_state<R>(ctx: &Context, id: Id, read: impl Fn(&TextEditState) -> R) -> Option<R> {
+    match super::memory::read_in_place::<TextEditState, _>(ctx, id, &read) {
+        Some(found) => Some(found),
+        None => TextEditState::load(ctx, id).map(|state| read(&state)),
+    }
+}
+
 /// The selection of the widget as character indices, `(primary, secondary)`.
 pub(crate) fn selection(ctx: &Context, id: Id) -> Option<(usize, usize)> {
-    TextEditState::load(ctx, id).and_then(|state| state.cursor.char_range()).map(|range| (range.primary.index.0, range.secondary.index.0))
+    read_state(ctx, id, |state| state.cursor.char_range()).flatten().map(|range| (range.primary.index.0, range.secondary.index.0))
 }
 
 /// Sets the selection: `anchor` and `caret` are character indices.
@@ -387,10 +600,12 @@ pub(crate) fn clear_history(ctx: &Context, id: Id) {
 /// (egui's undoer compares its steps with the text, which the widget's state does not hold). It reads the undoer and
 /// steps nothing, so it agrees with what [`undo`] would do now.
 pub(crate) fn history(ctx: &Context, id: Id, text: &str) -> (bool, bool) {
-    let Some(state) = TextEditState::load(ctx, id) else { return (false, false) };
-    let now = (state.cursor.char_range().unwrap_or_default(), text.to_owned());
-    let undoer = state.undoer();
-    (undoer.has_undo(&now), undoer.has_redo(&now))
+    read_state(ctx, id, |state| {
+        let now = (state.cursor.char_range().unwrap_or_default(), text.to_owned());
+        let undoer = state.undoer();
+        (undoer.has_undo(&now), undoer.has_redo(&now))
+    })
+    .unwrap_or((false, false))
 }
 
 /// The undo steps of the widget: `Some(text)` when `step` changed it.

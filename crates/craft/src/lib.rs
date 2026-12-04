@@ -245,6 +245,8 @@ pub use craft_mcp as mcp;
 pub use craft_mcp_server as mcp_server;
 #[cfg(feature = "media")]
 pub use craft_media as media;
+#[cfg(feature = "media-catalog")]
+pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
 #[cfg(feature = "menu")]
@@ -363,6 +365,8 @@ pub use craft_silhouette_studio as silhouette_studio;
 pub use craft_sketch as sketch;
 #[cfg(feature = "smime")]
 pub use craft_smime as smime;
+#[cfg(feature = "snappy")]
+pub use craft_snappy as snappy;
 #[cfg(feature = "sniff")]
 pub use craft_sniff as sniff;
 #[cfg(feature = "sourcemap")]

@@ -17,11 +17,14 @@ pub(crate) mod key_releases;
 pub(crate) mod latch;
 pub(crate) mod layout_memory;
 pub(crate) mod leftover_events;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod lifetime;
 pub(crate) mod memory;
 pub(crate) mod part_request;
 pub(crate) mod paste;
 pub(crate) mod pen;
 pub(crate) mod pointer;
+pub(crate) mod popup_registry;
 pub(crate) mod repeats;
 pub(crate) mod theme_app;
 pub(crate) mod typed_keys;

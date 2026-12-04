@@ -142,7 +142,18 @@ pub(crate) fn requested_value(request: &craft_behavior::AccessRequest) -> Option
     }
 }
 
+/// The text a `ReplaceSelectedText` request puts in place of the selection.
+pub(crate) fn requested_insert(request: &craft_behavior::AccessRequest) -> Option<String> {
+    if request.action != accesskit::Action::ReplaceSelectedText {
+        return None;
+    }
+    match &request.data {
+        Some(accesskit::ActionData::Value(text)) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
 /// Whether `request` is one the text adapter serves.
 pub(crate) fn is_text_request(request: &craft_behavior::AccessRequest) -> bool {
-    requested_selection(request).is_some() || requested_value(request).is_some()
+    requested_selection(request).is_some() || requested_value(request).is_some() || requested_insert(request).is_some()
 }
