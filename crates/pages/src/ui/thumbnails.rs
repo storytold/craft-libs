@@ -455,7 +455,8 @@ impl<'a> PageThumbnails<'a> {
         // The New Slide row's key comes after the pages' and the section headers'.
         let new_page = count + groups.len();
         let tail: Vec<TailRow<usize>> = if new_page_row { vec![TailRow::new(new_page, words.new_page.clone())] } else { Vec::new() };
-        let aspect = grid_aspect(source, organize);
+        let limit = ratio_limit(env.tokens.tokens().size.thumb.card);
+        let aspect = grid_aspect(source, organize, limit);
         let mut grid = TileGrid::<usize>::new(label)
             .id_source(id)
             .selection(Bind::bound(&mut *picked))
@@ -511,8 +512,9 @@ impl<'a> PageThumbnails<'a> {
                 }
             }
             let thumbs = &thumbnails;
-            // The tile's shape only sets Organize's frame (the strip's cards take the first page's shape).
-            tile.accessible_name(accessible.join(", ")).thumb(page_aspect(source, page), move |cx, rect| {
+            // The tile's shape sets its measured height (so it is kept within the contract's size limit) and Organize's
+            // frame; the strip's cards take the first page's shape.
+            tile.accessible_name(accessible.join(", ")).thumb(page_aspect(source, page, limit), move |cx, rect| {
                 let ctx = cx.painter.ctx().clone();
                 let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.painter.pixels_per_point());
                 let state = thumbs.state(&ctx, source, &page, &request, Priority::VISIBLE);
@@ -520,7 +522,7 @@ impl<'a> PageThumbnails<'a> {
                 // missing or failed) there is the page's shape too; the strip's frame is the whole cell, which it fills.
                 let shown = match state {
                     TextureState::Ready(_) | TextureState::Loading { stand_in: Some(_), .. } => rect,
-                    _ if organize => fit_rect(rect, vec2(aspect_of(source, page), 1.0)),
+                    _ if organize => fit_rect(rect, vec2(aspect_of(source, page, limit), 1.0)),
                     _ => rect,
                 };
                 thumbs.paint(cx, shown, &state, &ThumbPaint::default().paper(paper));
@@ -578,7 +580,7 @@ impl<'a> PageThumbnails<'a> {
 }
 
 /// The grid's tile aspect: Organize's portrait frame for every page, else the first page's.
-fn grid_aspect(source: &dyn PageSource, organize: bool) -> f32 {
+fn grid_aspect(source: &dyn PageSource, organize: bool, limit: f64) -> f32 {
     // Organize uses a portrait page frame for every page, so landscape pages fit inside it instead of collapsing the
     // room reserved for the controls around the picture.
     if organize {
@@ -586,7 +588,7 @@ fn grid_aspect(source: &dyn PageSource, organize: bool) -> f32 {
     } else if source.page_count() == 0 {
         1.0
     } else {
-        aspect_of(source, 0).clamp((1.0 / MAX_CARD_RATIO) as f32, MAX_CARD_RATIO as f32)
+        aspect_of(source, 0, limit.min(MAX_CARD_RATIO)).clamp((1.0 / MAX_CARD_RATIO) as f32, MAX_CARD_RATIO as f32)
     }
 }
 
@@ -618,24 +620,37 @@ fn editing<'g>(
 /// banners stay within 64:1.
 const MAX_CARD_RATIO: f64 = 64.0;
 
-/// The widest a page's tile is over its height (and the narrowest is one over it). A tile measures its height from its
-/// shape, and the contract leaves a tile taller than `MAX_EXTENT` (32768 pt) empty and unnamed, which a ratio past about
-/// 200:1 reaches at a card's width. So a page more extreme than this (PDF allows 14400 x 3 pt, 4800:1) gets a tile
-/// of this shape: Organize's frame is then no thinner than this and no longer hugs the page's picture, which is
-/// fitted at the page's true shape.
+/// The widest a page's tile is over its height (and the narrowest is one over it), however narrow the tile is. A tile
+/// measures its height from its shape, and the contract leaves a tile taller than `MAX_EXTENT` empty and unnamed, so
+/// [`ratio_limit`] lowers this for a wide tile. A page more extreme than the limit (PDF allows 14400 x 3 pt, 4800:1)
+/// gets a tile of the limit's shape: Organize's frame is then no thinner than this and no longer hugs the page's
+/// picture, which is fitted at the page's true shape.
 const MAX_TILE_RATIO: f64 = 128.0;
+
+/// The widest a tile may be (the card thumbnail plus the caption column, which a control's height bounds) is the card
+/// thumbnail plus this; the tile's height is at most its width times the ratio, which must stay within seven eighths
+/// of the contract's `MAX_EXTENT` (the caption and padding take the rest).
+const COLUMN_ALLOWANCE: f64 = 48.0;
+
+/// The most a tile may be tall over wide for a theme whose card thumbnail is `card` points: [`MAX_TILE_RATIO`], or less
+/// where the tile's width (up to the theme's 512 pt card) would make it taller than seven eighths of `MAX_EXTENT`.
+fn ratio_limit(card: f32) -> f64 {
+    let width = (f64::from(card) + COLUMN_ALLOWANCE).max(1.0);
+    (f64::from(craft_ui::contract::MAX_EXTENT) * 0.875 / width).clamp(1.0, MAX_TILE_RATIO)
+}
 
 /// Page `at`'s true width over its height: the one shape the tile's frame and the placeholder are both drawn from, so
 /// they cannot disagree, and the shape the picture fits itself to. Square when the size is not finite and positive;
-/// otherwise kept within 1/MAX_TILE_RATIO to MAX_TILE_RATIO, so a hostile size cannot make the tile too tall to build.
-fn aspect_of(source: &dyn PageSource, at: usize) -> f32 {
+/// otherwise kept within 1/`limit` to `limit` (see [`ratio_limit`]), so a hostile size cannot make the tile too tall to
+/// build.
+fn aspect_of(source: &dyn PageSource, at: usize, limit: f64) -> f32 {
     let size = source.page_size(at);
     let sane = size.width.is_finite() && size.height.is_finite() && size.width > 0.0 && size.height > 0.0;
     let ratio = if sane { size.width / size.height } else { 1.0 };
-    ratio.clamp(1.0 / MAX_TILE_RATIO, MAX_TILE_RATIO) as f32
+    ratio.clamp(1.0 / limit, limit) as f32
 }
 
 /// Page `at`'s picture shape as the tile takes it.
-fn page_aspect(source: &dyn PageSource, at: usize) -> ThumbAspect {
-    ThumbAspect::from_ratio(aspect_of(source, at))
+fn page_aspect(source: &dyn PageSource, at: usize, limit: f64) -> ThumbAspect {
+    ThumbAspect::from_ratio(aspect_of(source, at, limit))
 }

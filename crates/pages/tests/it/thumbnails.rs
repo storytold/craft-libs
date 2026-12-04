@@ -487,15 +487,33 @@ fn shapes_of_second_page(
     pages: impl PageSource + 'static,
     arrangement: ThumbnailArrangement,
 ) -> (Vec<egui::epaint::RectShape>, egui::Color32, Vec<egui::Rect>) {
+    shapes_of_second_page_at(pages, arrangement, (1.0, None))
+}
+
+/// [`shapes_of_second_page`] with the grid's zoom set to `zoom` and the theme's card thumbnail side to `card` when given (the
+/// theme allows up to 512), in a room as big as the card needs.
+fn shapes_of_second_page_at(
+    pages: impl PageSource + 'static,
+    arrangement: ThumbnailArrangement,
+    (zoom, card): (f64, Option<f32>),
+) -> (Vec<egui::epaint::RectShape>, egui::Color32, Vec<egui::Rect>) {
+    let mut zoom = zoom;
     let mut picked = Selection::default();
     let panel = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
     let seen = Rc::clone(&panel);
     let mut fixture = Fixture::new(move |ui| {
         let [r, g, b, a] = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color.surface.panel.0;
         seen.set(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
-        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(arrangement).show(ui);
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(arrangement).size(&mut zoom).show(ui);
     });
-    fixture.room(vec2(300.0, 800.0)).settle();
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    let mut room = vec2(300.0, 800.0);
+    if let Some(card) = card {
+        root.sizes =
+            std::sync::Arc::new(craft_theme::AppSizes::parse(format!(r#"{{"all":{{"size.thumb.card":{card}}}}}"#).as_bytes()).expect("sizes"));
+        room = vec2(900.0, 2000.0);
+    }
+    fixture.root(root).room(room).settle();
     // Page 2 is neither current nor picked, and the pointer is away.
     let tile = fixture.by_label("Page 2").expect("second page").rect;
     let shapes = fixture.frame_shapes();
@@ -534,9 +552,11 @@ fn frame_of_second_page(
     let (rects, panel) = rects_of_second_page(pages, arrangement);
     // The picture is the biggest painted fill in the tile; the frame is a visible line stroked round it (not a
     // check box's edge or the selection border, which is clear at rest). A picture is snapped to whole pixels, so its
-    // frame may be a fraction of a pixel inside it: the frame contains the picture to within half a pixel.
+    // frame may be a fraction of a pixel inside it: the frame contains the picture to within half a pixel (a pixel for a sliver: its frame is about a pixel thin).
     let paper = rects.iter().filter(|rect| rect.fill.a() > 0).max_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).cloned().expect("the picture");
-    let slack = 0.5;
+    // Pixel snapping moves the picture by up to half a pixel; a sliver's frame is itself only about a pixel thin, so the
+    // snap can move it a whole pixel off the picture.
+    let slack = if paper.rect.size().min_elem() < 4.0 { 1.0 } else { 0.5 };
     let frame = rects
         .iter()
         .find(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.expand(slack).contains_rect(paper.rect))
@@ -550,7 +570,17 @@ fn frame_of_second_page(
 /// reached `Failed` (the warning icon is painted, smaller than the placeholder, at its centre) and that nothing painted
 /// is NaN or infinite. Returns the frame.
 fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) -> egui::Rect {
-    let (rects, _, meshes) = shapes_of_second_page(pages, arrangement);
+    one_outline_filled_by_the_placeholder_at(label, pages, arrangement, (1.0, None))
+}
+
+/// [`one_outline_filled_by_the_placeholder`] at a grid zoom and theme card side (see [`shapes_of_second_page_at`]).
+fn one_outline_filled_by_the_placeholder_at(
+    label: &str,
+    pages: SizedPages,
+    arrangement: ThumbnailArrangement,
+    view: (f64, Option<f32>),
+) -> egui::Rect {
+    let (rects, _, meshes) = shapes_of_second_page_at(pages, arrangement, view);
     // The visible lines as long as a page's edge (the check box's is short).
     let lines: Vec<_> =
         rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.size().max_elem() > 40.0).collect();
@@ -608,6 +638,8 @@ fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
     // A nearly square page may lean either way once its frame is snapped to pixels.
     if (ratio - 1.0).abs() > 0.01 {
         assert!((wide > high) == (ratio > 1.0), "{label}: the frame {frame:?} leans the way the page's ratio {ratio} does");
+    } else {
+        assert!((wide - high).abs() <= 1.0, "{label}: the frame {frame:?} is square to within a pixel for the page's ratio {ratio}");
     }
     if ratio.max(1.0 / ratio) * 8.0 > long {
         assert!(short < 4.0 && long > 40.0, "{label}: the frame {frame:?} is a thin sliver for the page's ratio {ratio}");
@@ -659,6 +691,19 @@ fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
         let (long, short) = (frame.width().max(frame.height()), frame.width().min(frame.height()));
         let page = (width.min(height) / width.max(height)) as f32;
         assert!((short - long * page).abs() <= 0.25, "{width} x {height}: the frame {frame:?} is as thin as the page ({page})");
+        assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
+    }
+}
+
+/// A very long page keeps its tile at Organize's largest zoom and the theme's largest card thumbnail: the tile's height
+/// is its width over the page's ratio, and a tile taller than the contract's size limit is left blank and unnamed, so
+/// the ratio limit follows the tile's width.
+#[trial]
+fn a_very_long_page_keeps_its_tile_at_the_largest_zoom_and_card() {
+    for (width, height) in [(1.0, 128.0), (1.0, 1000.0), (14400.0, 3.0)] {
+        let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), kurbo::Size::new(width, height)]);
+        let frame =
+            one_outline_filled_by_the_placeholder_at(&format!("{width} x {height}"), pages, ThumbnailArrangement::Organize, (3.0, Some(512.0)));
         assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
     }
 }
