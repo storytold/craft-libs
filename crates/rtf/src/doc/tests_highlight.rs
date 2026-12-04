@@ -70,3 +70,39 @@ fn a_highlight_a_tracked_change_removed_comes_back_as_one() {
     let old = &cp.fmt_change.as_deref().expect("change").old;
     assert!(old.highlight.is_some() && old.shading.is_none(), "{old:?}");
 }
+
+/// A document with a character style `Strong Mark` (bold, yellow pen) and `run` in its one paragraph.
+fn with_character_style(run: CharProps) -> Document {
+    use craft_wordmodel::props::Highlight;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = Document::new();
+    Arc::make_mut(&mut doc.styles).styles.push(Style {
+        id: "StrongMark".into(),
+        name: "Strong Mark".into(),
+        kind: StyleKind::Character,
+        chr: CharProps { bold: Some(true), highlight: Some(Highlight::Yellow), ..Default::default() },
+        ..Default::default()
+    });
+    doc.revisions = vec![craft_wordmodel::Revision::new(craft_wordmodel::RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")];
+    doc.body = vec![craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text("Word", run))];
+    doc
+}
+
+#[test]
+fn a_character_styles_formatting_survives_a_save() {
+    use craft_wordmodel::props::Highlight;
+    let doc = with_character_style(CharProps { style: Some("StrongMark".into()), ..Default::default() });
+    let back = import(export(&doc).as_bytes()).unwrap();
+    let props = props_at(back.body[0].as_para().unwrap(), "Word");
+    assert_eq!((props.bold, props.highlight), (Some(true), Some(Highlight::Yellow)), "{props:?}");
+}
+
+#[test]
+fn a_tracked_change_keeps_the_formatting_its_old_character_style_gave() {
+    use craft_wordmodel::props::{Highlight, PropChange};
+    let old = CharProps { style: Some("StrongMark".into()), ..Default::default() };
+    let doc = with_character_style(CharProps { italic: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() });
+    let back = import(export(&doc).as_bytes()).unwrap();
+    let old = props_at(back.body[0].as_para().unwrap(), "Word").fmt_change.expect("the change is kept").old.clone();
+    assert_eq!((old.bold, old.highlight), (Some(true), Some(Highlight::Yellow)), "{old:?}");
+}

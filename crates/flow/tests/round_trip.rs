@@ -307,7 +307,7 @@ fn a_cleared_highlight_stays_clear_over_a_character_style_that_highlights() {
     });
     let cleared = CharProps { style: Some("Marked".into()), highlight: Some(Highlight::None), ..Default::default() };
     doc.body = vec![craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text("Plain", cleared))];
-    let flow = from_doc_with(&doc, FlowOpts { chars: true, ..Default::default() });
+    let flow = from_doc_with(&doc, FlowOpts { chars: true, char_styles: true, ..Default::default() });
     let back = to_doc(&flow);
     let props = back.body[0].as_para().unwrap().props_of_char(0).clone();
     assert_eq!(props.highlight, Some(Highlight::None), "{props:?}");

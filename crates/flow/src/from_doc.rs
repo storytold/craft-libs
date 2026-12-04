@@ -95,14 +95,14 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
 }
 
 /// The flow formatting of a run with properties `props`: with `opts.chars`, its extra formatting,
-/// its custom character style by name (only its direct formatting then its own) and a
-/// monospaced font by its name.
+/// a monospaced font by its name and, with `opts.char_styles`, its custom character style by name
+/// (only its direct formatting then its own).
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
     let mut f = fmt_of(doc, props, in_code);
     if !opts.chars {
         return f;
     }
-    let custom = props.style.as_deref().filter(|id| is_custom_char_style(doc, id));
+    let custom = props.style.as_deref().filter(|id| opts.char_styles && is_custom_char_style(doc, id));
     let direct;
     let props_now = match custom {
         Some(_) => {
