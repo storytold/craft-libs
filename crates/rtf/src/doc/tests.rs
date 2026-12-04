@@ -377,9 +377,10 @@ fn languages_come_from_their_language_ids() {
 fn legacy_lang1024_is_no_proofing_and_keeps_the_langnp_language() {
     // RTF 1.7+ writes `\lang1024` beside `\noproof` for older readers. On its own it
     // still means No Proofing and clears the run's language, so the default applies; with
-    // `\langnp` (before or after it) the run keeps that language. The same for `\langfe1024`.
+    // `\langnp` (before or after it) the run keeps that language, also across `\pard`, which keeps character formatting. The
+    // same for `\langfe1024`.
     let d = import(
-        br"{\rtf1\ansi\deflang1029 {\lang1033\lang1024 One} {\lang1024\langnp1033 Two} {\langnp1033\lang1024 Three} {\langfe1041\langfe1024 Four} {\langfenp1041\langfe1024 Five} {\langnp1033\plain\lang1024 Six}\par}",
+        br"{\rtf1\ansi\deflang1029 {\lang1033\lang1024 One} {\lang1024\langnp1033 Two} {\langnp1033\lang1024 Three} {\langfe1041\langfe1024 Four} {\langfenp1041\langfe1024 Five} {\langnp1033\plain\lang1024 Six} {\langnp1033\pard\lang1024 Seven}\par}",
     )
     .unwrap();
     let p = d.body.first().and_then(|b| b.as_para()).unwrap();
@@ -391,6 +392,7 @@ fn legacy_lang1024_is_no_proofing_and_keeps_the_langnp_language() {
     assert_eq!((at("Four").lang_ea, at("Four").no_proof), (None, Some(true)));
     assert_eq!((at("Five").lang_ea, at("Five").no_proof), (s("ja-JP"), Some(true)));
     assert_eq!((at("Six").lang, at("Six").no_proof), (None, Some(true)), "\\plain forgets \\langnp");
+    assert_eq!((at("Seven").lang, at("Seven").no_proof), (s("en-US"), Some(true)), "\\pard keeps \\langnp");
 }
 
 #[test]

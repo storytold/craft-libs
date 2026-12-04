@@ -124,10 +124,11 @@ impl Reader {
             }
             "pard" => {
                 let field = self.st.field;
-                // Revision marks are character formatting, which `\pard` leaves alone.
-                let (dest, fmt, rev, uc, hidden) = (self.st.dest, self.st.fmt.clone(), self.st.rev, self.st.uc, self.st.hidden);
+                // Revision marks and `\langnp` are character formatting, which `\pard` leaves alone.
+                let (dest, fmt, rev, uc, hidden, lang_np) =
+                    (self.st.dest, self.st.fmt.clone(), self.st.rev, self.st.uc, self.st.hidden, self.st.lang_np);
                 let chg_c = std::mem::take(&mut self.st.chg_c);
-                self.st = St { dest, fmt, rev, chg_c, uc, hidden, field, ..Default::default() };
+                self.st = St { dest, fmt, rev, chg_c, uc, hidden, lang_np, field, ..Default::default() };
             }
             "revised" => self.st.rev.ins = on,
             "deleted" => self.st.rev.del = on,
