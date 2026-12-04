@@ -2750,6 +2750,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-fill-blend"
+version = "0.1.0"
+
+[[package]]
 name = "craft-flags"
 version = "0.1.0"
 dependencies = [
