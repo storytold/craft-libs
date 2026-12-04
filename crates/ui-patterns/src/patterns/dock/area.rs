@@ -1881,7 +1881,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         crate::runtime::focus::fill_slot(&ctx, *slot, || {
             ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                 in_room(ui, rect, |ui| {
-                    scene.hosted(shown, HostPart::View, ui, |ui| self.panels.group_view(panels, active, ui, GroupAt::Show(rect), body))
+                    scene.hosted(shown, HostPart::View, ui, |ui| self.panels.borrow_mut().group_view(panels, active, ui, GroupAt::Show(rect), body))
                 })
             });
         });
@@ -2060,14 +2060,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             Node::Tabs { panels, active, .. } => {
                 let active = (*active).min(panels.len().saturating_sub(1));
-                let apart = self.panels.group_view_apart(panels, active);
+                let apart = self.panels.borrow().group_view_apart(panels, active);
                 // The placement is in the key, so a group that turns apart or back runs the tree that places it.
                 key.feed_hash(&apart);
                 if apart { Some(()) } else { self.feed_versions(key, panels.get(active).into_iter()) }
             }
             Node::Stack { entries, .. } => {
                 for panel in entries.iter().map(|entry| &entry.panel) {
-                    let apart = self.panels.group_view_apart(std::slice::from_ref(panel), 0);
+                    let apart = self.panels.borrow().group_view_apart(std::slice::from_ref(panel), 0);
                     key.feed_hash(&apart);
                     if !apart {
                         self.feed_versions(key, std::iter::once(panel))?;
@@ -2103,7 +2103,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// Whether the docked group `group` shows its host view apart from the tree (`DockPanels::group_view_apart`), asked
     /// with its selected tab clamped as `group` clamps it when it shows the group.
     fn apart(&self, group: &Group<P>) -> bool {
-        self.panels.group_view_apart(&group.panels, group.active.min(group.panels.len().saturating_sub(1)))
+        self.panels.borrow().group_view_apart(&group.panels, group.active.min(group.panels.len().saturating_sub(1)))
     }
 
     /// Feeds the host's version of each of `panels` ([`DockPanels::content`]); `None` where one has none.
