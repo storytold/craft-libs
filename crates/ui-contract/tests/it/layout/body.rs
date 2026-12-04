@@ -663,6 +663,31 @@ fn a_spread_wrapping_row_wraps_a_direct_allocation_that_takes_a_second_line() {
     assert!(direct.top() >= first.bottom() - SLACK, "the direct allocation wraps onto a second line: {dump}");
 }
 
+/// A wrapping `SpaceBetween` row whose one line holds a direct egui allocation before its children places them in
+/// sequence: no child covers the allocation.
+#[trial]
+fn a_wrapping_space_between_row_keeps_its_children_clear_of_a_direct_allocation() {
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let direct = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, shown_direct) = (Rc::clone(&seen), Rc::clone(&direct));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = BodyLayout::row().wrap(true).align(RowAlign::SpaceBetween);
+        Panel::new().layout(layout).sizing(Sizing::FillWidth).id_salt("spread").show(ui, |ui, _| {
+            shown_direct.set(ui.allocate_exact_size(Vec2::new(20.0, 10.0), egui::Sense::hover()).0);
+            for (i, seen) in shown.iter().enumerate() {
+                Probe::new(seen).size(Vec2::new(20.0, 10.0)).id_salt(i).show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(100.0, 400.0)).settle();
+    let direct = direct.get();
+    for (i, seen) in seen.iter().enumerate() {
+        let child = seen.borrow().rect;
+        let dump = format!("direct {direct:?}, child {i} {child:?}");
+        assert!(!child.shrink(SLACK).intersects(direct), "the child is clear of the direct allocation: {dump}");
+    }
+}
+
 /// A wrapping `SpaceBetween` row that spreads children of different heights on one line, in an unwrapped row beside a
 /// taller block, reports the line its children sit on as its first line: its children sit on the outer row's line.
 #[trial]
@@ -762,5 +787,31 @@ fn a_labelled_container_narrower_than_its_padding_places_its_footer() {
             vec![narrow.inner.output.rect]
         });
         assert!(rects[0].min.is_finite() && rects[0].max.is_finite(), "{direction:?}: the container shows at {:?}", rects[0]);
+    }
+}
+
+/// A content-sized Row holding a leaf 8 wide and 0 tall after a 40-wide one is as wide as the same Row with that leaf
+/// 1 tall, and a content-sized Stack holding a leaf 0 wide and 8 tall below a 10-tall one is as tall as the same Stack
+/// with that leaf 1 wide: the leaf's other side and the gap before it both count.
+#[trial]
+fn a_leaf_that_measures_zero_on_one_side_keeps_its_other_side_in_the_body() {
+    let measured = |layout: &BodyLayout, edge: Vec2| {
+        lay_out(None, |ui| {
+            let (first, last) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+            let panel = Panel::new().layout(layout.clone()).sizing(Sizing::Content).id_salt("body").show(ui, |ui, _| {
+                Probe::new(&first).size(ITEM).id_salt("first").show(ui);
+                Probe::new(&last).size(edge).id_salt("edge").show(ui);
+            });
+            vec![panel.output.rect]
+        })
+        .1[0]
+    };
+    for (layout, edge, along) in [(BodyLayout::row(), Vec2::new(8.0, 0.0), 0), (BodyLayout::stack(), Vec2::new(0.0, 8.0), 1)] {
+        let (zero, shown) = (measured(&layout, edge), measured(&layout, edge.max(Vec2::splat(1.0))));
+        assert!(shown.size()[along] > ITEM[along] + edge[along], "{layout:?}: the body with a shown leaf counts a gap: {shown:?}");
+        assert!(
+            (zero.size()[along] - shown.size()[along]).abs() < SLACK,
+            "{layout:?}: the body takes the {edge:?} leaf's extent and the gap before it, as for a shown leaf {shown:?}: {zero:?}"
+        );
     }
 }

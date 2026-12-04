@@ -62,6 +62,21 @@ fn a_split_thumb_moves_as_a_pair_and_with_alt_as_one_half() {
     assert_eq!(rules.apply(&RowOp::new(0, ThumbOp::Set(250.0)), &at), Mixed::each([245.0, 255.0]));
 }
 
+/// A locked thumb is a stationary boundary: a split half moves alone up to its locked partner, and in a row that
+/// pushes a thumb stops at a locked neighbour instead of pushing it.
+#[trial]
+fn a_locked_thumb_bounds_a_move_and_is_never_taken_along_or_pushed() {
+    let at = Mixed::each([20.0, 80.0]);
+    let split = ThumbRow::new(Bind::given(at), 0.0..=255.0).step(1.0).thumbs([Thumb::new("low").split(), Thumb::new("high").locked(true)]);
+    assert_eq!(split.rules().apply(&RowOp::new(0, ThumbOp::Set(40.0)), &at), Mixed::each([40.0, 80.0]));
+    assert_eq!(split.rules().apply(&RowOp::new(0, ThumbOp::Set(100.0)), &at), Mixed::each([80.0, 80.0]));
+
+    let thumbs =
+        [Thumb::new("low").order(Order::between(None, Some(1), 0.0)), Thumb::new("driven").locked(true).order(Order::between(Some(0), None, 0.0))];
+    let pushing = ThumbRow::new(Bind::given(at), 0.0..=255.0).step(1.0).thumbs(thumbs).neighbours(Neighbours::Push);
+    assert_eq!(pushing.rules().apply(&RowOp::new(0, ThumbOp::Set(100.0)), &at), Mixed::each([80.0, 80.0]));
+}
+
 const FIELD: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(276.0, 50.0) };
 
 /// A split thumb shown in `FIELD` over 0..=255, holding its values and where its thumbs travel.
@@ -153,4 +168,73 @@ fn a_tap_off_the_thumbs_focuses_the_nearest_or_does_nothing_as_the_row_says() {
         assert_eq!(split.values(), [100.0, 150.0], "a tap in a {off:?} row moved a thumb");
         assert_eq!(focused(&fixture), expected, "a tap in a {off:?} row focused another thumb");
     }
+}
+
+/// Where the thumbs of the locked rig start; the middle one is locked.
+const LOCKED_AT: [f64; 3] = [20.0, 100.0, 240.0];
+
+/// Three free thumbs shown in `FIELD` over 0..=255, the middle one locked.
+struct Locked {
+    values: RefCell<[Mixed<f64>; 3]>,
+    travel: Cell<Rangef>,
+    off: OffThumbs,
+}
+
+impl Locked {
+    /// The row at `LOCKED_AT` whose presses off the thumbs do `off`, shown and settled.
+    fn rig(off: OffThumbs) -> (Rc<Locked>, Fixture) {
+        let locked = Rc::new(Locked { values: RefCell::new(Mixed::each(LOCKED_AT)), travel: Cell::new(Rangef::NOTHING), off });
+        let shown = Rc::clone(&locked);
+        let mut fixture = Fixture::new(move |ui| shown.show(ui));
+        fixture.motion(MotionMode::Off).settle();
+        (locked, fixture)
+    }
+
+    fn show(&self, ui: &mut egui::Ui) {
+        let thumbs = [Thumb::new("low"), Thumb::new("driven").locked(true), Thumb::new("high")];
+        let mut values = self.values.borrow_mut();
+        let row = ThumbRow::new(Bind::bound(&mut *values), 0.0..=255.0).step(1.0).thumbs(thumbs).off_thumbs(self.off).label("Levels");
+        self.travel.set(row.show_at(ui, FIELD).travel);
+    }
+
+    fn at(&self, value: f64) -> Pos2 {
+        let travel = self.travel.get();
+        Pos2::new(travel.min + travel.span() * (value / 255.0) as f32, FIELD.center().y)
+    }
+
+    fn values(&self) -> [f64; 3] {
+        let values = *self.values.borrow();
+        values.map(|value| value.same().copied().unwrap_or(f64::NAN))
+    }
+}
+
+/// A locked thumb keeps its value: a drag that starts on it moves nothing in a row that ignores presses off the
+/// thumbs, a tap beside it in a row whose thumbs jump moves the nearest unlocked thumb instead, Tab passes over it and
+/// the arrow keys step only the unlocked thumb that has focus.
+#[trial]
+fn a_locked_thumb_takes_no_drag_or_keys() {
+    let (row, mut fixture) = Locked::rig(OffThumbs::Ignore);
+    drag(&mut fixture, row.at(LOCKED_AT[1]), 30.0, false);
+    assert_eq!(row.values(), LOCKED_AT, "a drag that started on the locked thumb moved a thumb");
+    assert_ne!(focused(&fixture), Some(1), "a drag on the locked thumb focused it");
+
+    // 160 is off every thumb, nearer the locked thumb than the high one and nearer the high one than the low one.
+    let (row, mut fixture) = Locked::rig(OffThumbs::Jump);
+    fixture.click_at(row.at(160.0)).settle();
+    let [low, driven, high] = row.values();
+    assert_eq!((low, driven), (LOCKED_AT[0], LOCKED_AT[1]), "a tap beside the locked thumb moved it or the far thumb");
+    assert!(high < LOCKED_AT[2], "a tap beside the locked thumb did not move the nearest unlocked one: {high}");
+    assert_eq!(focused(&fixture), Some(2), "a tap beside the locked thumb did not focus the nearest unlocked one");
+
+    let (row, mut fixture) = Locked::rig(OffThumbs::Ignore);
+    drag(&mut fixture, row.at(LOCKED_AT[0]), 10.0, false);
+    let [moved, ..] = row.values();
+    assert!(moved > LOCKED_AT[0], "a drag on an unlocked thumb beside the locked one did not move it: {moved}");
+    assert_eq!(focused(&fixture), Some(0), "the dragged thumb did not take focus");
+    fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(2), "Tab from the low thumb did not pass over the locked one");
+    fixture.key(egui::Key::ArrowRight, Modifiers::NONE).settle();
+    let [_, driven, high] = row.values();
+    assert_eq!(driven, LOCKED_AT[1], "an arrow key moved the locked thumb");
+    assert!(high > LOCKED_AT[2], "an arrow key did not step the focused unlocked thumb: {high}");
 }
