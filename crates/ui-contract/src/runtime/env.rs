@@ -695,6 +695,19 @@ impl EnvCapture {
 }
 
 impl Env {
+    /// The key of everything the scope hands down to content laid out in it: its style inputs (`Scoped::key`) and what a
+    /// memoized view shown in it inherits beyond them (`Scoped::scope_key`). `None` where the scope holds an input a key
+    /// cannot follow, so a value kept under the key would go stale.
+    #[doc(hidden)]
+    pub fn inherited_key(&self) -> Option<u128> {
+        let (scope, follows) = self.scope_key();
+        follows.then(|| {
+            let mut key = crate::contract::MemoKey::new();
+            key.feed_hash(&(self.key, scope));
+            key.finish()
+        })
+    }
+
     /// The word set `L` in the scope's language.
     pub fn words<L: WordSet + Send + Sync + 'static>(&self) -> Arc<L> {
         self.words.set::<L>()
