@@ -139,6 +139,8 @@ craft-hdr = { path = "crates/hdr" }
 craft-mesh = { path = "crates/mesh" }
 craft-mesh-ops = { path = "crates/mesh-ops" }
 craft-html = { path = "crates/html" }
+craft-hwp = { path = "crates/hwp" }
+craft-hwpx = { path = "crates/hwpx" }
 craft-ipp = { path = "crates/ipp" }
 craft-heif = { path = "crates/heif" }
 craft-fig = { path = "crates/fig" }
