@@ -386,6 +386,7 @@ fn stylesheet(word: &[u8], fc: u32, lcb: u32) -> (Vec<RawStyle>, Vec<StyleFacts>
         styles.push(style);
         facts.push(fact);
     }
+    crate::stsh::assign_ids(&mut styles);
     (styles, facts)
 }
 
@@ -422,7 +423,7 @@ fn style(std: &[u8], cb_base: usize) -> Option<(RawStyle, StyleFacts)> {
         _ => (&[][..], upxs.first().copied().unwrap_or_default()),
     };
     let fact = StyleFacts { base: istd_base, font: last_font(chpx), lid: last_lid(chpx) };
-    Some((RawStyle { stk, istd_base, name, papx: translate_pap(papx), chpx: translate_chp(chpx) }, fact))
+    Some((RawStyle { stk, istd_base, id: crate::fmt::style_id(&name), name, papx: translate_pap(papx), chpx: translate_chp(chpx) }, fact))
 }
 
 /// One font table entry.

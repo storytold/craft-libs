@@ -731,7 +731,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     &combined
                 };
                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
-                    pb.props.style = Some(fmt::style_id(&st.name));
+                    pb.props.style = Some(st.id.clone());
                 }
                 let mut row = table::decode(papx);
                 row.cell_mark = c == '\u{7}';
