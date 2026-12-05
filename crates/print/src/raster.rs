@@ -1,7 +1,9 @@
 //! Print as image: the pixel grid a printed region is drawn on when it goes to the printer as a
 //! picture instead of as vectors. The app draws the region with its own renderer at
-//! [`RasterGrid::scale`] pixels per point, onto [`RasterGrid::width`] × [`RasterGrid::height`]
-//! whole pixels, and places the picture at [`RasterGrid::size`] points.
+//! [`RasterGrid::scale`](crate::raster::RasterGrid::scale) pixels per point, onto
+//! [`RasterGrid::width`](crate::raster::RasterGrid::width) ×
+//! [`RasterGrid::height`](crate::raster::RasterGrid::height) whole pixels, and places the picture
+//! at [`RasterGrid::size`](crate::raster::RasterGrid::size) points.
 
 /// The largest raster a print may draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,14 +54,25 @@ pub fn raster_grid(width: f64, height: f64, dpi: f64, limits: RasterLimits) -> R
     }
     let side = width.max(height);
     let area = width * height;
-    // One pixel below the side limit, so that rounding the side up stays within it.
-    let longest = (f64::from(limits.max_side) - 1.0).max(1.0);
+    let longest = f64::from(limits.max_side);
     let mut scale = dpi / 72.0;
     if area > 0.0 {
         scale = scale.min((limits.max_pixels / area).sqrt());
+    } else if width > 0.0 && height > 0.0 {
+        // The area underflows to zero; take the square roots one at a time.
+        scale = scale.min(limits.max_pixels.sqrt() / width.sqrt() / height.sqrt());
     }
     if side > 0.0 {
         scale = scale.min(longest / side);
+    }
+    // Step down past any rounding that would put a side over the limit or leave the grid short
+    // of the region.
+    let covers = |points: f64, scale: f64| {
+        let pixels = (points * scale).ceil();
+        points == 0.0 || (pixels <= longest && pixels / scale >= points)
+    };
+    while scale > 0.0 && !(covers(width, scale) && covers(height, scale)) {
+        scale = scale.next_down();
     }
     if !(scale.is_finite() && scale > 0.0) {
         return Err(format!("a region of {width} × {height} pt at {dpi} dpi can't be printed as an image"));
@@ -115,6 +128,33 @@ pub(crate) mod tests {
             assert!(grid.width <= limits.max_side, "{width} pt gave {} px", grid.width);
             assert!(grid.size().0 >= width, "{width} pt");
         }
+    }
+
+    #[trial]
+    fn a_region_that_fills_the_side_limit_keeps_its_resolution() {
+        let limits = RasterLimits { max_pixels: 1000.0, max_side: 10 };
+        let grid = raster_grid(10.0, 10.0, 72.0, limits).unwrap();
+        assert_eq!((grid.dpi(), grid.width, grid.height), (72.0, 10, 10));
+    }
+
+    #[trial]
+    fn both_sides_cover_the_region_at_the_side_limit() {
+        for (width, height, max_side) in [(240.0, 1.0, 1000), (3.0, 0.9, 10)] {
+            let limits = RasterLimits { max_pixels: 1.0e12, max_side };
+            let grid = raster_grid(width, height, 300.0, limits).unwrap();
+            let (w, h) = grid.size();
+            assert!(grid.width <= max_side && grid.height <= max_side, "{grid:?}");
+            assert!(w >= width && h >= height, "{width} × {height} pt gave {w} × {h} pt");
+        }
+    }
+
+    #[trial]
+    fn the_pixel_budget_holds_when_the_area_underflows() {
+        let tiny = 2.0_f64.powi(-600);
+        let limits = RasterLimits { max_pixels: 1.0, max_side: 8192 };
+        let grid = raster_grid(tiny, tiny, 72.0 * 2.0_f64.powi(610), limits).unwrap();
+        assert_eq!(grid.scale, 2.0_f64.powi(600));
+        assert_eq!((grid.width, grid.height), (1, 1));
     }
 
     #[trial]
