@@ -1,7 +1,7 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
 use super::host::monitors;
-use super::native::{WindowAction, act, route_hit_test};
+use super::native::{WindowAction, act, keep_borderless, route_hit_test};
 use super::placement::{record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
@@ -152,6 +152,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         body(ui);
         if chrome == WindowChrome::Integrated && os == Os::Windows {
             route_hit_test(&ctx, viewport);
+            keep_borderless(&ctx, viewport);
         }
         if let Some(key) = open.save {
             record_placement(&ctx, viewport, key, &at_known(&ctx, viewport, viewports::current(&ctx)));
