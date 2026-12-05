@@ -140,7 +140,8 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
     let has = |part: LayerPart| info.masks.iter().any(|mask| mask.part == part);
     let flags = [
         (info.clipped, &words.clipped),
-        (info.locks.any(), &words.locked),
+        (info.locks.all, &words.fully_locked),
+        (info.locks.any() && !info.locks.all, &words.partly_locked),
         (info.linked, &words.linked),
         (has(LayerPart::LayerMask), &words.layer_mask),
         (has(LayerPart::VectorMask), &words.vector_mask),
@@ -270,8 +271,9 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         LayerView::Template => "layer_template",
     };
     let face = ToggleFace::icons(IconId::new(on), IconId::new("eye_off"));
-    // A hidden layer's eye box stays empty, also under the pointer (the reference application, photocraft#16321).
-    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).empty_off();
+    // A hidden layer's eye cell shows an empty square box with no icon, also under the pointer (the reference
+    // application, photocraft#16321, #20350).
+    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).off_box();
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
@@ -397,9 +399,11 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
+    // Lock All shows a filled lock, a partial lock set (the Background's) an outlined one (photocraft#20351).
     if info.locks.any() {
         let name = named(&words.unlock, &info.name);
-        row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(IconId::new("lock"))), name);
+        let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
+        row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(icon)), name);
     }
     if info.has_effects || info.has_smart_filters {
         let open = cx.tree.effects_open(id);
