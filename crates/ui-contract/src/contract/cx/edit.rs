@@ -79,15 +79,67 @@ pub trait Edit {
 
 pub(crate) use crate::runtime::edit::gesture_key;
 
-impl<C: Component> Cx<'_, C> {
+/// The value half of a `Cx`: the pass core with the shown value and the pass's edit events, without the component
+/// type. The edit methods run on it, so they compile once per value type rather than once per component type.
+pub(crate) struct ValueCx<'r, 'a, V> {
+    pub(crate) core: &'r mut CxCore<'a>,
+    pub(crate) shown: &'r mut Option<Arc<V>>,
+    pub(crate) mixed: &'r mut bool,
+    pub(crate) events: &'r mut Vec<EditEvent<V>>,
+}
+
+impl<'a, C: Component> Cx<'a, C> {
+    /// The value half of this `Cx`.
+    fn vals(&mut self) -> ValueCx<'_, 'a, ValueOf<C>> {
+        ValueCx { core: &mut *self.core, shown: &mut self.shown, mixed: &mut self.mixed, events: &mut self.events }
+    }
+
     fn gesture_slot(&mut self) -> &mut Gesture<ValueOf<C>> {
         let id = gesture_key(self.core.id);
         self.core.memory.shown(id)
     }
+}
+
+/// Where this pass's gesture stands, from the pass's events and the gesture slot ([`Edit::gesture`]).
+fn gesture_phase<V: Value>(core: &CxCore<'_>, events: &[EditEvent<V>]) -> Option<GesturePhase> {
+    if let Some(phase @ (GesturePhase::Commit | GesturePhase::Cancel)) = events.last().and_then(EditEvent::phase) {
+        return Some(phase);
+    }
+    if !core.memory.recall::<Gesture<V>>(gesture_key(core.id)).is_running() {
+        return None;
+    }
+    let began = events.iter().any(|event| matches!(event, EditEvent::Begin { .. }));
+    let updated = events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
+    Some(if began && !updated { GesturePhase::Begin } else { GesturePhase::Update })
+}
+
+/// The value before an edit: the shown value, or mixed.
+fn before_of<V: Value>(shown: &Option<Arc<V>>, mixed: bool) -> Mixed<V> {
+    match (shown, mixed) {
+        (Some(value), false) => Mixed::Same((**value).clone()),
+        _ => Mixed::Mixed,
+    }
+}
+
+impl<V: Value> ValueCx<'_, '_, V> {
+    fn gesture_slot(&mut self) -> &mut Gesture<V> {
+        let id = gesture_key(self.core.id);
+        self.core.memory.shown(id)
+    }
+
+    /// [`Edit::value`].
+    pub(crate) fn value(&self) -> Option<&V> {
+        self.shown.as_deref()
+    }
+
+    /// [`Edit::gesture`].
+    pub(crate) fn gesture(&self) -> Option<GesturePhase> {
+        gesture_phase(self.core, self.events)
+    }
 
     /// [`propose`](Edit::propose), saying whether the component took the proposal: `false` when it refuses edits or
     /// the gesture was cancelled under its press.
-    fn take_proposal(&mut self, v: ValueOf<C>) -> bool {
+    pub(crate) fn take_proposal(&mut self, v: V) -> bool {
         if self.refuses_edits() {
             return false;
         }
@@ -116,17 +168,14 @@ impl<C: Component> Cx<'_, C> {
         if report {
             self.events.push(EditEvent::update(id, v.clone()));
         }
-        self.shown = Some(Arc::new(v));
-        self.mixed = false;
+        *self.shown = Some(Arc::new(v));
+        *self.mixed = false;
         true
     }
 
     /// The value before an edit: the shown value, or mixed.
-    fn before(&self) -> Mixed<ValueOf<C>> {
-        match (&self.shown, self.mixed) {
-            (Some(value), false) => Mixed::Same((**value).clone()),
-            _ => Mixed::Mixed,
-        }
+    fn before(&self) -> Mixed<V> {
+        before_of(self.shown, *self.mixed)
     }
 
     /// An edit of a read-only or disabled component reaches nothing.
@@ -138,7 +187,7 @@ impl<C: Component> Cx<'_, C> {
     /// and `cancel` do for the component's own. The composite's gesture takes a fresh id; its `Commit` and `Cancel`
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped.
-    pub(crate) fn absorb(&mut self, event: EditEvent<ValueOf<C>>) -> Option<EditEvent<ValueOf<C>>> {
+    pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
         let slot = self.gesture_slot();
@@ -168,11 +217,11 @@ impl<C: Component> Cx<'_, C> {
                 let began = slot.before.clone().filter(|_| !reason.document_moved());
                 *slot = slot.ended(dead);
                 if let Some(before) = began.clone() {
-                    self.shown = match before {
+                    *self.shown = match before {
                         Mixed::Same(value) => Some(Arc::new(value)),
                         Mixed::Mixed => None,
                     };
-                    self.mixed = self.shown.is_none();
+                    *self.mixed = self.shown.is_none();
                 }
                 Some(EditEvent::cancel(id, reason, began))
             }
@@ -181,6 +230,71 @@ impl<C: Component> Cx<'_, C> {
                 Some(EditEvent::set(before, after, label, doc_key))
             }
             _ => None,
+        }
+    }
+
+    /// [`Edit::set`].
+    pub(crate) fn set(&mut self, v: V) {
+        if self.refuses_edits() {
+            return;
+        }
+        let before = self.before();
+        let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
+        self.events.push(EditEvent::set(before, v.clone(), label, doc_key));
+        *self.shown = Some(Arc::new(v));
+        *self.mixed = false;
+    }
+
+    /// [`Edit::begin`].
+    pub(crate) fn begin(&mut self) {
+        if self.refuses_edits() {
+            return;
+        }
+        let before = self.before();
+        let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
+        let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
+        let slot = self.gesture_slot();
+        if !slot.is_running() && !slot.dead {
+            slot.id = fresh;
+            slot.before = Some(before.clone());
+            let id = slot.id;
+            self.events.push(EditEvent::begin(id, before, label, doc_key));
+        }
+    }
+
+    /// [`Edit::commit`].
+    pub(crate) fn commit(&mut self) {
+        let slot = self.gesture_slot();
+        if !slot.is_running() {
+            return;
+        }
+        let ended = slot.ended(false);
+        let running = std::mem::replace(slot, ended);
+        let (id, Some(before)) = (running.id, running.before) else { return };
+        match (running.proposal, before) {
+            (Some(after), before) => self.events.push(EditEvent::commit(id, before, after)),
+            (None, Mixed::Same(held)) => self.events.push(EditEvent::commit(id, Mixed::Same(held.clone()), held)),
+            (None, Mixed::Mixed) => self.events.push(EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed))),
+        }
+    }
+
+    /// [`Edit::cancel`].
+    pub(crate) fn cancel(&mut self, reason: CancelReason) {
+        let dead = self.core.press_held();
+        let slot = self.gesture_slot();
+        if !slot.is_running() {
+            return;
+        }
+        let ended = slot.ended(dead);
+        let running = std::mem::replace(slot, ended);
+        let restored = running.before.clone().filter(|_| !reason.document_moved());
+        self.events.push(EditEvent::cancel(running.id, reason, restored.clone()));
+        if let Some(before) = restored {
+            *self.shown = match before {
+                Mixed::Same(value) => Some(Arc::new(value)),
+                Mixed::Mixed => None,
+            };
+            *self.mixed = self.shown.is_none();
         }
     }
 }
@@ -197,15 +311,7 @@ impl<C: Component> Edit for Cx<'_, C> {
     }
 
     fn gesture(&self) -> Option<GesturePhase> {
-        if let Some(phase @ (GesturePhase::Commit | GesturePhase::Cancel)) = self.events.last().and_then(EditEvent::phase) {
-            return Some(phase);
-        }
-        if !self.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(self.core.id)).is_running() {
-            return None;
-        }
-        let began = self.events.iter().any(|event| matches!(event, EditEvent::Begin { .. }));
-        let updated = self.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
-        Some(if began && !updated { GesturePhase::Begin } else { GesturePhase::Update })
+        gesture_phase(self.core, &self.events)
     }
 
     fn gesture_before(&self) -> Option<Mixed<ValueOf<C>>> {
@@ -213,7 +319,7 @@ impl<C: Component> Edit for Cx<'_, C> {
     }
 
     fn adopt<V: Value>(&self, child: &EditResponse<V>, start: &ValueOf<C>, map: impl Fn(&V, &mut ValueOf<C>)) {
-        let before = self.before();
+        let before = before_of(&self.shown, self.mixed);
         for event in &child.events {
             let mut mine = match &before {
                 Mixed::Same(value) => value.clone(),
@@ -258,68 +364,23 @@ impl<C: Component> Edit for Cx<'_, C> {
     }
 
     fn propose(&mut self, v: ValueOf<C>) {
-        self.take_proposal(v);
+        self.vals().take_proposal(v);
     }
 
     fn set(&mut self, v: ValueOf<C>) {
-        if self.refuses_edits() {
-            return;
-        }
-        let before = self.before();
-        let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
-        self.events.push(EditEvent::set(before, v.clone(), label, doc_key));
-        self.shown = Some(Arc::new(v));
-        self.mixed = false;
+        self.vals().set(v);
     }
 
     fn begin(&mut self) {
-        if self.refuses_edits() {
-            return;
-        }
-        let before = self.before();
-        let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
-        let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
-        let slot = self.gesture_slot();
-        if !slot.is_running() && !slot.dead {
-            slot.id = fresh;
-            slot.before = Some(before.clone());
-            let id = slot.id;
-            self.events.push(EditEvent::begin(id, before, label, doc_key));
-        }
+        self.vals().begin();
     }
 
     fn commit(&mut self) {
-        let slot = self.gesture_slot();
-        if !slot.is_running() {
-            return;
-        }
-        let ended = slot.ended(false);
-        let running = std::mem::replace(slot, ended);
-        let (id, Some(before)) = (running.id, running.before) else { return };
-        match (running.proposal, before) {
-            (Some(after), before) => self.events.push(EditEvent::commit(id, before, after)),
-            (None, Mixed::Same(held)) => self.events.push(EditEvent::commit(id, Mixed::Same(held.clone()), held)),
-            (None, Mixed::Mixed) => self.events.push(EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed))),
-        }
+        self.vals().commit();
     }
 
     fn cancel(&mut self, reason: CancelReason) {
-        let dead = self.core.press_held();
-        let slot = self.gesture_slot();
-        if !slot.is_running() {
-            return;
-        }
-        let ended = slot.ended(dead);
-        let running = std::mem::replace(slot, ended);
-        let restored = running.before.clone().filter(|_| !reason.document_moved());
-        self.events.push(EditEvent::cancel(running.id, reason, restored.clone()));
-        if let Some(before) = restored {
-            self.shown = match before {
-                Mixed::Same(value) => Some(Arc::new(value)),
-                Mixed::Mixed => None,
-            };
-            self.mixed = self.shown.is_none();
-        }
+        self.vals().cancel(reason);
     }
 }
 
@@ -386,7 +447,7 @@ impl<C: Component> Cx<'_, C> {
     /// guide a guides drag moves. The note replaces the last one and goes when the gesture ends; a proposal the
     /// component refuses sets none.
     pub fn propose_with<N: Send + Sync + 'static>(&mut self, v: ValueOf<C>, note: N) {
-        if self.take_proposal(v) {
+        if self.vals().take_proposal(v) {
             self.gesture_slot().note = Some(GestureNote::new(note));
         }
     }

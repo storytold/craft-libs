@@ -25,7 +25,7 @@
 //! |---|---|---|
 //! | Settings | [`AgentSettings`], [`WhenAppClosed`], [`agents_allowed`], [`folder`] | every target |
 //! | The launcher's switch | [`AgentSwitch`], [`mcp_flag`], [`launcher_allows`], [`POLL`] | desktop, feature `agents` |
-//! | The connection file | [`Connection`], [`write_connection`], [`read_connection`], [`remove_connection`], [`remove_stale_connection`], [`probe`] | desktop, feature `agents` |
+//! | The connection file | [`Connection`], [`write_connection`], [`publish_connection_if_absent`], [`replace_unreadable_connection`], [`read_connection`], [`remove_connection`], [`remove_stale_connection`], [`probe`] | desktop, feature `agents` |
 //! | The CLI's side | [`Live`], [`LiveConfig`], [`Route`], [`Window`], [`Consent`], [`HeadlessFolders`], [`find_window`], [`launcher`] | desktop, feature `agents` |
 //! | The link host | [`AgentLink`], [`AgentLinkStatus`], [`LinkProblem`], [`LinkUpdate`] | desktop, features `agents` and `ui` |
 //!
@@ -38,12 +38,12 @@
 pub use craft_control::agents::{AgentSettings, WhenAppClosed, agents_allowed, folder};
 
 #[cfg(all(feature = "agents", feature = "ui", not(target_arch = "wasm32")))]
-mod link;
+pub(crate) mod link;
 #[cfg(all(feature = "agents", not(target_arch = "wasm32")))]
 pub use craft_control::agents::{
     AgentSwitch, CONNECTION_FILE, ConnectFn, Connection, Consent, ConsentFn, HeadlessFn, HeadlessFolders, LAUNCH_POLL, LAUNCH_TIMEOUT, LaunchFn,
-    Live, LiveConfig, POLL, PROBE_TIMEOUT, Route, TOKEN_FILE, Window, find_window, launcher, launcher_allows, mcp_flag, probe, read_connection,
-    remove_connection, remove_stale_connection, write_connection,
+    Live, LiveConfig, POLL, PROBE_TIMEOUT, Route, TOKEN_FILE, Window, find_window, launcher, launcher_allows, mcp_flag, probe,
+    publish_connection_if_absent, read_connection, remove_connection, remove_stale_connection, replace_unreadable_connection, write_connection,
 };
 #[cfg(all(feature = "agents", feature = "ui", not(target_arch = "wasm32")))]
 pub use link::{AgentLink, AgentLinkStatus, LinkProblem, LinkUpdate, RETRY};

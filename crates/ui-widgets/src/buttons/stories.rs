@@ -2,15 +2,15 @@
 
 use super::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, Link, LinkLook, PopupMark, PressFocus, PushButtonLook,
-    SplitButton, SplitMenu, ToggleButton,
+    SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
 use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
-use crate::display::{Picture, Shade, Text};
+use crate::display::{Picture, PictureSize, Shade, Text};
 use crate::layout_components::{Grid, Row, Stack};
-use crate::list::ThumbAspect;
+use crate::list::{ThumbAspect, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::{AppIcons, HAlign, IconMark, IconSpec, register_app_icons};
-use crate::runtime::commands::EditCommands;
+use crate::runtime::commands::{CommandState, CommandStates, EditCommands};
 use crate::runtime::env::{Message, with_env};
 use crate::style::{DataColor, SurfaceKind};
 use crate::testing::pictures::sample_picture;
@@ -185,6 +185,23 @@ fn icon_button_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// A menu button that is on beside the same button off, as a view's channel menu shows a channel other than its
+/// default: the on one takes a toggle's on look.
+#[story(Button<'static>, covers = [], drive = Drive::Never, group = "Variants", title = "Menu button on")]
+fn a_menu_button_that_is_on(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for on in [true, false] {
+            Button::new("Red")
+                .trailing_icon(crate::controls::disclosure::DisclosureGlyph::menu_button())
+                .popup(PopupKind::Menu)
+                .selected(on)
+                .id_salt(if on { "on" } else { "off" })
+                .show(ui);
+        }
+    });
+    shown.into()
+}
+
 /// Icon buttons with a colour badge on their icon, enabled and then disabled: a disabled button dims each badge and
 /// keeps its hue.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Badge")]
@@ -224,9 +241,21 @@ fn icon_button_bar_mark(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
-/// A pen drawn in the icon ink, with its tip line in the accent ink (`class="accent"`) and a cap dot in its own colour
-/// (`class="fixed"`).
-const TWO_INK_PEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 15 L14 6 L18 10 L9 19 L5 19 Z" fill="black"/><rect class="accent" x="3" y="21" width="18" height="2" fill="black"/><circle class="fixed" cx="18" cy="5" r="2" fill="#d04848"/></svg>"##;
+/// Playing and paused controls keep their scrim and white ink legible over a photograph.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Over a picture")]
+fn icon_button_over_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let image = || sample_picture(3, [256, 128]);
+    let photo = Picture::new("", 3, &image).aspect(ThumbAspect::new(2, 1)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+    Row::new()
+        .show_at(ui, photo.rect, |ui, _| {
+            IconButton::new(IconId::new("pause")).label("Pause").variant(IconButton::OVER_PICTURE).id_salt("playing").show(ui);
+            IconButton::new(IconId::new("play")).label("Play").variant(IconButton::OVER_PICTURE).id_salt("paused").show(ui);
+        })
+        .into()
+}
+
+/// The cap's ink stroke overlaps its fixed colour; a disc and ring distinguish enabled and disabled looks.
+const TWO_INK_PEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 15 L14 6 L18 10 L9 19 L5 19 Z" fill="black"/><rect class="accent" x="3" y="21" width="18" height="2" fill="black"/><circle class="fixed" cx="18" cy="5" r="2" fill="#d04848"/><path d="M16 5 H20" fill="none" stroke="black"/><g class="on"><circle cx="3" cy="5" r="2" fill="black"/></g><g class="off"><circle cx="8" cy="5" r="2" fill="none" stroke="black"/></g></svg>"##;
 
 /// The pen's name in [`STORY_ICONS`]; the icon-id scan reads only catalog ids written as literals, so the story names
 /// its app icon through this constant.
@@ -235,9 +264,8 @@ const TWO_INK_PEN_NAME: &str = "story_two_ink_pen";
 /// The stories' own app icon set, under a name no other story or app uses.
 static STORY_ICONS: AppIcons = AppIcons::new("ui-widgets-stories", None, &[(TWO_INK_PEN_NAME, TWO_INK_PEN)]);
 
-/// An app icon in two inks and a fixed colour, enabled and then disabled: a disabled button takes the disabled ink in
-/// every layer.
-#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Two-ink icon")]
+/// Enabled runs preserve overlapping ink and fixed colour; disabled parts share one silhouette.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Two-look icon")]
 fn icon_button_two_ink(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     // A second registration of the same set is a no-op, so the story registers it on every run.
     register_app_icons(&STORY_ICONS);
@@ -321,14 +349,18 @@ fn button_in_side_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 overrides.values.set(ControlPlace::SideMenu);
             },
             |ui| {
-                for (name, icon) in [("Home", IconId::new("home")), ("Open", IconId::new("open")), ("Save", IconId::new("save"))] {
-                    Button::new(name)
-                        .icon(icon)
-                        .variant(Variant::GHOST)
-                        .sizing(Sizing::FillWidth)
-                        .align(HAlign::Start)
-                        .selected(name == "Open")
-                        .show(ui);
+                for enabled in [true, false] {
+                    for (name, icon) in [("Home", IconId::new("home")), ("Open", IconId::new("open")), ("Save", IconId::new("save"))] {
+                        Button::new(name)
+                            .icon(icon)
+                            .variant(Variant::GHOST)
+                            .sizing(Sizing::FillWidth)
+                            .align(HAlign::Start)
+                            .selected(name == "Open")
+                            .enabled(enabled)
+                            .id_salt((name, enabled))
+                            .show(ui);
+                    }
                 }
             },
         );
@@ -382,6 +414,23 @@ fn toggle_button_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ToggleButton::new("Guides", data.bind("on", true)).icon(IconId::new("eye")).id_salt("guides").show(ui);
     });
     shown.into()
+}
+
+/// The story remembers the last activation's count so the readout survives settling passes.
+#[story(ToggleButton<'static>, covers = [], title = "Double click")]
+fn toggle_button_double_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = ToggleButton::new("Snap to grid", data.bind("double_click", false)).show(ui);
+    let clicks = data.value("clicks", 0);
+    if shown.clicks != 0 {
+        *clicks = shown.clicks;
+    }
+    let words = match *clicks {
+        0 => "No click",
+        1 => "Single click",
+        2 => "Double click",
+        _ => "Multiple clicks",
+    };
+    StoryOutput::from(shown).readout(words)
 }
 
 #[story(ToggleButton<'static>, covers = [Default])]
@@ -484,6 +533,13 @@ fn split_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     SplitButton::new("Trace", &entries).icon(IconId::new("image")).arrow_label("Tracing presets").show(ui).into()
 }
 
+/// The main part keeps its name as its tooltip while the arrow names its own options.
+#[story(SplitButton<'static, u8>, covers = [], drive = Drive::Never, title = "Icon only")]
+fn split_button_icon_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let entries = presets();
+    SplitButton::new("Bullets", &entries).icon(IconId::new("list")).icon_only().arrow_label("Bullets options").show(ui).into()
+}
+
 fn open_menu(fixture: &mut Fixture) {
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::ArrowDown, Modifiers::ALT);
@@ -526,6 +582,29 @@ fn split_button_command(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// The command states the independent-menu story runs under: its main command, Cut, is disabled.
+fn cut_disabled(states: &mut CommandStates) {
+    states.set(EditCommands::Cut, CommandState::new().enabled(false));
+}
+
+/// A split button whose main command is disabled while its menu, which names an available action, stays reachable.
+#[story(SplitButton<'static, u8>, covers = [], drive = Drive::Custom(open_menu), title = "Independent menu", commands = cut_disabled)]
+fn split_button_independent_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    SplitButton::<u8>::command(
+        EditCommands::Cut,
+        SplitMenu::Body(Box::new(|ui, _| {
+            MenuItem::command(EditCommands::Cut).show(ui);
+            MenuItem::command(EditCommands::Copy).show(ui);
+        })),
+    )
+    .menu_enablement(SplitMenuEnablement::Independent)
+    .body_menu_available(true)
+    .icon(IconId::new("scissors"))
+    .arrow_label("Cut options")
+    .show(ui)
+    .into()
+}
+
 #[story(Link, covers = [Default])]
 fn link(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Link::new("Show all your shortcuts").url("https://example.com/shortcuts").show(ui).into()
@@ -540,6 +619,19 @@ fn link_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             overrides.values.set(LinkLook::Plain);
         },
         |ui| Link::new("Source code on the web").url("https://example.com/source").show(ui),
+    )
+    .into()
+}
+
+/// A plain link in the muted text shade (`Link::shade`), as a status bar's language readout opens its setting.
+#[story(Link, covers = [], title = "Muted shade")]
+fn link_muted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LinkLook::Plain);
+        },
+        |ui| Link::new("English (United States)").shade(crate::display::Shade::Muted).show(ui),
     )
     .into()
 }

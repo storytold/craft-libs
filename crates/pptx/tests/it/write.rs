@@ -101,6 +101,25 @@ fn a_deck_without_masters_gets_the_callers() {
 }
 
 #[test]
+fn subset_font_setting_is_not_invented_and_survives_when_present() {
+    let bytes = craft_pptx::export(&deck(), &Plain).unwrap();
+    assert!(!part(&bytes, "ppt/presentation.xml").contains("saveSubsetFonts"), "a new deck must not opt into font subsetting");
+    let with_subset = common::rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/presentation.xml" {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            Some(xml.replace("<p:presentation ", "<p:presentation saveSubsetFonts=\"1\" ").into_bytes())
+        },
+        &[],
+    );
+    let round_trip = craft_pptx::export(&craft_pptx::import(&with_subset, &Plain).unwrap(), &Plain).unwrap();
+    assert!(part(&round_trip, "ppt/presentation.xml").contains("saveSubsetFonts=\"1\""), "an explicit subset-font setting must survive");
+}
+
+#[test]
 fn a_missing_picture_is_written_as_a_transparent_stand_in() {
     let mut p = deck();
     add(
@@ -324,4 +343,44 @@ fn templates_and_shows_differ_in_the_main_content_type() {
         assert!(part(&bytes, "[Content_Types].xml").contains(ct), "{ext}");
         assert_eq!(craft_pptx::import(&bytes, &Plain).unwrap().slides.len(), 1);
     }
+}
+
+/// A link to a place given only as a fragment (`Target="#_ftn1"`, internal) is saved as that
+/// fragment, still internal, not as an external link to the slide's folder; a web link stays
+/// external (storytold/deckcraft#2362).
+#[test]
+fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_external() {
+    use craft_pptx::text::{Action, Hyperlink};
+    let link = |url: &str| Hyperlink {
+        action: Action::Url { url: url.into() },
+        tooltip: String::new(),
+        highlight_click: false,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+    };
+    let mut text = TextBody::from_text("Note");
+    text.paragraphs[0].runs[0].props.link = Some(link("https://example.org/stand-in"));
+    let mut web = craft_pptx::Run::new(" web");
+    web.props.link = Some(link("https://example.com/"));
+    text.paragraphs[0].runs.push(web);
+    let mut p = deck();
+    add(&mut p, Shape { name: "Box".into(), xfrm: Some(Xfrm::new(0.0, 0.0, 200.0, 50.0)), text: Some(text), ..Default::default() });
+    let rels_name = "ppt/slides/_rels/slide1.xml.rels";
+    let stand_in = r#"Target="https://example.org/stand-in" TargetMode="External""#;
+    let written = craft_pptx::export(&p, &Plain).unwrap();
+    assert!(part(&written, rels_name).contains(stand_in));
+    let fragment = common::rewrite(
+        &written,
+        |name, data| {
+            Some(if name == rels_name { part(&written, name).replace(stand_in, r##"Target="#_ftn1""##).into_bytes() } else { data.to_vec() })
+        },
+        &[],
+    );
+
+    let saved = craft_pptx::export(&craft_pptx::import(&fragment, &Plain).unwrap(), &Plain).unwrap();
+    let rels = craft_opc::Rels::parse(&bytes_of(&saved, rels_name), "ppt/slides/slide1.xml");
+    let links: Vec<_> = rels.all("hyperlink").map(|r| (r.target_raw.as_str(), r.external)).collect();
+    assert!(links.contains(&("#_ftn1", false)), "{links:?}");
+    assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }

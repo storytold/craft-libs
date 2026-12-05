@@ -47,6 +47,55 @@ fn type_into(fixture: &mut Fixture, field: &Target, text: &str) {
     fixture.settle();
 }
 
+#[trial]
+fn unavailable_constraint_fields_hide_the_setting_and_restore_it_when_available() {
+    let saved = Rc::new(Cell::new(Constraint::Size(640.0, 480.0)));
+    let unavailable = Rc::new(Cell::new(true));
+    let (state, hidden) = (saved.clone(), unavailable.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let units = [Entry::new(UnitKind::Pixels, "Pixels")];
+        let mut constraint = state.get();
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let fields = ConstraintFields::new(Bind::bound(&mut constraint)).size_units(UnitKind::Pixels, &units, 100.0, DOCUMENT);
+            let fields = if hidden.get() { fields.unavailable() } else { fields };
+            let result = fields.show(ui);
+            if hidden.get() {
+                assert!(!result.changed && result.unit_picked.is_none());
+            }
+        });
+        state.set(constraint);
+    });
+    fixture.room(ROOM).settle();
+    let style = fixture.by_role(Role::COMBO_BOX)[0];
+    assert_eq!(fixture.tree().value_of(style.node), Some("Normal"));
+    assert!(fixture.tree().is_disabled_key(style.node));
+    let (width, height) = fields(&fixture);
+    for side in [width, height] {
+        assert!(fixture.tree().is_disabled_key(side.node));
+        assert_eq!(fixture.tree().value_of(side.node).unwrap_or_default(), "");
+        assert_eq!(fixture.tree().numeric_of(side.node).and_then(|numeric| numeric.value), None);
+    }
+    let swap = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|button| fixture.tree().name_of(button.node) == Some("Swaps height and width"))
+        .expect("the swap button");
+    assert!(fixture.tree().is_disabled_key(swap.node));
+    fixture.click(&style).settle();
+    fixture.click(&swap).settle();
+    type_into(&mut fixture, &width, "25");
+    assert_eq!(saved.get(), Constraint::Size(640.0, 480.0));
+
+    unavailable.set(false);
+    fixture.settle();
+    let style = fixture.by_role(Role::COMBO_BOX)[0];
+    let (width, height) = fields(&fixture);
+    assert_eq!(fixture.tree().value_of(style.node), Some("Fixed Size"));
+    assert!(!fixture.tree().is_disabled_key(width.node));
+    assert_eq!(fixture.tree().numeric_of(width.node).and_then(|numeric| numeric.value), Some(640.0));
+    assert_eq!(fixture.tree().numeric_of(height.node).and_then(|numeric| numeric.value), Some(480.0));
+}
+
 /// Typed text carries the unit it is meant in: the document's resolution (100 pixels per inch) and extent (1000 by 500
 /// pixels) convert it whatever unit the field shows.
 #[trial]

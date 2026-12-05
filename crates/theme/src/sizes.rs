@@ -182,6 +182,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.space.inset.page_side" Num 0.0..=160.0 => sp.inset.page_side;
         "base.space.inset.page_margin" Num 0.0..=160.0 => sp.inset.page_margin;
         "base.space.inset.page_gap" Num 0.0..=64.0 => sp.inset.page_gap;
+        "base.space.inset.fit" Num 0.0..=160.0 => sp.inset.fit;
     }
     let r = &mut b.radius;
     leaves! { out;
