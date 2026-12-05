@@ -1064,6 +1064,39 @@ fn a_new_canvas_editor_shows_its_caret_on_its_first_frame() {
     assert!(hidden.is_empty(), "a new editor opened at these tenths of a second showed no caret: {hidden:?}");
 }
 
+/// An edit from outside the editor (an undo, a command setting the text) restarts the caret's blink as the editor's own
+/// edits do: the caret shows on the frame after the text changes, at any moment of the blink.
+#[trial]
+fn an_edit_from_outside_shows_the_caret_at_once() {
+    let mut hidden = Vec::new();
+    for tenth in 0..24 {
+        let host = Rc::new(RefCell::new(Host { text: "abcd".into(), ..Host::default() }));
+        let shown_host = Rc::clone(&host);
+        let mut selection = TextSelection::caret_at(0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown_host.borrow_mut();
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                let rect = Rect::from_min_size(body.rect.min, vec2(40.0, 20.0));
+                drop(TextEditor::new("Text", &mut *host, Bind::bound(&mut selection)).request_focus(FocusRequest::Take).show_at(ui, rect));
+            });
+        });
+        fixture.motion(craft_behavior::MotionMode::Full).room(vec2(400.0, 300.0)).settle();
+        fixture.advance(f64::from(tenth) / 10.0).settle();
+        host.borrow_mut().text = "abcd\nefgh".into();
+        fixture.settle();
+        let caret = fixture.frame_clipped_shapes().iter().any(|(_, shape)| match shape {
+            egui::Shape::Path(path) => path.points.len() == 2 && path.points[0].x == path.points[1].x,
+            _ => false,
+        });
+        if !caret {
+            hidden.push(tenth);
+        }
+    }
+    assert!(hidden.is_empty(), "the text changed from outside at these tenths of a second and showed no caret: {hidden:?}");
+}
+
 /// The screen point of document x `x` on the trial host's line: one char per document unit at 100 %.
 fn at_char(session: &Session, x: f32) -> egui::Pos2 {
     let origin = session.fixture.by_label("Document").map_or(pos2(0.0, 0.0), |canvas| canvas.rect.min);

@@ -1328,7 +1328,17 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
             let item = LineItem::Rule { rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
             crate::runtime::lazy::note_line(&h.ctx, line, item);
         }
-        None => e.paint(ui, env),
+        None => {
+            // A canvas control on the canvas's `UnderControls` layer paints there, under the controls shown before it;
+            // its parts keep their show order for presses.
+            let under = p.facts.canvas_control && p.resolved.canvas_layer == super::CanvasLayer::UnderControls;
+            let underlay = under.then(|| env.values.get::<super::CanvasUnderlay>().0).flatten();
+            let first = underlay.map(|_| crate::primitives::PaintSlot::reserve(ui.painter()));
+            e.paint(ui, env);
+            if let (Some(first), Some(underlay)) = (first, underlay) {
+                underlay.extend(ui.ctx(), first.take_after(ui.ctx()));
+            }
+        }
     }
     // The content's values may read what `paint` found this pass.
     e.content_env(&mut h.values);

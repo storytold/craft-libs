@@ -843,7 +843,7 @@ impl Component for TextEditor<'_> {
             // The selection is filled over the host's text, which the editor does not draw again, so the selected
             // letters read through it.
             selection: cx.color(cx.tokens.color.state.text_selection.faded(craft_theme::Opacity::SELECTION_OVER)),
-            caret: cx.color(overlay.stroke),
+            caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
             underline: cx.color(cx.tokens.color.accent.solid),
         }
@@ -897,6 +897,8 @@ impl Component for TextEditor<'_> {
             esc_commits: self.esc_commits,
             done: Default::default(),
         };
+        // The host's text changed since the last pass by an edit from outside the editor (an undo, a command).
+        let edited_outside = edits.session.seen.is_some_and(|seen| seen != fingerprint(edits.host.text()));
         edits.reconcile();
         if edits.session.last_selection.is_some_and(|last| last != before) {
             edits.end_composition();
@@ -962,11 +964,11 @@ impl Component for TextEditor<'_> {
         }
         let selection = edits.selection;
         let done = edits.done;
-        // A session's first pass and a pass that gains the focus restart the blink too, so a new caret shows at once
-        // rather than in whatever phase the pass clock happens to be.
+        // Any edit restarts the blink, the editor's own or one from outside; so do a session's first pass and a pass
+        // that gains the focus, so a new caret shows at once rather than in whatever phase the pass clock is in.
         let focused = cx.is_focused();
         let gained = focused && !edits.session.focused;
-        if done.changed || selection != before || edits.session.last_selection.is_none() || gained {
+        if done.changed || edited_outside || selection != before || edits.session.last_selection.is_none() || gained {
             edits.session.blink_start = now;
         }
         edits.session.focused = focused;

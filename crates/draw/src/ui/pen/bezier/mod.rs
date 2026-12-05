@@ -1572,14 +1572,15 @@ impl Component for BezierOverlay<'_> {
         }
         let handle_fill = if handle_style == HandleStyle::Hollow { &style.anchor.fill } else { &style.control.fill };
         let circles = self.anchors == AnchorsShown::Curvature;
-        // A direction handle: its line from the anchor and its end dot.
-        let draw_end = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| {
+        // A direction handle's line from its anchor; its end dot is painted after every line, and the anchors after
+        // the dots, so no line crosses a dot or an anchor's mark.
+        let draw_line = |path: &EditPath, knot: KnotRef, end: Pos2| {
             if let Some(knot) = path.knot(knot) {
                 let shape = PaintShape::Path(vec![view.to_screen(knot.anchor), end]);
                 stroke(&draw, &shape, StrokeWidth::Thin, path.color, style.line);
             }
-            paint_handle(&draw, &control_look, true, end, fill, path.color);
         };
+        let draw_end = |path: &EditPath, end: Pos2, fill: Fill| paint_handle(&draw, &control_look, true, end, fill, path.color);
         // The path's thickness is a document width; without one the lines take the theme's widths. A path with a
         // thickness and no colour of its own keeps that width in the theme's line colour.
         let line = |points: Vec<Pos2>, closed: bool, segment: bool, color: Option<Srgba>| {
@@ -1617,17 +1618,38 @@ impl Component for BezierOverlay<'_> {
         if scene.limited {
             return;
         }
+        // The handles of anchors selected in paths the overlay does not edit: drawn, never parts.
+        let others: Vec<(usize, KnotRef, Pos2)> = if circles {
+            Vec::new()
+        } else {
+            (0..paths.len())
+                .flat_map(|at| {
+                    other_handles(paths, at, self.selection, &scene.selected, self.handles, &view)
+                        .into_iter()
+                        .map(move |shown| (at, shown.knot, shown.at))
+                })
+                .collect()
+        };
+        for item in scene.items.iter().filter(|item| matches!(item.kind, Kind::Handle(_))) {
+            draw_line(&paths[item.path], item.knot, item.at);
+        }
+        for &(at, knot, end) in &others {
+            draw_line(&paths[at], knot, end);
+        }
+        for item in scene.items.iter().filter(|item| matches!(item.kind, Kind::Handle(_))) {
+            let fill = Fill::Style(if cx.part_if_declared(item.part()).is_some() {
+                cx.resolve_part(item.part(), handle_fill)
+            } else {
+                cx.resolve(handle_fill)
+            });
+            draw_end(&paths[item.path], item.at, fill);
+        }
+        for &(at, _, end) in &others {
+            draw_end(&paths[at], end, Fill::Style(cx.resolve(handle_fill)));
+        }
         for item in &scene.items {
             let path = &paths[item.path];
             match item.kind {
-                Kind::Handle(_) => {
-                    let fill = Fill::Style(if cx.part_if_declared(item.part()).is_some() {
-                        cx.resolve_part(item.part(), handle_fill)
-                    } else {
-                        cx.resolve(handle_fill)
-                    });
-                    draw_end(path, item.knot, item.at, fill);
-                }
                 Kind::Anchor if item.shown => {
                     let fill = if scene.selected.draws_selected(path.key, item.knot) {
                         Fill::Path(style.line)
@@ -1640,15 +1662,7 @@ impl Component for BezierOverlay<'_> {
                     };
                     paint_handle(&draw, &anchor_look, circles, item.at, fill, path.color);
                 }
-                Kind::Anchor | Kind::Segment => {}
-            }
-        }
-        // The handles of anchors selected in paths the overlay does not edit: drawn, never parts.
-        if !circles {
-            for (at, path) in paths.iter().enumerate() {
-                for shown in other_handles(paths, at, self.selection, &scene.selected, self.handles, &view) {
-                    draw_end(path, shown.knot, shown.at, Fill::Style(cx.resolve(handle_fill)));
-                }
+                Kind::Handle(_) | Kind::Anchor | Kind::Segment => {}
             }
         }
         if let Some(hit) = self.hover_mark

@@ -1,6 +1,7 @@
 //! The component traits, context types, `PaintUi`, `Looks`, the pipeline and its step functions, the label, body and item steps, the mount and overlay hosts and `contract::tooltip`.
 
 pub(crate) mod body;
+mod canvas_layer;
 mod collection;
 mod container;
 mod cx;
@@ -55,6 +56,8 @@ pub use body::REORDER_BAND;
 #[doc(hidden)]
 pub use body::grip_band;
 pub use body::keep_inside;
+pub(crate) use canvas_layer::CanvasUnderlay;
+pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
 pub use body::scroll::{scroll_extent, scroll_position};
 #[doc(hidden)]

@@ -45,6 +45,8 @@ pub struct Common {
     pub(crate) live: Live,
     /// `Props::fill_weight`; read through `layout::weight_of`, which applies the default.
     pub(crate) fill_weight: Option<f32>,
+    /// `CanvasControl::canvas_layer`: where a canvas control paints among the canvas's controls.
+    pub(crate) canvas_layer: super::CanvasLayer,
 }
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
@@ -85,6 +87,7 @@ impl Common {
             automation_key: None,
             live: Live::Idle,
             fill_weight: None,
+            canvas_layer: super::CanvasLayer::Shown,
         }
     }
 }
@@ -294,6 +297,8 @@ pub struct Resolved<'p> {
     pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     /// `Common.ltr_axis`.
     pub(crate) ltr_axis: bool,
+    /// `Common.canvas_layer`.
+    pub(crate) canvas_layer: super::CanvasLayer,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
     /// The padding the shape's props add on every side, over the style's: a collection's `ContainerProps::pad`.

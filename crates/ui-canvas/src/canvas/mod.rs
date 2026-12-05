@@ -307,6 +307,9 @@ pub struct Canvas<'a> {
     tool_regions: Vec<ToolRegion>,
     /// The slot the body's paint reserved for the picture, published in the [`CanvasSpace`]; none in a measuring pass.
     picture: Option<crate::primitives::PaintSlot>,
+    /// The slot the body's paint reserved over the picture and under every control, for the controls on the
+    /// `CanvasLayer::UnderControls` layer; none in a measuring pass.
+    underlay: Option<crate::primitives::PaintSlot>,
     /// What the canvas shows, as a key the app makes of it (the document, and the graph or page of it on view): in the
     /// first pass that shows a key and whenever it changes, the canvas takes the keyboard, so an opened document's keys
     /// work at once. It waits while a popup or modal layer it is not drawn in takes the keys (the dialog that opened
@@ -403,6 +406,7 @@ impl<'a> Canvas<'a> {
             follows_pointer: false,
             tool_regions: Vec::new(),
             picture: None,
+            underlay: None,
             shown: None,
         }
         .label(label)
@@ -1312,12 +1316,13 @@ impl Component for Canvas<'_> {
     }
 
     /// Reserves the slot the picture paints into, under every canvas control of the body (`CanvasSpace::paint_picture`),
-    /// and shows the rulers over the canvas's rect.
+    /// then the slot of the controls on the `CanvasLayer::UnderControls` layer, and shows the rulers over the canvas's rect.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(ground) = self.ground {
             ui.draw().data_fill(&crate::primitives::PaintShape::Rect(cx.content_rect, egui::CornerRadius::ZERO), ground);
         }
         self.picture = Some(ui.reserve_slot(cx.content_rect));
+        self.underlay = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
             let pass = self.tool_pass(cx);
             self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap)));
@@ -1373,6 +1378,7 @@ impl Component for Canvas<'_> {
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         let pass = self.tool_pass(cx);
         space::publish(values, pass.space);
+        crate::contract::publish_canvas_underlay(values, self.underlay);
         snap::publish(values, pass.snap.clone());
         space::publish_ruler_guide(values, self.ruler_output.as_ref().and_then(|output| output.guide));
         tool_host::publish(values, (!measure::active(&cx.response.ctx)).then_some(pass));

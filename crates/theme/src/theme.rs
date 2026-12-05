@@ -9,7 +9,7 @@ use crate::{AppId, IconPackId, ThemeId};
 
 /// Inks whose default follows the accent but whose pin is a theme's own colour, not an accent shade: a user's accent
 /// ([`ThemeDef::with_accent`]) leaves their pins as they are.
-const PINS_OUTLAST_ACCENT: [ColorToken; 2] = [ColorToken::OverlayCursor, ColorToken::OverlayGhost];
+const PINS_OUTLAST_ACCENT: [ColorToken; 3] = [ColorToken::OverlayCursor, ColorToken::OverlayGhost, ColorToken::OverlayCaret];
 
 /// A theme: seeds to derive from, values that override the derivation, and an optional shape.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +79,7 @@ impl ThemeDef {
     /// drawn on an accent colour drop their pins and references in every layer, the high-contrast and per-app ones
     /// included, so they derive from the seed and the contrast pass fits them as it fits an unpinned theme. A token
     /// the theme refers to an accent colour keeps its reference, and so follows the seed. A pinned
-    /// `overlay.cursor` or `overlay.ghost` keeps its pin, although its default follows the accent.
+    /// `overlay.cursor`, `overlay.ghost` or `overlay.caret` keeps its pin, although its default follows the accent.
     #[must_use]
     pub fn with_accent(&self, seed: Rgba) -> ThemeDef {
         self.with_accents(AccentSeeds::same(seed))
