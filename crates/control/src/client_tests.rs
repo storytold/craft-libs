@@ -274,3 +274,44 @@ fn a_request_still_running_past_the_wait_is_reported_and_its_end_kept() {
     assert_eq!(end["done"], json!(true), "{end}");
     assert_eq!(end["reply"]["result"]["method"], json!("solid.slow"), "{end}");
 }
+
+/// A child process the client's program starts while it is connected gets no handle to the
+/// connection, so dropping the client closes it for the app at once (#5346).
+#[test]
+fn a_child_process_does_not_keep_a_dropped_connection_open() {
+    let listener = any_port();
+    let port = listener.local_addr().unwrap().port();
+    // The app answers one request, then says whether the client's close reached it. It reads and
+    // writes through the accepted socket only, so the child gets no handle to this end either.
+    let app = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        // A hang guard only: a close is read at once, so a run that works never reaches it.
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
+        (&stream).write_all(format!("{}\n", json!({"id": id, "ok": true, "result": {}})).as_bytes()).unwrap();
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(read) => read == 0,
+            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        }
+    });
+    let mut c = Connection::new(APP, &addr(port), Some(TOKEN));
+    // Answered: the connection is open when the child starts.
+    c.ask("control.capabilities", json!({})).unwrap();
+    // It runs until its input closes.
+    let mut child = std::process::Command::new(if cfg!(windows) { "sort" } else { "cat" })
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // `disconnect` closes the connection the same way, by dropping it.
+    drop(c);
+    let closed = app.join().unwrap();
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(closed, "the dropped connection stayed open while a child process ran");
+}
