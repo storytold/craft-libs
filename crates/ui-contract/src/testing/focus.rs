@@ -50,6 +50,11 @@ pub fn access_request(kind: AccessActionKind, target: Id) -> Event {
     fixture::access_request(kind, target)
 }
 
+/// An AccessKit action request for the node of `target`, a part's node included, to send among other events of a pass.
+pub fn access_request_on(kind: AccessActionKind, target: &crate::testing::Target) -> Event {
+    fixture::access_request_node(kind, target.node)
+}
+
 /// An AccessKit `SetValue` request of `value` for the node of `target`.
 pub fn set_value(target: Id, value: f64) -> Event {
     fixture::access_set_value(target, value)
