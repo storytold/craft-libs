@@ -151,7 +151,7 @@ impl<'a> Body<'a> {
         if held.is_some() {
             got.held = Some(HeldInput::Hex);
         }
-        if pass.focus_hex {
+        if pass.initial_focus && !pass.lab_lightness_first {
             focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
         }
         // A draft applies through the host's constraint only: snapped as typed, the colour the field applied would come
