@@ -1,12 +1,14 @@
 //! The presets list and the popup slider of a number field.
 
-use super::NumberField;
 use super::value::{NumberPick, NumberValue};
+use super::{NumberField, RestoreSliderFocus};
 use crate::contract::{
-    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
+    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _, ShowCollection as _,
+    WordSetCx as _,
 };
 use crate::list::{List, ListRow};
 use crate::runtime::env::Label;
+use crate::runtime::overlay::CloseReason;
 use crate::value_drag::Slider;
 use craft_behavior::{DisplayOrder, ItemSource, Selection};
 use std::borrow::Cow;
@@ -68,7 +70,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
         let (rule, scale) = (self.rule(), self.scale);
-        let edit = ui.show(popup, Overlay::popover(), |ui, _| {
+        let mut overlay = Overlay::popover();
+        overlay.dismiss = overlay.dismiss.enter(self.popup_slider_close_on_enter);
+        let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             match step {
                 Some(step) => slider.step(step).show(ui),
@@ -77,6 +81,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         });
         if let Some(edit) = edit {
             cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
+        }
+        if ui.closing(popup) == Some(CloseReason::Enter) {
+            // The field has already updated this pass. Return focus and select its text on the next pass.
+            cx.memory::<RestoreSliderFocus>().0 = true;
         }
     }
 }
