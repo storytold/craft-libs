@@ -456,7 +456,8 @@ impl LayerInks {
     }
 }
 
-/// The stroke of a stroke-set icon `side` wide: `stroke.icon` of its side, so every glyph has the same weight.
+/// The stroke of a stroke-set icon `side` wide, in points: `stroke.icon_base` plus `stroke.icon` of its side, so a
+/// large icon's line grows more slowly than the icon (about 1.1 points at 16, 1.75 at 32).
 fn stroke(tokens: &UiTokens, side: f32) -> f32 {
-    tokens.stroke.icon * side
+    tokens.stroke.icon_base + tokens.stroke.icon * side
 }
