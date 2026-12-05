@@ -251,3 +251,21 @@ fn the_tab_selector_sits_in_the_canvas_corner_in_both_directions() {
         assert!(corner.get().contains_rect(selector), "{direction:?}: the selector {selector:?} lies outside the canvas's corner {:?}", corner.get());
     }
 }
+
+/// The vertical ruler counts from the top margin's edge, as the horizontal one counts from the column's start, and
+/// every whole number down to the bottom margin shows: 1, 2, 3 ... with no gap.
+#[trial]
+fn the_vertical_ruler_counts_from_the_top_margin_without_gaps() {
+    let mut fixture = Fixture::new(|ui| {
+        let full = craft_ui::testing::stage(ui);
+        let page = demo_placed(1, pos2(full.min.x + 40.0, full.min.y + 30.0)).remove(0);
+        let strip = Rect::from_min_size(full.min, vec2(40.0, full.height()));
+        let _ = VerticalRuler::new("Vertical", &page).text(Rangef::new(72.0, 720.0)).unit(DocUnit::new(UnitKind::Inches, 96.0)).show_at(ui, strip);
+    });
+    fixture.room(vec2(400.0, 1000.0));
+    fixture.settle();
+    let mut shown: Vec<u32> = fixture.texts().iter().filter_map(|text| text.text.trim().parse().ok()).collect();
+    shown.sort_unstable();
+    assert!(shown.len() >= 3, "the ruler numbers its text range: {shown:?}");
+    assert!(shown.iter().copied().eq(1..=shown.len() as u32), "numbers run 1, 2, 3 ... (no 0) from the margin with none skipped: {shown:?}");
+}
