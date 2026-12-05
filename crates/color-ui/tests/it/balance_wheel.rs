@@ -81,6 +81,6 @@ fn the_lightness_slider_holds_its_whole_thumb() {
     });
     fixture.theme_id(craft_theme::ThemeId::parse("craft.pro").expect("a theme id")).room(vec2(320.0, 320.0)).settle();
     let (slider, column) = ids.get().expect("the wheel shows its lightness slider");
-    let thumb = fixture.part(slider, craft_ui::value_drag::Slider::THUMB).expect("the slider's thumb").rect;
+    let thumb = fixture.part_rect(slider, craft_ui::value_drag::Slider::THUMB).expect("the slider's sensed thumb");
     assert!(column.expand(0.5).contains_rect(thumb), "the thumb {thumb:?} lies inside the slider's column {column:?}");
 }
