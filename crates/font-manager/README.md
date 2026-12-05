@@ -114,10 +114,19 @@ adds is an index at an https URL; its families are never curated.
 `FontPicker::properties(true)` adds the Appearance filter: a dropdown each for weight, width, height, contrast, case
 and figures, under the toggle row in the `Toolbar` layout and behind an Appearance chip in the `Chips` layout.
 `FontFilters::properties` keeps the families that have every chosen property. Weight and width come from the
-scan's records of every face of the family. Height, contrast, case and figures are read from the outlines of the
-family's regular face the first time a list needs them, on the thread that lists, and cached for the catalog
-generation. A family whose regular face cannot be loaded or read is cached as unreadable for that generation, so it is
-left out while an outline property is chosen, and a rescan reads it again.
+scan's records of every face of the family.
+
+The font picker reads outline properties (height, contrast, case and figures) and script coverage through the host's
+jobs, from the family's regular face. While those reads are pending, the list shows "Font information is loading."
+Matching families appear as their reads finish. The headless `family_rows` function reads these properties
+synchronously. The default native job service runs these reads on background threads. On WebAssembly each picker
+runs at most one queued family read per frame on the UI thread. Each family's read is bounded by the number of glyph
+outlines it draws (about 56), not by time. A family whose regular face cannot be loaded or read is cached as
+unreadable for the catalog generation, so it is left out while a read-based filter is chosen, and a rescan reads it
+again.
+
+Closed-field arrow and wheel inputs wait for the complete filtered order before changing the family, in a queue of at
+most 64 passes of input. Moving focus away cancels steps that wait for that order.
 
 ## Strings
 

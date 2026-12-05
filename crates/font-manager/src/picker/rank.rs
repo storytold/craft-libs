@@ -1,12 +1,17 @@
 //! What the picker knows about the installed families: names in the interface language, classes and
 //! traits read from the faces' tables, the filtered list and its order, and the sample text of a row.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_font_catalog::{Catalog, FaceInfo, LocalizedName, Outlines, is_private_family};
+use craft_host::Wake;
+use craft_host::queue::{JobQueue, Priority, QueueOptions};
+use craft_host::target::Runtime;
 use craft_i18n::matcher::{Matcher, Rank};
 use craft_i18n::{Collator, Folder};
+use craft_ui::contract::Cx;
 use craft_ui::fonts::FaceBytes;
 use skrifa::MetadataProvider as _;
 use skrifa::instance::Size;
@@ -15,8 +20,8 @@ use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{GlyphId, Tag};
 
 use super::{
-    FamilyRow, FamilySet, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPickerSettings, FontProperties, FontScript, Grade,
-    HostFontGroup, HostFontKind, SIMILAR_COUNT,
+    FamilyRow, FamilySet, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerSettings, FontProperties, FontScript,
+    Grade, HostFontGroup, HostFontKind, SIMILAR_COUNT,
 };
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -93,6 +98,66 @@ pub(super) struct Shape {
     pub(super) figures: Option<FontFigures>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ReadKind {
+    Shape,
+    Scripts,
+}
+
+enum FontRead {
+    Shape(Shape),
+    Scripts(Vec<FontScript>),
+}
+
+impl ReadKind {
+    fn empty(self) -> FontRead {
+        match self {
+            Self::Shape => FontRead::Shape(Shape::default()),
+            Self::Scripts => FontRead::Scripts(Vec::new()),
+        }
+    }
+
+    /// The read of `face`, or nothing when the face cannot be loaded or parsed.
+    fn read(self, catalog: &Catalog, face: &FaceInfo) -> Option<FontRead> {
+        match self {
+            Self::Shape => read_shape(catalog, face).map(FontRead::Shape),
+            Self::Scripts => read_scripts(catalog, face).map(FontRead::Scripts),
+        }
+    }
+}
+
+/// How long a pass waits before retrying outline reads that no lane is running.
+const READ_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What a finished read calls: a repaint of the viewport whose pass is waiting on reads.
+type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
+/// How many new reads one pass submits; the passes that follow submit the rest. Each submit scans the queue's waiting
+/// jobs, so the cap bounds that work per pass.
+const READS_PER_PASS: usize = 64;
+
+struct Reads {
+    jobs: Arc<dyn craft_host::Jobs>,
+    queue: JobQueue<(String, ReadKind), FontRead>,
+    waiting: HashSet<(String, ReadKind)>,
+    needed: HashSet<(String, ReadKind)>,
+    inline_frame: Option<u64>,
+    /// The frame of the last pass that listed with reads, which a closed popup's pass leaves its repaint to.
+    listed_frame: Option<u64>,
+    /// How many reads this pass submitted, up to [`READS_PER_PASS`].
+    submitted: usize,
+    /// Set by each pass while reads are waiting and cleared once none are, so the queue holds the context only
+    /// while it has reads to report.
+    waker: Waker,
+}
+
+impl Drop for Reads {
+    /// Clears the repaint, so a lane the old jobs provider never runs does not keep the context through the queue's wake.
+    fn drop(&mut self) {
+        *lock(&self.waker) = None;
+    }
+}
+
 /// What a face's tables say about its family, as the class filter and similar fonts read them.
 #[derive(Clone, Debug)]
 pub(super) struct Traits {
@@ -127,6 +192,26 @@ pub struct FamilyInfos {
     scripts: Mutex<HashMap<String, Vec<FontScript>>>,
     shapes: Mutex<HashMap<String, Shape>>,
     samples: Mutex<HashMap<(String, String), String>>,
+    fallback_jobs: Arc<dyn craft_host::Jobs>,
+    reads: Mutex<Option<Reads>>,
+    /// The ranked candidates of the last lists and what they were ranked for, which passes reuse while only the reads
+    /// and filters change. It holds [`RANKINGS_HELD`] entries, so the closed field's stops and the open list each keep one.
+    ranked: Mutex<Vec<(RankKey, Vec<FamilyRow>)>>,
+}
+
+/// How many rankings [`FamilyInfos`] keeps.
+const RANKINGS_HELD: usize = 2;
+
+/// What the ranked candidates depend on: the catalog, the query, the name language and the stars and served families.
+#[derive(PartialEq)]
+struct RankKey {
+    /// The catalog's id and generation: a reallocated catalog at the same address never matches.
+    catalog: (u64, u64),
+    query: String,
+    language: String,
+    english: bool,
+    favorites: Vec<String>,
+    served: Vec<String>,
 }
 
 impl FamilyInfos {
@@ -153,12 +238,211 @@ impl FamilyInfos {
                 Some((family, Info { localized, format, styles: faces.len(), regular, weights, widths }))
             })
             .collect();
-        FamilyInfos { families, scripts: Mutex::new(HashMap::new()), shapes: Mutex::new(HashMap::new()), samples: Mutex::new(HashMap::new()) }
+        FamilyInfos {
+            families,
+            scripts: Mutex::new(HashMap::new()),
+            shapes: Mutex::new(HashMap::new()),
+            samples: Mutex::new(HashMap::new()),
+            fallback_jobs: craft_host::default_jobs(),
+            reads: Mutex::new(None),
+            ranked: Mutex::new(Vec::new()),
+        }
     }
 
-    /// What the family's regular face's outlines show, read on first use; nothing when the face can't be read. A family
-    /// whose face cannot be loaded or parsed is cached as unreadable for as long as this value lives, which is one
-    /// catalog generation (a rescan builds a new one and reads again), and is left out while an outline property is chosen.
+    /// The candidates for `listing`, the best match first and ties in the interface language's order, and whether this
+    /// call ranked them; a call for the same catalog, query, names and stars reuses the last ranking.
+    fn ranked(&self, catalog: &Arc<Catalog>, listing: &Listing<'_>, language: &Language<'_>, english: bool) -> (Vec<FamilyRow>, bool) {
+        let settings = listing.settings;
+        let key = RankKey {
+            catalog: (catalog.id(), catalog.generation()),
+            query: listing.query.to_owned(),
+            language: listing.language.to_owned(),
+            english,
+            favorites: settings.map(|s| s.favorites.clone()).unwrap_or_default(),
+            served: listing.served.to_vec(),
+        };
+        let mut cache = lock(&self.ranked);
+        if let Some((_, rows)) = cache.iter().find(|(held, _)| *held == key) {
+            return (rows.clone(), false);
+        }
+        let matcher = Matcher::new(language.folder, listing.query);
+        let mut ranked: Vec<(Rank, FamilyRow)> = catalog
+            .families()
+            .iter()
+            .filter(|family| !is_private_family(family))
+            .filter_map(|family| {
+                let info = self.families.get(family)?;
+                let shown = shown_name(info, family, listing.language, english);
+                let names = [family.as_str(), shown.as_str()].into_iter().chain(info.localized.iter().map(|n| n.name.as_str()));
+                let rank = names.filter_map(|name| matcher.score(name)).map(|m| m.rank).min()?;
+                let row = FamilyRow {
+                    family: family.clone(),
+                    starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
+                    class: self.traits(family).and_then(|t| t.class),
+                    format: Some(info.format),
+                    styles: info.styles,
+                    recent: false,
+                    shown,
+                };
+                Some((rank, row))
+            })
+            .collect();
+        for name in listing.served {
+            if self.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
+                continue;
+            }
+            if let Some(found) = matcher.score(name) {
+                let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
+                let row = FamilyRow { family: name.clone(), shown: name.clone(), starred, class: None, format: None, styles: 0, recent: false };
+                ranked.push((found.rank, row));
+            }
+        }
+        ranked.sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| language.collator.compare(&a.shown, &b.shown)));
+        let rows: Vec<FamilyRow> = ranked.into_iter().map(|(_, row)| row).collect();
+        if cache.len() >= RANKINGS_HELD {
+            cache.remove(0);
+        }
+        cache.push((key, rows.clone()));
+        (rows, true)
+    }
+
+    fn collect_reads(&self, cx: &Cx<'_, FontPicker<'_>>) {
+        let mut reads = lock(&self.reads);
+        let jobs = cx.env.host().map_or_else(|| Arc::clone(&self.fallback_jobs), |host| host.jobs_shared().clone());
+        if reads.as_ref().is_none_or(|reads| !Arc::ptr_eq(&reads.jobs, &jobs)) {
+            let waker: Waker = Arc::new(Mutex::new(None));
+            let calls = Arc::clone(&waker);
+            let wake = Wake::new(move || {
+                // The first completion takes the repaint, so the queue drops the context; the pass it starts sets
+                // the repaint again while reads still wait.
+                let wake = lock(&calls).take();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+            *reads = Some(Reads {
+                jobs: Arc::clone(&jobs),
+                queue: JobQueue::new(jobs, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
+                waiting: HashSet::new(),
+                needed: HashSet::new(),
+                inline_frame: None,
+                listed_frame: None,
+                submitted: 0,
+                waker,
+            });
+        }
+        let Some(reads) = reads.as_mut() else { return };
+        reads.needed.clear();
+        reads.submitted = 0;
+        reads.listed_frame = Some(cx.response.ctx.cumulative_frame_nr());
+        // The repaint is in place before this pass submits or resumes reads; the pass's end clears it when none wait.
+        let ctx = cx.response.ctx.clone();
+        let viewport = ctx.viewport_id();
+        *lock(&reads.waker) = Some(Box::new(move || ctx.request_repaint_of(viewport)));
+        reads.queue.resume();
+        while let Some(finished) = reads.queue.try_recv() {
+            reads.waiting.remove(&finished.key);
+            let (family, _) = finished.key;
+            self.store(family, finished.result);
+        }
+        // A job that panics on its lane delivers nothing: the queue contains the panic and drops the result. Once the
+        // queue holds no job and no result, the keys still waiting are such jobs, and they count as unreadable instead of
+        // keeping the list pending.
+        let counts = reads.queue.counts();
+        if counts.queued == 0 && counts.running == 0 && counts.finished == 0 {
+            for (family, kind) in reads.waiting.drain() {
+                self.store(family, kind.empty());
+            }
+        }
+    }
+
+    /// Keeps a finished read for `family`.
+    fn store(&self, family: String, read: FontRead) {
+        match read {
+            FontRead::Shape(shape) => {
+                lock(&self.shapes).insert(family, shape);
+            }
+            FontRead::Scripts(scripts) => {
+                lock(&self.scripts).insert(family, scripts);
+            }
+        }
+    }
+
+    /// The read already held for `family`: the empty read for a family the catalog does not hold, nothing while unread.
+    fn cached_read(&self, family: &str, kind: ReadKind) -> Option<FontRead> {
+        if !self.families.contains_key(family) {
+            return Some(kind.empty());
+        }
+        match kind {
+            ReadKind::Shape => lock(&self.shapes).get(family).copied().map(FontRead::Shape),
+            ReadKind::Scripts => lock(&self.scripts).get(family).cloned().map(FontRead::Scripts),
+        }
+    }
+
+    fn queued_read(&self, catalog: &Arc<Catalog>, family: &str, kind: ReadKind) -> Option<FontRead> {
+        match kind {
+            ReadKind::Shape => {
+                if let Some(shape) = lock(&self.shapes).get(family).copied() {
+                    return Some(FontRead::Shape(shape));
+                }
+            }
+            ReadKind::Scripts => {
+                if let Some(scripts) = lock(&self.scripts).get(family).cloned() {
+                    return Some(FontRead::Scripts(scripts));
+                }
+            }
+        }
+        let Some(info) = self.families.get(family) else { return Some(kind.empty()) };
+        let mut reads = lock(&self.reads);
+        let reads = reads.as_mut()?;
+        let key = (family.to_owned(), kind);
+        reads.needed.insert(key.clone());
+        if !reads.waiting.contains(&key) && reads.submitted < READS_PER_PASS {
+            reads.submitted += 1;
+            reads.waiting.insert(key.clone());
+            let (catalog, face) = (Arc::clone(catalog), info.regular.clone());
+            reads.queue.submit(key, Priority::BACKGROUND, move |cancel| {
+                if cancel.is_cancelled() {
+                    return kind.empty();
+                }
+                // A face that cannot be read delivers the empty read, which stays cached for this catalog generation.
+                kind.read(&catalog, &face).unwrap_or_else(|| kind.empty())
+            });
+        }
+        None
+    }
+
+    /// While the list waits on reads (`pending`), runs the web build's inline read and asks for the retry.
+    fn advance_reads(&self, cx: &Cx<'_, FontPicker<'_>>, pending: bool) {
+        if let Some(reads) = lock(&self.reads).as_ref() {
+            reads.queue.reprioritize(|key, _| Some(if reads.needed.contains(key) { Priority::VISIBLE } else { Priority::BACKGROUND }));
+        }
+        if pending
+            && Runtime::current() == Runtime::Web
+            && let Some(reads) = lock(&self.reads).as_mut()
+        {
+            let frame = cx.response.ctx.cumulative_frame_nr();
+            if reads.inline_frame != Some(frame) {
+                reads.inline_frame = Some(frame);
+                reads.queue.run_inline(1);
+            }
+        }
+        // A host that drops a lane unrun, when it is given or later, sends no wake, so while this pass's list waits on
+        // reads and none is running, the pass asks for a later one, whose `resume` tries again. Reads a cleared filter
+        // left behind ask for nothing.
+        // A list that needs no reads holds no repaint, so the queue does not keep the context.
+        if let Some(reads) = lock(&self.reads).as_ref()
+            && (!pending || reads.waiting.is_empty())
+        {
+            *lock(&reads.waker) = None;
+        }
+        if pending && lock(&self.reads).as_ref().is_some_and(|reads| !reads.waiting.is_empty() && reads.queue.counts().running == 0) {
+            craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, READ_RETRY.as_secs_f64());
+        }
+    }
+
+    /// What the family's regular face's outlines show, read on first use (here, on the calling thread: the headless
+    /// listing); nothing when the face can't be read, which stays cached for this catalog generation.
     pub(super) fn shape(&self, catalog: &Catalog, family: &str) -> Shape {
         if let Some(shape) = lock(&self.shapes).get(family) {
             return *shape;
@@ -168,19 +452,23 @@ impl FamilyInfos {
         shape
     }
 
-    /// Whether the family has every property `properties` chooses. Weight and width come from the scan's records; the
-    /// outline properties are read, and a chosen outline property that cannot be read leaves the family out.
-    fn has(&self, catalog: &Catalog, family: &str, properties: &FontProperties) -> bool {
+    /// Whether the family has the weight and width `properties` chooses, from the scan's records alone.
+    fn has_scanned(&self, family: &str, properties: &FontProperties) -> bool {
         let Some(info) = self.families.get(family) else { return false };
         let held = |grades: &[bool; 3], chosen: Option<Grade>| chosen.is_none_or(|grade| grades[grade_index(grade)]);
-        if !held(&info.weights, properties.weight) || !held(&info.widths, properties.width) {
+        held(&info.weights, properties.weight) && held(&info.widths, properties.width)
+    }
+
+    /// Whether the family has every property `properties` chooses.
+    fn has(&self, family: &str, properties: &FontProperties, read: &impl Fn(&str, ReadKind) -> Option<FontRead>) -> bool {
+        if !self.has_scanned(family, properties) {
             return false;
         }
         let FontProperties { height, contrast, case, figures, .. } = *properties;
         if height.is_none() && contrast.is_none() && case.is_none() && figures.is_none() {
             return true;
         }
-        let shape = self.shape(catalog, family);
+        let Some(FontRead::Shape(shape)) = read(family, ReadKind::Shape) else { return false };
         let fits = |chosen: Option<Grade>, read: Option<Grade>| chosen.is_none_or(|grade| read == Some(grade));
         fits(height, shape.height)
             && fits(contrast, shape.contrast)
@@ -471,9 +759,10 @@ fn panose_contrast(panose: [u8; 10]) -> Option<Grade> {
 /// The work per family is bounded by count, not by time: at most four glyph outlines for the height, contrast and
 /// figures, and for the case at most 52 more (each small letter with a glyph of its own, and its capital). Each outline
 /// is drawn by skrifa, which reports malformed data as an error and whose decoding is capped by the `glyf` and `CFF`
-/// formats' own limits on points and composite depth. There is no time limit, so a face built to make every
-/// one of those glyphs as large as the format allows costs that much on the thread that lists. A read that fails
-/// (the face cannot be loaded or parsed, or states no units per em) is final for the [`FamilyInfos`] that holds it.
+/// formats' own limits on points and composite depth. There is no time limit, so a face built to make every one of
+/// those glyphs as large as the format allows costs that much on one host job lane. A read that fails (the face cannot
+/// be loaded or parsed, or states no units per em) is final for the [`FamilyInfos`] that holds it, which lives for one
+/// catalog generation: the family is left out while an outline property is chosen, and a rescan reads it again.
 fn read_shape(catalog: &Catalog, face: &FaceInfo) -> Option<Shape> {
     let data = catalog.load(face).ok()?;
     let font = FontRef::from_index(&data.bytes, data.index).ok()?;
@@ -637,44 +926,93 @@ pub(super) fn list(
     language: &Language<'_>,
     narrowed: bool,
 ) -> (Vec<FamilyRow>, bool) {
+    let (rows, comparable, _) = list_with_read(catalog, infos, listing, language, narrowed, &|family, kind| {
+        Some(match kind {
+            ReadKind::Shape => FontRead::Shape(infos.shape(catalog, family)),
+            ReadKind::Scripts => FontRead::Scripts(infos.scripts(catalog, family)),
+        })
+    });
+    (rows, comparable)
+}
+
+/// How many times the picker ranked its candidates on `ctx`, for regression trials.
+#[cfg(feature = "screen-testing")]
+#[derive(Clone, Copy, Default)]
+struct Rankings(u64);
+
+/// How many times a [`FontPicker`]'s open list ranked its candidates on `ctx`.
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub fn rankings(ctx: &egui::Context) -> u64 {
+    craft_ui::runtime::memory::with_session::<Rankings, _>(ctx, rankings_id(), |count| count.0)
+}
+
+/// Where the ranking count lives in the context's memory.
+#[cfg(feature = "screen-testing")]
+fn rankings_id() -> egui::Id {
+    craft_ui::runtime::memory::global("font_picker_rankings", ())
+}
+
+pub(super) fn ui_list(
+    catalog: &Arc<Catalog>,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    language: &Language<'_>,
+    cx: &Cx<'_, FontPicker<'_>>,
+) -> (Vec<FamilyRow>, bool, bool) {
+    infos.collect_reads(cx);
+    let pending = Cell::new(false);
+    let (rows, comparable, _ranked_now) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
+        let read = infos.queued_read(catalog, family, kind);
+        pending.set(pending.get() || read.is_none());
+        read
+    });
+    #[cfg(feature = "screen-testing")]
+    if _ranked_now {
+        craft_ui::runtime::memory::with_session::<Rankings, _>(&cx.response.ctx, rankings_id(), |count| count.0 += 1);
+    }
+    infos.advance_reads(cx, pending.get());
+    (rows, comparable, pending.get())
+}
+
+/// [`ui_list`] for a closed popup, which may still draw while it fades: the rows the reads already held allow, with
+/// no new reads, and whether rows still wait on reads. Unless a pass of this frame listed with reads, the repaint for
+/// finished reads is dropped.
+pub(super) fn closed_list(
+    catalog: &Arc<Catalog>,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    language: &Language<'_>,
+    cx: &Cx<'_, FontPicker<'_>>,
+) -> (Vec<FamilyRow>, bool, bool) {
+    if let Some(reads) = lock(&infos.reads).as_ref()
+        && reads.listed_frame != Some(cx.response.ctx.cumulative_frame_nr())
+    {
+        *lock(&reads.waker) = None;
+    }
+    let pending = Cell::new(false);
+    let (rows, comparable, _) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
+        let read = infos.cached_read(family, kind);
+        pending.set(pending.get() || read.is_none());
+        read
+    });
+    (rows, comparable, pending.get())
+}
+
+fn list_with_read(
+    catalog: &Arc<Catalog>,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    language: &Language<'_>,
+    narrowed: bool,
+    read: &impl Fn(&str, ReadKind) -> Option<FontRead>,
+) -> (Vec<FamilyRow>, bool, bool) {
     let default_filters = FontFilters::default();
     let filters = if narrowed { listing.filters } else { &default_filters };
     let settings = listing.settings;
     let english = settings.is_some_and(|s| s.names_in_english);
     let matcher = Matcher::new(language.folder, listing.query);
-    let mut ranked: Vec<(Rank, FamilyRow)> = catalog
-        .families()
-        .iter()
-        .filter(|family| !is_private_family(family))
-        .filter_map(|family| {
-            let info = infos.families.get(family)?;
-            let shown = shown_name(info, family, listing.language, english);
-            let names = [family.as_str(), shown.as_str()].into_iter().chain(info.localized.iter().map(|n| n.name.as_str()));
-            let rank = names.filter_map(|name| matcher.score(name)).map(|m| m.rank).min()?;
-            let row = FamilyRow {
-                family: family.clone(),
-                starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
-                class: infos.traits(family).and_then(|t| t.class),
-                format: Some(info.format),
-                styles: info.styles,
-                recent: false,
-                shown,
-            };
-            Some((rank, row))
-        })
-        .collect();
-    for name in listing.served {
-        if infos.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
-            continue;
-        }
-        if let Some(found) = matcher.score(name) {
-            let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
-            let row = FamilyRow { family: name.clone(), shown: name.clone(), starred, class: None, format: None, styles: 0, recent: false };
-            ranked.push((found.rank, row));
-        }
-    }
-    ranked.sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| language.collator.compare(&a.shown, &b.shown)));
-    let mut rows: Vec<FamilyRow> = ranked.into_iter().map(|(_, row)| row).collect();
+    let (mut rows, ranked_now) = infos.ranked(catalog, listing, language, english);
     if filters.favorites {
         rows.retain(|r| r.starred);
     }
@@ -684,17 +1022,24 @@ pub(super) fn list(
     if let Some(class) = filters.class {
         rows.retain(|r| r.class == Some(class));
     }
-    if let Some(script) = filters.script {
-        // A served family has no local face to read coverage from: unknown coverage keeps it listed.
-        rows.retain(|r| !infos.families.contains_key(&r.family) || infos.scripts(catalog, &r.family).contains(&script));
-    }
+    // The sets narrow the rows before the script and property filters, so families outside them queue no reads.
     let on = active(listing.sets, filters);
     for set in &on {
         rows.retain(|r| set.position(&r.family).is_some());
     }
-    // After the sets, so a family outside them is not read.
+    // Weight and width come from the scan, so they narrow the rows before the script read.
+    if filters.properties.weight.is_some() || filters.properties.width.is_some() {
+        rows.retain(|r| infos.has_scanned(&r.family, &filters.properties));
+    }
+    if let Some(script) = filters.script {
+        // A served family has no local face to read coverage from: unknown coverage keeps it listed.
+        rows.retain(|r| {
+            !infos.families.contains_key(&r.family)
+                || matches!(read(&r.family, ReadKind::Scripts), Some(FontRead::Scripts(scripts)) if scripts.contains(&script))
+        });
+    }
     if filters.properties.any() {
-        rows.retain(|r| infos.has(catalog, &r.family, &filters.properties));
+        rows.retain(|r| infos.has(&r.family, &filters.properties, read));
     }
     // The first set that is on and ordered gives the order; the others only filter.
     if let Some(set) = on.iter().find(|set| set.ordered) {
@@ -733,7 +1078,7 @@ pub(super) fn list(
             .collect();
         rows.splice(0..0, recent);
     }
-    (rows, comparable)
+    (rows, comparable, ranked_now)
 }
 
 /// The host rows the list shows for `query`, as (group, row) in group order: every row for an empty query, else the
@@ -750,4 +1095,39 @@ pub(super) fn host_rows(groups: &[HostFontGroup<'_>], query: &str, folder: &Fold
         .filter(|(_, _, row)| listed(row))
         .map(|(group, at, _)| (group, at))
         .collect()
+}
+
+/// Builds reads whose repaint holds a stand-in for the context, submits a read that `jobs` keeps unrun, and drops the
+/// reads as a jobs-provider replacement does. Returns the stand-in's strong count before and after the drop.
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub fn replaced_reads_hold(jobs: &Arc<craft_host::ManualJobs>) -> (usize, usize) {
+    let context = Arc::new(());
+    let waker: Waker = Arc::new(Mutex::new(None));
+    let calls = Arc::clone(&waker);
+    let wake = Wake::new(move || {
+        let wake = lock(&calls).take();
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+    let shared: Arc<dyn craft_host::Jobs> = jobs.clone();
+    let reads = Reads {
+        jobs: Arc::clone(&shared),
+        queue: JobQueue::new(shared, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
+        waiting: HashSet::new(),
+        needed: HashSet::new(),
+        inline_frame: None,
+        listed_frame: None,
+        submitted: 0,
+        waker,
+    };
+    let held = Arc::clone(&context);
+    *lock(&reads.waker) = Some(Box::new(move || {
+        let _ = &held;
+    }));
+    reads.queue.submit(("Book".to_owned(), ReadKind::Shape), Priority::BACKGROUND, |_| ReadKind::Shape.empty());
+    let before = Arc::strong_count(&context);
+    drop(reads);
+    (before, Arc::strong_count(&context))
 }

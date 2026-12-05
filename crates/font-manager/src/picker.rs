@@ -40,6 +40,9 @@ use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub use rank::{rankings, replaced_reads_hold};
 
 #[cfg(feature = "suite")]
 #[path = "picker/tooltip_texts_tests.rs"]
@@ -75,6 +78,9 @@ craft_ui::words! {
         no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
         no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
+        information_loading: "fontPicker.informationLoading" = "Font information is loading.";
+        /// Announced when the open list stops waiting on font information and lists fonts.
+        list_ready: "fontPicker.listReady" = "The font list is ready.";
         serif: "fontPicker.classSerif" = "Serif";
         slab_serif: "fontPicker.classSlabSerif" = "Slab Serif";
         sans_serif: "fontPicker.classSansSerif" = "Sans Serif";
@@ -837,16 +843,23 @@ struct Typing {
     expanded: Vec<String>,
     rested: Vec<String>,
     focused: bool,
-    /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`].
+    /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
+    /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
     steps: Vec<ClosedInput>,
+    /// `steps` were deferred with the stops ready, only to keep two edits apart, so they replay after the focus leaves;
+    /// steps that wait on font information do not.
+    steps_ready: bool,
     steps_origin: Option<(Option<String>, Option<String>)>,
     /// `steps_origin` holds a family the replay wrote, so a host that clears its host row for it has not changed it.
     steps_origin_family: bool,
     discard_wheel: bool,
+    /// The open list waited on font information in the last pass, so its loading and its result are announced once.
+    loading: bool,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
-/// them; the cap bounds the queue and the work of replaying it.
+/// them, and while the filtered order waits on font reads nothing replays, so the cap bounds the queue and the work of
+/// replaying it.
 const MAX_QUEUED_INPUTS: usize = 64;
 
 #[derive(Clone)]
@@ -861,6 +874,7 @@ struct ClosedInput {
 fn defer_inputs(cx: &mut Cx<'_, FontPicker<'_>>, inputs: Vec<ClosedInput>) {
     let typing = cx.memory::<Typing>();
     typing.steps = inputs;
+    typing.steps_ready = true;
     craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, 0.0);
 }
 
@@ -975,8 +989,10 @@ pub struct FontPicker<'a> {
     /// Offers the Appearance dropdowns (weight, width, height, contrast, case and figures): under the toggle row in
     /// the `Toolbar` layout, and in the `Chips` layout behind an Appearance chip after Font Technology, which
     /// clears them when turned off. Off: no dropdowns, and only properties already in the bound filters narrow the list.
-    /// The outline properties (height, contrast, case and figures) are read from each family's regular face the first
-    /// time a list needs them, on the thread that lists.
+    /// Outline properties load through the host's jobs. The list shows a loading message until those reads finish.
+    /// On WebAssembly each picker runs at most one queued family read per frame on the UI thread.
+    /// Closed-field arrows and wheel steps wait until the filtered family order is ready.
+    /// Moving focus away cancels pending steps.
     #[prop]
     properties: bool,
     /// Picks the layout of the filter area.
@@ -1112,7 +1128,7 @@ impl<'a> FontPicker<'a> {
 
     /// What the closed field's arrows and wheel step through: the host face and action rows in group order, then the
     /// families in the list's narrowed order. A notice takes no step.
-    fn stops(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Vec<Stop> {
+    fn stops(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<Stop>> {
         #[cfg(feature = "screen-testing")]
         craft_ui::runtime::memory::with_session::<StopBuilds, _>(&cx.response.ctx, stop_builds_id(), |builds| builds.0 += 1);
         let folder = cx.env.folder();
@@ -1121,7 +1137,7 @@ impl<'a> FontPicker<'a> {
             .filter_map(|(group, at)| self.host.get(group)?.rows.get(at))
             .filter(|row| !matches!(row.kind, HostFontKind::Notice))
             .map(|row| Stop::Host(row.key.clone()));
-        host.chain(self.ordered(cx, settings, filters).into_iter().map(|row| Stop::Family(row.family))).collect()
+        Some(host.chain(self.ordered(cx, settings, filters)?.into_iter().map(|row| Stop::Family(row.family))).collect())
     }
 
     /// The stop that `along` wheel steps reach from `from`: one stop per whole step, backward for a negative `along`, and
@@ -1284,14 +1300,17 @@ impl<'a> FontPicker<'a> {
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
     /// group, which the arrows and the wheel step through.
-    fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Vec<FamilyRow> {
+    fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
         let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets };
-        let mut rows = rank::list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0;
+        let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
+        if pending {
+            return None;
+        }
         rows.retain(|row| !row.recent);
-        rows
+        Some(rows)
     }
 }
 
@@ -1437,6 +1456,9 @@ impl Component for FontPicker<'_> {
         }
         let focused = cx.is_focused();
         let was_focused = std::mem::replace(&mut cx.memory::<Typing>().focused, focused);
+        if was_focused && !focused && !cx.memory::<Typing>().steps_ready {
+            cx.memory::<Typing>().steps.clear();
+        }
         let list = cx.popup(POPUP);
         let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
         let before = std::mem::replace(&mut cx.memory::<Typing>().draft, draft.clone());
@@ -1504,6 +1526,7 @@ impl Component for FontPicker<'_> {
         let editable = cx.resolved.enabled && !cx.resolved.read_only;
         let typing = cx.memory::<Typing>();
         let mut inputs = std::mem::take(&mut typing.steps);
+        typing.steps_ready = false;
         // A device that cancels its gesture takes back the gesture's queued notches: the inputs from the canceled
         // gesture's start (after the last ended gesture, or at the last gesture's start) lose their wheel part, and
         // their arrow moves stay.
@@ -1563,7 +1586,11 @@ impl Component for FontPicker<'_> {
         }
         let settings = read(&mut self.settings, cx);
         let filters = read(&mut self.filters, cx).unwrap_or_default();
-        let all = self.stops(cx, settings.as_ref(), &filters);
+        let Some(all) = self.stops(cx, settings.as_ref(), &filters) else {
+            cx.memory::<Typing>().steps = inputs;
+            cx.memory::<Typing>().steps_origin = Some(origin);
+            return;
+        };
         let current = match self.current_host.as_deref() {
             Some(key) => all.iter().position(|stop| matches!(stop, Stop::Host(host) if host == key)),
             None => cx.value().and_then(|current| all.iter().position(|stop| matches!(stop, Stop::Family(family) if family == current))),

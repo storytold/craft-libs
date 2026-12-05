@@ -580,6 +580,53 @@ fn a_deferred_wheel_notch_replays_before_the_next_arrow() {
 }
 
 #[trial]
+fn queued_arrows_survive_a_wheel_commit_that_clears_the_host_row() {
+    let catalog = three_faces();
+    let all = listed(&catalog, &FontFilters::default(), &[]);
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let filtered = Rc::clone(&filters);
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let shown = Rc::clone(&seen);
+    let mut current_host = Some("document".to_owned());
+    let rows = [HostFontRow::face("document", "Document Sans", None)];
+    let mut fx = Fixture::new(move |ui| {
+        let mut seen = shown.borrow_mut();
+        let mut filters = filtered.borrow_mut();
+        let groups = [HostFontGroup::new(None, &rows)];
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog).filters(Bind::bound(&mut filters)).host(&groups);
+        if let Some(key) = &current_host {
+            picker = picker.current_host(key.clone());
+        }
+        let out = picker.show(ui);
+        if let Some(family) = out.picked {
+            current_host = None;
+            seen.picks.push((family, out.picked_style));
+        }
+        seen.host_picks.extend(out.host_picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[0], "the wheel proposes the first family from the host row");
+    assert!(seen.borrow().picks.is_empty(), "the wheel has not committed");
+
+    filters.borrow_mut().script = Some(FontScript::Latin);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(jobs.waiting() > 0, "the arrows wait for font information");
+    assert!(seen.borrow().picks.is_empty(), "the wheel stays open while the arrows wait");
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[2], "both queued arrows advance after the host row clears");
+    assert_eq!(seen.borrow().picks, [(all[0].clone(), None), (all[2].clone(), None)], "the wheel and queued arrows each commit once");
+    assert!(seen.borrow().host_picks.is_empty(), "the queued arrows pick families");
+}
+
+#[trial]
 fn a_host_family_change_discards_the_deferred_wheel_notch_after_an_arrow() {
     let all = listed(&three_faces(), &FontFilters::default(), &[]);
     let (mut fx, seen) = rig(three_faces(), vec![]);
@@ -1729,9 +1776,16 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
             .filters(Bind::given(filters.clone()))
             .show(ui);
     });
+    // The script reads run as host jobs; the trial runs them itself before reading the rows.
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
     fx.in_room(Room::Window);
     fx.settle();
     open(&mut fx);
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
 
     let words = FontPickerWords::default();
     assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");

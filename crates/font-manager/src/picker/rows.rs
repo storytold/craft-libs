@@ -27,7 +27,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::StageAccess;
 
 use super::banner::FontPreviewBanner;
-use super::rank::{FamilyInfos, Language, Listing, host_rows, list, shown_name};
+use super::rank::{FamilyInfos, Language, Listing, closed_list, host_rows, shown_name, ui_list};
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, POPUP, SAMPLE_EM, SIMILAR, Sample,
@@ -675,6 +675,34 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
     }
 }
 
+/// What the list shows when no rows are left: no favorites yet, no match for the filters, or no match for the query.
+fn empty_message<'w>(words: &'w FontPickerWords, narrowing: &FontFilters, favorites_empty: bool) -> &'w str {
+    if narrowing.favorites && favorites_empty {
+        words.no_favorites.as_str()
+    } else if narrowing.any() {
+        words.no_match_filters.as_str()
+    } else {
+        words.no_match.as_str()
+    }
+}
+
+/// Announces the loading line when the open list starts waiting on font information, and once it loads, `empty`, the
+/// message the list shows for no rows, or that the list is ready. The two change away from focus, so each
+/// change is announced once. A closed list announces nothing and forgets that it was loading.
+fn announce_loading(cx: &mut Cx<'_, FontPicker<'_>>, words: &FontPickerWords, open: bool, loading: bool, empty: Option<&str>) {
+    let was_loading = std::mem::replace(&mut cx.memory::<Typing>().loading, open && loading);
+    if !open {
+        return;
+    }
+    let text = match (was_loading, loading, empty) {
+        (false, true, _) => words.information_loading.as_str(),
+        (true, false, Some(message)) => message,
+        (true, false, None) => words.list_ready.as_str(),
+        _ => return,
+    };
+    craft_ui::contract::announce(&cx.response.ctx, text, craft_ui::contract::Politeness::Polite);
+}
+
 /// The list popup: the host rows above, one option row per family, the current row selected, and the styles of the
 /// open families under their rows. A pick comes back as `Activate` (Enter, Tab or a click), a family or style row the
 /// lead moves to is reported as the preview, a style row with its style (the field's value and text stay), and a star
@@ -708,10 +736,18 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let language_code = ui_language(&cx.env);
     let (folder, collator) = (cx.env.folder(), cx.env.collator());
     let listing = Listing { query: &query, settings: settings.as_ref(), filters: &narrowing, language: &language_code, served: picker.served, sets };
-    let (found, comparable) = list(catalog, &infos, &listing, &Language { folder: &folder, collator: &collator }, true);
+    let open = popup.is_open(cx);
+    // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
+    // sees, and a fading popup keeps its rows.
+    let language = Language { folder: &folder, collator: &collator };
+    let (found, comparable, information_loading) =
+        if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
+    let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
+    let empty_message = empty_message(&words, &narrowing, favorites_empty);
+    announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
     let current = match picker.current_host.as_deref() {
         Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
         None => slots.iter().position(|slot| matches!(slot, Slot::Family { row, .. } if row.family == family)),
@@ -726,12 +762,12 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     if size != ThumbSize::None {
         columns.push(ColumnSpec::new(SAMPLE, words.sample.clone(), ColumnWidth::Fixed(sample_size.side * SAMPLE_WIDTH)));
     }
-    let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
     let narrowed_by = (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, &narrowing.sets);
     (&query, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
-    let banner_family = lead.unwrap_or_else(|| family.clone());
+    // A lead whose family the rows no longer show draws no banner; the preview ends below.
+    let banner_family = lead.filter(|lead| slots.iter().any(|slot| slot.family() == Some(lead.as_str()))).unwrap_or_else(|| family.clone());
     let texts = picker.sample_texts;
     let chosen = chosen_sample(texts, settings.as_ref());
     let mut sample_key = settings.as_ref().and_then(|s| s.sample_text.clone());
@@ -787,17 +823,18 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     class_column(ui, filters, &words);
                 }
                 Stack::new().show(ui, |ui, _| {
+                    if information_loading {
+                        Text::new(words.information_loading.clone()).show(ui);
+                    }
                     if narrowing.similar.is_some() && !comparable {
                         Text::new(words.no_similar.clone()).show(ui);
                     }
                     if slots.is_empty() {
-                        let message = if narrowing.favorites && favorites_empty {
-                            Text::new(words.no_favorites.clone())
-                        } else if narrowing.any() {
-                            Text::new(words.no_match_filters.clone()).italic()
-                        } else {
-                            Text::new(words.no_match.clone()).italic()
-                        };
+                        if information_loading {
+                            return;
+                        }
+                        let message = Text::new(empty_message.to_owned());
+                        let message = if narrowing.favorites && favorites_empty { message } else { message.italic() };
                         message.show(ui);
                         return;
                     }
@@ -919,12 +956,14 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.over_rows = over_rows;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
-    // proposes again.
-    let (by_pointer, led) = {
+    // proposes again. A preview of a family the rows no longer show (new results or a pending read left it out) ends
+    // however it was led.
+    let (by_pointer, led, lead_gone) = {
         let typing = cx.memory::<Typing>();
-        (typing.lead_by_pointer, typing.lead.is_some())
+        let gone = typing.lead.as_deref().is_some_and(|lead| !slots.iter().any(|slot| slot.family() == Some(lead)));
+        (typing.lead_by_pointer, typing.lead.is_some(), gone)
     };
-    if by_pointer && !over_rows {
+    if lead_gone || (by_pointer && !over_rows) {
         end_preview(picker, cx);
     } else if over_rows
         && !led

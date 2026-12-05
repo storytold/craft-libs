@@ -27,6 +27,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
   `craft_ui::dialog`.
 
+### craft-font-manager: font picker reads through host jobs
+
+- The font picker reads the Appearance filter's outline properties and the script filter's coverage through the host's
+  jobs and caches them per family, instead of on the thread that lists. While reads are pending, the open list shows
+  and announces "Font information is loading." (new words `fontPicker.informationLoading` and `fontPicker.listReady`),
+  and matching families appear as their reads finish. The script filter, which read coverage synchronously, now waits on
+  its reads too, so a list narrowed by a script shows its rows a pass or more later and a test that reads rows right
+  after opening must run the host's jobs first. The closed field's arrows and wheel wait for the complete filtered order
+  before changing the family. The headless `family_rows` still reads synchronously. A family whose face cannot be read
+  is cached as unreadable for the catalog generation. Each pass submits at most 64 new reads; on WebAssembly each picker
+  runs at most one queued read per frame on the UI thread.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
