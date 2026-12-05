@@ -337,6 +337,22 @@ fn fitted(row: ListRow<'_>, aspect: Option<ThumbAspect>, contents: ThumbContents
 }
 
 /// `row` with an extra thumbnail painted by `paint`, fitted at `aspect` in a row of fitted thumbnails.
+/// A frame's shape cell: its picture, grey until it comes, with the frame badge; the content's badge goes on the
+/// content cell.
+fn paint_frame_cell(painter: &ContentPainterCx<'_>, rect: Rect, painted: bool) {
+    if !painted {
+        painter.painter.rect_filled(rect.round_to_pixels(painter.pixels_per_point()), 0.0, FRAME_SHAPE_GREY);
+    }
+    paint_frame_badge(painter, rect);
+}
+
+/// No Thumbnails: the glyph of a layer kind that has no glyph of its own, where its picture was: a brush for a pixel
+/// layer, a play mark for a video layer (photocraft#20345). A clipped row shows it right of its clip arrow.
+fn no_thumbnail_glyph(info: &LayerInfo, size: ThumbSize) -> Option<IconId> {
+    let video = info.thumb_badge == Some(ThumbBadge::Video);
+    (size == ThumbSize::None && info.kind == LayerKind::Pixel).then(|| IconId::new(if video { "play" } else { "brush" }))
+}
+
 fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnOnce(&ContentPainterCx, Rect) + 'r) -> ListRow<'r> {
     match aspect {
         Some(aspect) => row.extra_thumb_fit(aspect, paint),
@@ -389,12 +405,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         row = row.thumb(size, move |painter, rect| {
             let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
-                // A frame's shape: its picture, grey until it comes, with the frame badge; the content's badge goes
-                // on the content cell.
-                if !painted {
-                    painter.painter.rect_filled(rect.round_to_pixels(painter.pixels_per_point()), 0.0, FRAME_SHAPE_GREY);
-                }
-                paint_frame_badge(painter, rect);
+                paint_frame_cell(painter, rect, painted);
                 return;
             }
             if !painted {
@@ -447,15 +458,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if tiled {
             row = row.thumb_height(size);
         }
-        // No Thumbnails: every layer keeps a glyph of its kind where its picture was, a pixel layer a brush and a video
-        // layer a play mark (photocraft#20345). A clipped row shows it right of its clip arrow.
-        let glyph = match glyph {
-            None if size == ThumbSize::None && info.kind == LayerKind::Pixel => {
-                Some(IconId::new(if info.thumb_badge == Some(ThumbBadge::Video) { "play" } else { "brush" }))
-            }
-            glyph => glyph,
-        };
-        if let Some(icon) = glyph {
+        if let Some(icon) = glyph.or_else(|| no_thumbnail_glyph(&info, size)) {
             row = row.icon(IconSpec::svg(icon));
         }
     }
