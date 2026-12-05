@@ -484,6 +484,14 @@ fn pict_writer_refuses_what_its_records_cannot_hold() {
     let fig = |n: usize| -> Vec<[i16; 2]> { (0..n).map(|i| [(i % 100) as i16, (i / 100) as i16]).collect() };
     let too_many = fig(PICT_MAX_POLY_POINTS);
     assert!(!w.paint_poly(RED, &[&too_many]));
+    // Figure lengths whose sum overflows are refused instead of wrapping or panicking.
+    assert_eq!(super::pict::poly_point_count([usize::MAX, 1].into_iter()), None);
+    assert_eq!(super::pict::poly_point_count([3, usize::MAX - 2].into_iter()), None);
+    assert_eq!(super::pict::poly_point_count([3, 4].into_iter()), Some(10));
+    // Two figures that together pass the limit by one point are refused.
+    let half = fig((PICT_MAX_POLY_POINTS - 2) / 2);
+    let rest = fig(PICT_MAX_POLY_POINTS - 2 - half.len());
+    assert!(!w.paint_poly(RED, &[&half, &rest]));
     assert!(!w.paint_poly(RED, &[]));
     assert!(!w.paint_poly(RED, &[&square_fig(0, 0, 9, 9), &[]]));
     assert!(!w.direct_bits(0, 1, &[], [0, 0, 1, 1]));

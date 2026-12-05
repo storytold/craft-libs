@@ -20,6 +20,21 @@ pub const PICT_MAX_POLY_POINTS: usize = (i16::MAX as usize - 10) / 4;
 /// Most pixels along a side of one pixel map: its row bytes (4 a pixel) are a 14-bit count.
 pub const PICT_MAX_PIXMAP_SIDE: usize = 0x3FFF / 4;
 
+/// Points in the polygon [`PictWriter::paint_poly`] writes for figures of `lens` points: each
+/// figure adds its points, its closing point and one return point (the first figure has none).
+/// `None` at the first figure that takes the total past [`PICT_MAX_POLY_POINTS`], so the count
+/// cannot overflow.
+pub(super) fn poly_point_count(lens: impl Iterator<Item = usize>) -> Option<usize> {
+    let mut count = 0usize;
+    for len in lens {
+        count = count.checked_add(len)?.checked_add(2)?;
+        if count - 1 > PICT_MAX_POLY_POINTS {
+            return None;
+        }
+    }
+    count.checked_sub(1)
+}
+
 // Opcodes (*Imaging With QuickDraw*, table A-2).
 const CLIP: u16 = 0x0001;
 const PN_MODE: u16 = 0x0008;
@@ -84,10 +99,9 @@ impl PictWriter {
         if figures.is_empty() || figures.iter().any(|f| f.is_empty()) {
             return false;
         }
-        let count = figures.iter().map(|f| f.len() + 1).sum::<usize>() + figures.len() - 1;
-        if count > PICT_MAX_POLY_POINTS {
+        let Some(count) = poly_point_count(figures.iter().map(|f| f.len())) else {
             return false;
-        }
+        };
         let mut pts: Vec<[i16; 2]> = Vec::with_capacity(count);
         for f in figures {
             pts.extend_from_slice(f);
