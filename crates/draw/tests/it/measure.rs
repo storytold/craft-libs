@@ -91,6 +91,12 @@ fn one_axis_neighbour_measures_only_the_gap() {
     let (m, e) = run(selected, Rect::new(620.0, 150.0, 620.0, 250.0));
     assert_eq!(m, vec![(p(620.0, 250.0), p(620.0, 400.0), "150".into())]);
     assert_eq!(e, vec![(p(620.0, 250.0), p(620.0, 520.0))]);
+    // Zero-width on B's left or right edge: its one edge still continues.
+    for x in [600.0, 750.0] {
+        let (m, e) = run(selected, Rect::new(x, 150.0, x, 250.0));
+        assert_eq!(m.len(), 1);
+        assert_eq!(e, vec![(p(x, 250.0), p(x, 520.0))]);
+    }
     // Touching B's top: no gap to measure, so the like-edge distances stay.
     let (m, _) = run(selected, Rect::new(650.0, 300.0, 700.0, 400.0));
     assert_eq!(m.len(), 2);
