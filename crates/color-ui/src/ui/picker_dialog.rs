@@ -18,7 +18,7 @@ use craft_theme::variant::Tone;
 use craft_theme::{ChannelPrecision, ColorModel, DefaultOn, RgbModel, Srgba, builtin_models};
 use craft_ui::choice::{SwatchArrangement, SwatchSpacing, SwatchTable};
 use craft_ui::contract::{
-    Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, Sampler as _, SaveKey, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::dialog::{
     Alert, BlockingOverlay, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields,
@@ -292,6 +292,7 @@ pub struct ColorPickerDialog {
     /// [`no_current`](Self::no_current).
     no_current: bool,
     remember: bool,
+    placement: Option<SaveKey>,
     add_to_swatches: bool,
     cmyk: Option<CmykConverter>,
     working_rgb: Option<Box<dyn ColorModel + Send + Sync>>,
@@ -480,6 +481,7 @@ impl ColorPickerDialog {
             compare: true,
             no_current: false,
             remember: true,
+            placement: None,
             add_to_swatches: true,
             cmyk: None,
             working_rgb: None,
@@ -601,6 +603,15 @@ impl ColorPickerDialog {
     #[must_use]
     pub fn web_colors_remembered(mut self, on: bool) -> ColorPickerDialog {
         self.remember = on;
+        self
+    }
+
+    /// Remembers where this dialog was dragged, including on Cancel. Pickers can
+    /// share a placement by using the same key. This does not change how the
+    /// picker sizes itself or which colour settings it remembers.
+    #[must_use]
+    pub fn remember_placement(mut self, key: SaveKey) -> Self {
+        self.placement = Some(key);
         self
     }
 
@@ -1072,6 +1083,7 @@ impl StackDialog for ColorPickerDialog {
             swatches: view,
             picked_swatch,
             working_rgb,
+            placement,
             ..
         } = self;
         let working_rgb = working_rgb.as_deref().map(|model| model as &dyn ColorModel);
@@ -1085,7 +1097,12 @@ impl StackDialog for ColorPickerDialog {
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
-        let shown = Dialog::new(title.clone())
+        let dialog = Dialog::new(title.clone());
+        let picker_dialog = match placement {
+            Some(key) => dialog.remember(key.clone()),
+            None => dialog,
+        };
+        let shown = picker_dialog
             .opened(Bind::bound(open))
             .buttons(buttons)
             .button_place(place)
