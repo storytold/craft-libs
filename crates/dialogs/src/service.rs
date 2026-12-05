@@ -793,7 +793,8 @@ impl FilePanels {
             }
             (Answer::Saved { path, filter }, _) => {
                 // The name a second panel was opened with is the one its answer left alone or changed.
-                let settled = match asked_name {
+                // The fallback chooser shows the request's name, so its answer is settled against that.
+                let settled = match asked_name.filter(|_| from_panel) {
                     Some(name) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
                         Self::settled_save_path(self.extension_policy, &path, &asked, filter)
@@ -1159,6 +1160,23 @@ pub(crate) mod service_tests {
         panels.pump(NONE);
         assert_eq!(answered(&service, id), Picked::Paths(vec![outside.join("poster.png")]));
         assert_eq!(log.borrow().len(), 1);
+    }
+
+    // The name a second native panel was opened with settles only that panel's answer. When the
+    // fallback chooser answers instead, it shows the request's name, so its answer is settled
+    // against that name: PDF picked with `Untitled.png` left alone gives `Untitled.pdf`.
+    #[trial]
+    fn a_chooser_answer_is_settled_against_the_request_name_not_the_reopened_panel_name() {
+        let (service, panels, _) = service_with(vec![]);
+        // Only the name is checked here, so an existing `/x/Untitled.pdf` asks nothing.
+        let mut panels = panels.replace_guard(ReplaceGuard::Never);
+        let id = service.pick(PickRequest::save("export").file_name("Untitled.png").filter("PNG", &["png"]).filter("PDF", &["pdf"]));
+        if let Some(pending) = lock(&panels.inner).pending.get_mut(&id) {
+            pending.asked_name = Some("Untitled.pdf".into());
+        }
+        let answer = Answer::Saved { path: PathBuf::from("/x/Untitled.png"), filter: Some(1) };
+        assert_eq!(panels.finish(id, answer, false), None);
+        assert_eq!(answered(&service, id), Picked::Saved { path: PathBuf::from("/x/Untitled.pdf"), file_type: Some(1) });
     }
 
     // Answers in the document portal's mount, by-app folders included, are told from other paths.
