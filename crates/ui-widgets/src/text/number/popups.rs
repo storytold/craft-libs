@@ -3,12 +3,14 @@
 use super::NumberField;
 use super::value::{NumberPick, NumberValue};
 use crate::contract::{
-    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
+    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _, ShowCollection as _,
+    WordSetCx as _,
 };
 use crate::list::{List, ListRow};
 use crate::runtime::env::Label;
+use crate::runtime::overlay::CloseReason;
 use crate::value_drag::Slider;
-use craft_behavior::{DisplayOrder, ItemSource, Selection};
+use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
@@ -76,9 +78,33 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
         });
         if let Some(edit) = edit {
+            // The value before the slider's last finished step: a drag's start, or the value an arrow stepped from.
+            let stepped_from = edit.events.iter().rev().find_map(|event| match event {
+                EditEvent::Commit { before: Mixed::Same(before), .. } | EditEvent::Set { before: Mixed::Same(before), .. } => Some(*before),
+                _ => None,
+            });
+            if let Some(before) = stepped_from.filter(|_| self.popup_slider_escape_undoes_step) {
+                cx.memory::<SliderStep>().before = Some(before);
+            }
             cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
         }
+        match ui.closing(popup) {
+            Some(CloseReason::Escape) => {
+                if let Some(before) = cx.memory::<SliderStep>().before.take() {
+                    cx.set(V::of_number(before));
+                }
+            }
+            Some(_) => cx.memory::<SliderStep>().before = None,
+            None => {}
+        }
     }
+}
+
+/// The value the popup slider held before its last finished drag or arrow step, while it is open: Escape puts it back
+/// (`NumberField::popup_slider_escape_undoes_step`).
+#[derive(Clone, Default)]
+struct SliderStep {
+    before: Option<f64>,
 }
 
 /// The preset rows as a collection source, keyed by position.
