@@ -17,7 +17,8 @@
 //! extension of the file type picked in the panel (`with_chosen_type`): the GTK file chooser keeps
 //! the typed name when another type is picked, and the format follows the extension. In a sandbox
 //! the panel answers a path in the document portal, which places only that exact name in the folder
-//! picked, so a name the policy would change is asked for again in a second Save panel. A Save panel
+//! picked, so the first Save panel shows the whole suggested name, extension included, and a name the
+//! policy would change (an edited extension, another type picked) is asked for again in a second panel. A Save panel
 //! can only suggest a UTF-8 name, so a changed name that is not UTF-8 is not suggested: the pick
 //! keeps the name the panel answered, without the policy's change.
 
@@ -184,6 +185,12 @@ pub(crate) fn in_document_portal(path: &Path) -> bool {
     below.len() >= 2 && below.iter().all(|n| n.is_some_and(|n| !n.is_empty()))
 }
 
+/// Whether the app runs in a Flatpak or Snap sandbox, where a native Save panel answers a path in
+/// the document portal ([`in_document_portal`]).
+pub(crate) fn in_sandbox() -> bool {
+    Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some_and(|v| !v.is_empty())
+}
+
 /// An extension as compared: without the dot, in lower case.
 pub(crate) fn normal(ext: &str) -> String {
     ext.trim_start_matches('.').to_ascii_lowercase()
@@ -340,6 +347,8 @@ pub struct FilePanels {
     format_label: Option<String>,
     /// Why no file dialog can open on this system, when the probe knows.
     backend_problem: fn() -> Option<String>,
+    /// Whether the app runs in a sandbox, where a Save panel answers a path in the document portal.
+    sandboxed: fn() -> bool,
     /// The replace questions [`pump_with`](FilePanels::pump_with) put on the app's dialog host.
     #[cfg(feature = "ui")]
     prompts: Vec<AskedPrompt>,
@@ -389,6 +398,7 @@ impl FileService {
             replace_words: ReplaceWords::default(),
             format_label: None,
             backend_problem: probe::known_problem,
+            sandboxed: in_sandbox,
             #[cfg(feature = "ui")]
             prompts: Vec::new(),
             #[cfg(feature = "ui")]
@@ -690,7 +700,11 @@ impl FilePanels {
     fn ask_panel(&mut self, id: PickId, request: &PickRequest) {
         let folder = lock(&self.inner).last_folder.get(&request.purpose).cloned();
         let dialog = self.file_dialog(request, folder.as_deref());
-        self.dialogs.ask(dialog, id);
+        // In a sandbox the portal grants only the name its Save panel answers, so that panel shows the
+        // whole name, extension included: a name left alone is granted as it is, and a second panel
+        // opens only when the person edits the extension (see `finish`).
+        let hint = SaveHint { keeps_extension: request.kind == PickKind::Save && (self.sandboxed)(), filter: None };
+        self.dialogs.ask_save(dialog, hint, id);
     }
 
     /// Closes the open panel of a pick that was forgotten (a closed document's portal Save).
@@ -859,7 +873,7 @@ impl FilePanels {
         dialog.file_name = name.clone();
         let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked) };
         lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: None, bytes, asked_name: name });
-        self.dialogs.ask_save_again(dialog, hint, id);
+        self.dialogs.ask_save(dialog, hint, id);
     }
 
     /// Ends the pick whose replace question has been answered: the settled path on Replace,
@@ -1029,6 +1043,8 @@ pub(crate) mod service_tests {
     fn service_with(answers: Vec<Answer>) -> (FileService, FilePanels, Log) {
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
+        // Not the machine the tests run on: a test that wants the sandbox sets `sandboxed` itself.
+        panels.sandboxed = || false;
         let log: Log = Rc::default();
         let seen = log.clone();
         let mut answers = answers.into_iter();
@@ -1179,6 +1195,39 @@ pub(crate) mod service_tests {
         panels.pump(NONE);
         assert_eq!(answered(&service, id), Picked::Paths(vec![outside.join("poster.png")]));
         assert_eq!(log.borrow().len(), 1);
+    }
+
+    // In a sandbox the first Save panel shows the whole name, extension included, so a name left alone
+    // is granted as it is and no second panel opens; only an edited extension asks again.
+    #[trial]
+    fn a_sandboxed_save_panel_shows_the_whole_name_and_asks_again_only_for_an_edited_extension() {
+        let folder = PathBuf::from("/run/user/1000/doc/a1b2c3d4");
+        let (service, mut panels, log) = service_with(vec![Answer::Saved { path: folder.join("poster.png"), filter: Some(0) }]);
+        panels.sandboxed = || true;
+        let id = service.pick(PickRequest::save("export").file_name("poster.png").suggested_extension("png").filter("PNG", &["png"]));
+        panels.pump(NONE);
+        assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: Some(0) });
+        assert_eq!(log.borrow().len(), 1, "the name left alone needs no second panel");
+        assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { keeps_extension: true, filter: None });
+
+        // The extension edited to one no type lists gets the type's extension: asked again.
+        let (service, mut panels, log) = service_with(vec![
+            Answer::Saved { path: folder.join("poster.xyz"), filter: Some(0) },
+            Answer::Saved { path: folder.join("poster.xyz.png"), filter: Some(0) },
+        ]);
+        panels.sandboxed = || true;
+        let id = service.pick(PickRequest::save("export").file_name("poster.png").filter("PNG", &["png"]));
+        panels.pump(NONE);
+        assert_eq!(log.borrow().len(), 2);
+        assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.xyz.png"), file_type: Some(0) });
+
+        // An Open is not a Save: its dialog is shown as asked.
+        let (service, mut panels, log) = service_with(vec![Answer::Cancelled]);
+        panels.sandboxed = || true;
+        service.pick(PickRequest::open("import"));
+        panels.pump(NONE);
+        assert_eq!(log.borrow().len(), 1);
+        assert_eq!(panels.dialogs.hints_shown, vec![SaveHint::default()]);
     }
 
     // The name a second native panel was opened with settles only that panel's answer. When the

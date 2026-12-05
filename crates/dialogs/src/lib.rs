@@ -99,13 +99,13 @@ pub struct FileDialog {
     pub format_label: Option<String>,
 }
 
-/// How the portal's Save dialog shows a request the service asks again for a name the document
-/// portal did not grant ([`Dialogs::ask_save_again`]). The default shows a request as
+/// How the portal's Save dialog shows a request ([`Dialogs::ask_save`]): in a sandbox, and when the
+/// service asks again for a name the document portal did not grant. The default shows a request as
 /// [`FileDialog`] alone describes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SaveHint {
-    /// The dialog shows `file_name` with its extension instead of the stem: the portal grants only
-    /// that exact name.
+    /// The dialog shows `file_name` with its extension instead of the stem: the document portal
+    /// grants only the exact name the dialog answers.
     pub keeps_extension: bool,
     /// The filter the dialog starts on, the one picked in the panel before, instead of the first
     /// that lists the name's extension.
@@ -350,7 +350,7 @@ impl<T> Dialogs<T> {
     }
 
     /// Queues a Save dialog shown as `hint` says, like [`Self::ask`].
-    pub(crate) fn ask_save_again(&mut self, dialog: FileDialog, hint: SaveHint, then: T) {
+    pub(crate) fn ask_save(&mut self, dialog: FileDialog, hint: SaveHint, then: T) {
         self.push(Request::File(dialog), hint, then);
     }
 
