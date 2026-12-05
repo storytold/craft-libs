@@ -15,7 +15,7 @@ Fonts tab; the standalone app
 | `glyphs` | `ui` | `GlyphsPanel`: the character grid of a face with categories, zoom and Recently Used; the app supplies the glyphs through `GlyphSource`, which also reports when it is ready and when its faces change. Sizes are the `glyphs.*` tokens |
 | `missing` | `ui` | `document_fonts`, `missing_font_warnings` and `MissingFontsDialog`: which fonts a document names are not installed, and a replacement for each |
 | `axes` | `ui` | `read_axes`, `read_named_instances` and `AxisSliders`: a variable face's axes as sliders with a Style list of its named instances |
-| `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, class and feature filters, similar fonts, previews, style rows, the served families and the banner) |
+| `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, class, feature and Appearance filters, similar fonts, previews, style rows, the served families and the banner) |
 
 The stories (`patterns/font-picker/*`, `patterns/glyphs-panel/panel`, `patterns/missing-fonts-dialog/dialog`, `composites/axis-sliders/sliders`) use the two faces egui ships.
 
@@ -108,6 +108,16 @@ previews off it uses only those in the disk cache. Files come from each source's
 records, through jsDelivr (raw GitHub as the fallback), and each is checked against the index's
 size and sha256 before use. Previews stay in memory and are never installed. A source the user
 adds is an index at an https URL; its families are never curated.
+
+## Font picker filters
+
+`FontPicker::properties(true)` adds the Appearance filter: a dropdown each for weight, width, height, contrast, case
+and figures, under the toggle row in the `Toolbar` layout and behind an Appearance chip in the `Chips` layout.
+`FontFilters::properties` keeps the families that have every chosen property. Weight and width come from the
+scan's records of every face of the family. Height, contrast, case and figures are read from the outlines of the
+family's regular face the first time a list needs them, on the thread that lists, and cached for the catalog
+generation. A family whose regular face cannot be loaded or read is cached as unreadable for that generation, so it is
+left out while an outline property is chosen, and a rescan reads it again.
 
 ## Strings
 
