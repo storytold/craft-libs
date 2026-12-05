@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: one unsaved-changes dialog
+
+- `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
+  changes", standing Don't Save, Cancel, Save from the start edge on Windows, macOS and Linux. Other dialogs keep the
+  platform's order. Save is the default; Don't Save never has the focus first.
+- Revert asks Cancel, then Revert in the danger look. Cancel has the focus first and Enter answers nothing; Escape
+  answers Cancel. A programmatic OK still answers Revert (`CloseAnswer::DontSave`).
+- Shown without an `opened` binding, the question opens every time it is shown, so the next question after an answer
+  opens without an id of its own.
+- Removed the style knobs `document_wording`, `title`, `message`, `note`, `icon` and `dont_save_label`, and the words
+  `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
+  `craft_ui::dialog`.
+
+### craft-dwg
+
+- Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
+  unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
+  including table styles, proxy objects and text across DXF round trips.
+
+### Windowless root
+
+- Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
+  `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
+  and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs
@@ -12,6 +37,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The native header now uses format version 2. This pre-release format supersedes the earlier
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
+
+### mesh-ops
+
+- `Mesh::map_material_uvs` and `Mesh::map_material_uvs_with` now return `Result<()>` instead of `()`,
+  and callers must handle or propagate it; ignoring it is an `unused_must_use` warning. Before, they
+  never failed: an invalid mesh, a material that shares triangles with another material or a map
+  that returned a NaN UV was remapped anyway and could leave the mesh broken. Now they return
+  `GeomError::Invalid` and leave the mesh unchanged when `Mesh::validate` fails, `m` is not a
+  material of the mesh, a submesh starts or ends inside a triangle, another material also lists
+  one of the material's triangles, the remap could push a vertex index past `u32`, or the map
+  returns a non-finite UV. To migrate, add `?` (or handle the error) at each call; no crate in
+  this repository outside mesh-ops calls either function.
+- After a remap, the tangents of the material's vertices are computed again from the new UVs, so
+  a map that turns or mirrors the UVs no longer leaves tangents along the old U axis. A map that
+  leaves every UV as it was keeps the stored tangents, and other materials keep theirs. Where a
+  mirrored UV needs a split vertex, the copy is appended to the mesh, so the vertex count can grow
+  by more than the shared vertices the remap already duplicated.
+- `Mesh::uv_tiles` returns no tiles for a mesh without one UV per vertex, or with normals, tangents
+  or colors that are present but not one per vertex. Before, it listed tiles from the UVs it could
+  read. `Mesh::map_material_uvs` and `map_material_uvs_with` already return an error for such a
+  mesh, so callers that list tiles before a remap now see both agree.
 
 ## v0.1.0 — 2026-10-12
 
