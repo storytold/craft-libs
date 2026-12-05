@@ -9,6 +9,10 @@
 //! held OK ([`Reply::AfterHeldOk`]), or when a screenshot completes ([`Reply::Screenshot`], through
 //! [`crate::screenshot::Captures`]).
 //!
+//! Before the frame, the app can also take the synthetic input requests at the front of the queue
+//! with [`ControlChannel::next_request_if`] and [`crate::synthetic::is_input_method`]; their input
+//! then enters the frame about to run, which replies to them.
+//!
 //! Deadlines: a request still queued when its [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
@@ -216,6 +220,34 @@ impl ControlChannel {
     pub fn next_request(&mut self) -> Option<ControlRequest> {
         while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
             if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || !req.dispatch.start() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            return Some(req);
+        }
+        None
+    }
+
+    /// The request at the front of the queue when `wanted` takes it, claimed as [`Self::next_request`] claims it.
+    /// `None` when the queue is empty or the front request is not wanted: that request stays first, and
+    /// [`Self::next_request`] returns it next. An expired or abandoned request at the front is replied with
+    /// [`expired_error`] and skipped.
+    ///
+    /// Call it before the frame (eframe's `App::raw_input_hook`) with [`crate::synthetic::is_input_method`]: input a
+    /// request queues there enters the frame about to run, so its [`Reply::AfterInput`] goes out at the end of that
+    /// frame. Input queued from the logic phase enters the next frame, and a client that waits for each reply then
+    /// gets one request through every two frames.
+    pub fn next_request_if(&mut self, wanted: impl Fn(&ControlRequest) -> bool) -> Option<ControlRequest> {
+        while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
+            if req.deadline.is_some_and(|deadline| motion::now() >= deadline) {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            if !wanted(&req) {
+                self.held = Some(req);
+                return None;
+            }
+            if !req.dispatch.start() {
                 let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
                 continue;
             }
