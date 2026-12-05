@@ -281,7 +281,20 @@ impl Reader<'_> {
             let fx = craft_wordmodel::picfx::PicFx::from_vml(frac("gain").unwrap_or(1.0), frac("blacklevel").unwrap_or(0.0));
             let crop =
                 ["cropleft", "croptop", "cropright", "cropbottom"].map(|key| img.attr(key).and_then(vml_fraction).unwrap_or(0.0).clamp(0.0, 1.0));
-            return Some(InlineObject::Image { media, w, h, alt, float, crop, fx, ole: None });
+            return Some(InlineObject::Image {
+                media,
+                w,
+                h,
+                alt,
+                float,
+                crop,
+                fx,
+                ole: None,
+                stroke: None,
+                stroke_width: 0.0,
+                dash: Default::default(),
+                compound: Default::default(),
+            });
         }
         // The shapetype the shape is drawn from (its `type`, ECMA-376 Part 4 VML), when written in
         // the same picture: what the shape leaves out, it takes from there.
