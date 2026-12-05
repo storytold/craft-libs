@@ -80,10 +80,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and callers must handle or propagate it; ignoring it is an `unused_must_use` warning. Before, they
   never failed: an invalid mesh, a material that shares triangles with another material or a map
   that returned a NaN UV was remapped anyway and could leave the mesh broken. Now they return
-  `GeomError::Invalid` and leave the mesh unchanged when `Mesh::validate` fails, `m` is not a
-  material of the mesh, a submesh starts or ends inside a triangle, another material also lists
-  one of the material's triangles, the remap could push a vertex index past `u32`, or the map
-  returns a non-finite UV. To migrate, add `?` (or handle the error) at each call; no crate in
+  `GeomError::Invalid` and leave the mesh unchanged when `Mesh::validate` fails (a mesh without
+  normals or tangents is accepted), `m` is not a material of the mesh, a submesh starts or ends
+  inside a triangle, another material also lists one of the material's triangles, the remap could
+  push a vertex index past `u32`, or the map returns a non-finite UV. To migrate, add `?` (or handle the error) at each call; no crate in
   this repository outside mesh-ops calls either function.
 - After a remap, the tangents of the material's vertices are computed again from the new UVs, so
   a map that turns or mirrors the UVs no longer leaves tangents along the old U axis. A map that
@@ -92,6 +92,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   vertex is split and the copy is appended to the mesh, so the vertex count can grow
   by more than the shared vertices the remap already duplicated. Callers that keep per-vertex
   data beside the mesh must expect appended vertices and re-indexed triangles of the material.
+- `Mesh::uv_tiles` returns no tiles for a mesh without one UV per vertex, or with normals, tangents
+  or colors that are present but not one per vertex. Before, it listed tiles from the UVs it could
+  read. `Mesh::map_material_uvs` and `map_material_uvs_with` also return an error for such a mesh.
+  A mesh without normals, tangents or colors still lists its tiles, and a remap accepts it: copies
+  leave the absent arrays absent, and a mesh without tangents has none recomputed.
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
