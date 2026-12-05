@@ -1,4 +1,5 @@
-//! The offer's format boundary: the CF_HTML header.
+//! The offer's format boundary: the CF_HTML header, the flavours added beside arboard's and the
+//! padding after a block read back.
 
 use super::wrap_cf_html;
 
@@ -69,6 +70,90 @@ fn a_file_list_is_written_as_files() {
     // Text put first stays the write's shape even with files beside it.
     let flavors = [Flavor::text("names"), Flavor::files(&paths)];
     assert_eq!(Plan::new(&flavors, None).primary(), Some(Primary::Rich));
+}
+
+// A copy's SVG and PDF go beside its bitmap or text with their own bytes, and never decide the
+// shape of the write: a copy of only SVG and PDF has nothing for arboard to write.
+#[test]
+fn svg_and_pdf_go_beside_the_bitmap_or_text() {
+    use super::{Plan, Primary};
+    use crate::clipboard::types::{Flavor, PDF, SVG};
+
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
+    let pdf = b"%PDF-1.7\n".to_vec();
+    let flavors = [Flavor::new(SVG, svg.clone()), Flavor::new(PDF, pdf.clone()), Flavor::text("x")];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(plan.primary(), Some(Primary::Rich));
+    assert_eq!(plan.text.as_ref().map(|text| text.index), Some(2));
+    let encoded: Vec<(&str, &[u8])> = plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data)).collect();
+    assert_eq!(encoded, vec![(SVG, svg.as_slice()), (PDF, pdf.as_slice())]);
+
+    // The PDF given first still follows the SVG, and only the first of each type is taken.
+    let flavors = [Flavor::new(PDF, pdf.clone()), Flavor::new(SVG, svg.clone()), Flavor::new(SVG, b"<svg/>".to_vec())];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(plan.primary(), None);
+    let encoded: Vec<(&str, &[u8])> = plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data)).collect();
+    assert_eq!(encoded, vec![(SVG, svg.as_slice()), (PDF, pdf.as_slice())]);
+}
+
+// A clipboard block read back can be longer than what was written: the PNG ends at its IEND chunk
+// and the SVG at its last byte that is not NUL, so what this process wrote reads back unchanged.
+#[test]
+fn padding_after_a_png_or_svg_is_dropped() {
+    use super::trim_padding;
+    use crate::clipboard::types::{PNG, SVG, TEXT};
+
+    let chunk = |kind: &[u8], data: &[u8]| {
+        let mut out = u32::try_from(data.len()).expect("chunk length").to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[1, 2, 3, 4]);
+        out
+    };
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(chunk(b"IHDR", &[0; 13]));
+    png.extend(chunk(b"IDAT", &[0, 0, 0, 0]));
+    png.extend(chunk(b"IEND", &[]));
+    let mut padded = png.clone();
+    padded.extend_from_slice(&[0; 7]);
+    assert_eq!(trim_padding(PNG, padded), png);
+    assert_eq!(trim_padding(PNG, png.clone()), png, "a PNG with no padding is kept");
+
+    // A PNG whose chunks run past the bytes, or that is not a PNG, is kept whole.
+    let cut = png[..png.len() - 6].to_vec();
+    assert_eq!(trim_padding(PNG, cut.clone()), cut);
+    assert_eq!(trim_padding(PNG, vec![0; 16]), vec![0; 16]);
+
+    assert_eq!(trim_padding(SVG, b"<svg/>\0\0\0".to_vec()), b"<svg/>".to_vec());
+    assert_eq!(trim_padding(SVG, b"\0\0".to_vec()), Vec::<u8>::new());
+    // UTF-16LE markup keeps the NUL byte of its last character.
+    let utf16: Vec<u8> = "<svg/>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(trim_padding(SVG, utf16.clone()), utf16);
+    let mut padded = utf16.clone();
+    padded.extend_from_slice(&[0; 5]);
+    assert_eq!(trim_padding(SVG, padded), utf16);
+    let mut bom = vec![0xff, 0xfe];
+    bom.extend_from_slice(&utf16);
+    let mut padded = bom.clone();
+    padded.extend_from_slice(&[0; 4]);
+    assert_eq!(trim_padding(SVG, padded), bom);
+    assert_eq!(trim_padding(TEXT, b"a\0".to_vec()), b"a\0".to_vec(), "other types are kept");
+}
+
+// SVG, PDF and the encoded PNG on offer are found by their MIME types on Linux and the BSDs, as
+// a read takes them.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn svg_and_pdf_are_found_on_offer() {
+    use super::unix::offered_has;
+    use crate::clipboard::types::{PDF, PNG, SVG};
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let offered = names(&["TARGETS", "image/svg+xml", "UTF8_STRING"]);
+    assert!(offered_has(&offered, SVG));
+    assert!(!offered_has(&offered, PDF));
+    assert!(!offered_has(&offered, PNG));
+    assert!(offered_has(&names(&["application/pdf"]), PDF));
+    assert!(offered_has(&names(&["image/png"]), PNG));
 }
 
 /// Ported from WordCraft (#7317). An X11 property read is taken only when it came whole and within the cap: over the

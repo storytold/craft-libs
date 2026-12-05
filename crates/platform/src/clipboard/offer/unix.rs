@@ -2,7 +2,7 @@
 //!
 //! Wayland when `WAYLAND_DISPLAY` is set and the compositor has a data-control protocol, else
 //! X11: the order arboard picks its own backend in. On Wayland a write is one offer from
-//! `wl_clipboard_rs::copy` with the owner marker in it; on X11 arboard owns the selection, and
+//! `wl_clipboard_rs::copy` with SVG, PDF and the owner marker in it; on X11 arboard owns the selection, and
 //! ownership is the selection owner being the window arboard set.
 
 use std::io::Read;
@@ -11,7 +11,7 @@ use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
 use super::{Plan, Primary, arboard_write};
-use crate::clipboard::types::{BITMAP, ClipboardError, HTML, MATHML, PNG, RGBA8, RTF, TEXT, URI_LIST};
+use crate::clipboard::types::{BITMAP, ClipboardError, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
 /// The Wayland text type the copy's text goes under; wl-clipboard-rs serves the plain-text
 /// aliases from the first text type offered.
@@ -69,7 +69,9 @@ pub(super) fn offered_has(offered: &[String], mime: &str) -> bool {
         HTML => any(&[HTML]),
         RTF => rtf_target(offered).is_some(),
         MATHML => any(&[MATHML]),
-        BITMAP | RGBA8 => any(&[PNG]),
+        SVG => any(&[SVG]),
+        PDF => any(&[PDF]),
+        BITMAP | RGBA8 | PNG => any(&[PNG]),
         URI_LIST => any(&[URI_LIST]),
         _ => false,
     }
@@ -135,6 +137,8 @@ fn wayland_write(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<usize>, Clipboa
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
     let source = |mime: &str, data: Vec<u8>| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) };
     let mut sources: Vec<MimeSource> = parts.into_iter().map(|(_, mime, data)| source(mime, data)).collect();
+    // SVG and PDF go beside the bitmap or the text, after them.
+    sources.extend(plan.encoded.iter().map(|encoded| source(encoded.mime, encoded.data.to_vec())));
     sources.push(source(OWNER_MIME, owner.to_vec()));
     Options::new().copy_multi(sources).map_err(|error| ClipboardError::Other(error.to_string()))?;
     Ok(Some(first))
@@ -166,6 +170,22 @@ pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Clip
         Some(target) => x11::read(target, limit),
         None => Ok(None),
     }
+}
+
+/// The bytes of `mime` on offer. On X11 they are read by that target name; a copy from this
+/// process there holds only arboard's targets.
+pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if let Some(types) = wayland_types() {
+        if !types.iter().any(|offered| offered == mime) {
+            return Ok(None);
+        }
+        return wayland_read(mime, limit);
+    }
+    let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
+    if !offered.iter().any(|target| target == mime) {
+        return Ok(None);
+    }
+    x11::read(mime, limit)
 }
 
 pub(super) fn formats(state: &mut State) -> Vec<String> {

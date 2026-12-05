@@ -10,7 +10,7 @@ use super::offer;
 use super::types::{BITMAP, RGBA8};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-use super::types::{HTML, RTF, TEXT, URI_LIST};
+use super::types::{HTML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
@@ -278,6 +278,11 @@ impl ClipboardBackend for SystemClipboard {
                 TEXT => present(self.open()?.get().text(), true)?.map(|text| Flavor::text(&text)),
                 HTML => present(self.open()?.get().html(), true)?.map(|html| Flavor::new(HTML, html.into_bytes())),
                 RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
+                // The bytes as the clipboard holds them; `PNG` is the encoded picture a write put beside its
+                // bitmap, never a bitmap converted to PNG.
+                SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
+                PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
+                PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
                 BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
                 URI_LIST => {
                     let files = present(self.open()?.get().file_list(), false)?.filter(|files| !files.is_empty());

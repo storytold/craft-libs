@@ -2,10 +2,12 @@
 //!
 //! arboard writes the bitmap, or the HTML with its text, or the text, on every desktop platform.
 //! What it can't hold goes beside it where the platform lets a second writer add formats: on
-//! Windows and macOS RTF, MathML and (beside a bitmap) PNG and HTML, after arboard's write; on
-//! Wayland everything in one offer. On X11 arboard owns the selection and serves only its own
-//! targets, so a copy there carries text and HTML, or the bitmap, alone. Reading another
-//! program's RTF works on all four.
+//! Windows and macOS RTF, MathML, SVG, PDF (macOS only: Windows has no standard PDF format) and
+//! (beside a bitmap) PNG and HTML, after arboard's write; on Wayland everything in one offer. On
+//! X11 arboard owns the selection and serves only its own targets, so a copy there carries text
+//! and HTML, or the bitmap, alone. Reading another program's RTF, SVG and PDF works on all four
+//! (PDF except on Windows), and the PNG a write added beside its bitmap reads back on Windows,
+//! macOS and Wayland.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -27,7 +29,7 @@ use std::borrow::Cow;
 
 use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
-use super::types::{ClipboardError, ClipboardImage, Flavor, HTML, MATHML, PNG, RGBA8, RTF, TEXT, URI_LIST};
+use super::types::{ClipboardError, ClipboardImage, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
 /// The platform's offer state: the cached X11 `TARGETS` connection and the macOS change count recorded at a write.
 pub(super) struct Offer {
@@ -61,6 +63,15 @@ struct FileList {
     paths: Vec<std::path::PathBuf>,
 }
 
+/// The types a write adds as their own bytes beside arboard's bitmap or text: SVG markup and a PDF.
+const ENCODED: [&str; 2] = [SVG, PDF];
+
+/// One of a write's [`ENCODED`] flavours: its MIME type and bytes.
+struct Encoded<'a> {
+    mime: &'static str,
+    data: &'a [u8],
+}
+
 /// What a write puts on the clipboard: the first flavour of each kind among the caller's.
 struct Plan<'a> {
     text: Option<Part<'a>>,
@@ -69,6 +80,9 @@ struct Plan<'a> {
     mathml: Option<Part<'a>>,
     picture: Option<Picture<'a>>,
     files: Option<FileList>,
+    /// The first SVG and the first PDF, in [`ENCODED`]'s order. They go beside the bitmap or the
+    /// text and never decide the shape of the write.
+    encoded: Vec<Encoded<'a>>,
 }
 
 /// Which of a plan's shapes a write takes: arboard holds a bitmap, rich text or a file list, one of them.
@@ -103,7 +117,11 @@ impl<'a> Plan<'a> {
             let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&String::from_utf8_lossy(&flavor.data)))?;
             (!paths.is_empty()).then_some(FileList { index, paths })
         });
-        Self { text: part(TEXT), html: part(HTML), rtf: part(RTF), mathml: part(MATHML), picture, files }
+        let encoded = ENCODED
+            .into_iter()
+            .filter_map(|mime| flavors.iter().find(|flavor| flavor.mime == mime).map(|flavor| Encoded { mime, data: &flavor.data }))
+            .collect();
+        Self { text: part(TEXT), html: part(HTML), rtf: part(RTF), mathml: part(MATHML), picture, files, encoded }
     }
 
     /// The shape of the write: whichever of the bitmap, the HTML or text and the file list the caller put first.
@@ -178,6 +196,15 @@ pub(super) fn read_rtf(offer: &mut Offer, limit: u64) -> Result<Option<String>, 
     Ok(text.trim_start().starts_with("{\\rtf").then(|| text.to_owned()))
 }
 
+/// The clipboard's bytes of `mime` ([`SVG`], [`PDF`] or [`PNG`]), at most `limit` of them. `None` for any
+/// other type, and where the platform has no format for it (PDF on Windows).
+pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if !(ENCODED.contains(&mime) || mime == PNG) {
+        return Ok(None);
+    }
+    platform::encoded(&mut offer.state, mime, limit)
+}
+
 /// The MIME names of the formats on offer.
 pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
@@ -208,6 +235,54 @@ fn named_has(offered: &[String], mime: &str) -> bool {
         mime => mime,
     };
     offered.iter().any(|name| name == mime)
+}
+
+/// `bytes` of `mime` read from a clipboard block that may be longer than what was put in it: a PNG
+/// ends at its `IEND` chunk, and SVG markup at its last character that is not NUL. UTF-16LE markup
+/// (a byte order mark, or a NUL after its first byte) loses only whole NUL code units. A PNG whose
+/// chunks can't be followed to `IEND` is kept whole.
+#[cfg(any(windows, test))]
+fn trim_padding(mime: &str, mut bytes: Vec<u8>) -> Vec<u8> {
+    match mime {
+        PNG => {
+            if let Some(end) = png_end(&bytes) {
+                bytes.truncate(end);
+            }
+        }
+        SVG if bytes.starts_with(&[0xff, 0xfe]) || bytes.get(1) == Some(&0) => {
+            let end = bytes.as_chunks::<2>().0.iter().rposition(|unit| *unit != [0, 0]).map_or(0, |unit| 2 * unit + 2);
+            bytes.truncate(end);
+        }
+        SVG => {
+            let end = bytes.iter().rposition(|&byte| byte != 0).map_or(0, |at| at + 1);
+            bytes.truncate(end);
+        }
+        _ => {}
+    }
+    bytes
+}
+
+/// The length of the PNG at the start of `bytes`, through the CRC of its `IEND` chunk.
+#[cfg(any(windows, test))]
+fn png_end(bytes: &[u8]) -> Option<usize> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let mut at = SIGNATURE.len();
+    if !bytes.starts_with(SIGNATURE) {
+        return None;
+    }
+    loop {
+        let [l0, l1, l2, l3, kind @ ..] = <[u8; 8]>::try_from(bytes.get(at..at.checked_add(8)?)?).ok()?;
+        let len = usize::try_from(u32::from_be_bytes([l0, l1, l2, l3])).ok()?;
+        // Length, type, data and CRC.
+        let next = at.checked_add(12)?.checked_add(len)?;
+        if next > bytes.len() {
+            return None;
+        }
+        if &kind == b"IEND" {
+            return Some(next);
+        }
+        at = next;
+    }
 }
 
 /// `fragment` wrapped as a CF_HTML clipboard payload.
