@@ -166,12 +166,16 @@ pub struct VideoScopes<'a> {
     /// (`line.focus_weak`), as a ganged monitor's view outline does.
     #[prop]
     outline: Option<Tone>,
+    /// With a status, the scopes have nothing to scope (no sequence is open): the cells give way to this one line,
+    /// centred in the area in the no-data line's ink, as an editor's empty scopes panel shows it.
+    #[prop(into)]
+    status: Option<Label>,
 }
 
 impl<'a> VideoScopes<'a> {
     /// The scopes `shown`, named `label`, drawn from `frame`.
     pub fn new(label: impl Into<Label>, shown: &'a [VideoScope], frame: &'a VideoScopeFrame<'a>) -> Self {
-        Self { label: label.into(), shown, frame, automation_key: None, outline: None }
+        Self { label: label.into(), shown, frame, automation_key: None, outline: None, status: None }
     }
 
     /// Shows the scopes.
@@ -193,6 +197,14 @@ impl<'a> VideoScopes<'a> {
                 let look = Env::of(ui).get::<ScopeCells>();
                 let cells = cells_with_inset(cx.rect, self.shown.len(), Env::of(ui).tokens.space.gap.tight);
                 let mut hdr = matches!(self.frame.scale, LevelScale::Nits { .. });
+                if let Some(status) = &self.status {
+                    // One field with the status, no cells and no captions.
+                    if look == ScopeCells::Plot {
+                        let _ = ScopeWell { common: Common::new() }.show_at(ui, cx.rect);
+                    }
+                    no_data(ui, look, status, cx.rect);
+                    return;
+                }
                 if self.shown.is_empty() {
                     Text::new(words.no_scopes.clone()).show(ui);
                 }
