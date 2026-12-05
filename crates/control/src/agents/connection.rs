@@ -2,7 +2,7 @@
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -62,8 +62,9 @@ pub fn write_connection(dir: &Path, c: &Connection) -> std::io::Result<()> {
 /// Publishes `c` in `dir` (created if missing) only if the connection file is absent.
 /// Returns `true` when published and `false` when the destination already exists.
 /// The file is staged beside the destination and hard-linked into place. On a volume without hard
-/// links (exFAT, for example) it is created in place with create-new instead, which still never
-/// replaces an existing file.
+/// links (exFAT, for example) an empty file is created at the destination with create-new, which
+/// never replaces an existing file, and the staged file is then renamed over it. A reader sees no
+/// file, an empty one (no connection) or the whole connection, never part of one.
 pub fn publish_connection_if_absent(dir: &Path, c: &Connection) -> std::io::Result<bool> {
     publish_if_absent_with(dir, c, |from, to| std::fs::hard_link(from, to))
 }
@@ -75,16 +76,15 @@ fn publish_if_absent_with(dir: &Path, c: &Connection, link: impl Fn(&Path, &Path
     let text = serde_json::to_string_pretty(c).map_err(|e| io_error(&path, e))?;
     let temp = dir.join(craft_atomic::temp_name(CONNECTION_FILE));
     craft_atomic::write_new(&temp, text.as_bytes()).map_err(|e| io_error(&temp, e))?;
-    let published = link(&temp, &path);
-    let _ = std::fs::remove_file(&temp);
-    let published = match published {
+    let published = match link(&temp, &path) {
         // Any entry at the path, a dangling link included, counts as a published file.
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&path).is_ok() => {
             Err(std::io::ErrorKind::AlreadyExists.into())
         }
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => craft_atomic::write_new(&path, text.as_bytes()),
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => claim_then_rename(&temp, &path),
         other => other,
     };
+    let _ = std::fs::remove_file(&temp);
     match published {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -92,13 +92,50 @@ fn publish_if_absent_with(dir: &Path, c: &Connection, link: impl Fn(&Path, &Path
     }
 }
 
+/// Creates an empty file at `path` with create-new, then renames `staged` over it. The empty file
+/// is removed again when the rename fails and it is still empty.
+fn claim_then_rename(staged: &Path, path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    // A window that started meanwhile writes its connection over the empty file; that one is kept.
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(staged, path).inspect_err(|_| {
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
+            let _ = std::fs::remove_file(path);
+        }
+    })
+}
+
+/// How long an empty connection file counts as one being published ([`claim_then_rename`]).
+const PUBLISHING: Duration = Duration::from_secs(5);
+
+/// Whether the connection file at `path` is empty and its modification time is less than
+/// [`PUBLISHING`] from `now`.
+fn being_published(path: &Path, now: SystemTime) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_file()
+            && meta.len() == 0
+            && meta.modified().is_ok_and(|m| now.duration_since(m).or_else(|_| m.duration_since(now)).is_ok_and(|gap| gap < PUBLISHING))
+    })
+}
+
 /// Replaces a connection file in `dir` that does not read as a connection (another version,
 /// damaged) with `c`. The file is first renamed aside, so a connection another instance publishes
 /// in the meantime is not overwritten: one found aside is put back, and `c` is published only if
 /// the destination is still absent. A connection found aside whose port no longer answers (its
-/// window closed meanwhile) is dropped. Returns whether `c` was published.
+/// window closed meanwhile) is dropped. An empty file created in the last 5 seconds is another
+/// instance publishing without hard links, and is left alone. Returns whether `c` was published.
 pub fn replace_unreadable_connection(dir: &Path, c: &Connection) -> std::io::Result<bool> {
+    replace_unreadable_at(dir, c, SystemTime::now())
+}
+
+/// [`replace_unreadable_connection`] with `now` as the current time.
+fn replace_unreadable_at(dir: &Path, c: &Connection, now: SystemTime) -> std::io::Result<bool> {
     let path = dir.join(CONNECTION_FILE);
+    if being_published(&path, now) {
+        return Ok(false);
+    }
     let aside = dir.join(craft_atomic::temp_name(CONNECTION_FILE));
     match std::fs::rename(&path, &aside) {
         Ok(()) => {}
@@ -237,6 +274,22 @@ mod tests {
         assert!(replace_unreadable_connection(dir.path(), &mine).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "temporary files are removed");
+    }
+
+    /// A new empty connection file is another instance publishing without hard links: it is left
+    /// for that instance to fill. An empty file older than that is replaced.
+    #[test]
+    fn replacing_leaves_a_connection_being_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONNECTION_FILE);
+        let mine = Connection::new(7878, dir.path().join(TOKEN_FILE), "mine");
+        std::fs::File::create(&path).unwrap();
+        let created = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(!replace_unreadable_at(dir.path(), &mine, created + PUBLISHING / 2).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"", "the empty file is left in place");
+
+        assert!(replace_unreadable_at(dir.path(), &mine, created + PUBLISHING * 2).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(mine));
     }
 
     /// Without hard links, a dangling link at the connection path counts as a published file and

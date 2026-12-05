@@ -410,6 +410,34 @@ fn recovery_requires_the_listeners_token_and_keeps_the_problem_across_folder_cha
     assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, first_port);
 }
 
+/// Recovery checks the token file's permissions again only after the file changes: publishing the
+/// open window again with the token file unchanged starts no permission check.
+#[trial]
+fn recovery_checks_an_unchanged_token_file_once() {
+    let dir = temp_dir("link-recovery-check");
+    let host = host();
+    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    let port = link.status().port.expect("listening");
+    for _ in 0..3 {
+        std::fs::remove_file(dir.path().join(CONNECTION_FILE)).unwrap();
+        link.sync(Some(&on(0)), &host);
+        assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, port);
+    }
+    assert_eq!(link.token_checks(), 0, "the token file the start checked is not checked again");
+
+    let token_file = dir.path().join(TOKEN_FILE);
+    let token = std::fs::read_to_string(&token_file).unwrap();
+    std::fs::remove_file(&token_file).unwrap();
+    write_private(&token_file, format!("{}\n\n", token.trim()).as_bytes());
+    for _ in 0..3 {
+        std::fs::remove_file(dir.path().join(CONNECTION_FILE)).unwrap();
+        link.sync(Some(&on(0)), &host);
+        assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, port);
+    }
+    assert_eq!(link.token_checks(), 1, "a changed token file is checked once");
+}
+
 /// Creates `path` holding `bytes`, readable by its owner only, as the app creates a token file.
 fn write_private(path: &std::path::Path, bytes: &[u8]) {
     #[cfg(windows)]

@@ -135,6 +135,13 @@ pub struct AgentLink {
     /// cleared once a start succeeds or the settings change. On Windows the check starts `whoami` and PowerShell (`owner_only`), about 300 ms
     /// on the UI thread, which every retry of a taken port would otherwise pay again.
     checked_token: Option<String>,
+    /// The token file as the last check that accepted it found it. Recovery ([`Self::republish`])
+    /// checks the file's permissions again only when its size, time, mode or attributes, or
+    /// contents differ, so the UI thread does not start `whoami` and PowerShell every [`RETRY`].
+    /// On Windows a change to the file's access list alone is checked at the next start.
+    token_verified: Option<TokenStamp>,
+    /// How many times recovery checked the token file's permissions, for tests.
+    token_checks: u32,
     /// When [`Self::sync`] next checks that the connection file still exists while the server runs.
     check_at: Option<Instant>,
     status: AgentLinkStatus,
@@ -159,9 +166,17 @@ impl AgentLink {
             retry_at: None,
             retry: RETRY,
             checked_token: None,
+            token_verified: None,
+            token_checks: 0,
             check_at: None,
             status: AgentLinkStatus::default(),
         }
+    }
+
+    /// How many times recovery has checked the token file's permissions.
+    #[doc(hidden)]
+    pub fn token_checks(&self) -> u32 {
+        self.token_checks
     }
 
     /// The server `--control` started: the status names its port and the launch options, and
@@ -282,6 +297,9 @@ impl AgentLink {
         let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
         write_connection(dir, &connection).map_err(|e| LinkProblem::Publish(e.to_string()))?;
         self.checked_token = None;
+        // The start just checked this token file; recovery checks it again only once it changes.
+        self.token_verified =
+            token_stamp(&dir.join(TOKEN_FILE)).filter(|stamp| String::from_utf8_lossy(&stamp.bytes).trim().to_ascii_lowercase() == running.token);
         Ok((running, requests))
     }
 
@@ -306,11 +324,18 @@ impl AgentLink {
             Ok(Some(_)) => Ok(()),
             Ok(None) => {
                 let token_file = running.dir.join(TOKEN_FILE);
-                // Read and checked as a client reads it: a regular file of at most 4 KiB holding a valid token.
-                crate::security::read_token_file(&token_file).map_err(|e| std::io::Error::other(e.to_string())).and_then(|token| {
-                    if token.to_ascii_lowercase() != running.token {
-                        return Err(std::io::Error::other("the token file no longer matches the running server"));
+                let stamp = token_stamp(&token_file);
+                let verdict = match (&stamp, &self.token_verified) {
+                    (Some(found), Some(checked)) if found == checked => Ok(()),
+                    _ => {
+                        self.token_checks += 1;
+                        let verdict = check_token(&token_file, &running.token);
+                        // Only a file that passed is remembered: one refused is checked again, so fixing it is seen.
+                        self.token_verified = stamp.filter(|_| verdict.is_ok());
+                        verdict
                     }
+                };
+                verdict.map_err(std::io::Error::other).and_then(|()| {
                     let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
                     let published = publish_connection_if_absent(&running.dir, &connection)?
                         // A file that does not read as a connection (another version, damaged) is replaced, and one
@@ -348,6 +373,53 @@ impl AgentLink {
     pub fn note(&mut self, problem: LinkProblem) {
         self.status.problem = Some(problem);
     }
+}
+
+/// A token file's size, modification time, permissions (the Unix mode, or the Windows file
+/// attributes) and contents, read without starting a process. A change to a Windows access list
+/// alone does not change it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TokenStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    permissions: u32,
+    bytes: Vec<u8>,
+}
+
+/// The largest token file [`token_stamp`] reads, as a client reads one.
+const TOKEN_STAMP_MAX_BYTES: u64 = 4096;
+
+/// The stamp of the regular file at `path` of at most 4 KiB, or `None`.
+fn token_stamp(path: &Path) -> Option<TokenStamp> {
+    use std::io::Read;
+    // Before opening: opening a FIFO for reading blocks until something writes to it.
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() <= TOKEN_STAMP_MAX_BYTES)?;
+    let mut bytes = Vec::new();
+    file.take(TOKEN_STAMP_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > TOKEN_STAMP_MAX_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    let permissions = std::os::unix::fs::MetadataExt::mode(&meta);
+    #[cfg(windows)]
+    let permissions = std::os::windows::fs::MetadataExt::file_attributes(&meta);
+    #[cfg(not(any(unix, windows)))]
+    let permissions = u32::from(meta.permissions().readonly());
+    Some(TokenStamp { len: meta.len(), modified: meta.modified().ok(), permissions, bytes })
+}
+
+/// Reads and checks `token_file` as a client reads it (a regular file of at most 4 KiB holding a
+/// valid token, open to its owner only) and compares the token with `expected`.
+fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
+    let token = security::read_token_file(token_file).map_err(|e| e.to_string())?;
+    if token.to_ascii_lowercase() != expected {
+        return Err("the token file no longer matches the running server".into());
+    }
+    Ok(())
 }
 
 /// The token in `token_file`, created when missing. A regular file the check refuses (one an
