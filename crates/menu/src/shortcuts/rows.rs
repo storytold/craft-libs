@@ -129,6 +129,9 @@ pub(crate) struct Built {
     pub clashes: usize,
     /// Shadow pairs in the whole keymap, shown as an information line.
     pub shadows: usize,
+    /// The area shown is an app's own entry that lists no catalog entry at all, whatever the query and filter: its
+    /// empty table says the category has no commands yet rather than that the search found nothing.
+    pub category_empty: bool,
 }
 
 impl Built {
@@ -215,12 +218,13 @@ fn listed<'k>(keymap: &'k Keymap, options: &Options) -> impl Iterator<Item = &'k
     keymap.catalog().iter().filter(move |b| visible.is_none_or(|f| f(b)))
 }
 
-/// The Show entries, in catalog order, leaving out areas with no rows; with [`Options::own_areas`], only the app's own
+/// The Show entries, in catalog order, leaving out areas with no rows; with [`Options::keep_empty_areas`], an app's
+/// own entry stays in its declared order even when it lists nothing. With [`Options::own_areas`], only the app's own
 /// entries and Fixed Keys.
 pub(crate) fn areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEntry> {
     let mut out = if options.own_areas { Vec::new() } else { built_in_areas(keymap, options, text) };
     let catalog = listed(keymap, options);
-    for a in options.areas.iter().filter(|a| catalog.clone().any(a.rows)) {
+    for a in options.areas.iter().filter(|a| options.keep_empty_areas || catalog.clone().any(a.rows)) {
         out.push(AreaEntry { id: AreaId::App(a.id), label: text.segment(a.label).into_owned() });
     }
     if !options.fixed.is_empty() {
@@ -394,6 +398,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         build_fixed(keymap, options, text, view, &query, &mut built);
         return built;
     }
+    // An app's own entry that lists no catalog entry at all: its empty table says the category has none yet, which a
+    // query that finds nothing does not. A built-in entry with no rows keeps today's message.
+    built.category_empty = matches!(view.area, AreaId::App(_)) && !listed(keymap, options).any(|b| in_area(view.area, b, options));
 
     let bindings: Vec<Vec<Binding>> = catalog.iter().map(|b| keymap.bindings(&b.command)).collect();
     // How many tools of a group hold each effective trigger. A hold has no repeated press to cycle with, so holds

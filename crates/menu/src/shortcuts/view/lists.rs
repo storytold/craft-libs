@@ -95,11 +95,13 @@ fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let at = state.selected.as_ref().and_then(|selected| commands.iter().position(|command| command == selected));
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
     let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    // A category of the app's own that holds no command says so; a search that found nothing says that instead.
+    let empty = if state.lines(env).category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let out = List::<usize>::new(words.commands.clone())
         .id_salt("commands")
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selection))
-        .empty(words.no_matching_commands.clone())
+        .empty(empty)
         .rows_stamp(stamp)
         .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
     for event in out.events {
