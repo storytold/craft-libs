@@ -8,7 +8,8 @@
 //!
 //! Files: `mod.rs` the workspace, `source.rs` the app's side, `filmstrip.rs` the raw tiles, `commands.rs` the keys,
 //! `words.rs` the words of the workspace and of the components below, `controls.rs` the panel, `mixer.rs` the Color
-//! Mixer, `scopes.rs` the scope strips, `preview.rs` the samplers' readouts and the clipping overlay.
+//! Mixer, `scopes.rs` the scope strips, `preview.rs` the samplers' readouts and the clipping overlay,
+//! `white_balance.rs` the White Balance tool.
 //!
 //! [`FullWindowWorkspace`]: craft_ui::dialog::FullWindowWorkspace
 
@@ -21,6 +22,7 @@ pub(crate) mod scopes;
 mod source;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod white_balance;
 mod words;
 
 use std::cell::RefCell;
@@ -34,7 +36,7 @@ use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, Sam
 use craft_host::target::WindowChrome;
 use craft_theme::TypeRole;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Pattern, Politeness, Remember as _, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
@@ -55,7 +57,8 @@ pub use commands::RawDevelopCommands;
 pub use controls::{RawDevelopPanel, RawDevelopPanelOutput};
 pub use filmstrip::{RawFilmItem, RawFilmstrip};
 pub use scopes::{RawFloatingScope, RawScopeStrip, RawScopeStripOutput};
-pub use source::{RawDevelopSource, RawPreviewRequest};
+pub use source::{RawDevelopSource, RawNeutral, RawNeutralRefusal, RawPreviewRequest};
+use white_balance::{Spot, WhiteBalanceTool};
 pub use words::RawDevelopWords;
 
 pub use crate::raw::Demosaic;
@@ -214,6 +217,7 @@ enum RawTool {
     Hand,
     Zoom,
     Sampler,
+    WhiteBalance,
 }
 
 /// What a footer button does.
@@ -235,12 +239,16 @@ enum Action {
     Show(usize),
     /// An undo or redo.
     Step(Step),
+    /// A click of the White Balance tool.
+    Neutral(Spot),
+    /// The White Balance tool's button: on picks the tool, off goes back to the Hand tool.
+    Tool(RawTool),
 }
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
 ///
-/// Keys: Y shows the picture before the settings while held; S, H and Z pick the Color Sampler, Hand and Zoom tools; U
-/// and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK; Esc Cancel.
+/// Keys: Y shows the picture before the settings while held; S, I, H and Z pick the Color Sampler, White Balance,
+/// Hand and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK; Esc Cancel.
 ///
 /// A pass applies only its own input: the edits, steps and picks it reports come from that pass's events, and what the
 /// automation surface queued (`set_json_field`) is reported once, by the first pass that runs after it.
@@ -274,6 +282,12 @@ pub struct RawDevelopWorkspace {
     samplers: ColorSamplers,
     sampler_tool: ColorSamplerTool,
     sampler_cache: SamplerCache,
+    white_balance_tool: WhiteBalanceTool,
+    /// What the last click of the White Balance tool came to: shown in the status line until the settings or the
+    /// tool change.
+    white_balance_note: Option<Label>,
+    /// The last spot the White Balance tool set the white balance from, and whether it reached the neutral.
+    white_balance_spot: Option<([f64; 2], bool)>,
     /// The Alt-drag of Exposure, Whites or Blacks that shows the clipping overlay while it lasts.
     diagnostic: Option<ClippingDiagnostic>,
     status: Option<Label>,
@@ -311,6 +325,9 @@ impl RawDevelopWorkspace {
             samplers: ColorSamplers::new(),
             sampler_tool: ColorSamplerTool::new(),
             sampler_cache: SamplerCache::default(),
+            white_balance_tool: WhiteBalanceTool::default(),
+            white_balance_note: None,
+            white_balance_spot: None,
             diagnostic: None,
             status: None,
             last_done: None,
@@ -340,6 +357,8 @@ impl RawDevelopWorkspace {
         self.demosaic = demosaic;
         self.current = current;
         self.diagnostic = None;
+        self.white_balance_note = None;
+        self.white_balance_spot = None;
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -364,6 +383,7 @@ impl RawDevelopWorkspace {
         let event = EditEvent::set(Mixed::Same(self.settings.clone()), next.clone(), name, None);
         self.history.record(&event);
         self.settings = next;
+        self.white_balance_note = None;
         self.queued.push(RawDevelopEvent::Settings(Box::new(event)));
         true
     }
@@ -371,6 +391,7 @@ impl RawDevelopWorkspace {
     /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says.
     fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool) -> RawDevelopEvent {
         self.history.record(&event);
+        self.white_balance_note = None;
         match &event {
             EditEvent::Update { value, .. } => {
                 self.diagnostic = alt.then(|| diagnostic_of(&self.settings, value)).flatten().or(self.diagnostic);
@@ -398,6 +419,7 @@ impl RawDevelopWorkspace {
             return None;
         }
         self.diagnostic = None;
+        self.white_balance_note = None;
         let event = EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None);
         Some(RawDevelopEvent::Settings(Box::new(event)))
     }
@@ -432,7 +454,49 @@ impl RawDevelopWorkspace {
                 let mut pass = self.sampler_tool.pass(&self.samplers, size);
                 let _ = ToolHost::new().cancel(ctx, canvas, &mut pass, reason);
             }
+            RawTool::WhiteBalance => {
+                let _ = ToolHost::new().cancel(ctx, canvas, &mut self.white_balance_tool, reason);
+            }
         }
+    }
+
+    /// Makes `tool` the canvas's tool, ending the gesture the tool before it holds.
+    fn pick_tool(&mut self, ctx: &Context, tool: RawTool) {
+        self.end_gesture(ctx, CancelReason::Removed);
+        if tool != self.tool {
+            self.white_balance_note = None;
+        }
+        self.tool = tool;
+    }
+
+    /// A click of the White Balance tool on `spot`: the settings the source answers become one history step, and
+    /// the status line says what the click came to. The refusal's message when the spot gives no white balance.
+    fn set_neutral(&mut self, ctx: &Context, source: &dyn RawDevelopSource, spot: Spot) -> Result<(), Label> {
+        let words = Env::of_root(ctx).words::<RawDevelopWords>();
+        let inside = (0.0..f64::from(self.size.width)).contains(&spot.at[0]) && (0.0..f64::from(self.size.height)).contains(&spot.at[1]);
+        let answer = if inside { source.neutral_at(spot.at, spot.side, &self.settings) } else { Err(RawNeutralRefusal::Outside) };
+        let outcome = match answer {
+            Ok(neutral) => {
+                let (temperature, tint) = (neutral.settings.temperature.to_string(), neutral.settings.tint.to_string());
+                let fill = [("temperature", temperature.as_str()), ("tint", tint.as_str())];
+                let note = if neutral.reached { words.white_balance_set.fill(&fill) } else { words.white_balance_partial.fill(&fill) };
+                self.diagnostic = None;
+                self.apply(neutral.settings, Arc::from(words.white_balance.as_str()));
+                self.white_balance_spot = Some((spot.at, neutral.reached));
+                Ok(Label::from(note))
+            }
+            Err(RawNeutralRefusal::Clipped) => Err(words.white_balance_clipped.clone()),
+            Err(RawNeutralRefusal::Dark) => Err(words.white_balance_dark.clone()),
+            Err(RawNeutralRefusal::Outside) => Err(words.white_balance_outside.clone()),
+            Err(_) => Err(words.white_balance_unsupported.clone()),
+        };
+        // The click is on the canvas and the change is in the Settings column: say it.
+        let note = match &outcome {
+            Ok(note) | Err(note) => note.clone(),
+        };
+        announce(ctx, note.as_str(), Politeness::Polite);
+        self.white_balance_note = Some(note);
+        outcome.map(|_| ())
     }
 
     /// Applies what the Color Sampler tool asked for to the points.
@@ -587,7 +651,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         });
                         actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     }
-                    let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
+                    let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()))
+                        .white_balance_tool(w.tool == RawTool::WhiteBalance);
                     if let Some(demosaic) = demosaic {
                         panel = panel.demosaic(demosaic);
                     }
@@ -596,6 +661,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     queued.extend(out.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     if out.auto {
                         queued.push(Action::Auto);
+                    }
+                    if let Some(on) = out.white_balance_tool {
+                        queued.push(Action::Tool(if on { RawTool::WhiteBalance } else { RawTool::Hand }));
                     }
                     if let Some(next) = out.demosaic {
                         w.demosaic = Some(next);
@@ -619,18 +687,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     match (command, fired.phase) {
                         (RawDevelopCommands::Before, FirePhase::Press) => w.before = true,
                         (RawDevelopCommands::Before, FirePhase::Release) => w.before = false,
-                        (RawDevelopCommands::SamplerTool, FirePhase::Press) => {
-                            w.end_gesture(&ctx, CancelReason::Removed);
-                            w.tool = RawTool::Sampler;
-                        }
-                        (RawDevelopCommands::Hand, FirePhase::Press) => {
-                            w.end_gesture(&ctx, CancelReason::Removed);
-                            w.tool = RawTool::Hand;
-                        }
-                        (RawDevelopCommands::Zoom, FirePhase::Press) => {
-                            w.end_gesture(&ctx, CancelReason::Removed);
-                            w.tool = RawTool::Zoom;
-                        }
+                        (RawDevelopCommands::SamplerTool, FirePhase::Press) => w.pick_tool(&ctx, RawTool::Sampler),
+                        (RawDevelopCommands::WhiteBalanceTool, FirePhase::Press) => w.pick_tool(&ctx, RawTool::WhiteBalance),
+                        (RawDevelopCommands::Hand, FirePhase::Press) => w.pick_tool(&ctx, RawTool::Hand),
+                        (RawDevelopCommands::Zoom, FirePhase::Press) => w.pick_tool(&ctx, RawTool::Zoom),
                         _ => {}
                     }
                 }
@@ -644,7 +704,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     w.last_done = Some((done.timing, done.backend.clone()));
                 }
                 let progress = FullWindowStatus::of(&status).progress();
-                let note: Option<Label> = w.status.clone().or_else(|| {
+                let note: Option<Label> = w.status.clone().or_else(|| w.white_balance_note.clone()).or_else(|| {
                     w.last_done.as_ref().map(|(timing, backend)| {
                         let milliseconds = timing.as_millis().to_string();
                         match backend {
@@ -749,6 +809,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     let mut pass = w.sampler_tool.pass(&w.samplers, size);
                                     canvas.tool(&mut pass).show(ui)
                                 }
+                                RawTool::WhiteBalance => canvas.tool(&mut w.white_balance_tool).show(ui),
                             };
                             canvas_id = Some(out.response.id);
                             hover = out.hover.map(|point| [point.x, point.y]);
@@ -759,6 +820,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 w.canvas = canvas_id;
                 w.hover = hover;
                 w.take_sampler_events();
+                actions.borrow_mut().extend(w.white_balance_tool.take_spots().into_iter().map(Action::Neutral));
                 if let Some(index) = picked {
                     actions.borrow_mut().push(Action::Show(index));
                 }
@@ -796,7 +858,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Edit(event) => events.push(self.take_edit(*event, alt)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
+                // Stepped above, before the pass's other actions.
                 Action::Step(_) => {}
+                // A refused spot changes nothing; its message is in the status line.
+                Action::Neutral(spot) => {
+                    let _ = self.set_neutral(&ctx, source, spot);
+                }
+                Action::Tool(tool) => self.pick_tool(&ctx, tool),
             }
         }
         events.append(&mut self.queued);
@@ -833,6 +901,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             let lab = scope.lab_readouts;
             map.insert("scope".to_owned(), serde_json::to_value(scope).unwrap_or(serde_json::Value::Null));
             let read = |at: [f64; 2]| preview::readout_json(source, at, self.before, lab);
+            map.insert("whiteBalanceTool".to_owned(), serde_json::Value::Bool(self.tool == RawTool::WhiteBalance));
+            let spot = self.white_balance_spot.map(|(at, reached)| serde_json::json!({ "at": at, "neutral": reached }));
+            map.insert("whiteBalanceSpot".to_owned(), spot.unwrap_or(serde_json::Value::Null));
             map.insert("pointerReadout".to_owned(), self.hover.map_or(serde_json::Value::Null, read));
             map.insert("samplerReadouts".to_owned(), self.samplers.points().iter().copied().map(read).collect());
         }
@@ -885,6 +956,19 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "view" => self.set_view(&value),
+            "whiteBalanceTool" => {
+                let tool = if flag(field, &value)? { RawTool::WhiteBalance } else { RawTool::Hand };
+                self.pick_tool(ctx, tool);
+                Ok(())
+            }
+            // The White Balance tool's click, at a point in document pixels.
+            "whiteBalanceAt" => {
+                let at: [f64; 2] = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                if !at.iter().all(|v| v.is_finite()) {
+                    return Err(FieldRefusal::Rejects(&value).message(field));
+                }
+                self.set_neutral(ctx, source, Spot { at, side: white_balance::DEFAULT_SIDE }).map_err(|refusal| refusal.as_str().to_owned())
+            }
             "scope" => {
                 let settings: ScopeSettings = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.scope.get_or_insert_with(ScopePanelState::default).settings = settings;
