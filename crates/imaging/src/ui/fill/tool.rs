@@ -71,6 +71,19 @@ impl FillToolOptions {
     /// Expand and Contract's amount when the workspace opens, in pixels (PhotoCraft `caf_ui/lifecycle.rs:30`).
     pub const GROW_BY: f64 = 3.0;
 
+    /// Advances the current tool's options without changing the workspace history.
+    pub(super) fn cycle_mode(&mut self, tool: FillTool) {
+        match tool {
+            FillTool::SamplingBrush => self.brush_add = !self.brush_add,
+            FillTool::Lasso => {
+                let operations = SelectionOperation::ALL;
+                let current = operations.iter().position(|op| *op == self.lasso).unwrap_or(operations.len() - 1);
+                self.lasso = operations[(current + 1) % operations.len()];
+            }
+            FillTool::Hand | FillTool::Zoom => {}
+        }
+    }
+
     /// The mode of a stroke pressed with the bar at `brush_add`: Alt reverses it.
     ///
     /// The brush takes the primary button always and the secondary while Alt is held

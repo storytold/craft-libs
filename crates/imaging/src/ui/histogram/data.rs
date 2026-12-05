@@ -26,6 +26,8 @@ pub enum ChannelColor {
     Magenta,
     /// `data.yellow`, also Lab b.
     Yellow,
+    /// `accent.solid`: the one curve of a value that is no colour channel (a node parameter's curve).
+    Accent,
 }
 
 /// `rgba` as the colour egui paints.
@@ -36,7 +38,7 @@ pub(super) fn color32(rgba: Rgba) -> Color32 {
 
 impl ChannelColor {
     /// Every channel colour, in declaration order.
-    pub const ALL: [ChannelColor; 7] = [
+    pub const ALL: [ChannelColor; 8] = [
         ChannelColor::Neutral,
         ChannelColor::Red,
         ChannelColor::Green,
@@ -44,6 +46,7 @@ impl ChannelColor {
         ChannelColor::Cyan,
         ChannelColor::Magenta,
         ChannelColor::Yellow,
+        ChannelColor::Accent,
     ];
 
     /// The channel's data token: `data.luma` for a neutral channel.
@@ -57,6 +60,7 @@ impl ChannelColor {
             ChannelColor::Cyan => data.cyan,
             ChannelColor::Magenta => data.magenta,
             ChannelColor::Yellow => data.yellow,
+            ChannelColor::Accent => cx.tokens.color.accent.solid,
         }
     }
 
@@ -92,6 +96,7 @@ impl ChannelColor {
             ChannelColor::Cyan => "cyan",
             ChannelColor::Magenta => "magenta",
             ChannelColor::Yellow => "yellow",
+            ChannelColor::Accent => "accent",
         }
     }
 }
@@ -106,6 +111,8 @@ pub enum HistogramScale {
     Peak,
     /// Camera Raw's: the 95th-percentile column at two thirds of the height; taller spikes run off the top.
     Typical,
+    /// The square root of the [`Peak`](HistogramScale::Peak) heights, which lifts the small bins.
+    Sqrt,
 }
 
 /// How a [`HistogramData`] is drawn by [`paint_bins`](super::paint_bins).

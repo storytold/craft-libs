@@ -365,6 +365,8 @@ pub use craft_silhouette_studio as silhouette_studio;
 pub use craft_sketch as sketch;
 #[cfg(feature = "smime")]
 pub use craft_smime as smime;
+#[cfg(feature = "snappy")]
+pub use craft_snappy as snappy;
 #[cfg(feature = "sniff")]
 pub use craft_sniff as sniff;
 #[cfg(feature = "sourcemap")]
@@ -385,6 +387,8 @@ pub use craft_suite_account as suite_account;
 pub use craft_svg as svg;
 #[cfg(feature = "table")]
 pub use craft_table as table;
+#[cfg(feature = "tablet")]
+pub use craft_tablet as tablet;
 #[cfg(feature = "tar")]
 pub use craft_tar as tar;
 #[cfg(feature = "tcraft")]
