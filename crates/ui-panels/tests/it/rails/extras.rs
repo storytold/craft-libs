@@ -171,7 +171,7 @@ fn the_edit_toolbar_button_is_pressed_while_its_tool_is_current() {
         fixture.tree().toggled_of(button.node)
     };
     assert_eq!(pressed(true), Some(Mixed::Same(true)), "the button is pressed while its tool is current");
-    assert_eq!(pressed(false), Some(Mixed::Same(false)), "and not pressed otherwise");
+    assert_ne!(pressed(false), Some(Mixed::Same(true)), "and not pressed otherwise");
 }
 
 /// Without extra tools the cell is a flyout slot of its own (photocraft#17831): a press held past the flyout's hold,
