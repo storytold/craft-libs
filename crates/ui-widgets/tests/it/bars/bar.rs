@@ -11,7 +11,7 @@ use craft_ui::bars::{
 };
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
@@ -1203,5 +1203,37 @@ fn a_bar_whose_middle_drops_keeps_one_line_while_it_fits_and_centres_the_middle_
         for b in &tightest[at + 1..] {
             assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{a:?} overlaps {b:?} at the narrowest width");
         }
+    }
+}
+
+/// The height of each option row of the open list of a select over three scales, shown in a status bar or not.
+fn scale_rows(in_status_bar: bool) -> Vec<f32> {
+    let select = |ui: &mut egui::Ui| {
+        let entries = [Entry::new(0u8, "8 Bit"), Entry::new(1u8, "Float"), Entry::new(2u8, "HDR")];
+        Select::new("Signal scale", Bind::given(0u8), &entries).show(ui);
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        if in_status_bar {
+            Bar::new("Status", BarKind::Status).trailing(|ui, _| select(ui)).show(ui, |ui, _| Text::new("Ready").show(ui));
+        } else {
+            select(ui);
+        }
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    fixture.by_role(Role::LIST_BOX_OPTION).iter().map(|option| option.rect.height()).collect()
+}
+
+/// A pick list opened from a status bar's small controls is a layer of its own: its rows stand as tall as those of
+/// the same list opened outside any bar, not at the bar's small size.
+#[trial]
+fn a_select_in_a_status_bar_opens_its_list_at_the_standard_row_height() {
+    let plain = scale_rows(false);
+    let in_bar = scale_rows(true);
+    assert_eq!(in_bar.len(), 3, "the bar's list shows its three options: {in_bar:?}");
+    assert_eq!(plain.len(), 3, "the plain list shows its three options: {plain:?}");
+    for (bar, standard) in in_bar.iter().zip(&plain) {
+        assert!((bar - standard).abs() < SLACK, "a row of the status bar's list is {bar} tall, the standard list's {standard}");
     }
 }

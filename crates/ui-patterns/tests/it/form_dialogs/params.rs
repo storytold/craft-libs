@@ -786,6 +786,35 @@ fn a_radio_row_under_its_caption_stands_its_options_on_one_line_under_the_captio
     assert_eq!(values.borrow().text("layout"), Some("horizontal"));
 }
 
+// In an app whose captions over options take a colon, a title over options that stand under it is a group's title
+// and keeps none, while a radio row's caption over its stacked options takes it.
+#[trial]
+fn a_title_over_options_under_it_takes_no_caption_colon() {
+    use craft_ui::contract::HeadCaptionColon;
+    use craft_ui::runtime::env::with_env;
+    let radio = |key: &'static str, name: &'static str| {
+        Param::new(key, name, ParamKind::radio(vec![("a".into(), "First".into()), ("b".into(), "Second".into())], Some("a".into())))
+    };
+    let params = vec![radio("audio", "Audio").options_under_caption(), radio("names", "Names")];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(HeadCaptionColon::Colon);
+            },
+            |ui| {
+                let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|painted| painted.text.to_string()).collect();
+    assert!(texts.iter().any(|text| text == "Audio"), "the title over the options in a row reads bare: {texts:?}");
+    assert!(!texts.iter().any(|text| text.starts_with("Audio") && text.len() > "Audio".len()), "the title took a colon: {texts:?}");
+    assert!(texts.iter().any(|text| text.starts_with("Names") && text.len() > "Names".len()), "the stacked row's caption took no colon: {texts:?}");
+}
+
 // In a form whose rows share a label column, the options of a radio row start where the label of a check box row
 // starts, past the label column, in each of the row's layouts.
 #[trial]

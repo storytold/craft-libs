@@ -538,6 +538,9 @@ impl Scoped {
     /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
     /// layer is no line of a bar it was opened from. A layer's content measures and runs in this.
     ///
+    /// A layer's controls stand at the root size, as its glyphs take the root role: a menu or a pick list opened from
+    /// a status bar's small controls has the rows of every other menu, not the bar's.
+    ///
     /// The layer is outside its opener's flow: an inside label and a filling cell belong to the beside label's own
     /// control, and the opener's least measure is not the layer's. A tooltip of a control in an inspector cell keeps
     /// its text width, not the layer's cap.
@@ -562,6 +565,7 @@ impl Scoped {
         self.unbounded = (false, false);
         self.room_from_scroll_y = false;
         self.lazy = None;
+        self.size = ControlSize::Md;
         self.glyphs = GlyphRole::Control;
         self.item = None;
         self.row = None;

@@ -1483,8 +1483,8 @@ impl<'p> Pass<'p> {
     /// captions share a column ([`CaptionColumn`]), its caption stands in that column as every caption does. In a form
     /// whose rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]). A row
     /// with [`options_after_caption`](Param::options_after_caption) is a field: its caption, then its options side by
-    /// side. A row with [`options_under_caption`](Param::options_under_caption) keeps its title and stands its options
-    /// side by side under it.
+    /// side. A row with [`options_under_caption`](Param::options_under_caption) keeps its title, with no caption colon,
+    /// and stands its options side by side under it.
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
         let env = Env::of(ui);
         let (scheme, shared) = (env.view().get::<LabelScheme>(), env.view().get::<CaptionColumn>().shared());
@@ -1501,8 +1501,10 @@ impl<'p> Pass<'p> {
             }
             return;
         }
+        // The title over options that stand in a row under it reads as a group's title, as a framed group's does: it
+        // takes no caption colon (`HeadCaptionColon`).
         if line.param.option().options_under_caption() && !plain(&line.name).as_str().is_empty() {
-            Section::fixed(head_caption(ui, &line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
+            Section::fixed(plain(&line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
                 line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             });
             return;
