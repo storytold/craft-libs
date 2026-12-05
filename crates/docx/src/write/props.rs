@@ -315,6 +315,11 @@ pub fn borders(w: &mut W, tag: &str, b: &Borders, inner: Option<&str>, extra: &[
 /// `w:pPr` content (without the wrapper); `num_change` are the attributes of a tracked list
 /// numbering change (`w:numberingChange`, written in `w:numPr`).
 pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&ChangeAttrs>) {
+    ppr_inner_with_num_tab(w, p, framed, num_change, None);
+}
+
+/// [`ppr_inner`] with a list level's number tab stop (`w:tab w:val="num"`), points, in `w:tabs`.
+pub fn ppr_inner_with_num_tab(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&ChangeAttrs>, num_tab: Option<f32>) {
     if let Some(s) = &p.style {
         w.val("w:pStyle", s);
     }
@@ -342,7 +347,7 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
     if let Some(s) = p.shading {
         w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &s.hex())]);
     }
-    write_tabs(w, p);
+    write_tabs(w, p, num_tab);
     write_text_flow(w, p);
     write_spacing(w, p);
     write_indentation(w, p);
@@ -410,11 +415,14 @@ fn write_frame(w: &mut W, p: &ParaProps, framed: bool) {
     }
 }
 
-fn write_tabs(w: &mut W, p: &ParaProps) {
-    if let Some(tabs) = &p.tabs
-        && !tabs.is_empty()
-    {
+fn write_tabs(w: &mut W, p: &ParaProps, num_tab: Option<f32>) {
+    let tabs = p.tabs.as_deref().unwrap_or_default();
+    let num_tab = num_tab.filter(|t| t.is_finite());
+    if !tabs.is_empty() || num_tab.is_some() {
         w.open("w:tabs", &[]);
+        if let Some(t) = num_tab {
+            w.empty("w:tab", &[("w:val", "num"), ("w:pos", &twips(t.clamp(-1584.0, 1584.0)))]);
+        }
         for t in tabs.iter().take(64) {
             let val = match t.align {
                 TabAlign::Left => "left",
