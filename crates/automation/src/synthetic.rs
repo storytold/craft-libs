@@ -508,8 +508,18 @@ pub fn caps_lock_from_params(params: &Value) -> Result<Option<bool>, String> {
     }
 }
 
+/// The methods [`input_method`] runs.
+pub const INPUT_METHODS: [&str; 11] =
+    ["ui.click", "ui.focus", "ui.drop", "ui.move", "ui.drag", "ui.wheel", "ui.key", "ui.release", "ui.type", "ui.ime", "ui.capsLock"];
+
+/// Whether [`input_method`] runs `request`'s method: the test an app passes to
+/// [`crate::control::ControlChannel::next_request_if`] before the frame.
+pub fn is_input_method(request: &crate::control::ControlRequest) -> bool {
+    INPUT_METHODS.contains(&request.method.as_str())
+}
+
 /// Runs the synthetic input method `method` with `params` in `viewport`; `None` for a method this module does not
-/// have. `Ok` means the input is queued and the reply waits for it ([`crate::control::Reply::AfterInput`]);
+/// have ([`INPUT_METHODS`] lists those it has). `Ok` means the input is queued and the reply waits for it ([`crate::control::Reply::AfterInput`]);
 /// `ui.capsLock` holds from the next pass on.
 pub fn input_method(method: &str, params: &Value, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Option<Result<(), String>> {
     Some(match method {

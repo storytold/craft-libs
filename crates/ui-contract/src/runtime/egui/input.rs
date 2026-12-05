@@ -381,6 +381,8 @@ pub(crate) struct PointerRead {
     pub release: Option<PointerButton>,
     /// Where the pass's last button release went up, and its modifiers.
     pub released_at: Option<(Pos2, Mods)>,
+    /// Every button release of the pass, in order.
+    pub releases: Vec<PointerRelease>,
     /// The modifiers of the release that ended the primary press, whatever else went up in the pass after it: a
     /// primary click reads these.
     pub click_mods: Option<Mods>,
@@ -410,6 +412,16 @@ pub(crate) struct PointerRead {
     pub rotation: f32,
     /// The two-finger gesture: translation, zoom, rotation and centre.
     pub multi_touch: Option<(Vec2, f32, f32, Pos2)>,
+}
+
+/// One button release of a pass: the button, where it went up, its modifiers and whether the input hook added it
+/// because the platform sent none.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PointerRelease {
+    pub button: PointerButton,
+    pub pos: Pos2,
+    pub mods: Mods,
+    pub synthesized: bool,
 }
 
 const ALL_BUTTONS: [egui::PointerButton; 5] = [
@@ -450,6 +462,7 @@ fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected
 /// alone.
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
+    let synthesized = crate::runtime::windows::synthesized_releases(ctx);
     let injected_pen = super::injected::pen(ctx);
     let injected_step = super::injected::in_pass(ctx);
     let pen = crate::runtime::pen::source(ctx).filter(|_| injected_pen.is_none());
@@ -471,6 +484,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         let mut touch_sample = None;
         let mut release = None;
         let mut released_at = None;
+        let mut releases = Vec::new();
         let mut click_mods = None;
         let mut touches = Vec::new();
         let mut other_press = None;
@@ -487,6 +501,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             }
             match event {
                 Event::PointerButton { pos, button, pressed, modifiers } if *button != egui::PointerButton::Primary => {
+                    let synthesized = synthesized.contains(button);
                     let button = button_of(*button);
                     if matches!(button, PointerButton::Middle | PointerButton::Secondary) {
                         events.push(if *pressed {
@@ -502,6 +517,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     } else {
                         release = Some(button);
                         released_at = Some((*pos, Mods::from_egui(modifiers, os)));
+                        releases.push(PointerRelease { button, pos: *pos, mods: Mods::from_egui(modifiers, os), synthesized });
                     }
                 }
                 Event::PointerMoved(pos) => {
@@ -532,6 +548,14 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                         click_mods = Some(Mods::from_egui(modifiers, os));
                         release = Some(PointerButton::Primary);
                         events.push(PointerEvent::released(*pos));
+                    }
+                    if let Some(button) = release {
+                        releases.push(PointerRelease {
+                            button,
+                            pos: *pos,
+                            mods: Mods::from_egui(modifiers, os),
+                            synthesized: synthesized.contains(&egui::PointerButton::Primary),
+                        });
                     }
                 }
                 Event::PointerGone => events.push(PointerEvent::Gone),
@@ -597,6 +621,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             buttons,
             release,
             released_at,
+            releases,
             click_mods,
             touches,
             other_press,
