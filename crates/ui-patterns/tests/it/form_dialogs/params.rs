@@ -421,6 +421,28 @@ fn a_content_line_keeps_body_text_where_a_note_is_small() {
     assert!(line > note, "the content line is set larger than a note ({line} vs {note})");
 }
 
+/// A content line (`Param::content_line`) stands across the form from the row's start, as a note does, not in the
+/// control column beside the captions: Automate To Sequence's 'To Main Edit' starts where the captions do.
+#[trial]
+fn a_content_line_starts_at_the_forms_start_not_in_the_control_column() {
+    let params = vec![
+        Param::content_line("to", "To Main Edit"),
+        Param::read_only_text("ordering", "Ordering", "Sort Order"),
+        Param::read_only_text("still", "Frames per Still", "150 frames"),
+    ];
+    let mut values = DialogFields::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Form", &params, Bind::bound(&mut values)).show(ui);
+    });
+    fixture.settle();
+    let left = |text: &str| fixture.texts().iter().find(|run| run.text.contains(text)).map(|run| run.rect.left());
+    let line = left("To Main Edit").expect("the content line shows");
+    let caption = left("Frames per Still").expect("the long caption shows");
+    let control = left("150 frames").expect("the long caption's value shows");
+    assert!(line < control, "the content line starts before the control column ({line} vs {control})");
+    assert!(line <= caption + 0.5, "the content line starts where the captions do, or before ({line} vs {caption})");
+}
+
 /// A long radio list that scrolls after a few options (`options_scroll_after`) keeps the form short: its options stand
 /// in a view a few options high, where the same list without it runs the form down past every option.
 #[trial]

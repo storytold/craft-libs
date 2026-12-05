@@ -575,9 +575,10 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
         let ExtraSlot { slot, current, last_used, opens, label, icon, tips, marked } = self;
         let resolve = resolver_in(ui);
         let states: Vec<Option<Arc<ResolvedCommand>>> = slot.tools.iter().map(|tool| resolve(tool.command.clone())).collect();
+        let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
         let enabled = |tool: &RailTool<T>| {
             let at = slot.tools.iter().position(|own| std::ptr::eq(own, tool));
-            at.and_then(|at| states.get(at)).and_then(Option::as_ref).is_some_and(|resolved| resolved.enabled)
+            at.and_then(|at| states.get(at)).and_then(Option::as_ref).is_some_and(|resolved| resolved.shows_enabled(backdrop))
         };
         let tools: Vec<&RailTool<T>> = slot.tools.iter().collect();
         let Some(shown) = shown_tool(current, slot.id, &tools, last_used, enabled) else { return Vec::new() };
@@ -656,7 +657,9 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     // The slot's tool commands, resolved once for the run: the button shows these and reads none again.
     let resolve = resolver_in(ui);
     let states: Vec<Option<Arc<ResolvedCommand>>> = tools.iter().map(|tool| resolve(tool.command.clone())).collect();
-    let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.enabled);
+    // The look: behind a modal under a clear backdrop the tools stay as they are (`ResolvedCommand::shows_enabled`).
+    let backdrop = crate::runtime::env::Env::of(ui).get::<crate::style::ModalBackdrop>();
+    let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.shows_enabled(backdrop));
     let enabled = |tool: &RailTool<T>| tools.iter().position(|own| std::ptr::eq(*own, tool)).is_some_and(on);
     // The slot's own tools, unless the host hides some of them.
     let owned: Cow<'_, [RailTool<T>]> = if tools.len() == slot.tools.len() {

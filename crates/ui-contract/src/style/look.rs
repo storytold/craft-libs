@@ -360,15 +360,17 @@ pub enum TrackFill {
 }
 
 /// What a modal layer with a scrim (`Backdrop::Scrim`) paints over the window behind it. An app sets it once at its
-/// root (`RootEnv::values`); the default dims the window. Either way the layer takes the presses below it.
+/// root (`RootEnv::values`); the default dims the window. Either way the layer takes the presses below it and the
+/// commands the modal rule blocks do not fire there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
 pub enum ModalBackdrop {
-    /// The `surface.scrim` colour over the window.
+    /// The `surface.scrim` colour over the window; the controls whose commands the modal blocks show disabled.
     #[default]
     Dim,
-    /// Nothing: the window behind stays as it is, the dialog standing on its own shadow: FilmCraft's.
+    /// Nothing: the window behind stays as it is, the dialog standing on its own shadow, and its controls keep their
+    /// look though the modal blocks them (a current tool stays lit): FilmCraft's.
     Clear,
 }
 

@@ -1976,7 +1976,9 @@ impl<'p> Pass<'p> {
                 text().show(ui);
             }
         };
-        if note {
+        // A note and a content line that leads its line both stand across the form from the row's start, not in the
+        // control column; a content line beside others on a line (a pair's words) stays its text alone.
+        if note || (content && !line.bare && !line.compact) {
             line.show_across(ui, body);
         } else {
             line.show_body(ui, body);
