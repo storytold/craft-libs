@@ -140,6 +140,8 @@ pub(crate) struct Writer<'d> {
     pending_watermark: Option<String>,
     /// Paragraphs that need a `w14:paraId` (last paragraph of each comment), by address.
     para_ids: HashMap<usize, String>,
+    /// The `w14:paraId` for the paragraph added after a comment that doesn't end in one.
+    trailing_para_id: Option<String>,
     /// A note reference mark to put at the start of the next paragraph.
     pending_mark: Option<&'static str>,
     /// The note being written (is footnote, part id): its reference to itself is the mark above.

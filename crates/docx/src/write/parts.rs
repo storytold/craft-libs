@@ -44,6 +44,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         wm_header: (0..=u32::MAX).rev().find(|id| !doc.parts.contains_key(id)).unwrap_or(u32::MAX),
         pending_watermark: None,
         para_ids: HashMap::new(),
+        trailing_para_id: None,
         pending_mark: None,
         current_note: None,
         toc_hold_end: false,
@@ -75,13 +76,13 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     // Comments get paragraph ids before any story is written.
     let mut comment_paras: Vec<(u32, String)> = Vec::new();
     for (i, (cid, c)) in doc.comments.iter().enumerate() {
-        if let Some(part) = doc.parts.get(&c.part)
-            && let Some(last) = part.blocks.iter().rev().find_map(|b| b.as_para())
-        {
-            let pid = format!("{:08X}", 0x1000_0000u32 + i as u32 + 1);
+        let Some(part) = doc.parts.get(&c.part) else { continue };
+        let pid = format!("{:08X}", 0x1000_0000u32 + i as u32 + 1);
+        // A comment that doesn't end in a paragraph puts its id on the one added after it.
+        if let Some(last) = part.blocks.last().and_then(|b| b.as_para()) {
             wr.para_ids.insert(last as *const _ as usize, pid.clone());
-            comment_paras.push((*cid, pid));
         }
+        comment_paras.push((*cid, pid));
     }
 
     let body = write_document_body(doc, &mut wr, &mut rels, &ns_refs);
@@ -428,6 +429,9 @@ fn write_comments(
     rels: &mut PartRels,
 ) {
     if !doc.comments.is_empty() {
+        // Assigned in BTreeMap comment-ID order by the caller, including gaps for missing parts.
+        let pid_of =
+            |cid: u32| comment_paras.binary_search_by_key(&cid, |(c, _)| *c).ok().and_then(|i| comment_paras.get(i)).map(|(_, p)| p.as_str());
         let mut prels = PartRels::default();
         let mut w = W::new();
         w.open("w:comments", ns_refs);
@@ -445,7 +449,11 @@ fn write_comments(
             }
             w.open("w:comment", &a);
             let blocks: Blocks = doc.parts.get(&c.part).map(|p| p.blocks.clone()).unwrap_or_default();
+            if blocks.last().and_then(|b| b.as_para()).is_none() {
+                wr.trailing_para_id = pid_of(*cid).map(str::to_string);
+            }
             wr.blocks(&mut w, &blocks, &mut prels, false, 0);
+            wr.trailing_para_id = None;
             w.close("w:comment");
         }
         w.close("w:comments");
@@ -460,9 +468,6 @@ fn write_comments(
                 ("xmlns:mc", "http://schemas.openxmlformats.org/markup-compatibility/2006"),
             ],
         );
-        // Assigned in BTreeMap comment-ID order above, including gaps for missing parts.
-        let pid_of =
-            |cid: u32| comment_paras.binary_search_by_key(&cid, |(c, _)| *c).ok().and_then(|i| comment_paras.get(i)).map(|(_, p)| p.as_str());
         for (cid, c) in &doc.comments {
             let Some(pid) = pid_of(*cid) else { continue };
             let done = if c.resolved { "1" } else { "0" };
