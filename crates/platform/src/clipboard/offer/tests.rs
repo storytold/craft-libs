@@ -216,6 +216,57 @@ fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
     assert_eq!(offer[0], (PNG, b"given".to_vec()));
 }
 
+// Lookups that share one list of the formats on offer ask the platform for it once, so a deferred
+// paste's checks ask an X11 owner for its targets once. A type the platform looks up by its own
+// format (PNG on Windows and macOS) takes that answer, even where the list names a bitmap
+// `image/png`.
+#[test]
+fn lookups_list_the_offer_once_and_take_the_platforms_own_answer() {
+    use super::held;
+    use crate::clipboard::types::{BITMAP, PDF, PNG, SVG, TEXT};
+
+    let mut listed = 0;
+    let mut offered = None;
+    let mut lookup = |mime: &str, encoded: Option<bool>| {
+        held(mime, encoded, &mut offered, || {
+            listed += 1;
+            vec!["image/png".to_owned(), "image/svg+xml".to_owned()]
+        })
+    };
+    let found: Vec<bool> = [PDF, SVG, BITMAP, TEXT].into_iter().map(|mime| lookup(mime, None)).collect();
+    assert_eq!(found, [false, true, true, false]);
+    assert!(!lookup(PNG, Some(false)));
+    assert!(lookup(PDF, Some(true)));
+    assert_eq!(listed, 1);
+}
+
+// A Wayland offer serves the copy's text under every plain-text name, never its HTML or SVG
+// markup, and a picture with SVG but no text offers no plain text at all.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_offer_serves_plain_text_from_the_text_only() {
+    use super::Plan;
+    use super::unix::wayland_offer;
+    use crate::clipboard::types::{ClipboardImage, Flavor, HTML, SVG};
+
+    let plain_names = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+    let served = |offer: &[(&str, Vec<u8>)], name: &str| offer.iter().find(|&&(mime, _)| mime == name).map(|(_, data)| data.clone());
+    let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 0, 0, 255] };
+    let svg = Flavor::new(SVG, b"<svg/>".to_vec());
+
+    let flavors = [Flavor::rgba8(&image), Flavor::new(HTML, b"<b>hi</b>".to_vec()), Flavor::text("hi"), svg.clone()];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    for name in plain_names {
+        assert_eq!(served(&offer, name).as_deref(), Some(&b"hi"[..]), "{name}");
+    }
+
+    let flavors = [Flavor::rgba8(&image), svg];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    for name in plain_names {
+        assert_eq!(served(&offer, name), None, "{name}");
+    }
+}
+
 /// Ported from WordCraft (#7317). An X11 property read is taken only when it came whole and within the cap: over the
 /// cap, or with bytes still left to read, it is refused rather than pasted truncated.
 #[cfg(all(unix, not(target_os = "macos")))]

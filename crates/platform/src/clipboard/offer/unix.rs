@@ -13,9 +13,12 @@ use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_t
 use super::{Plan, Primary, arboard_write};
 use crate::clipboard::types::{BITMAP, ClipboardError, ClipboardImage, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
-/// The Wayland text type the copy's text goes under; wl-clipboard-rs serves the plain-text
-/// aliases from the first text type offered.
+/// The Wayland text type the copy's text goes under.
 const UTF8_TEXT: &str = "text/plain;charset=utf-8";
+/// The plain-text names a Wayland offer serves its text under. The offer lists them itself:
+/// wl-clipboard-rs would fill them from the first type it counts as text, which can be HTML or
+/// SVG markup (any type ending in `xml`).
+const TEXT_ALIASES: [&str; 5] = [UTF8_TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT"];
 /// The MIME type of the owner marker in a Wayland offer.
 const OWNER_MIME: &str = "application/x-craft-clipboard-owner";
 /// RTF types a clipboard may offer, best first.
@@ -135,7 +138,9 @@ type WaylandOffer = Vec<(&'static str, Vec<u8>)>;
 
 /// The plan as one Wayland offer with the owner marker, and the index of the first flavour
 /// written. A bitmap given as pixels only is encoded as PNG here, and a failed encoding is the
-/// write's error. `None` when the plan needs arboard (a file list) or offers nothing.
+/// write's error. The plain-text names ([`TEXT_ALIASES`]) hold the copy's text, or without text
+/// its HTML, RTF or MathML, the first of them the copy has; a copy with none of these offers no
+/// plain text. `None` when the plan needs arboard (a file list) or offers nothing.
 pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
     let text = |part: &Option<super::Part<'_>>, mime: &'static str| part.as_ref().map(|part| (part.index, mime, part.text.as_bytes().to_vec()));
     let parts: Vec<(usize, &'static str, Vec<u8>)> = match plan.primary() {
@@ -145,33 +150,38 @@ pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usi
                 Some(png) => png.to_vec(),
                 None => encode_png(&picture.pixels)?,
             };
-            // The text before the HTML: the plain-text aliases serve the first text type offered.
             [Some((picture.index, PNG, png)), text(&plan.text, UTF8_TEXT), text(&plan.html, HTML)].into_iter().flatten().collect()
         }
         // arboard offers a file list with the names file managers read (`text/uri-list` and GNOME's own).
         Some(Primary::Files) => return Ok(None),
-        // The text first: the plain-text aliases serve the first text type offered.
         _ => [text(&plan.text, UTF8_TEXT), text(&plan.html, HTML), text(&plan.rtf, RTF), text(&plan.mathml, MATHML)].into_iter().flatten().collect(),
     };
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
+    let plain = [&plan.text, &plan.html, &plan.rtf, &plan.mathml].into_iter().flatten().next().map(|part| part.text.as_bytes().to_vec());
     let mut offer: WaylandOffer = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
+    if let Some(plain) = plain {
+        for alias in TEXT_ALIASES {
+            if !offer.iter().any(|&(mime, _)| mime == alias) {
+                offer.push((alias, plain.clone()));
+            }
+        }
+    }
     // SVG and PDF go beside the bitmap or the text, after them.
     offer.extend(plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data.to_vec())));
     offer.push((OWNER_MIME, owner.to_vec()));
     Ok(Some((first, offer)))
 }
 
-/// The plan written as one Wayland offer ([`wayland_offer`]); `None` when the plan needs arboard.
+/// The plan written as one Wayland offer ([`wayland_offer`]), with no plain-text names added by
+/// wl-clipboard-rs; `None` when the plan needs arboard.
 fn wayland_write(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<usize>, ClipboardError> {
     let Some((first, offer)) = wayland_offer(plan, owner)? else { return Ok(None) };
     let sources = offer
         .into_iter()
         .map(|(mime, data)| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) })
         .collect();
-    // wl-clipboard-rs serves the plain-text aliases from the first type it takes for text, HTML, SVG and MathML
-    // among them, so only a copy with text of its own gets the aliases.
     let mut options = Options::new();
-    options.omit_additional_text_mime_types(plan.text.is_none());
+    options.omit_additional_text_mime_types(true);
     options.copy_multi(sources).map_err(|error| ClipboardError::Other(error.to_string()))?;
     Ok(Some(first))
 }
