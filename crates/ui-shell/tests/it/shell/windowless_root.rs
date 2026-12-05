@@ -96,6 +96,35 @@ fn a_windowless_root_waits_for_its_first_document_window() {
     }
 }
 
+/// A child window that fails to open does not end a windowless root that has shown no document: only a document
+/// window counts toward the end of the app.
+#[trial]
+fn a_tool_window_that_fails_to_open_does_not_end_a_windowless_root() {
+    let windows = windowless();
+    // Every child window fails to open: the renderer never runs its pass.
+    egui::Context::set_immediate_viewport_renderer(|_, _| {});
+    for _ in 0..4 {
+        let (out, _) = frame(&windows, &[], |ui| {
+            let _ = ViewportWindow::new("Tools").show(ui, |_, _| {});
+        });
+        assert!(!root_closed(&out), "no document window was ever shown");
+    }
+}
+
+/// A window that fails to open is reported closed to the code that shows it, in the frame it failed in: its body never
+/// runs, so the close request cannot wait for the body to take it.
+#[trial]
+fn a_window_that_fails_to_open_reports_a_close_request() {
+    let windows = windowless();
+    // Every child window fails to open: the renderer never runs its pass.
+    egui::Context::set_immediate_viewport_renderer(|_, _| {});
+    let mut asked = None;
+    frame(&windows, &[], |ui| {
+        asked = ViewportWindow::new("Tools").show(ui, |_, _| {}).close_requested;
+    });
+    assert!(asked.is_some(), "the window that did not open is reported closed");
+}
+
 /// The window the user closes is the one that goes: the other document windows stay open and keep their windows.
 #[trial]
 fn closing_one_document_window_leaves_the_others_open() {
@@ -158,4 +187,216 @@ fn the_native_options_of_a_windowless_app_have_no_root_window() {
     assert_eq!(options.viewport.visible, Some(false), "nothing reads the root's builder as a window to show");
     let windowed = native_options(&AppSpec::new("trial.windowed", "Trial", Defaults::new([800.0, 600.0], [200.0, 100.0])));
     assert_eq!(windowed.root_viewport_mode, eframe::RootViewportMode::Windowed, "windowless is opt-in");
+}
+
+/// A quit of a windowless app while a field in a document window holds typed text: the close is put off until the
+/// document window's pass commits the text, so the app's close decision sees it.
+#[trial]
+fn a_windowless_quit_commits_the_document_windows_draft_first() {
+    use craft_behavior::EditPolicy;
+    use craft_ui::contract::{Bind, Show as _};
+    use craft_ui::testing::pointer;
+    use craft_ui::text::TextField;
+    use std::cell::{Cell, RefCell};
+
+    let windows = windowless();
+    let text = RefCell::new(String::new());
+    let field = Cell::new(None::<egui::Rect>);
+    let decided = RefCell::new(None::<String>);
+    let run = |child: Vec<egui::Event>| {
+        windows.frame(vec![], child, |ui| {
+            embed::logic(ui.ctx(), || {
+                *decided.borrow_mut() = Some(text.borrow().clone());
+                CloseDecision::Close
+            });
+            let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |ui, _| {
+                let out = TextField::new("Name", Bind::bound(&mut *text.borrow_mut()).policy(EditPolicy::OnCommit)).show(ui);
+                field.set(Some(out.response.rect));
+            });
+        })
+    };
+    for _ in 0..3 {
+        run(vec![]);
+    }
+    let document = shown(&run(vec![]))[0];
+    windows.focus(document);
+    let at = field.get().expect("the field showed").center();
+    run(vec![pointer::moved(at), pointer::press(at)]);
+    run(vec![pointer::release(at)]);
+    run(vec![egui::Event::Text("typed".into())]);
+    for _ in 0..2 {
+        run(vec![]);
+    }
+    assert!(text.borrow().is_empty(), "the typed text waits for a commit");
+    // One close request, as the OS sends it: the frames after it report none.
+    windows.root_info(ViewportInfo { focused: Some(false), events: vec![egui::ViewportEvent::Close], ..ViewportInfo::default() });
+    let mut closed = root_closed(&run(vec![]));
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    for _ in 0..4 {
+        closed |= root_closed(&run(vec![]));
+    }
+    assert_eq!(decided.borrow().as_deref(), Some("typed"), "the app decides on the close with the typed text committed");
+    assert!(closed, "the close the app allowed ends the app");
+}
+
+/// One document window whose field holds typed text: returns the frame runner, which reports what the frame sent, and
+/// the document window's id. `decisions` counts the app's close decisions and keeps the text each one saw.
+fn draft_in_a_document_window<'a>(
+    windows: &'a Windows,
+    text: &'a std::cell::RefCell<String>,
+    decisions: &'a std::cell::RefCell<Vec<String>>,
+) -> (impl Fn() -> Out + 'a, ViewportId) {
+    use craft_behavior::EditPolicy;
+    use craft_ui::contract::{Bind, Show as _};
+    use craft_ui::testing::pointer;
+    use craft_ui::text::TextField;
+    use std::cell::Cell;
+
+    let field = std::rc::Rc::new(Cell::new(None::<egui::Rect>));
+    let run = {
+        let field = field.clone();
+        move || {
+            windows.frame(vec![], vec![], |ui| {
+                embed::logic(ui.ctx(), || {
+                    decisions.borrow_mut().push(text.borrow().clone());
+                    CloseDecision::Close
+                });
+                let _ = DocumentWindow::new("a".to_owned()).id_salt("a").show(ui, |ui, _| {
+                    let out = TextField::new("Name", Bind::bound(&mut *text.borrow_mut()).policy(EditPolicy::OnCommit)).show(ui);
+                    field.set(Some(out.response.rect));
+                });
+            })
+        }
+    };
+    for _ in 0..3 {
+        run();
+    }
+    let document = shown(&run())[0];
+    windows.focus(document);
+    let at = field.get().expect("the field showed").center();
+    windows.send(document, vec![pointer::moved(at), pointer::press(at)]);
+    run();
+    windows.send(document, vec![pointer::release(at)]);
+    run();
+    windows.send(document, vec![egui::Event::Text("typed".into())]);
+    for _ in 0..3 {
+        run();
+    }
+    assert!(text.borrow().is_empty(), "the typed text waits for a commit");
+    (run, document)
+}
+
+/// The app decides on a put-off quit once: the OS close that the allowed close sends to the root does not run the
+/// app's close decision a second time.
+#[trial]
+fn a_put_off_windowless_quit_runs_the_close_decision_once() {
+    use std::cell::RefCell;
+
+    let windows = windowless();
+    let text = RefCell::new(String::new());
+    let decisions = RefCell::new(Vec::new());
+    let (run, _) = draft_in_a_document_window(&windows, &text, &decisions);
+    windows.root_info(ViewportInfo { focused: Some(false), events: vec![egui::ViewportEvent::Close], ..ViewportInfo::default() });
+    let mut out = run();
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    let mut closed = false;
+    for _ in 0..4 {
+        // The window system answers the root's `Close` with a close request in the next frame, as eframe does.
+        let echo = root_closed(&out);
+        closed |= echo;
+        let events = if echo { vec![egui::ViewportEvent::Close] } else { Vec::new() };
+        windows.root_info(ViewportInfo { focused: Some(false), events, ..ViewportInfo::default() });
+        out = run();
+    }
+    assert!(closed, "the close the app allowed ends the app");
+    assert_eq!(*decisions.borrow(), vec!["typed".to_owned()], "the app decides once, with the typed text committed");
+}
+
+/// A quit of a windowless app while the document window that holds a draft is minimized: the window is restored, so it
+/// runs the pass that commits the draft, instead of the quit waiting until the user shows it.
+#[trial]
+fn a_windowless_quit_restores_a_minimized_document_window_that_holds_a_draft() {
+    use std::cell::RefCell;
+
+    let windows = windowless();
+    let text = RefCell::new(String::new());
+    let decisions = RefCell::new(Vec::new());
+    let (run, document) = draft_in_a_document_window(&windows, &text, &decisions);
+    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(document) });
+    run();
+    windows.root_info(ViewportInfo { focused: Some(false), events: vec![egui::ViewportEvent::Close], ..ViewportInfo::default() });
+    let out = run();
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    assert!(
+        out.commands.iter().any(|(id, command)| *id == document && matches!(command, ViewportCommand::Minimized(false))),
+        "the minimized document window is restored to commit its draft: {:?}",
+        out.commands
+    );
+}
+
+/// A quit of a windowless app after typing in one document window and moving to another: the first window keeps its
+/// draft without the focus, and the close still commits it before the app decides.
+#[trial]
+fn a_windowless_quit_commits_the_draft_an_inactive_document_window_kept() {
+    use craft_behavior::EditPolicy;
+    use craft_ui::contract::{Bind, Show as _};
+    use craft_ui::testing::pointer;
+    use craft_ui::text::TextField;
+    use std::cell::{Cell, RefCell};
+
+    let windows = windowless();
+    let texts = [RefCell::new(String::new()), RefCell::new(String::new())];
+    let fields = [Cell::new(None::<egui::Rect>), Cell::new(None::<egui::Rect>)];
+    let viewports = [Cell::new(None::<ViewportId>), Cell::new(None::<ViewportId>)];
+    let decided = RefCell::new(None::<(String, String)>);
+    let run = || {
+        windows.frame(vec![], vec![], |ui| {
+            embed::logic(ui.ctx(), || {
+                // The first decision only: the close ends the windows after it.
+                decided.borrow_mut().get_or_insert_with(|| (texts[0].borrow().clone(), texts[1].borrow().clone()));
+                CloseDecision::Close
+            });
+            for (index, name) in ["a", "b"].into_iter().enumerate() {
+                let _ = DocumentWindow::new(name.to_owned()).id_salt(name).show(ui, |ui, _| {
+                    let out = TextField::new("Name", Bind::bound(&mut *texts[index].borrow_mut()).policy(EditPolicy::OnCommit)).show(ui);
+                    fields[index].set(Some(out.response.rect));
+                    viewports[index].set(Some(ui.ctx().viewport_id()));
+                });
+            }
+        })
+    };
+    for _ in 0..3 {
+        run();
+    }
+    let documents = shown(&run());
+    assert_eq!(documents.len(), 2, "both document windows show");
+    let a = viewports[0].get().expect("a's window showed");
+    let b = viewports[1].get().expect("b's window showed");
+    assert!(a != b && documents.contains(&a) && documents.contains(&b), "each field shows in its own document window");
+    windows.focus(a);
+    let at = fields[0].get().expect("a's field showed").center();
+    windows.send(a, vec![pointer::moved(at), pointer::press(at)]);
+    run();
+    windows.send(a, vec![pointer::release(at)]);
+    run();
+    windows.send(a, vec![egui::Event::Text("typed".into())]);
+    run();
+    windows.focus(b);
+    for _ in 0..3 {
+        run();
+    }
+    assert!(texts[0].borrow().is_empty(), "a's typed text waits for a commit after its window lost the focus");
+    // One close request, as the OS sends it: the frames after it report none.
+    windows.root_info(ViewportInfo { focused: Some(false), events: vec![egui::ViewportEvent::Close], ..ViewportInfo::default() });
+    let mut closed = root_closed(&run());
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    for _ in 0..4 {
+        closed |= root_closed(&run());
+    }
+    assert_eq!(
+        decided.borrow().clone(),
+        Some(("typed".to_owned(), String::new())),
+        "the app decides on the close with the inactive window's typed text committed"
+    );
+    assert!(closed, "the close the app allowed ends the app");
 }

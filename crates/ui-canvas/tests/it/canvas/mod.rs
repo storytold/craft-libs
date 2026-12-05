@@ -18,7 +18,11 @@ pub(crate) mod node_graph;
 
 pub(crate) mod opacity_keys;
 
+pub(crate) mod overscroll_off_limit;
+
 pub(crate) mod page_step_overlap;
+
+pub(crate) mod pan_whole_pixels;
 
 pub(crate) mod press_focus;
 
@@ -31,6 +35,8 @@ pub(crate) mod rulers;
 pub(crate) mod rotate_compass_overlay;
 
 pub(crate) mod scrollbars;
+
+pub(crate) mod scroll_limit_keys_wheel;
 
 pub(crate) mod snap;
 
@@ -49,3 +55,7 @@ pub(crate) mod tools;
 pub(crate) mod wheel_turn;
 
 pub(crate) mod zoom_scheme;
+
+pub(crate) mod birds_eye_view;
+pub(crate) mod zoom_motion_scrub_clamp;
+pub(crate) mod zoom_wheel_pref_ctrl;
