@@ -122,6 +122,20 @@ fn pe32_reads_a_32_bit_image_base() {
 }
 
 #[test]
+fn has_pe_header_requires_mz_signature() {
+    // e_lfanew = 0 pointing at a PE signature at offset 0, but no MZ prefix.
+    let mut d = vec![0u8; 0x40];
+    d[0..4].copy_from_slice(b"PE\0\0");
+    assert!(!has_pe_header(&d));
+    // With an MZ prefix the same blob arrangement is still not a valid pointer? check MZ alone not enough:
+    // A valid MZ-prefixed image with e_lfanew pointing at PE remains true.
+    let mut e = pe64();
+    assert!(has_pe_header(&e));
+    // Flip the MZ magic to something else: must be false even though PE signature remains.
+    e[0] = b'N';
+    assert!(!has_pe_header(&e));
+}
+#[test]
 fn bad_signatures_and_short_headers_are_errors() {
     let d = pe64();
     assert_eq!(headers(b"ZM"), Err(PeError::Malformed("no MZ signature".into())));
