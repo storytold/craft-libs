@@ -839,6 +839,9 @@ pub struct FontPicker<'a> {
     #[style_key]
     #[prop]
     compact: bool,
+    /// The caller's preferred field width, as finite positive f32 bits for the style key.
+    #[style_key]
+    width_bits: Option<u32>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -888,10 +891,21 @@ impl<'a> FontPicker<'a> {
             current_host: None,
             host_picked: None,
             compact: false,
+            width_bits: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
+    }
+
+    /// The preferred width of the closed field, in points, including its padding and adornments.
+    /// The field may narrow where its row lacks room, retaining the theme's minimum geometry.
+    /// Without an override, bars keep their compact width and forms keep their usual width.
+    /// A non-positive or non-finite width clears the override.
+    #[must_use]
+    pub fn width(mut self, width: f32) -> Self {
+        self.width_bits = (width.is_finite() && width > 0.0).then_some(width.to_bits());
+        self
     }
 
     /// The adornments at the end of the field: the missing mark when `missing`, then the chevron. The mark is a glyph
@@ -1017,7 +1031,13 @@ impl Component for FontPicker<'_> {
         let field = FieldStyle::at(cx);
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
-        let field = if key.compact || ribbon || in_bar { field.held_at(cx.tokens.size.length.field.sm) } else { field };
+        let field = if let Some(width) = key.width_bits {
+            field.held_at(f32::from_bits(width))
+        } else if key.compact || ribbon || in_bar {
+            field.held_at(cx.tokens.size.length.field.sm)
+        } else {
+            field
+        };
         // The solid warning ink, pushed to the non-text minimum on the field: light themes' solids are paler than 3:1.
         let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
         let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
@@ -1049,7 +1069,8 @@ impl Component for FontPicker<'_> {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
-        let widest = if compact {
+        let width = self.width_bits.map(f32::from_bits);
+        let widest = if compact || width.is_some() {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
@@ -1057,7 +1078,17 @@ impl Component for FontPicker<'_> {
         };
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();
-        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get())), widest.y)
+        let reserved = reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get()));
+        let text_width = if let Some(width) = width {
+            // The requested width includes the adornments and padding that the layout adds.
+            // Keep at least one glyph of text, even if the caller asks for a very narrow field.
+            let padding = cx.style.field.metrics().padding;
+            let glyph = cx.field_text(&TextRun::new("0")).x;
+            widest.x.min((width - padding.start - padding.end - reserved).max(glyph))
+        } else {
+            widest.x
+        };
+        Vec2::new(text_width + reserved, widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
