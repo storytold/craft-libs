@@ -165,6 +165,163 @@ fn focus_on_an_out_of_view_header_cell_scrolls_it_in() {
     assert_eq!(sorts(&events.borrow()), vec![last], "the header cell sits where the rows' sideways offset puts it");
 }
 
+/// Six removable columns wider together than the table: the header cells and remove controls past the table's end are
+/// not painted, and the bounds the platform gets for their nodes stay inside the header's view, so a hit test beside
+/// the table does not find them.
+#[trial]
+fn header_cells_past_the_view_have_bounds_only_inside_it() {
+    const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+    let columns = || {
+        let specs = NAMES
+            .iter()
+            .map(|name| ColumnSpec::new(ColumnKey::new(name), *name, ColumnWidth::Fixed(COL)).removable(format!("Remove {name}"), true))
+            .collect();
+        CollectionProps::new().columns(specs)
+    };
+    let (rows, source) = (Rows::default(), Count(4));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Table::new(columns()).id_salt("table").show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let tree = frames.platform_tree();
+    let bounds = |role: Role, name: &str| {
+        let key = tree.with_role(role).into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("a node named {name}"));
+        tree.bounds_of(key).unwrap_or_else(|| panic!("the platform gets the bounds of {name}"))
+    };
+    let (start, end) = (ORIGIN.x - SAME, ORIGIN.x + VIEW.x + SAME);
+    for name in NAMES {
+        let cell = bounds(Role::COLUMN_HEADER, name);
+        let remove = bounds(Role::BUTTON, &format!("Remove {name}"));
+        for (what, rect) in [("header cell", cell), ("remove control", remove)] {
+            assert!(rect.min.x >= start && rect.max.x <= end, "the {what} of {name} has bounds {rect:?} inside the header's view {start}..={end}");
+        }
+    }
+}
+
+/// Removable columns that the app makes narrower than the header's height: each remove control's bounds stay inside its
+/// own header cell, so its node and its press area do not reach into the cell before it. A column narrower than the
+/// resize grip still gives its remove control a press area, whether it is resizable or not.
+#[trial]
+fn a_narrow_column_keeps_its_remove_control_in_its_cell() {
+    const NAMES: [&str; 3] = ["a", "b", "c"];
+    const NARROW: f32 = 4.0;
+    let columns = || {
+        let specs = NAMES
+            .iter()
+            .enumerate()
+            .map(|(at, name)| {
+                let width = if at == 0 { COL } else { NARROW };
+                let spec = ColumnSpec::new(ColumnKey::new(name), *name, ColumnWidth::Fixed(width)).removable(format!("Remove {name}"), true);
+                if at == 2 { spec.resizable() } else { spec }
+            })
+            .collect();
+        CollectionProps::new().columns(specs)
+    };
+    let (rows, source) = (Rows::default(), Count(4));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Table::new(columns()).id_salt("table").show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let tree = frames.platform_tree();
+    let bounds = |role: Role, name: &str| {
+        let key = tree.with_role(role).into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("a node named {name}"));
+        tree.bounds_of(key).unwrap_or_else(|| panic!("the platform gets the bounds of {name}"))
+    };
+    for name in NAMES {
+        let cell = bounds(Role::COLUMN_HEADER, name);
+        let remove = bounds(Role::BUTTON, &format!("Remove {name}"));
+        assert!(
+            remove.min.x >= cell.min.x - SAME && remove.max.x <= cell.max.x + SAME,
+            "the remove control of {name} has bounds {remove:?} inside its header cell {cell:?}"
+        );
+        assert!(remove.width() > SAME, "the remove control of {name} has a press area, not the bounds {remove:?}");
+    }
+}
+
+/// A column narrower than the remove icon paints the icon inside its remove control, whether it is resizable or not, so
+/// no part of the visible mark lies over the strip that sorts or resizes the column.
+#[trial]
+fn a_narrow_column_keeps_its_remove_icon_inside_its_control() {
+    for resizable in [false, true] {
+        let columns = || {
+            let spec = ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(14.0)).removable("Remove column", true);
+            let spec = if resizable { spec.resizable() } else { spec };
+            CollectionProps::new().columns(vec![spec])
+        };
+        let source = Count(4);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                Table::new(columns()).id_salt("table").show_items(ui, &source, &mut |_, _| Row::new());
+            });
+        };
+        frames.idle(3, &mut show);
+        let tree = frames.platform_tree();
+        let key = tree.with_role(Role::BUTTON).into_iter().find(|key| tree.name_of(*key) == Some("Remove column")).expect("the remove control");
+        let remove = tree.bounds_of(key).expect("the remove control has bounds");
+        let icons: Vec<Rect> = frames
+            .frame_shapes(&mut show)
+            .into_iter()
+            .filter(|shape| shape.texture_id() != egui::TextureId::default())
+            .map(|shape| shape.visual_bounding_rect())
+            .filter(|rect| remove.contains(rect.center()))
+            .collect();
+        assert_eq!(icons.len(), 1, "the remove control {remove:?} paints one icon: {icons:?}");
+        assert!(remove.expand(SAME).contains_rect(icons[0]), "the remove icon {icons:?} fits inside its control {remove:?}");
+    }
+}
+
+/// A narrow sortable column without a resize grip has a header press area outside its remove control.
+#[trial]
+fn a_narrow_non_resizable_column_keeps_a_header_press_area() {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const NARROW: f32 = 16.0;
+    let columns = || {
+        let spec = ColumnSpec::new(NAME, "Name", ColumnWidth::Fixed(NARROW)).sortable().removable("Remove Name", true);
+        CollectionProps::new().columns(vec![spec])
+    };
+    let source = Count(4);
+    let events = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let out = Table::new(columns()).id_salt("table").show_items(ui, &source, &mut |_, _| Row::new());
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    frames.idle(3, &mut show);
+    let tree = frames.platform_tree();
+    let bounds = |role: Role, name: &str| {
+        let key = tree.with_role(role).into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("a node named {name}"));
+        tree.bounds_of(key).unwrap_or_else(|| panic!("the platform gets the bounds of {name}"))
+    };
+    let cell = bounds(Role::COLUMN_HEADER, "Name");
+    let remove = bounds(Role::BUTTON, "Remove Name");
+    assert!(cell.width() > 0.0 && cell.width() <= cell.height(), "the header cell is narrow: {cell:?}");
+    assert!(cell.max.x - remove.max.x > SAME, "the header cell {cell:?} has a strip past its remove control {remove:?}");
+    let at = Pos2::new((remove.max.x + cell.max.x) / 2.0, cell.center().y);
+    assert!(cell.contains(at) && !remove.contains(at), "the header press at {at:?} lies outside the remove control {remove:?}");
+    events.borrow_mut().clear();
+    pointer::click(&mut frames, at, &mut show);
+    assert_eq!(sorts(&events.borrow()), vec![NAME], "a press outside the remove control sorts the column");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, CollectionEvent::Column(ColumnEvent::Removed { .. }))),
+        "a header press does not remove the column"
+    );
+}
+
 /// A table bound to a layout that moves a column and hides another shows the bound order, and a resize by a header
 /// edge drag writes the width into the binding in the pass that reports it. Guards restoring a saved layout.
 #[trial]
