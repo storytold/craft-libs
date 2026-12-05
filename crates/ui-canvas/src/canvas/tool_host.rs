@@ -119,6 +119,7 @@ use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Variant;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 use std::cell::RefCell;
+use std::ops::Range;
 
 /// A pointer event or held key from automation, handed to the window host's injected input with
 /// [`ToolHost::inject`] and delivered one step per pass in the order injected, as the pointer and the keyboard would
@@ -424,31 +425,49 @@ struct HostState {
     /// The tip the tool's last hover asked for: the tool answers again only when the pointer moves, so it stands
     /// while the pointer rests, until a press, a gesture or the pointer leaving drops it.
     tip: Option<Tooltip>,
-    /// The box the running gesture's last press or drag asked for (its hud, its readout): a pass with neither, where
-    /// the pointer rested or something else repainted, shows it again, so the box does not blink out between moves.
+    /// The box the running gesture's last press or drag asked for (its hud, its readout) and the lines and measures
+    /// it marked: a pass with neither, where the pointer rested or something else repainted, shows them again, so they
+    /// do not blink out between moves.
     gesture_box: Option<GestureBox>,
     /// A press ran since the last hover: the next resting pass hovers at the pointer even when it did not move, so the
     /// tool answers again for where the pointer rests and the tip the press dropped comes back.
     rehover: bool,
 }
 
-/// The rows a gesture's press or drag asked to show beside the pointer.
+/// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
 #[derive(Clone, Debug, Default)]
 struct GestureBox {
     hud: Option<Vec<(Label, String)>>,
     readout: Option<Vec<(Label, String)>>,
+    snapped: Vec<SnapLine>,
+    measures: Vec<Measure>,
 }
 
 /// The gesture's box stands between its moves: a pass whose press or drag `answered` keeps what it asked for, one with
-/// neither shows the last box again. The box ends with the gesture.
-fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered: bool) {
+/// neither shows the last box again. The lines and measures in `lines` (the last press or drag call's, see
+/// [`Run::mark_gesture_lines`]) stand the same way. All of it ends with the gesture.
+fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered: bool, lines: Option<GestureLines>) {
     if state.gesture.is_none() {
         state.gesture_box = None;
-    } else if answered || requests.hud.is_some() || requests.readout.is_some() {
-        state.gesture_box = Some(GestureBox { hud: requests.hud.clone(), readout: requests.readout.clone() });
-    } else if let Some(shown) = state.gesture_box.clone() {
-        requests.hud = shown.hud;
-        requests.readout = shown.readout;
+        return;
+    }
+    let shown = state.gesture_box.get_or_insert_default();
+    if answered || requests.hud.is_some() || requests.readout.is_some() {
+        shown.hud.clone_from(&requests.hud);
+        shown.readout.clone_from(&requests.readout);
+    } else {
+        requests.hud.clone_from(&shown.hud);
+        requests.readout.clone_from(&shown.readout);
+    }
+    match lines {
+        Some(GestureLines { snapped, measures }) => {
+            shown.snapped = requests.snapped.get(snapped).unwrap_or_default().to_vec();
+            shown.measures = requests.measures.get(measures).unwrap_or_default().to_vec();
+        }
+        None => {
+            requests.snapped.extend_from_slice(&shown.snapped);
+            requests.measures.extend_from_slice(&shown.measures);
+        }
     }
 }
 
@@ -699,6 +718,7 @@ impl<'m> ToolHost<'m> {
             ended_session: false,
             hovered: false,
             answered: false,
+            gesture_lines: None,
         };
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
@@ -722,8 +742,8 @@ impl<'m> ToolHost<'m> {
             run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
         }
-        let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, .. } = run;
-        keep_gesture_box(&mut state, &mut requests, answered);
+        let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, gesture_lines, .. } = run;
+        keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
             let step = frame_step(input.time - state.time.unwrap_or(input.time));
@@ -1176,6 +1196,22 @@ struct Run<'a, 't> {
     ended_session: bool,
     /// The tool had a press or a drag call this pass: what it asked to show beside the pointer replaces the gesture's box.
     answered: bool,
+    /// Where the snap lines and measures of the pass's last press or drag call sit in `requests`.
+    gesture_lines: Option<GestureLines>,
+}
+
+/// Removes `range` from `items`; a range that no longer fits (nothing else removes from them) removes nothing.
+fn cut<T>(items: &mut Vec<T>, range: Range<usize>) {
+    if range.start <= range.end && range.end <= items.len() {
+        items.drain(range);
+    }
+}
+
+/// The snap lines and measures one press or drag call added, as ranges of the pass's `requests`.
+#[derive(Clone, Debug)]
+struct GestureLines {
+    snapped: Range<usize>,
+    measures: Range<usize>,
 }
 
 impl<'a, 't: 'a> Run<'a, 't> {
@@ -1354,14 +1390,19 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.ending = Some(id);
         self.pending_drag = None;
         self.answered = true;
+        self.mark_gesture_lines();
         let mut action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
+        self.close_gesture_lines();
         if action == ToolAction::Ignored
             && who.is_none()
             && let Some(key) = self.stand_for(&pointer)
         {
             who = Some(key);
             self.pending_drag = None;
+            // What the tool that ignored the press marked goes with it.
+            self.mark_gesture_lines();
             action = self.call_as(who, Some(pointer), |tool, cx| tool.press(&pointer, cx));
+            self.close_gesture_lines();
         }
         self.ending = None;
         let pending = self.pending_drag.take();
@@ -1396,7 +1437,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
         active.last = pointer;
         active.dragged = true;
         self.answered = true;
+        self.mark_gesture_lines();
         self.call(Some(pointer), |tool, cx| tool.drag(&pointer, cx));
+        self.close_gesture_lines();
         self.report(GesturePhase::Update);
         let who = self.state.gesture.and_then(|active| active.stand_in);
         if self.pick_as(who).autoscrolls() {
@@ -1483,6 +1526,27 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if space.background().context_key && self.response.context.is_none() {
             self.response.context =
                 Some(ContextRequest { at: space.view.rect.center(), mods: self.mods, momentary: self.momentary, source: ContextSource::Key });
+        }
+    }
+
+    /// Before a press or drag call: the lines and measures an earlier press or drag call of the pass marked for an
+    /// earlier pointer sample go, so only the latest sample's show (a tool that takes every move gets several drag calls
+    /// in one pass). What other calls marked, `each_pass` among them, stays.
+    fn mark_gesture_lines(&mut self) {
+        if let Some(GestureLines { snapped, measures }) = self.gesture_lines.take() {
+            cut(&mut self.requests.snapped, snapped);
+            cut(&mut self.requests.measures, measures);
+        }
+        let (snapped, measures) = (self.requests.snapped.len(), self.requests.measures.len());
+        self.gesture_lines = Some(GestureLines { snapped: snapped..snapped, measures: measures..measures });
+    }
+
+    /// After a press or drag call: its lines and measures end here, so what a later call of the pass marks (a key) is
+    /// shown in this pass only.
+    fn close_gesture_lines(&mut self) {
+        if let Some(lines) = self.gesture_lines.as_mut() {
+            lines.snapped.end = self.requests.snapped.len();
+            lines.measures.end = self.requests.measures.len();
         }
     }
 

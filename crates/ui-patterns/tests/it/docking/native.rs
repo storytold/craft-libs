@@ -2364,3 +2364,52 @@ fn a_move_between_rows_of_a_selects_list_in_a_native_palette_runs_a_pass() {
     let within = three.center() + Vec2::new(2.0, 0.0);
     assert!(!move_needs_pass(ctx, list, Some(three.center()), within), "a move within the row runs none");
 }
+
+/// A native palette's tab dragged into the main window where no group takes it moves the palette's OS window to the
+/// place the drop marks, the pointer on its title row; a move of the model's rect alone left the window where it was,
+/// as the open window keeps its recorded place.
+#[trial]
+fn a_native_palettes_tab_dropped_on_free_room_of_the_main_window_moves_its_window_there() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    let floating = dock.workspace.layout().floating.clone();
+    dock.workspace = Arc::new(Workspace::new(Layout::new(None, floating)));
+    for _ in 0..3 {
+        dock.frame(vec![]);
+    }
+    let palette = dock.palette.expect("the palette has its window");
+    let before = window_rect(&dock, palette);
+    let tab = node_rect(dock.palette_tree.as_ref().expect("the palette's tree"), PALETTE_TITLE, Role::TAB).expect("the palette's tab").center();
+    let start = before.min + tab.to_vec2();
+    let drop_at = Pos2::new(500.0, 400.0);
+    assert!(MAIN_AT.contains(drop_at) && !before.contains(drop_at), "the drop lands in the main window, away from the palette");
+    let local = |desktop: Pos2| desktop - before.min.to_vec2();
+    system.set_pointer(Some([start.x, start.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    for events in [vec![moved(tab)], vec![press(tab)]] {
+        dock.frame(events);
+    }
+    let step = (drop_at - start) / 4.0;
+    let mut at = start;
+    for _ in 0..4 {
+        at += step;
+        system.set_pointer(Some([at.x, at.y]));
+        dock.frame(vec![moved(local(at))]);
+    }
+    let mark = match drag::mark(&dock.windows.ctx) {
+        Some(DropMark::Region { area, .. }) => area.translate(MAIN_AT.min.to_vec2()),
+        mark => panic!("the free room marks where the palette lands: {mark:?}"),
+    };
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for events in [vec![release(local(drop_at))], vec![], vec![], vec![], vec![]] {
+        dock.frame(events);
+    }
+    let after = window_rect(&dock, palette);
+    assert!(dock.workspace.layout().floating.iter().any(|window| window.contains(&1)), "the palette still floats");
+    assert!((after.min - mark.min).length() < 1.0, "the window lands at the marked place {mark:?}: {after:?}");
+    assert!(
+        after.x_range().contains(drop_at.x) && (after.min.y..=after.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {after:?}"
+    );
+    assert!((after.size() - before.size()).length() < 1.0, "the window keeps its size: {before:?} -> {after:?}");
+}

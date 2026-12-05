@@ -6,6 +6,7 @@ use crate::geometry::artboard::drawn_rect;
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
 use crate::ui::slice::{Run, handle_point, snapped_move, whole};
+use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
     Axis, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense,
@@ -17,10 +18,10 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, HandleLook, StyleCx};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Insert on a focused board adds one beside it, on the right.
@@ -39,6 +40,8 @@ pub struct ArtboardOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
     handle: HandleLook,
+    /// The outline of the boards a move lines up, unless the app gives its smart guide colour.
+    smart: StyleColor,
 }
 
 /// What the control reports.
@@ -51,6 +54,12 @@ pub struct ArtboardOverlayOutput {
     pub events: Vec<ArtboardEvent>,
     /// A drag runs: the app hides the "+" buttons meanwhile.
     pub dragging: bool,
+    /// While boards move, the snap lines of their edges and centre that line up with a target, for the app's smart
+    /// guides: hand them to [`ArtboardTool::overlay_snapped`](super::ArtboardTool::overlay_snapped) in the same pass.
+    pub snapped: Vec<SnapLine>,
+    /// While boards move and line up with something, with View > Show > Smart Guides on: the moving boards' bounds
+    /// where they are now, then each other board they line up with. The overlay outlines them.
+    pub outlined: Vec<DocRect>,
 }
 
 impl Outcome for ArtboardOverlayOutput {
@@ -67,8 +76,9 @@ enum Held {
     /// A press on a board that does not move (a locked board, a double click).
     #[default]
     Hold,
-    /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`.
-    Move { indices: Vec<usize>, copy: bool, narrow: Option<usize>, rect: DocRect, run: Run<DocVec>, start: Point },
+    /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`. `by` is the move
+    /// shown now.
+    Move { indices: Vec<usize>, copy: bool, narrow: Option<usize>, rect: DocRect, run: Run<DocVec>, start: Point, by: Option<DocVec> },
     /// Board `index`, whose rect was `rect` at the press, resized by `handle`.
     Resize { index: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
     /// Shift-press inside board `toggle`: a new board when it drags, else the board toggles in the selection.
@@ -107,14 +117,31 @@ pub struct ArtboardOverlay<'a> {
     /// Which product's rules the control follows.
     #[prop]
     rules: ArtboardRules,
+    /// The outline colour of the boards a move lines up (an app's "Smart Guide Color" preference), in place of the
+    /// theme's smart guide colour.
+    #[prop]
+    smart_guide_color: Option<DataColor>,
     events: Vec<ArtboardEvent>,
     dragging: bool,
+    snapped: Vec<SnapLine>,
+    outlined: Vec<DocRect>,
 }
 
 impl<'a> ArtboardOverlay<'a> {
     /// The overlay named `label` over `items`, with the boards `selected` (the active board first).
     pub fn new(label: impl Into<Label>, items: &'a [ArtboardItem], selected: &'a [usize]) -> Self {
-        ArtboardOverlay { common: Common::new(), items, selected, rules: ArtboardRules::PHOTOSHOP, events: Vec::new(), dragging: false }.label(label)
+        ArtboardOverlay {
+            common: Common::new(),
+            items,
+            selected,
+            rules: ArtboardRules::PHOTOSHOP,
+            smart_guide_color: None,
+            events: Vec::new(),
+            dragging: false,
+            snapped: Vec::new(),
+            outlined: Vec::new(),
+        }
+        .label(label)
     }
 
     fn boards(&self) -> Boards<'a> {
@@ -163,19 +190,20 @@ impl<'a> ArtboardOverlay<'a> {
                         }
                         let rect = union(self.items, &indices);
                         let run = Run::new(mint(cx), label(&words.move_board), DocVec::ZERO);
-                        held = Held::Move { indices, copy: self.rules.alt_copies && mods.alt, narrow, rect, run, start: at };
+                        held = Held::Move { indices, copy: self.rules.alt_copies && mods.alt, narrow, rect, run, start: at, by: None };
                     }
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                     let to = space.view.to_doc(pos);
                     match &mut held {
-                        Held::Move { indices, copy, rect, run, start, .. } => {
+                        Held::Move { indices, copy, rect, run, start, by: shown, .. } => {
                             let by = whole(snapped_move(*rect, to - *start, &snapping(press.mods)));
                             self.events.extend(run.follow(by).into_iter().map(|event| ArtboardEvent::Move {
                                 indices: indices.clone(),
                                 event,
                                 copy: *copy,
                             }));
+                            *shown = run.began().then_some(by);
                         }
                         Held::New { run, start, .. } => {
                             let rect = drawn_rect(*start, to);
@@ -190,7 +218,7 @@ impl<'a> ArtboardOverlay<'a> {
                     let to = space.view.to_doc(pos);
                     let mods = press.mods;
                     match std::mem::take(&mut held) {
-                        Held::Move { indices, copy, narrow, rect, run, start } => {
+                        Held::Move { indices, copy, narrow, rect, run, start, .. } => {
                             if run.began() {
                                 let by = whole(snapped_move(rect, to - start, &snapping(mods)));
                                 self.events.extend(run.commit(by).into_iter().map(|event| ArtboardEvent::Move {
@@ -273,7 +301,27 @@ impl<'a> ArtboardOverlay<'a> {
             }
         }
         self.dragging = live && held.began();
+        if live && let Held::Move { indices, rect, by: Some(by), .. } = &held {
+            self.line_up(indices, *rect + *by, snap, craft_ui::runtime::pointer::mods(&cx.response.ctx));
+        }
         *cx.press_slot::<Held>() = live.then_some(held);
+    }
+
+    /// The smart guides of the boards `indices` moved to `moved`: the snap lines of its edges and centre on a target,
+    /// and with Smart Guides on the outlines of the moved boards and of each other board a line runs through.
+    fn line_up(&mut self, indices: &[usize], moved: DocRect, snap: Option<&Snap>, mods: Mods) {
+        let Some(snap) = snap else { return };
+        self.snapped = snap.aligned(moved, mods);
+        if self.snapped.is_empty() || !snap.options().smart_guides {
+            return;
+        }
+        self.outlined.push(moved);
+        for (index, item) in self.items.iter().enumerate() {
+            let rect = item.rect.abs();
+            if !indices.contains(&index) && self.snapped.iter().any(|line| lines_up(rect, line)) {
+                self.outlined.push(rect);
+            }
+        }
     }
 
     fn keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace) {
@@ -327,6 +375,13 @@ fn union(items: &[ArtboardItem], indices: &[usize]) -> DocRect {
     indices.iter().filter_map(|&i| items.get(i)).map(|item| item.rect.abs()).reduce(|a, b| a.union(b)).unwrap_or(DocRect::ZERO)
 }
 
+/// Whether `line` runs through an edge or the centre of `rect` on its axis and reaches `rect` along its span.
+fn lines_up(rect: DocRect, line: &SnapLine) -> bool {
+    let ((lo, hi), (a, b)) = if line.along == Axis::Y { ((rect.x0, rect.x1), (rect.y0, rect.y1)) } else { ((rect.y0, rect.y1), (rect.x0, rect.x1)) };
+    let reached = line.span.is_none_or(|(from, to)| from <= b && a <= to);
+    reached && [lo, hi, (lo + hi) / 2.0].iter().any(|at| (at - line.position).abs() < 1e-6)
+}
+
 /// `rect` with `handle` dragged to the pointer at screen position `pos`, measured from the handle's own point.
 fn resize_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, mods: Mods, snap: &dyn Fn(Axis, f64) -> f64) -> DocRect {
     let doc = view.to_doc(pos);
@@ -342,7 +397,7 @@ impl Component for ArtboardOverlay<'_> {
     type Output = ArtboardOverlayOutput;
 
     fn style(cx: &StyleCx<'_>, _: ArtboardOverlayStyleKey) -> ArtboardOverlayStyle {
-        ArtboardOverlayStyle { metrics: Metrics::new(), handle: cx.handle() }
+        ArtboardOverlayStyle { metrics: Metrics::new(), handle: cx.handle(), smart: cx.color(cx.tokens.color.data.magenta) }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -390,8 +445,16 @@ impl Component for ArtboardOverlay<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (Some(space), Some(active)) = (canvas_space(&cx.env), self.handles_shown()) else { return };
+        let Some(space) = canvas_space(&cx.env) else { return };
         let draw = ui.draw();
+        let smart: StrokeColor = match self.smart_guide_color {
+            Some(color) => color.into(),
+            None => cx.style.smart.into(),
+        };
+        for rect in &self.outlined {
+            draw.stroke(&PaintShape::Polygon(space.view.quad(*rect).to_vec()), StrokeWidth::Thin, smart);
+        }
+        let Some(active) = self.handles_shown() else { return };
         let look = &cx.style.handle;
         for (h, handle) in HANDLES.into_iter().enumerate() {
             let at = space.view.to_screen(handle_point(self.items[active].rect.abs(), handle));
@@ -438,6 +501,12 @@ impl Component for ArtboardOverlay<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ArtboardOverlayOutput {
-        ArtboardOverlayOutput { response: cx.response.clone(), events: self.events, dragging: self.dragging }
+        ArtboardOverlayOutput {
+            response: cx.response.clone(),
+            events: self.events,
+            dragging: self.dragging,
+            snapped: self.snapped,
+            outlined: self.outlined,
+        }
     }
 }

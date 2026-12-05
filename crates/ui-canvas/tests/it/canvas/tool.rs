@@ -2545,6 +2545,87 @@ fn a_drags_readout_stands_in_the_passes_between_its_moves() {
     assert!(!reported.get(), "the readout ends with its gesture");
 }
 
+/// A tool that takes every move and, on each drag left of `limit`, marks equal gaps and a snapped line.
+struct Gapping {
+    limit: Rc<Cell<f32>>,
+}
+
+impl CanvasTool for Gapping {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if pointer.pos.x >= self.limit.get() {
+            return;
+        }
+        let mut targets = SnapTargets::new();
+        for r in [(10.0, 40.0, 30.0, 60.0), (50.0, 40.0, 70.0, 60.0)] {
+            targets.add_rect(craft_behavior::kurbo::Rect::new(r.0, r.1, r.2, r.3), SnapKind::LayerEdge, SnapKind::LayerCenter);
+        }
+        let gaps = targets.equal_gaps(craft_behavior::kurbo::Rect::new(90.0, 40.0, 110.0, 60.0));
+        cx.add_measures(gaps.iter().map(|g| Measure::gap(g).labelled("20 px")));
+        let (_, lines) = targets.snap_rect(craft_behavior::kurbo::Rect::new(11.0, 40.0, 31.0, 60.0), 2.0);
+        cx.add_snapped(lines);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn takes_every_move(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Gap command")
+    }
+}
+
+#[trial]
+fn a_drags_lines_and_measures_are_its_latest_samples_and_stand_while_it_rests() {
+    let shown = Rc::new(Cell::new((0, 0)));
+    let seen = Rc::clone(&shown);
+    let limit = Rc::new(Cell::new(f32::INFINITY));
+    let tool = RefCell::new(Gapping { limit: Rc::clone(&limit) });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        seen.set((reply.snapped.len(), reply.measures.len()));
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    limit.set(centre.x + BY.x * 0.75);
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    fixture.frame(vec![pointer::moved(centre + BY * 0.5)]);
+    let one = shown.get();
+    assert!(one.0 > 0 && one.1 > 0, "a drag left of the limit marks lines and measures: {one:?}");
+    // A pass with no move gives the tool no drag call: the marks of its last sample stand.
+    for _ in 0..2 {
+        fixture.frame(Vec::new());
+        assert_eq!(shown.get(), one, "the marks stand while the pointer rests mid-drag");
+    }
+    fixture.frame(vec![pointer::moved(centre + BY * 0.55), pointer::moved(centre + BY * 0.6)]);
+    assert_eq!(shown.get(), one, "two samples in one pass show the last one's marks, not both");
+    fixture.frame(vec![pointer::moved(centre + BY * 0.65), pointer::moved(centre + BY)]);
+    assert_eq!(shown.get(), (0, 0), "a pass whose last sample marks nothing shows none of an earlier sample's");
+    fixture.frame(Vec::new());
+    assert_eq!(shown.get(), (0, 0), "and none come back while the pointer rests");
+    fixture.frame(vec![pointer::moved(centre + BY * 0.5)]);
+    fixture.frame(vec![pointer::release(centre + BY * 0.5)]);
+    fixture.frame(Vec::new());
+    assert_eq!(shown.get(), (0, 0), "the marks end with their gesture");
+}
+
 #[trial]
 fn show_transformation_values_gates_the_readouts_paint_and_never_the_hud() {
     assert_eq!(readout_during_a_drag(false, None), (true, true), "by default a tool's readout paints and is reported");

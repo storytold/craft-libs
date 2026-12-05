@@ -10,9 +10,10 @@ use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
 use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::docking::{FloatingGroup, GroupDrag};
-use craft_ui::rails::{FlyoutButton, LastUsed, RailTool, ToolRail, ToolSlot};
+use craft_ui::rails::{FlyoutButton, FlyoutReleaseAway, LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, secondary};
@@ -113,11 +114,15 @@ fn dragging_a_press_away_opens_the_flyout_and_releasing_over_a_row_picks_it() {
     assert_eq!(*dragged.selected.borrow(), [REDO], "releasing over Redo picks it and nothing else");
 }
 
-/// A flyout opened by dragging the press away stays open when that press is released over neither the flyout nor the
-/// button: only a release over the bar or a row ends it, and the release picks and fires nothing.
+/// Under `FlyoutReleaseAway::StaysOpen` (FilmCraft's) a flyout opened by dragging the press away stays open when that
+/// press is released over neither the flyout nor the button: only a release over the bar or a row ends it, and the
+/// release picks and fires nothing. The default closes it (photocraft#17831; `rails::extras`).
 #[trial]
 fn a_dragged_open_flyout_released_elsewhere_stays_open() {
     let mut dragged = rig(true);
+    let mut root = RootEnv::default();
+    root.values.set(FlyoutReleaseAway::StaysOpen);
+    dragged.fixture.root(root);
     let target = button(&dragged);
     let away = Vec2::new(target.rect.width() * 1.5, 0.0);
     dragged.fixture.drag_hold_at(target.center(), away);
