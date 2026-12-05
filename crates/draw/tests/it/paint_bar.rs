@@ -24,16 +24,18 @@ struct Host {
     cleans: u32,
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
+    /// The range alerts the passes reported while the text was still being typed, not committed.
+    live: Vec<RangeAlert>,
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     prepare(&mut values);
-    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new() }));
+    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), live: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts, live } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let mut bar = PaintBar::new(tool, &mut *values).modes(&modes);
@@ -44,6 +46,7 @@ fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintV
             edits.extend(out.edits);
             *cleans += u32::from(out.mixer_clean);
             alerts.extend(out.out_of_range);
+            live.extend(out.live_out_of_range);
         });
     });
     // The options bar spans an application window; its members still run past it, and the bar scrolls.
@@ -60,6 +63,52 @@ fn page_to_end(fixture: &mut Fixture) {
 fn disabled(fixture: &Fixture, label: &str) -> bool {
     let target = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
     fixture.tree().is_disabled_key(target.node)
+}
+
+/// A keystroke that leaves a percent field's range while the text is still being typed is reported apart from the
+/// edit and apart from a commit (photocraft#17612): typing "150" without Enter reports the number as typed and names
+/// the range, while the commit keeps reporting the alert as before and a plain in-range keystroke reports nothing.
+#[trial]
+fn an_out_of_range_keystroke_while_typing_is_reported_apart_from_the_commit() {
+    for (label, range) in [("Opacity", 1.0..=100.0), ("Flow", 1.0..=100.0), ("Smoothing", 0.0..=100.0)] {
+        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
+            v.opacity = 0.5;
+            v.flow = 0.5;
+            v.smoothing.amount = 0.5;
+        });
+        type_without_commit(&mut fixture, label, "150");
+        let host = host.borrow();
+        assert_eq!(host.live.len(), 1, "{label}: \"150\" typed without a commit is reported once: {:?}", host.live);
+        assert_eq!(host.live[0].typed, 150.0, "{label}: the report names the number as typed");
+        assert_eq!(host.live[0].range, range, "{label}: the report names the range the keystroke left");
+        assert!(host.alerts.is_empty(), "{label}: a keystroke while typing is not a commit alert: {:?}", host.alerts);
+        assert!(!host.edits.is_empty(), "{label}: the in-range prefixes are still edits");
+    }
+}
+
+/// An in-range keystroke applies as typed and reports nothing, and the passes that follow the keystroke report it
+/// no second time (photocraft#17612).
+#[trial]
+fn an_in_range_keystroke_while_typing_reports_nothing() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_without_commit(&mut fixture, "Opacity", "37");
+    let host = host.borrow();
+    assert!(host.live.is_empty(), "\"37\" is in range and reports nothing: {:?}", host.live);
+    assert!(host.alerts.is_empty(), "and commits nothing: {:?}", host.alerts);
+    assert_eq!(host.values.opacity, 0.37, "\"37\" applies as typed");
+}
+
+/// The commit path keeps its report: a typed value past the range still arrives as exactly one commit alert, beside
+/// the one keystroke report of the pass that typed it (photocraft#17612).
+#[trial]
+fn a_committed_out_of_range_value_keeps_its_alert() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_into(&mut fixture, "Opacity", "150");
+    let host = host.borrow();
+    assert_eq!(host.values.opacity, 1.0, "the commit keeps 100 %");
+    assert_eq!(host.alerts.len(), 1, "the commit is reported once: {:?}", host.alerts);
+    assert_eq!(host.live.len(), 1, "the pass that typed past the range is reported once, apart from it: {:?}", host.live);
+    assert_eq!(host.live[0], host.alerts[0], "and names the same keystroke");
 }
 
 /// The members each tool disables, the smoothing options that wait for an amount, one terminating event per field
@@ -199,6 +248,15 @@ fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text(text);
     fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+}
+
+/// Types `text` into the field labelled `label` and stops there: no Enter, no focus loss, so nothing commits.
+fn type_without_commit(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
     fixture.settle();
 }
 
