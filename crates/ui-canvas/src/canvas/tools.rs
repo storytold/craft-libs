@@ -9,7 +9,7 @@
 use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
 use super::readout::angle_row;
 use super::rotate::ViewTurn;
-use super::zoom_motion::{HoldZoom, ZoomDrag};
+use super::zoom_motion::{EaseToken, HoldZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
@@ -627,11 +627,11 @@ pub struct ZoomTool {
     alt_step: Option<AltStep>,
 }
 
-/// An Alt+click zoom-out step on its way: asked for in the click's release, then easing from the next pass, toward
-/// its target `zoom`. An ease toward another zoom (a view command's) replaced the step.
+/// An Alt+click zoom-out step on its way: asked for in the click's release, then easing from the next pass as the
+/// ease of `token`. Any other ease (a view command's, toward the same zoom too) replaced the step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct AltStep {
-    zoom: f64,
+    token: EaseToken,
     easing: bool,
 }
 
@@ -699,7 +699,7 @@ impl ZoomTool {
     /// target already keeps the clicked point. Other keys, the pointer and an ease that ended leave the step alone.
     fn end_alt_step(&mut self, cx: &mut ToolContext<'_>) {
         let Some(step) = self.alt_step else { return };
-        let ours = cx.space().filter(|space| space.easing() && space.target().zoom == step.zoom);
+        let ours = cx.space().filter(|space| space.ease_token() == Some(step.token));
         if !cx.mods.alt {
             self.alt_step = None;
             if let Some(space) = ours {
@@ -869,10 +869,10 @@ impl CanvasTool for ZoomTool {
             match step {
                 Some(ZoomClick::Changed(next)) if self.options.animated_zoom => {
                     let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (start.to_doc(anchor), anchor));
-                    cx.ease_view(next, anchored);
+                    let token = cx.ease_view(next, anchored);
                     // Alt chose this step's zoom-out: letting go of it ends the ease.
                     let alt_out = out && !self.out && pointer.mods.alt && !self.lent;
-                    self.alt_step = alt_out.then_some(AltStep { zoom: next.zoom, easing: false });
+                    self.alt_step = alt_out.then_some(AltStep { token, easing: false });
                 }
                 Some(ZoomClick::Changed(next)) => cx.set_view(next),
                 Some(ZoomClick::AtLimit) | None => cx.set_view(start),

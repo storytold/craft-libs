@@ -4,7 +4,7 @@
 //! canvas's press, hover and keys to the trait's calls; pointer positions are screen points, and the tool maps
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
-use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
+use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
@@ -146,6 +146,8 @@ impl ToolKey {
 pub struct ViewEase {
     /// A document point and the screen point it stays at while the change eases, for a zoom about the pointer.
     pub anchor: Option<(Point, Pos2)>,
+    /// The ease's own token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) names it while it runs.
+    pub token: EaseToken,
 }
 
 /// What a tool is to assistive technology this pass: one graphics object over the tool's drawing, with a child for
@@ -486,10 +488,14 @@ impl<'a> ToolContext<'a> {
     }
 
     /// [`set_view`](Self::set_view) for a change that eases to `view` ([`ZoomAnimation`](super::ZoomAnimation)),
-    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way.
-    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) {
+    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. Returns the ease's
+    /// token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) is it in the passes this ease runs, and no
+    /// longer once another ease replaced it or it ended.
+    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) -> EaseToken {
         self.set_view(view);
-        self.requests.ease = Some(ViewEase { anchor });
+        let token = EaseToken::next();
+        self.requests.ease = Some(ViewEase { anchor, token });
+        token
     }
 
     /// Records a valid discrete click of the built-in Zoom tool, including an unchanged bounded view.
@@ -932,6 +938,10 @@ pub trait CanvasTool {
 impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         (**self).each_pass(cx);
+    }
+
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        (**self).each_pass_lent(cx);
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {

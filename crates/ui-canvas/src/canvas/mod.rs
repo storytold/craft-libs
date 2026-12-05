@@ -79,7 +79,7 @@ pub use navigate::{
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
 pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
-pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
+pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
@@ -335,6 +335,8 @@ struct Settled {
     shown: CanvasView,
     /// A zoom eases: `shown` is part way to `target`.
     easing: bool,
+    /// The token of the tool's ease that runs, if a tool started it.
+    ease_token: Option<zoom_motion::EaseToken>,
     /// This pass applied a wheel, pinch or command zoom, independently of fitting or placement.
     zoomed: bool,
     /// Reset Rotation was requested, including when the view was already upright.
@@ -433,7 +435,7 @@ impl<'a> Canvas<'a> {
     /// or when the wheel or a pan moves the view in the same pass, the view jumps.
     #[must_use]
     pub fn ease_from(mut self, from: CanvasView, anchor: Option<(Point, Pos2)>) -> Self {
-        self.ease = Some(Steer::Ease { from, anchor });
+        self.ease = Some(Steer::Ease { from, anchor, token: None });
         self
     }
 
@@ -703,7 +705,7 @@ impl<'a> Canvas<'a> {
                     // A zoom that keeps the centre eases about it; one that moves the centre (Fit on Screen) eases
                     // freely.
                     let anchor = (next.center == before.center).then_some((before.center, before.rect.center()));
-                    steer = Some(Steer::Ease { from: before, anchor });
+                    steer = Some(Steer::Ease { from: before, anchor, token: None });
                 }
                 CommandMotion::Jump => steer = Some(Steer::Stop),
                 _ => {}
@@ -727,9 +729,10 @@ impl<'a> Canvas<'a> {
         }
         let mut progress = cx.anim("zoom", motion.animation.target(), spec::MOVE);
         match steer {
-            Some(Steer::Ease { mut from, anchor }) => {
+            Some(Steer::Ease { mut from, anchor, token }) => {
                 from.rect = target.rect;
                 motion.animation.begin(&from, anchor, progress);
+                motion.animation.own(token);
                 progress = cx.anim("zoom", motion.animation.target(), spec::MOVE);
             }
             Some(Steer::Stop) => motion.animation.stop(),
@@ -742,10 +745,26 @@ impl<'a> Canvas<'a> {
         let shown = clamped(shown, image_bounds, &self.navigation);
         motion.animation.record_shown(image_bounds.map(|_| shown));
         let easing = motion.animation.running();
+        let ease_token = motion.animation.token();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
         let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
-        Settled { target, shown, easing, zoomed, rotation_reset, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor, navigated }
+        Settled {
+            target,
+            shown,
+            easing,
+            ease_token,
+            zoomed,
+            rotation_reset,
+            keys,
+            wheel,
+            wheel_token,
+            auto_scrolling,
+            mark,
+            swallowing,
+            zoom_anchor,
+            navigated,
+        }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -923,9 +942,9 @@ impl<'a> Canvas<'a> {
 
     /// The space the body and the tool see in this pass; `caps_lock` is whether Caps Lock is on in it.
     fn space(&self, id: egui::Id, pixels_per_point: f32, background: BackgroundPress, caps_lock: bool, scheme: ZoomScheme) -> Option<CanvasSpace> {
-        let (shown, target, easing, keys, wheel, zoom_anchor) = match self.settled {
-            Some(settled) => (settled.shown, settled.target, settled.easing, settled.keys, settled.wheel, settled.zoom_anchor),
-            None => (self.given?, self.given?, false, BodyKeys::default(), None, None),
+        let (shown, target, easing, ease_token, keys, wheel, zoom_anchor) = match self.settled {
+            Some(settled) => (settled.shown, settled.target, settled.easing, settled.ease_token, settled.keys, settled.wheel, settled.zoom_anchor),
+            None => (self.given?, self.given?, false, None, BodyKeys::default(), None, None),
         };
         let mut space = CanvasSpace::new(target, pixels_per_point)
             .with_follows_pointer(self.follows_pointer)
@@ -933,7 +952,7 @@ impl<'a> Canvas<'a> {
             .with_pinch_pan(zoom_anchor.map_or(Vec2::ZERO, |anchor| anchor.pinch_pan));
         space.set_view(target);
         if easing {
-            space.ease_through(shown);
+            space.ease_through(shown, ease_token);
         }
         let space = space
             .with_keys(keys)

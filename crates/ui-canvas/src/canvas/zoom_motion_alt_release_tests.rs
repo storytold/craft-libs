@@ -25,11 +25,33 @@ struct Rig {
     queued: Rc<RefCell<Vec<ViewRequest>>>,
 }
 
+/// What the rig starts from: a `document` of that size at `zoom` about its centre, the view kept inside the
+/// document's edges unless `overscroll`, the tool handed to the host by value or `borrowed`.
+struct Setup {
+    document: Size,
+    zoom: f64,
+    overscroll: bool,
+    borrowed: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self { document: Size::new(4000.0, 4000.0), zoom: 1.0, overscroll: false, borrowed: false }
+    }
+}
+
 impl Rig {
     fn new() -> Self {
+        Self::with(Setup::default())
+    }
+
+    fn with(setup: Setup) -> Self {
+        let Setup { document, zoom, overscroll, borrowed } = setup;
         let mut options = NavigationOptions::default();
         options.animated_zoom = true;
         options.zoom_clicked_point_to_center = false;
+        options.overscroll = overscroll;
+        let middle = Point::new(document.width / 2.0, document.height / 2.0);
         let mut tool: Box<dyn CanvasTool> = Box::new(ZoomTool::new(options));
         let (view, space) = (Rc::new(Cell::new(None::<CanvasView>)), Rc::new(Cell::new(None::<CanvasSpace>)));
         let momentary = Rc::new(RefCell::new(Momentary::new(options)));
@@ -38,13 +60,21 @@ impl Rig {
         let (set, asked) = (Rc::clone(&momentary), Rc::clone(&queued));
         let mut fixture = Fixture::new(move |ui| {
             let room = ui.available_rect_before_wrap();
-            let current = kept_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(2000.0, 2000.0), 1.0));
+            let current = kept_view.get().unwrap_or_else(|| CanvasView::new(room, middle, zoom));
             let mut reply = None;
             let requests = std::mem::take(&mut *asked.borrow_mut());
-            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(current);
+            let canvas = Canvas::new("Document").document(document).navigation(options).view(current);
             let shown = canvas.queued(&requests).show(ui, |ui, body| {
                 if let Some(pass) = tool_pass(&body.env) {
-                    reply = Some(ToolHost::new().momentary(&mut set.borrow_mut()).run(ui, &pass, &mut *tool));
+                    let mut lends = set.borrow_mut();
+                    let host = ToolHost::new().momentary(&mut lends);
+                    reply = Some(if borrowed {
+                        // The app hands the tool it keeps by reference: the host sees `&mut T` as the tool.
+                        let mut kept: &mut dyn CanvasTool = &mut *tool;
+                        host.run(ui, &pass, &mut kept)
+                    } else {
+                        host.run(ui, &pass, &mut *tool)
+                    });
                 }
             });
             kept_view.set(Some(reply.and_then(|reply| reply.view).or(shown.output.view).unwrap_or(current)));
@@ -155,4 +185,38 @@ fn letting_go_of_alt_while_the_momentary_hand_is_lent_still_ends_the_step() {
     rig.fixture.hold(Modifiers::NONE).frame(vec![]);
     rig.fixture.frame(vec![]);
     assert!(rig.landed(at, doc), "letting go of Alt with the Hand lent ends the step at its target: {:?}", rig.space());
+}
+
+#[trial]
+fn letting_go_of_alt_after_fit_on_screen_replaced_the_step_at_the_same_zoom_leaves_the_fits_ease() {
+    // A small document at 200%: the step out lands at 100%, and Fit on Screen stops at its 100% ceiling, centred.
+    let mut rig = Rig::with(Setup { document: Size::new(300.0, 200.0), zoom: 2.0, overscroll: true, ..Setup::default() });
+    let (_, _, from) = rig.alt_click();
+    assert!(rig.between(from), "the Alt+click step eases out: {:?}", rig.space());
+    let step = rig.space().target();
+    rig.queued.borrow_mut().push(ViewRequest::Command(ViewCommands::FitOnScreen));
+    rig.fixture.frame(vec![]).frame(vec![]);
+    let fit = rig.space().target();
+    assert!(rig.space().easing(), "Fit on Screen replaces the step with its own ease: {:?}", rig.space());
+    assert_eq!(fit.zoom, step.zoom, "the fit keeps the step's zoom");
+    assert_ne!(fit.center, step.center, "the fit moves the centre");
+
+    rig.fixture.hold(Modifiers::NONE).frame(vec![]);
+    rig.fixture.frame(vec![]);
+    let space = rig.space();
+    assert!(space.easing(), "letting go of Alt leaves the fit's ease running: {space:?}");
+    assert_eq!(space.target().center, fit.center, "toward the fit's target");
+}
+
+#[trial]
+fn letting_go_of_alt_with_the_hand_lent_ends_the_step_of_a_tool_the_app_lends_by_reference() {
+    let mut rig = Rig::with(Setup { borrowed: true, ..Setup::default() });
+    let (at, doc, from) = rig.alt_click();
+    rig.momentary.borrow_mut().fired(MomentaryCommands::Hand, FirePhase::Press);
+    rig.fixture.frame(vec![]);
+    assert!(rig.between(from), "lending the Hand leaves the step easing: {:?}", rig.space());
+
+    rig.fixture.hold(Modifiers::NONE).frame(vec![]);
+    rig.fixture.frame(vec![]);
+    assert!(rig.landed(at, doc), "letting go of Alt with the Hand lent ends the step of a borrowed tool: {:?}", rig.space());
 }

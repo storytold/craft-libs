@@ -758,7 +758,7 @@ impl<'m> ToolHost<'m> {
                 response.pan = Some(ViewPan::new(view.center - before.center, scroll_all));
             }
             let steer = match (requests.ease, pass.space) {
-                (Some(ease), Some(drawn)) => Steer::Ease { from: drawn.view, anchor: ease.anchor },
+                (Some(ease), Some(drawn)) => Steer::Ease { from: drawn.view, anchor: ease.anchor, token: Some(ease.token) },
                 _ => Steer::Stop,
             };
             zoom_motion::steer(&ctx, pass.id, steer);
