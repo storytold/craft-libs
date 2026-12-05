@@ -4,7 +4,8 @@
 //!   High 10 (4:2:0, 8 to 10 bits, input via [`YuvFrame16`]) and the intra-only High 10 Intra.
 //! - Intra 16x16 / 4x4 / 8x8 mode decision, hexagon motion search with quarter-sample refinement,
 //!   16x16/16x8/8x16/8x8 partitions, P_Skip, B-frames with spatial direct/B_Skip, in-loop deblocking.
-//! - Interlaced frames coded as field pairs (field pictures referring to two fields per list).
+//! - Interlaced frames coded as frame pictures or as field pairs, chosen per frame (field pictures refer to two
+//!   fields per list).
 //! - Rate control: constant QP, constant quality (CRF-like), 1-pass ABR with VBV, 2-pass VBR.
 //! - Slice-parallel encoding with rayon (opt-in feature `threads`).
 //!
@@ -205,14 +206,18 @@ pub struct EncoderConfig {
     /// and this crate's version by default): an application sets its own.
     pub writer: String,
     /// Interlaced video (1080i, 576i, 480i…): each input frame holds two fields, shown in this
-    /// order. Each frame is coded as a pair of field pictures (`field_pic_flag` 1, the first shown
-    /// first) of an interlaced sequence (`frame_mbs_only_flag` 0, no MBAFF): both fields of a frame
-    /// share its type, except that the second field of an I frame is predicted from the first, and
-    /// a predicted field refers to the two most recent reference fields of its list. One
-    /// [`Packet`] carries both fields, and every field carries a picture timing SEI whose
-    /// `pic_struct` says which field it is (D.2.3). With [`EncoderConfig::intra_only`] the frames
-    /// are coded as frame pictures instead (pic_struct 3 or 4). The coded height must be a whole
-    /// number of macroblock pairs, and the level is kept within 2.1 to 4.1 (Table A-4 allows
+    /// order, in an interlaced sequence (`frame_mbs_only_flag` 0, no MBAFF). Each frame is coded
+    /// either as one frame picture or as a pair of field pictures (`field_pic_flag` 1, the first
+    /// shown first), whichever suits it: frames whose fields show different moments of motion over
+    /// a good part of the picture as field pairs, progressive, still and mostly still frames as
+    /// frame pictures. A P frame and the B-frames before it are coded alike; references of either
+    /// kind serve pictures of both. Both fields of a pair share the frame's type, except that the
+    /// second field of an I frame is predicted from the first, and a predicted field refers to the
+    /// two most recent reference fields of its list. One [`Packet`] carries the whole frame, and
+    /// every picture carries a picture timing SEI whose `pic_struct` gives the field order of a
+    /// frame picture (3 or 4) or says which field a field picture is (1 or 2, D.2.3). With
+    /// [`EncoderConfig::intra_only`] every frame is a frame picture. The coded height must be a
+    /// whole number of macroblock pairs, and the level is kept within 2.1 to 4.1 (Table A-4 allows
     /// interlaced coding there). `None` (the default): progressive.
     pub interlaced: Option<FieldOrder>,
 }
@@ -316,13 +321,17 @@ pub struct ReconFrame {
 }
 
 struct Input<P> {
-    /// The pictures coded for the frame: the frame itself, or an interlaced frame's top and bottom fields.
-    pics: Vec<Frame<P>>,
+    frame: Frame<P>,
+    /// An interlaced frame's top and bottom fields: the frame is coded as these two pictures or as one.
+    fields: Option<[Frame<P>; 2]>,
     pts: i64,
     display: u64,
     cplx: Complexity,
-    /// Adaptive quantisation offsets per macroblock of each picture (none when it is off).
-    aq: Vec<Vec<f32>>,
+    /// Adaptive quantisation offsets per macroblock of the frame and of each field (empty when AQ is off).
+    aq: Vec<f32>,
+    faq: [Vec<f32>; 2],
+    /// [`lookahead::combed_blocks`] of an interlaced frame: combed blocks and all blocks.
+    combed: (u64, u64),
 }
 
 struct Pool {
@@ -800,29 +809,34 @@ impl<P: Pixel> Core<P> {
         self.check_pts(pts)?;
         let use_aq = self.cfg.aq_strength > 0.0 && !matches!(self.cfg.rate, RateControl::Qp(_));
         let (mbw, mbh, strength, shift) = (self.params.mbw, self.params.mbh, self.cfg.aq_strength, self.depth.shift);
-        // A frame coded as two fields: its pictures are the fields, measured for AQ one by one.
+        // An interlaced frame may be coded as two fields: they are measured for AQ too, and how much the fields
+        // differ decides which (`Self::field_coded`).
         let fields = if self.fparams.is_some() { Some(self.split_fields(&src)) } else { None };
+        let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let prev = self.prev_lowres.take();
         let analyse = || {
             let lowres = LowRes::new(&src, shift);
             let cplx = lookahead::complexity(&lowres, prev.as_ref());
-            (lowres, cplx)
+            let combed = if fields.is_some() { lookahead::combed_blocks(&src, w, h, shift) } else { (0, 0) };
+            (lowres, cplx, combed)
         };
-        let aq_of = || -> Vec<Vec<f32>> {
+        let aq_of = || -> (Vec<f32>, [Vec<f32>; 2]) {
             if !use_aq {
-                return Vec::new();
+                return (Vec::new(), [Vec::new(), Vec::new()]);
             }
-            match &fields {
-                Some(f) => f.iter().map(|f| lookahead::aq_offsets(f, mbw, mbh / 2, strength, shift)).collect(),
-                None => vec![lookahead::aq_offsets(&src, mbw, mbh, strength, shift)],
-            }
+            let frame = lookahead::aq_offsets(&src, mbw, mbh, strength, shift);
+            let fields = match &fields {
+                Some([t, b]) => [lookahead::aq_offsets(t, mbw, mbh / 2, strength, shift), lookahead::aq_offsets(b, mbw, mbh / 2, strength, shift)],
+                None => [Vec::new(), Vec::new()],
+            };
+            (frame, fields)
         };
         // the two analyses are independent: side by side, the pool's threads are not left idle
         // at the end of each
         #[cfg(feature = "threads")]
-        let ((lowres, cplx), aq) = self.pool.install(|| rayon::join(analyse, aq_of));
+        let ((lowres, cplx, combed), (aq, faq)) = self.pool.install(|| rayon::join(analyse, aq_of));
         #[cfg(not(feature = "threads"))]
-        let ((lowres, cplx), aq) = (analyse(), aq_of());
+        let ((lowres, cplx, combed), (aq, faq)) = (analyse(), aq_of());
         self.prev_lowres = Some(lowres);
         let display = self.display_count;
         self.display_count += 1;
@@ -830,14 +844,7 @@ impl<P: Pixel> Core<P> {
         if self.all_pts.len() < 2 {
             self.all_pts.push(pts);
         }
-        let pics = match fields {
-            Some(f) => {
-                self.recycle(src);
-                f.into()
-            }
-            None => vec![src],
-        };
-        let input = Input { pics, pts, display, cplx, aq };
+        let input = Input { frame: src, fields, pts, display, cplx, aq, faq, combed };
         let since = display - self.last_idr;
         let fps = self.cfg.fps_num as f64 / self.cfg.fps_den as f64;
         let min_gap = (fps / 2.0).max(1.0) as u64;
@@ -847,7 +854,8 @@ impl<P: Pixel> Core<P> {
         if idr {
             self.flush_minigop(&mut out);
             self.last_idr = display;
-            self.encode_batch(vec![(input, SliceType::I, true)], &mut out);
+            let fields = self.field_coded([&input]);
+            self.encode_batch(vec![(input, SliceType::I, true)], fields, &mut out);
         } else {
             self.pending.push_back(input);
             if self.pending.len() > self.cfg.bframes as usize {
@@ -906,13 +914,33 @@ impl<P: Pixel> Core<P> {
     }
 
     fn flush_minigop(&mut self, out: &mut Vec<Packet>) {
+        // The B-frames take the structure of the P frame after them, so that their direct prediction finds its
+        // co-located macroblocks in a picture of their own structure.
+        let fields = self.field_coded(self.pending.iter());
         let Some(p) = self.pending.pop_back() else { return };
         let bs: Vec<(Input<P>, SliceType, bool)> = self.pending.drain(..).map(|b| (b, SliceType::B, false)).collect();
-        self.encode_batch(vec![(p, SliceType::P, false)], out);
+        self.encode_batch(vec![(p, SliceType::P, false)], fields, out);
         if !bs.is_empty() {
             // B-frames are non-reference pictures: encode them all concurrently.
-            self.encode_batch(bs, out);
+            self.encode_batch(bs, fields, out);
         }
+    }
+
+    /// Whether interlaced frames are coded as field pairs rather than frame pictures: when more than one in fifteen
+    /// of their blocks is combed (`lookahead::combed_blocks`), that is, where the two fields show different moments
+    /// of motion over enough of the picture. Progressive frames, still ones and ones that move in a small part
+    /// only code better whole. (Measured on 1080i: fast motion combs one block in three or four, a slow pan one in
+    /// seven to thirteen, a mostly still picture with a small moving part one in sixteen to thirty, progressive
+    /// footage with heavy grain one in a hundred.)
+    fn field_coded<'i>(&self, frames: impl IntoIterator<Item = &'i Input<P>>) -> bool
+    where
+        P: 'i,
+    {
+        if self.fparams.is_none() {
+            return false;
+        }
+        let (combed, blocks) = frames.into_iter().fold((0u64, 0u64), |(c, b), i| (c + i.combed.0, b + i.combed.1));
+        combed * 15 > blocks
     }
 
     fn import(&mut self, f: Source) -> Result<Frame<P>, Error> {
@@ -1038,23 +1066,23 @@ impl<P: Pixel> Core<P> {
     /// the nearest after for list 0, the other way round for list 1). For a field, the fields of those frames
     /// alternate in parity starting with its own (8.2.4.2.5).
     fn ref_lists(&self, st: SliceType, parity: Option<u8>, poc: i32) -> (Vec<usize>, Vec<usize>) {
-        // the reference frames: (frame number, order count, DPB index of the frame or of each field)
-        let mut frames: Vec<(u32, i32, [Option<usize>; 2])> = Vec::new();
+        // the reference frames: (frame number, order count, DPB index of the frame, of its top and of its bottom field)
+        let mut frames: Vec<(u32, i32, [Option<usize>; 3])> = Vec::new();
         for (i, r) in self.dpb.iter().enumerate() {
             let k = match frames.iter().position(|f| f.0 == r.pair) {
                 Some(k) => k,
                 None => {
-                    frames.push((r.pair, r.poc, [None, None]));
+                    frames.push((r.pair, r.poc, [None; 3]));
                     frames.len() - 1
                 }
             };
             frames[k].1 = frames[k].1.min(r.poc);
-            frames[k].2[r.parity.unwrap_or(0) as usize] = Some(i);
+            frames[k].2[r.parity.map_or(0, |p| 1 + (p as usize & 1))] = Some(i);
         }
-        let fields_of = |order: &[(u32, i32, [Option<usize>; 2])]| -> Vec<usize> {
+        let fields_of = |order: &[(u32, i32, [Option<usize>; 3])]| -> Vec<usize> {
             let Some(p) = parity else { return order.iter().filter_map(|f| f.2[0]).collect() };
-            let same: Vec<usize> = order.iter().filter_map(|f| f.2[p as usize & 1]).collect();
-            let other: Vec<usize> = order.iter().filter_map(|f| f.2[(p as usize & 1) ^ 1]).collect();
+            let same: Vec<usize> = order.iter().filter_map(|f| f.2[1 + (p as usize & 1)]).collect();
+            let other: Vec<usize> = order.iter().filter_map(|f| f.2[1 + ((p as usize & 1) ^ 1)]).collect();
             let mut out = Vec::with_capacity(same.len() + other.len());
             let (mut a, mut b) = (same.iter(), other.iter());
             loop {
@@ -1180,22 +1208,92 @@ impl<P: Pixel> Core<P> {
 
     /// Plan a frame at frame level: its type, quantiser and reference number. `queued` is the number of frames
     /// already planned in the batch.
-    fn plan_frame(&mut self, input: &Input<P>, st: SliceType, idr: bool, queued: usize) -> FrameJob {
+    fn plan_frame(&mut self, input: &Input<P>, st: SliceType, idr: bool, fields: bool, queued: usize) -> FrameJob {
         if idr {
             self.start_idr();
         }
-        // A frame refers to the frames around it like its first picture does.
+        if self.fparams.is_some() {
+            self.prepare_refs(fields);
+        }
+        // A frame refers to the frames around it like its first picture does. The order counts of an interlaced
+        // frame's fields are two apart when it is coded as two pictures.
         let d = (input.display as i64 - self.last_idr as i64) as i32;
-        let (st, poc) = match self.fparams {
-            Some(_) => (self.pick_refs(st, Some(self.first_parity()), 4 * d).0, 4 * d),
-            None => (self.pick_refs(st, None, 2 * d).0, 2 * d),
+        let (st, poc) = match (self.fparams.is_some(), fields) {
+            (true, true) => (self.pick_refs(st, Some(self.first_parity()), 4 * d).0, 4 * d),
+            (true, false) => (self.pick_refs(st, None, 4 * d).0, 4 * d),
+            (false, _) => (self.pick_refs(st, None, 2 * d).0, 2 * d),
         };
         let (qpf, qpy, cplx) = self.frame_rate(st, input, queued);
         let reference = st != SliceType::B;
         if reference {
             self.ref_frames = self.ref_frames.wrapping_add(1);
         }
-        FrameJob { pts: input.pts, st, idr, qpf, qpy, cplx, reference, pair: self.ref_frames, poc }
+        FrameJob { pts: input.pts, st, idr, qpf, qpy, cplx, reference, pair: self.ref_frames, poc, fields }
+    }
+
+    /// Give every reference frame the pictures the next frame refers to: the two fields of a frame coded as a
+    /// frame picture (`fields`), or the frame of a field pair (its two fields woven, a complementary reference
+    /// field pair). Each is padded and interpolated like a coded reference.
+    fn prepare_refs(&mut self, fields: bool) {
+        let mut pairs: Vec<u32> = self.dpb.iter().map(|r| r.pair).collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        for pair in pairs {
+            let has = |p: Option<u8>| self.dpb.iter().any(|r| r.pair == pair && r.parity == p);
+            let made: Vec<(Frame<P>, Option<u8>, i32)> = if fields {
+                if has(Some(0)) && has(Some(1)) {
+                    continue;
+                }
+                let Some(r) = self.dpb.iter().find(|r| r.pair == pair && r.parity.is_none()) else { continue };
+                let poc = r.poc;
+                let mut out = Vec::with_capacity(2);
+                for k in 0..2u8 {
+                    let mut f = self.field_pool.pop().unwrap_or_else(|| Frame::new(self.params.mbw * 16, self.params.mbh * 8));
+                    for (src, dst) in [(&r.frame.y, &mut f.y), (&r.frame.u, &mut f.u), (&r.frame.v, &mut f.v)] {
+                        for row in 0..dst.h {
+                            let (si, di) = (src.idx(0, (2 * row + k as usize) as isize), dst.idx(0, row as isize));
+                            dst.data[di..di + dst.w].copy_from_slice(&src.data[si..si + dst.w]);
+                        }
+                    }
+                    out.push((f, Some(k), poc));
+                }
+                out
+            } else {
+                if has(None) {
+                    continue;
+                }
+                let top = self.dpb.iter().find(|r| r.pair == pair && r.parity == Some(0));
+                let bottom = self.dpb.iter().find(|r| r.pair == pair && r.parity == Some(1));
+                let (Some(t), Some(b)) = (top, bottom) else { continue };
+                let poc = t.poc.min(b.poc);
+                let mut f = self.frame_pool.pop().unwrap_or_else(|| Frame::new(self.params.mbw * 16, self.params.mbh * 16));
+                for (k, fl) in [t, b].into_iter().enumerate() {
+                    for (src, dst) in [(&fl.frame.y, &mut f.y), (&fl.frame.u, &mut f.u), (&fl.frame.v, &mut f.v)] {
+                        for row in 0..src.h {
+                            let (si, di) = (src.idx(0, row as isize), dst.idx(0, (2 * row + k) as isize));
+                            dst.data[di..di + dst.w].copy_from_slice(&src.data[si..si + src.w]);
+                        }
+                    }
+                }
+                vec![(f, None, poc)]
+            };
+            for (mut f, parity, poc) in made {
+                let hp = self.take_hpel(f.y.data.len());
+                let depth = self.depth;
+                let hpel = self.pool.install(|| {
+                    f.extend_edges();
+                    build_hpel(&f.y, depth, hp)
+                });
+                self.ref_uid += 1;
+                self.dpb.push(RefPic { frame: f, hpel, mbs: Vec::new(), poc, id: self.ref_uid, parity, pair });
+            }
+        }
+    }
+
+    /// A pooled set of half-sample planes for a luma plane of `len` samples, if one is kept.
+    fn take_hpel(&mut self, len: usize) -> Option<[Plane<P>; 3]> {
+        let i = self.hpel_pool.iter().position(|h| h[0].data.len() == len)?;
+        Some(self.hpel_pool.swap_remove(i))
     }
 
     /// The field shown first: 0 (top) or 1 (bottom).
@@ -1205,35 +1303,40 @@ impl<P: Pixel> Core<P> {
 
     /// The pictures of a frame in coding order: the frame, or its fields, the first shown first (their order counts
     /// two apart).
-    fn pictures_of(&self, input: Input<P>, fj: &FrameJob) -> Vec<PicPlan<P>> {
-        let Input { pics, aq, .. } = input;
-        let mut aq = aq.into_iter();
-        let mut planned: Vec<PicPlan<P>> = pics
-            .into_iter()
-            .enumerate()
-            .map(|(k, src)| {
-                let aq = aq.next().unwrap_or_default();
-                match self.fparams {
-                    None => PicPlan { src, aq, parity: None, poc: fj.poc },
-                    Some(_) => {
+    fn pictures_of(&mut self, input: Input<P>, fj: &FrameJob) -> Vec<PicPlan<P>> {
+        let Input { frame, fields, aq, faq, .. } = input;
+        match fields {
+            Some(fields) if fj.fields => {
+                self.recycle(frame);
+                let mut planned: Vec<PicPlan<P>> = fields
+                    .into_iter()
+                    .zip(faq)
+                    .enumerate()
+                    .map(|(k, (src, aq))| {
                         let parity = k as u8;
                         let poc = if parity == self.first_parity() { fj.poc } else { fj.poc + 2 };
                         PicPlan { src, aq, parity: Some(parity), poc }
-                    }
+                    })
+                    .collect();
+                planned.sort_by_key(|p| p.poc);
+                planned
+            }
+            fields => {
+                for f in fields.into_iter().flatten() {
+                    self.recycle(f);
                 }
-            })
-            .collect();
-        planned.sort_by_key(|p| p.poc);
-        planned
+                vec![PicPlan { src: frame, aq, parity: None, poc: fj.poc }]
+            }
+        }
     }
 
     /// Encode a batch of frames that do not reference each other (a single I/P frame, or the B-frames of a
     /// mini-GOP). Slices of all pictures in the batch are encoded in parallel; the second field of a reference
     /// frame follows its first.
-    fn encode_batch(&mut self, frames: Vec<(Input<P>, SliceType, bool)>, out: &mut Vec<Packet>) {
+    fn encode_batch(&mut self, frames: Vec<(Input<P>, SliceType, bool)>, fields: bool, out: &mut Vec<Packet>) {
         let mut planned: Vec<(FrameJob, Vec<PicPlan<P>>)> = Vec::with_capacity(frames.len());
         for (input, st, idr) in frames {
-            let fj = self.plan_frame(&input, st, idr, planned.len());
+            let fj = self.plan_frame(&input, st, idr, fields, planned.len());
             let pics = self.pictures_of(input, &fj);
             planned.push((fj, pics));
         }
@@ -1444,7 +1547,7 @@ impl<P: Pixel> Core<P> {
         }
         let stored = nal_ref_idc != 0 && self.max_refs > 0;
         if stored {
-            let hp = self.hpel_pool.pop();
+            let hp = self.take_hpel(rec.y.data.len());
             let depth = self.depth;
             let hpel = self.pool.install(|| {
                 rec.extend_edges();
@@ -1578,6 +1681,8 @@ struct FrameJob {
     pair: u32,
     /// Order count of the frame, or of its first field.
     poc: i32,
+    /// Coded as a field pair.
+    fields: bool,
 }
 
 /// A frame whose pictures are coded: their NAL units, whether they are references, and the reconstruction.

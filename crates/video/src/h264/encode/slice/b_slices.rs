@@ -30,7 +30,9 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         let Some(l1) = self.f.l1.first() else { return ([[0; 4]; 2], [[Mv::ZERO; 4]; 2]) };
-        let col = &l1.mbs[my * self.f.p.mbw + mx];
+        // The co-located macroblock, in a picture of this one's structure (a B-frame takes the structure of the
+        // frame after it); a reference made over from the other structure has none.
+        let col = l1.mbs.get(my * self.f.p.mbw + mx).copied().unwrap_or_default();
         let mut out_ref = [[-1i8; 4]; 2];
         let mut out_mv = [[Mv::ZERO; 4]; 2];
         for q in 0..4 {

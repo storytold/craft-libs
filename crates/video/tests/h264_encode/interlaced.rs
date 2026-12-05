@@ -1,7 +1,8 @@
-//! Interlaced output (`EncoderConfig::interlaced`): every frame coded as a pair of field pictures, the first shown
-//! first, each with a picture timing SEI saying which field it is. ffmpeg (an external oracle) decodes them with no
-//! errors, bit-identical to the encoder's reconstruction, and reports the field order of the stream and of every
-//! frame; craft-video's own decoder gives the same pictures, each a field pair.
+//! Interlaced output (`EncoderConfig::interlaced`): every frame coded as one frame picture or as a pair of field
+//! pictures, the first shown first, whichever suits it, each picture with a picture timing SEI giving the field order
+//! or saying which field it is. ffmpeg (an external oracle) decodes them with no errors, bit-identical to the
+//! encoder's reconstruction, and reports the field order of the stream and of every frame; craft-video's own decoder
+//! gives the same pictures, each of the structure it was coded in.
 
 use crate::common;
 
@@ -25,12 +26,22 @@ fn woven(w: usize, h: usize, t: usize) -> Yuv {
     frame
 }
 
+/// The frames of a progressive source, each one moment (shown as an interlaced frame).
+fn progressive(w: usize, h: usize, t: usize) -> Yuv {
+    synth(w, h, 2 * t)
+}
+
 fn run(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &str) {
+    run_frames(name, (w, h), order, expected_order, (0..8).map(|t| woven(w, h, t)).collect());
+}
+
+/// Encode `frames` as interlaced video and check the stream with ffmpeg, ffprobe and craft-video's decoder.
+/// Returns the packets, or nothing without ffmpeg.
+fn run_frames(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &str, frames: Vec<Yuv>) -> Vec<Packet> {
     let (Some(_), Some(ffprobe)) = (ffmpeg(), ffprobe()) else {
         eprintln!("ffmpeg / ffprobe not found; skipping");
-        return;
+        return Vec::new();
     };
-    let frames: Vec<Yuv> = (0..8).map(|t| woven(w, h, t)).collect();
     let mut cfg = EncoderConfig::new(w as u32, h as u32, 30_000, 1001);
     cfg.bframes = 2;
     cfg.keyint = 4;
@@ -84,26 +95,46 @@ fn run(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &s
     let tff = u8::from(order == FieldOrder::TopFirst);
     assert_eq!(flags, vec![format!("1,{tff}"); frames.len()], "{name}: interlaced_frame,top_field_first of each frame");
 
+    // Every picture's timing SEI gives the field order of a frame picture or says which field a field picture is.
+    let mut frame_num_bits = 0;
+    for p in &packets {
+        let pics = pictures(&p.data, &mut frame_num_bits);
+        let structs: Vec<u8> = pics.iter().map(|q| q.pic_struct).collect();
+        let want = match (pics.len(), order) {
+            (1, FieldOrder::TopFirst) => vec![3],
+            (1, FieldOrder::BottomFirst) => vec![4],
+            (_, FieldOrder::TopFirst) => vec![1, 2],
+            (_, FieldOrder::BottomFirst) => vec![2, 1],
+        };
+        assert_eq!(structs, want, "{name}: pts {} pic_struct", p.pts);
+    }
+
     // craft-video's decoder gives the same pictures.
     #[cfg(feature = "h264-decode")]
     decoded_by_craft_video(name, (w, h), &packets, &recon);
+    packets
 }
 
 #[cfg(feature = "h264-decode")]
 fn decoded_by_craft_video(name: &str, (w, h): (usize, usize), packets: &[Packet], recon: &[ReconFrame]) {
     let mut decoder = craft_video::h264::decode::Decoder::new();
-    let mut pictures = Vec::new();
+    let mut decoded = Vec::new();
     for p in packets {
-        pictures.extend(decoder.decode(&p.data, p.pts).unwrap());
+        decoded.extend(decoder.decode(&p.data, p.pts).unwrap());
     }
-    pictures.extend(decoder.flush());
-    assert_eq!(pictures.len(), recon.len(), "{name}");
-    let mut by_pts: Vec<_> = pictures.iter().collect();
+    decoded.extend(decoder.flush());
+    assert_eq!(decoded.len(), recon.len(), "{name}");
+    let mut by_pts: Vec<_> = decoded.iter().collect();
     by_pts.sort_by_key(|p| p.pts);
+    let mut frame_num_bits = 0;
+    let mut coded: Vec<(i64, usize)> = packets.iter().map(|p| (p.pts, pictures(&p.data, &mut frame_num_bits).len())).collect();
+    coded.sort_unstable();
     let cw = w / 2;
-    for (i, (p, r)) in by_pts.iter().zip(recon).enumerate() {
+    for (i, ((p, r), (_, n))) in by_pts.iter().zip(recon).zip(coded).enumerate() {
+        use craft_video::h264::decode::PictureStructure;
         assert_eq!((p.width as usize, p.height as usize), (w, h));
-        assert_eq!(p.structure, craft_video::h264::decode::PictureStructure::FieldPair, "{name}: frame {i}");
+        let structure = if n == 2 { PictureStructure::FieldPair } else { PictureStructure::Frame };
+        assert_eq!(p.structure, structure, "{name}: frame {i}");
         for row in 0..h {
             assert!(p.y[row * p.y_stride..row * p.y_stride + w] == r.y[row * w..(row + 1) * w], "{name}: frame {i} row {row}");
         }
@@ -117,10 +148,22 @@ fn decoded_by_craft_video(name: &str, (w, h): (usize, usize), packets: &[Packet]
     }
 }
 
-/// The coded pictures of a run of access units: for every picture's first slice, (nal_unit_type, slice_type % 5,
-/// field_pic_flag, bottom_field_flag, frame_num). `frame_num_bits` is the frame_num length of the last SPS seen.
-fn pictures(stream: &[u8], frame_num_bits: &mut u32) -> Vec<(u8, u32, bool, bool, u32)> {
+/// One coded picture as its first slice header and its picture timing SEI give it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pic {
+    nal_unit_type: u8,
+    /// slice_type % 5: 0 P, 1 B, 2 I.
+    slice_type: u32,
+    field: bool,
+    bottom: bool,
+    frame_num: u32,
+    pic_struct: u8,
+}
+
+/// The coded pictures of a run of access units. `frame_num_bits` is the frame_num length of the last SPS seen.
+fn pictures(stream: &[u8], frame_num_bits: &mut u32) -> Vec<Pic> {
     let mut out = Vec::new();
+    let mut pic_struct = 0;
     for nal in annexb_nals(stream) {
         let rbsp = unescape_rbsp(&nal[1..]);
         let mut r = BitReader::new(&rbsp);
@@ -137,6 +180,8 @@ fn pictures(stream: &[u8], frame_num_bits: &mut u32) -> Vec<(u8, u32, bool, bool
                 }
                 *frame_num_bits = r.read_ue().unwrap() + 4;
             }
+            // a picture timing SEI (payloadType 1): pic_struct is the first 4 bits of the payload
+            6 if rbsp.first() == Some(&1) => pic_struct = rbsp[2] >> 4,
             t @ (1 | 5) => {
                 if r.read_ue().unwrap() != 0 {
                     continue; // not the picture's first slice
@@ -146,7 +191,7 @@ fn pictures(stream: &[u8], frame_num_bits: &mut u32) -> Vec<(u8, u32, bool, bool
                 let frame_num = r.read_bits(*frame_num_bits).unwrap();
                 let field = r.read_flag().unwrap();
                 let bottom = field && r.read_flag().unwrap();
-                out.push((t, slice_type, field, bottom, frame_num));
+                out.push(Pic { nal_unit_type: t, slice_type, field, bottom, frame_num, pic_struct });
             }
             _ => {}
         }
@@ -177,7 +222,8 @@ fn check_field_pairs(order: FieldOrder) {
     for p in &packets {
         let pics = pictures(&p.data, &mut frame_num_bits);
         assert_eq!(pics.len(), 2, "pts {}: two pictures per packet", p.pts);
-        let [(t1, s1, f1, b1, n1), (t2, s2, f2, b2, n2)] = [pics[0], pics[1]];
+        let [(t1, s1, f1, b1, n1), (t2, s2, f2, b2, n2)] =
+            [pics[0], pics[1]].map(|q| (q.nal_unit_type, q.slice_type, q.field, q.bottom, q.frame_num));
         assert!(f1 && f2, "pts {}: field pictures", p.pts);
         assert_eq!((b1, b2), (first_bottom, !first_bottom), "pts {}: the first shown field first", p.pts);
         assert_eq!(n1, n2, "pts {}: both fields share the frame_num", p.pts);
@@ -230,6 +276,50 @@ fn moving_interlaced_frames_cost_fewer_bits_as_field_pairs() {
     let (frame_bytes, frame_psnr) = encode(None);
     assert!(field_bytes * 10 < frame_bytes * 9, "field pairs {field_bytes} bytes, frames {frame_bytes} bytes");
     assert!(field_psnr > frame_psnr - 0.2, "field pairs {field_psnr:.2} dB, frames {frame_psnr:.2} dB");
+}
+
+/// The number of frames of `packets` coded as frame pictures and as field pairs.
+fn structures(packets: &[Packet]) -> (usize, usize) {
+    let mut frame_num_bits = 0;
+    let counts: Vec<usize> = packets.iter().map(|p| pictures(&p.data, &mut frame_num_bits).len()).collect();
+    (counts.iter().filter(|&&n| n == 1).count(), counts.iter().filter(|&&n| n == 2).count())
+}
+
+/// Progressive footage in an interlaced stream (film or slides on a 1080i disc): the fields of a frame show one
+/// moment, so every frame is one frame picture.
+fn check_progressive(order: FieldOrder, expected_order: &str) {
+    let (w, h) = (352, 288);
+    let frames = (0..9).map(|t| progressive(w, h, t)).collect();
+    let packets = run_frames(&format!("progressive_{expected_order}"), (w, h), order, expected_order, frames);
+    if !packets.is_empty() {
+        assert_eq!(structures(&packets), (9, 0), "frame pictures, field pairs");
+    }
+}
+
+#[test]
+fn progressive_frames_in_a_top_first_stream_are_frame_pictures() {
+    check_progressive(FieldOrder::TopFirst, "tt");
+}
+
+#[test]
+fn progressive_frames_in_a_bottom_first_stream_are_frame_pictures() {
+    check_progressive(FieldOrder::BottomFirst, "bb");
+}
+
+/// A stream that switches between progressive and moving interlaced footage mixes frame pictures and field pairs,
+/// each referring to pictures of the other kind, and decodes bit-identically in ffmpeg and craft-video's decoder.
+#[test]
+fn a_stream_switching_between_progressive_and_interlaced_footage_mixes_frames_and_field_pairs() {
+    let (w, h) = (352, 288);
+    for (order, expected_order) in [(FieldOrder::TopFirst, "tt"), (FieldOrder::BottomFirst, "bb")] {
+        let frames = (0..24).map(|t| if (t / 6) % 2 == 0 { progressive(w, h, t) } else { woven(w, h, t) }).collect();
+        let packets = run_frames(&format!("mixed_{expected_order}"), (w, h), order, expected_order, frames);
+        if packets.is_empty() {
+            return;
+        }
+        let (frame_pictures, field_pairs) = structures(&packets);
+        assert!(frame_pictures >= 6 && field_pairs >= 6, "{frame_pictures} frame pictures, {field_pairs} field pairs");
+    }
 }
 
 /// 576i, the top field first (PAL DV and broadcast).

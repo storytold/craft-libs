@@ -313,8 +313,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         if f.p.extra_motion_search_starts {
             cands.push(skip_mv);
             cands.push(Mv::ZERO);
-            let colo = r.mbs[my * f.p.mbw + mx];
-            if colo.ref_idx[0][0] >= 0 {
+            if let Some(colo) = r.mbs.get(my * f.p.mbw + mx).filter(|c| c.ref_idx[0][0] >= 0) {
                 cands.push(colo.mv[0][0]);
             }
         }
