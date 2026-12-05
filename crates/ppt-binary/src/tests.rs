@@ -1327,3 +1327,43 @@ fn a_broken_chain_reads_the_newest_edits() {
     let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &stream), ("Pictures", &pics)])).unwrap();
     assert_eq!(p.slides[0].shapes[0].text.as_ref().unwrap().text(), "Newest");
 }
+
+/// A rectangle with a PowerPoint 97 animation: effect, direction, build type, order and whether
+/// it starts by itself after `delay` ms.
+fn animated(spid: u32, effect: u8, dir: u8, build: u8, order: i16, automatic: bool, delay: i32) -> Vec<u8> {
+    let mut body = vec![0u8; 28];
+    body[4] = if automatic { 0x4 } else { 0 };
+    body[12..16].copy_from_slice(&delay.to_le_bytes());
+    body[16..18].copy_from_slice(&order.to_le_bytes());
+    (body[20], body[21], body[22]) = (build, effect, dir);
+    let info = container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &body)]);
+    container(rt::SP_CONTAINER, 0, &[fsp(1, spid, 0xA00), anchor(400, 500, 1500, 1200), container(rt::CLIENT_DATA, 0, &[info])])
+}
+
+#[test]
+fn powerpoint_97_animations_read_in_build_order() {
+    // Flown in from the bottom by itself, second; wiped in from the left on a click, first; and a
+    // shape whose atom says it isn't built.
+    let shapes = [animated(2049, 12, 3, 1, 2, true, 500), animated(2050, 10, 2, 1, 1, false, 0), animated(2051, 12, 3, 0, 3, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = &p.slides[0];
+    let id_of = |i: usize| s.shapes[i].id;
+    let anims = &s.animations;
+    assert_eq!(anims.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![id_of(1), id_of(0)]);
+    let (wipe, fly) = (&anims[0], &anims[1]);
+    assert_eq!((wipe.effect.as_str(), wipe.option.as_str(), wipe.start), ("wipe", "l", craft_pptx::AnimStart::OnClick));
+    assert_eq!((fly.effect.as_str(), fly.option.as_str(), fly.start), ("fly", "b", craft_pptx::AnimStart::AfterPrevious));
+    assert!(fly.delay_ms > wipe.delay_ms);
+}
+
+#[test]
+fn an_animation_following_the_master_comes_after_the_last_ordered_one() {
+    let shapes = [animated(2049, 10, 2, 1, -2, false, 0), animated(2050, 10, 2, 1, i16::MAX, false, 0)];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let s = &p.slides[0];
+    assert_eq!(s.animations.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![s.shapes[1].id, s.shapes[0].id]);
+}
