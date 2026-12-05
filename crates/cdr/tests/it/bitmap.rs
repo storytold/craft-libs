@@ -335,6 +335,29 @@ fn a_bitmap_keeps_its_fill_and_outline_and_leaves_out_a_group_it_names() {
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
 }
 
+/// A bitmap that names a group holding no objects loses nothing, so it is not counted; one that
+/// names a group holding objects is.
+#[test]
+fn a_bitmap_naming_an_empty_group_is_not_counted() {
+    let v = V(1300);
+    let mono = bitmap(6, 1, vec![0b1010_0000], vec![0b0110_0000], vec![]);
+    let file = |members: Vec<synth::Node>| {
+        let container = synth::bitmap_object_with(v, 1, (0.0, 2.0), (3.0, 0.0), None, &[synth::container(0x77)]);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, members)])]);
+        drawing(1300, vec![synth::bmp(v, 1, &mono, None), doc], vec![container])
+    };
+    for (what, members) in [("no objects", vec![]), ("an empty group", vec![synth::list(b"grp ", vec![])])] {
+        let d = read(&file(members), Limits::default()).unwrap();
+        assert_eq!(images(&d).len(), 1, "{what}");
+        assert_eq!((d.warnings.clone(), d.left_out), (vec![], LeftOut::default()), "{what}");
+    }
+    let member = synth::object(v, 1, &[(30, v.rect(4.0, 4.0, 0.0))], None);
+    let d = read(&file(vec![member]), Limits::default()).unwrap();
+    assert_eq!(images(&d).len(), 1);
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
 /// Fill 2 white and outline 3 red; fill id 0 is no fill.
 fn mono_paints(v: V) -> synth::Node {
     synth::list(

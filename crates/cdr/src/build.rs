@@ -25,7 +25,6 @@ use crate::{Error, Warning};
 const RECTANGLE: u32 = 1;
 const ELLIPSE: u32 = 2;
 const CURVE: u32 = 3;
-const TEXT: u32 = 4;
 const BITMAP: u32 = 5;
 const POLYGON: u32 = 0x14;
 const GUIDELINE: u32 = 0x16;
@@ -78,6 +77,9 @@ struct Ctx<'a, 'b> {
     styles: Result<Styles, ()>,
     /// The groups of `LIST clpt` that containers clip, by the id in their `spnd` chunk (R46).
     clips: HashMap<u32, &'b Chunk>,
+    /// Whether each group of `clips` holds an object, in it or in a group inside it, or is past
+    /// the depth limit.
+    clip_holds: HashMap<u32, bool>,
     /// The clipped groups being read, innermost last.
     open_clips: Vec<u32>,
     /// Whether the walk of a clipped group stopped at the clipped chunk limit.
@@ -225,6 +227,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         bitmaps: HashMap::new(),
         styles,
         clips: HashMap::new(),
+        clip_holds: HashMap::new(),
         open_clips: Vec::new(),
         clip_cut: false,
         own: HashMap::new(),
@@ -253,8 +256,11 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     // The `spnd` id is a u16 in files of 16-bit fields (R46).
     let spnd = |b: &[u8]| if p.short { Rd::new(b).u16().map(u32::from) } else { Rd::new(b).u32() };
     for g in found.clpt.iter().flat_map(|c| ix.children(c)).filter(|g| g.is_list(b"grp ")) {
-        if let Some(id) = ix.children(g).iter().find(|c| &c.id == b"spnd").and_then(|c| spnd(ix.data(c))) {
-            cx.clips.entry(id).or_insert(g);
+        if let Some(id) = ix.children(g).iter().find(|c| &c.id == b"spnd").and_then(|c| spnd(ix.data(c)))
+            && let std::collections::hash_map::Entry::Vacant(e) = cx.clips.entry(id)
+        {
+            e.insert(g);
+            cx.clip_holds.insert(id, holds_objects(ix, g));
         }
     }
     for c in &found.fills {
@@ -395,6 +401,25 @@ fn flags(ix: &Index, list: &Chunk) -> Option<[u8; 4]> {
 /// The four bytes of a `flgs` chunk.
 fn flgs_bytes(ix: &Index, c: &Chunk) -> Option<[u8; 4]> {
     ix.data(c).get(..4)?.try_into().ok()
+}
+
+/// Whether group `g` holds an object (a list other than a group), in it or in a group inside it,
+/// or a group past the depth limit, whose chunks were not read. Its own chunks (`spnd`, flags)
+/// are not objects. Each chunk is looked at once.
+fn holds_objects(ix: &Index, g: &Chunk) -> bool {
+    let mut stack = vec![g];
+    while let Some(c) = stack.pop() {
+        if ix.is_cut(c) {
+            return true;
+        }
+        for child in ix.children(c).iter().filter(|child| child.id == crate::riff::LIST) {
+            if !child.is_list(b"grp ") {
+                return true;
+            }
+            stack.push(child);
+        }
+    }
+    false
 }
 
 /// Whether a layer, group or object list is hidden (bit 0x01 of byte 1) or locked (bit 0x10 of
@@ -875,8 +900,11 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let matrix = self.own_matrix(list)?.after(&fit);
         let (fill, outline) = self.paint(loda);
         // A bitmap does not clip: a group its argument 8005 names is left out as objects not read,
-        // and the bitmap counts as a container that lost what it clips.
-        if loda.arg(ARG_CONTAINER).is_some() {
+        // and the bitmap counts as a container that lost what it clips. A group that is missing,
+        // or past the depth limit, counts too; one that holds no objects loses nothing.
+        if let Some(b) = loda.arg(ARG_CONTAINER)
+            && self.id(b).and_then(|id| self.clip_holds.get(&id).copied()).unwrap_or(true)
+        {
             push(self.warn, Warning::UnsupportedObjects);
             self.left_out.emptied_clips += 1;
         }
@@ -1329,7 +1357,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             other => {
                 push(self.warn, Warning::UnsupportedObjects);
                 let count = match other {
-                    TEXT => &mut self.left_out.text,
+                    text::ARTISTIC | text::PARAGRAPH => &mut self.left_out.text,
                     BITMAP => &mut self.left_out.bitmaps,
                     _ => &mut self.left_out.other,
                 };
@@ -1533,6 +1561,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -1595,6 +1624,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -1655,6 +1685,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -1711,6 +1742,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -1801,6 +1833,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -1845,6 +1878,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -1886,6 +1920,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -1941,6 +1976,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),
@@ -2079,6 +2115,7 @@ mod tests {
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
+            clip_holds: HashMap::new(),
             open_clips: Vec::new(),
             clip_cut: false,
             own: HashMap::new(),

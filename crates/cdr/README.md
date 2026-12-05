@@ -44,8 +44,7 @@ PostScript fills, outline arrowheads, lenses, transparency other than uniform tr
 version 13 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a
 text object would clip are not read; the drawing's
 `warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
-objects of other types left out, and the clipping containers, bitmaps and text included, that lost
-what they clip. Drawings of versions after 27 are refused, and so are packages
+objects of other types left out, and the clipping containers and bitmaps that lost what they clip. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,

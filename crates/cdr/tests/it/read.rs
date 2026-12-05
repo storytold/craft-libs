@@ -444,6 +444,11 @@ fn hostile_version_1_files_stop_within_their_bytes_and_limits() {
     ragged.push(vec![0; 5]);
     let d = read(&synth::wl_file(b'e', (612.0, 792.0), &ragged), Limits::default()).unwrap();
     assert_eq!((wl_objects(&d).len(), d.warnings.clone()), (1, vec![Warning::Damaged]));
+    // A drawn record cut off before its type byte is damage, not an object of another type.
+    let cut = rect()[..40].to_vec();
+    let d = read(&synth::wl_file(b'e', (612.0, 792.0), &[rect(), cut]), Limits::default()).unwrap();
+    assert_eq!((wl_objects(&d).len(), d.warnings.clone()), (1, vec![Warning::Damaged]));
+    assert_eq!(d.left_out, LeftOut::default());
 }
 
 #[test]
@@ -1954,6 +1959,11 @@ fn objects_left_out_are_counted_by_kind() {
     assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
     assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 0, linked_groups: 1, other: 2, emptied_clips: 0 });
     assert_eq!(d.left_out.objects(), 5);
+    // From version 16 neither kind of text is read, and both count as text.
+    let v = V(1600);
+    let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
+    let d = read(&clip_drawing(1600, Vec::new(), vec![raw(4), raw(6)]), Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 2, ..LeftOut::default() });
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
 }
 

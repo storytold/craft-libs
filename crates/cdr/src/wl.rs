@@ -96,7 +96,13 @@ pub(crate) fn drawing(b: &[u8], budget: &mut Budget) -> Result<Drawing, Error> {
         }
         // A drawn object of another type than rectangle, ellipse, curve and text doesn't say its
         // length in the same way, so the records after it can't be found.
-        if b.get(at + KIND).is_none_or(|kind| *kind > TEXT) {
+        // A record cut off before its type byte is damage, not an object of another type.
+        let Some(&kind) = b.get(at + KIND).filter(|_| at + KIND < end) else {
+            push(&mut warn, Warning::Damaged);
+            at = end;
+            break;
+        };
+        if kind > TEXT {
             push(&mut warn, Warning::UnsupportedObjects);
             // The records after it are not counted: how many objects they hold isn't known.
             left_out.other += 1;

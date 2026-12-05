@@ -207,7 +207,9 @@ pub struct Paragraph {
 /// Artistic text, set from a point, or paragraph text, set in a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text {
-    /// `None` for artistic text, whose first line's baseline starts at the origin. For paragraph
+    /// `None` for artistic text, whose first line's baseline passes through the origin: the line
+    /// starts there unless its paragraph is centered, which puts the line's middle at the origin,
+    /// or aligned right, which ends the line there (R84). For paragraph
     /// text, the frame's width and height: the frame spans from the origin, its top left corner,
     /// to (`w`, -`h`).
     pub frame: Option<(f64, f64)>,
@@ -341,7 +343,9 @@ pub enum Warning {
     /// straight text; and characters turned or shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript and nonzero paragraph indents
     /// in text are not read.
-    /// [`Drawing::left_out`] counts them by kind.
+    /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
+    /// shifted characters and the text formatting not read belong to objects that are read, and
+    /// it does not count them.
     UnsupportedObjects,
     /// Fountain, pattern, texture and PostScript fills.
     UnsupportedFills,
