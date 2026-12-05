@@ -339,8 +339,9 @@ pub enum Warning {
     /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
     /// read, splines and other objects not read yet; text set along a path, which is read as
     /// straight text; and characters turned or shifted by their style, which are read in place.
-    /// Underlines, overlines, strikethrough, superscript, subscript and nonzero paragraph indents
-    /// in text are not read.
+    /// Underlines, overlines, strikethrough, superscript, subscript, all capitals, small capitals
+    /// and nonzero paragraph indents in text are not read. Spacing, tabs, bullets, hyphenation
+    /// and drop caps are not read either, and give no warning.
     UnsupportedObjects,
     /// Fountain, pattern, texture and PostScript fills.
     UnsupportedFills,

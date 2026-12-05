@@ -26,7 +26,7 @@ pub struct Limits {
     pub arguments: usize,
     /// Dashes of all outlines together, an outline's counted again for every shape and every run
     /// of text that uses it.
-    /// Past them a shape's outline is solid, with a warning.
+    /// Past them a shape's or a run's outline is solid, with a warning.
     pub dashes: usize,
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
     /// every container that names it. Each search of an object's list for its `loda`, `flgs` and

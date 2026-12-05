@@ -96,6 +96,8 @@ struct Ctx<'a, 'b> {
     texts: HashMap<*const Chunk, Result<Rc<text::Txsm>, text::Refused>>,
     /// The paragraphs, characters and character styles of the text `texts` holds.
     texts_kept: usize,
+    /// The `font` records not yet read, taken the first time a text object is read (R85).
+    font_chunks: Vec<&'b Chunk>,
     /// Font family names by `font` record id and character set, and by id alone (R85).
     font_names: HashMap<(u16, u16), Arc<str>>,
     font_ids: HashMap<u16, Arc<str>>,
@@ -233,21 +235,13 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         texts_kept: 0,
         font_names: HashMap::new(),
         font_ids: HashMap::new(),
+        font_chunks: Vec::new(),
         outline_eq: OutlineEq::default(),
     };
-    // Text is read from version 7 (R81), whose `font` records name its fonts (R85); a record that
-    // doesn't parse is damage, and the text that names it has no font.
+    // Text is read from version 7 (R81), whose `font` records name its fonts (R85); they are read
+    // when the first text object is.
     if (text::FIRST..text::AFTER).contains(&version) {
-        for c in &found.fonts {
-            match text::font_name(ix.data(c), version, records::MAX_NAME) {
-                Some((id, charset, name)) => {
-                    let name: Arc<str> = name.into();
-                    cx.font_ids.entry(id).or_insert_with(|| name.clone());
-                    cx.font_names.entry((id, charset)).or_insert(name);
-                }
-                None => push(cx.warn, Warning::Damaged),
-            }
-        }
+        cx.font_chunks = std::mem::take(&mut found.fonts);
     }
     // The `spnd` id is a u16 in files of 16-bit fields (R46).
     let spnd = |b: &[u8]| if p.short { Rd::new(b).u16().map(u32::from) } else { Rd::new(b).u32() };
@@ -970,6 +964,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         } else {
             None
         };
+        self.read_fonts();
         let t = match self.txsm(c) {
             Ok(t) => t,
             Err(text::Refused::Damaged) => {
@@ -985,11 +980,27 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::TooDeep);
             return None;
         }
-        if t.on_path || t.moved {
+        if t.on_path {
             push(self.warn, Warning::UnsupportedObjects);
         }
         let paragraphs = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         Some(Object::Text(Box::new(Text { frame, paragraphs, ..placed })))
+    }
+
+    /// The `font` records of the drawing (R85), read the first time a text object is: a record
+    /// that doesn't parse is damage, and the text that names it has no font.
+    fn read_fonts(&mut self) {
+        let version = self.ix.version();
+        for c in std::mem::take(&mut self.font_chunks) {
+            match text::font_name(self.ix.data(c), version, records::MAX_NAME) {
+                Some((id, charset, name)) => {
+                    let name: Arc<str> = name.into();
+                    self.font_ids.entry(id).or_insert_with(|| name.clone());
+                    self.font_names.entry((id, charset)).or_insert(name);
+                }
+                None => push(self.warn, Warning::Damaged),
+            }
+        }
     }
 
     /// The `txsm` chunk `c` (R81), against the paragraphs, characters and character styles the read
@@ -1041,7 +1052,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// A paragraph's runs: each character takes the look its paragraph's style gives (R84) with
     /// what its character style sets over it (R82). Characters that look the same, side by side,
     /// form one run; a carriage return becomes a line break. A character that names a character
-    /// style the paragraph doesn't have takes its paragraph's look, and is damage.
+    /// style the paragraph doesn't have takes the first entry of the list, the paragraph's own
+    /// (R82), and is damage.
     fn paragraph(&mut self, p: &text::Para, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Paragraph {
         let mut eq = std::mem::take(&mut self.outline_eq);
         let paragraph = self.paragraph_with(p, fill, outline, |a, b| same_look(a, b, &mut eq));
@@ -1078,8 +1090,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(5) => Align::ForceJustify,
             _ => Align::None,
         };
-        // Each character style's look, character set and canonical look number, found once.
-        let mut looks: Vec<Option<(Look, u16, usize)>> = vec![None; p.styles.len().saturating_add(1)];
+        // Each used character style's look, character set and canonical look number, found once.
+        let mut looks: HashMap<usize, (Look, u16, usize)> = HashMap::new();
         // The first character style resolved for each distinct look, in resolution order.
         let mut canonical: Vec<usize> = Vec::new();
         let mut runs: Vec<Run> = Vec::new();
@@ -1091,9 +1103,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 at
             } else {
                 push(self.warn, Warning::Damaged);
-                p.styles.len()
+                0
             };
-            let charset = match looks.get(at).and_then(|l| l.as_ref()) {
+            let charset = match looks.get(&at) {
                 Some((_, charset, _)) => *charset,
                 None => {
                     let look = self.look(p.styles.get(at), base, fill, outline);
@@ -1106,16 +1118,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
                         .take(MAX_LOOKS_COMPARED)
                         .enumerate()
                         .find_map(|(number, &i)| {
-                            let previous = looks.get(i)?.as_ref()?;
+                            let previous = looks.get(&i)?;
                             equal(&previous.0, &look.0).then_some(number)
                         })
                         .unwrap_or(canonical.len());
                     if number == canonical.len() {
                         canonical.push(at);
                     }
-                    if let Some(slot) = looks.get_mut(at) {
-                        *slot = Some((look.0, charset, number));
-                    }
+                    looks.insert(at, (look.0, charset, number));
                     charset
                 }
             };
@@ -1125,7 +1135,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             // style, so that the pair decodes as one character.
             let low_of_pair = matches!(unit, text::Unit::Wide(0xdc00..=0xdfff)) && units.last().is_some_and(|u| (0xd800..=0xdbff).contains(u));
             if last != Some(at) && !low_of_pair {
-                let look = |i: Option<usize>| i.and_then(|i| looks.get(i)).and_then(|l| l.as_ref());
+                let look = |i: Option<usize>| i.and_then(|i| looks.get(&i));
                 if !look(last).zip(look(Some(at))).is_some_and(|(a, b)| a.2 == b.2) {
                     flush(&mut runs, &mut source, &mut units, look(last).map(|l| &l.0), self.budget, self.warn);
                 }
@@ -1137,7 +1147,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 text::Unit::Wide(u) => units.push(u),
             }
         }
-        let look = last.and_then(|l| looks.get(l)).and_then(|l| l.as_ref()).map(|l| &l.0);
+        let look = last.and_then(|l| looks.get(&l)).map(|l| &l.0);
         flush(&mut runs, &mut source, &mut units, look, self.budget, self.warn);
         Paragraph { align, runs }
     }
@@ -1145,19 +1155,23 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The appearance of characters and their character set: the font entry `base`
     /// that the paragraph's style gives, with what `own` sets over it. Fills and outlines that
     /// `own` names come from their records, others are the object's. Underline, overline,
-    /// strikethrough and script position in the chosen flags (R82, R84, R85) are not read and
-    /// give the unsupported-objects warning.
+    /// strikethrough, script position and case in the chosen flags, and a turn or shift of the
+    /// character (R82, R84, R85), are not read and give the unsupported-objects warning.
     fn look(&mut self, own: Option<&text::CharStyle>, base: Option<FontEntry>, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
         let own = own.copied().unwrap_or_default();
+        // A character style that turns or shifts the character is not read (R82).
+        if own.moved {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
         let (font, charset) = match own.font {
             Some(f) => (Some(f.0), f.1),
             None => (base.map(|b| b.font), base.map_or(0, |b| b.charset)),
         };
         let flags = own.style.or(base.map(|b| b.style)).unwrap_or(0);
         // After the 18 style bits come underline, overline and strikethrough (3 bits each),
-        // then script position (2 bits); the 3 bits above them, which hold the case, do not count
-        // here (R85).
-        if flags & 0x1ffc_0000 != 0 {
+        // script position (2 bits) and the 3 bits above them, which hold the case (all capitals
+        // or small capitals, R85); none of them is read.
+        if flags & 0xfffc_0000 != 0 {
             push(self.warn, Warning::UnsupportedObjects);
         }
         let (weight, italic) = text::weight(flags);
@@ -1488,6 +1502,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         let outline = Rc::new(Outline {
@@ -1549,6 +1564,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         let count = 20_000;
@@ -1608,6 +1624,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         let outline = |last: f64| {
@@ -1663,6 +1680,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         let outline = |width: f64, dashes: usize| {
@@ -1752,6 +1770,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         TEXTS_PARSED.with(|count| count.set(0));
@@ -1795,6 +1814,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         TEXTS_PARSED.with(|count| count.set(0));
@@ -1838,6 +1858,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         TEXTS_PARSED.with(|count| count.set(0));
@@ -1895,6 +1916,7 @@ mod tests {
             texts_kept: MAX_TEXT_KEPT,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         TEXTS_PARSED.with(|count| count.set(0));
@@ -1924,6 +1946,7 @@ mod tests {
             outlines: HashMap::new(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
+            font_chunks: Vec::new(),
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
             styles: Ok(Styles::default()),
@@ -1990,6 +2013,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         let outline = Rc::new(Outline {
@@ -2127,6 +2151,7 @@ mod tests {
             texts_kept: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
+            font_chunks: Vec::new(),
             outline_eq: OutlineEq::default(),
         };
         assert_eq!(cx.outline(1).map(|o| o.dashes.len()), Some(3));
