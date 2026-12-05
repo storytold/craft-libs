@@ -110,7 +110,7 @@ fn story_slices() -> &'static [WebSlice] {
         (0..3u32)
             .map(|at| {
                 let left = at as f32 * 120.0;
-                WebSlice { number: at + 1, rect: Rect::from_min_max(pos2(left, 0.0), pos2(left + 120.0, PICTURE[1] as f32)) }
+                WebSlice::new(at + 1, Rect::from_min_max(pos2(left, 0.0), pos2(left + 120.0, PICTURE[1] as f32)))
             })
             .collect()
     })

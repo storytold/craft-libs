@@ -73,12 +73,13 @@ struct Reported {
     moved: Option<PreviewView>,
     shown: Option<PreviewView>,
     clicked: Option<WebPane>,
+    variant: Option<usize>,
     slice: Option<SliceClick>,
 }
 
 /// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice` and a press of Preview in
-/// Browser sets `browser`.
-pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) {
+/// Browser sets `browser`. A plain click on a 4-Up alternative returns its variant index.
+pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) -> Option<usize> {
     let words = panes.words;
     let tabs = [
         Entry::new(WebView::Original, words.original.clone()),
@@ -91,7 +92,7 @@ pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut 
     }
     play_row(ui, panes, live);
     zoom_row(ui, panes, live, browser);
-    pane_grid(ui, panes, live, slice);
+    pane_grid(ui, panes, live, slice)
 }
 
 /// Play or Pause and the frame readout, for an animation of two frames or more.
@@ -150,7 +151,7 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
 /// The rows share the height the preview column has below the zoom row, which is the height of the settings beside it.
-fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) {
+fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) -> Option<usize> {
     let list = live.view.panes();
     let mut reported = Reported::default();
     Stack::new().fill().id_salt("panes").show(ui, |ui, _| {
@@ -171,6 +172,7 @@ fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option
     if let Some(view) = reported.moved.or(reported.shown) {
         live.shared = view;
     }
+    reported.variant
 }
 
 /// One pane with its two caption lines.
@@ -192,13 +194,26 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
             });
         }
         let shown = preview.show(ui);
-        if clicked(&shown.response) {
-            reported.clicked = Some(pane);
-        }
-        if let Some(point) = shown.clicked
-            && let Some(number) = slice_at(panes.slices, point)
-        {
-            reported.slice = Some(SliceClick { number, add: crate::runtime::pointer::mods(ui.ctx()).shift });
+        let hit = shown.clicked.and_then(|point| slice_at(panes.slices, point));
+        let add = crate::runtime::pointer::mods(ui.ctx()).shift;
+        if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
+            if let Some(slice) = hit.filter(|slice| add || !slice.automatic) {
+                reported.slice = Some(SliceClick { number: slice.number, add });
+            } else if !add
+                && clicked(&shown.response)
+                && !shown.double_clicked
+                && !shown.response.triple_clicked()
+                && panes.pictures.variants[index].as_ref().is_some_and(|variant| variant.revision == live.revision && variant.picture.is_ok())
+            {
+                reported.variant = Some(index);
+            }
+        } else {
+            if clicked(&shown.response) {
+                reported.clicked = Some(pane);
+            }
+            if let Some(slice) = hit {
+                reported.slice = Some(SliceClick { number: slice.number, add });
+            }
         }
         if reported.moved.is_none() {
             reported.moved = shown.view;
@@ -209,9 +224,9 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
     });
 }
 
-/// The number of the slice a click at `point` (in document pixels) hit: the one drawn last of those that hold it.
-fn slice_at(slices: &[WebSlice], point: Pos2) -> Option<u32> {
-    slices.iter().rev().find(|slice| slice.rect.contains(point)).map(|slice| slice.number)
+/// The slice a click at `point` (in document pixels) hit: the one drawn last of those that hold it.
+fn slice_at(slices: &[WebSlice], point: Pos2) -> Option<&WebSlice> {
+    slices.iter().rev().find(|slice| slice.rect.contains(point))
 }
 
 /// Outlines each slice over the picture with its number; a selected slice has the thicker outline. `picture` is the
