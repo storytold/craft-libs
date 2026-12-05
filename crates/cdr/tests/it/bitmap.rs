@@ -391,6 +391,34 @@ fn a_bitmap_naming_an_empty_group_is_not_counted() {
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
 }
 
+/// A bitmap object left out, however it fails (no bitmap, a model not read, past the limits), that
+/// names a group holding objects counts as a container that lost what it clips, beside the bitmap
+/// by kind, as one that is read does; one that names an empty group counts by kind only.
+#[test]
+fn a_bitmap_left_out_that_names_a_group_counts_the_group() {
+    let v = V(1300);
+    let gray = bitmap(5, 8, vec![0; 3], vec![0; 3], vec![]);
+    let model_not_read = bitmap(7, 8, vec![0; 3], vec![0; 3], vec![]);
+    let file = |bitmaps: Vec<synth::Node>, members: Vec<synth::Node>| {
+        let object = synth::bitmap_object_with(v, 1, (0.0, 2.0), (3.0, 0.0), None, &[synth::container(0x77)]);
+        let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, members)])]);
+        drawing(1300, bitmaps.into_iter().chain([doc]).collect(), vec![object])
+    };
+    let cases = [
+        ("a missing bitmap", Limits::default(), vec![]),
+        ("a model not read", Limits::default(), vec![synth::bmp(v, 1, &model_not_read, None)]),
+        ("past the bitmap limits", Limits { image_bytes: 5, ..Limits::default() }, vec![synth::bmp(v, 1, &gray, None)]),
+    ];
+    for (what, limits, bitmaps) in cases {
+        let member = synth::object(v, 1, &[(30, v.rect(4.0, 4.0, 0.0))], None);
+        let d = read(&file(bitmaps.clone(), vec![member]), limits).unwrap();
+        assert!(images(&d).is_empty(), "{what}");
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, emptied_clips: 1, ..LeftOut::default() }, "{what}");
+        let d = read(&file(bitmaps, vec![]), limits).unwrap();
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, ..LeftOut::default() }, "{what}: an empty group");
+    }
+}
+
 /// Fill 2 white and outline 3 red; fill id 0 is no fill.
 fn mono_paints(v: V) -> synth::Node {
     synth::list(

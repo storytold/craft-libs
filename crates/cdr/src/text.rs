@@ -45,14 +45,12 @@ pub(crate) struct Para {
     pub(crate) chars: Vec<(usize, Unit)>,
 }
 
-/// A `txsm` chunk: its paragraphs, whether the text is set along a path, whether a character style
-/// turns or shifts characters, how many paragraphs, characters and character styles it holds, and
-/// how many frames it passes over before them.
+/// A `txsm` chunk: its paragraphs, whether the text is set along a path, how many paragraphs,
+/// characters and character styles it holds, and how many frames it passes over before them.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
     pub(crate) on_path: bool,
-    pub(crate) moved: bool,
     pub(crate) taken: usize,
     pub(crate) frames: usize,
 }
@@ -69,7 +67,6 @@ pub(crate) enum Refused {
 /// What a parse found so far, and what it may still take.
 struct Walk {
     on_path: bool,
-    moved: bool,
     /// The frames passed over.
     frames: usize,
     /// Paragraphs, characters and character styles the read may still take.
@@ -99,8 +96,8 @@ impl Walk {
 struct Variant {
     /// A version 8 paragraph frame holds 34 bytes after its fields, not 32.
     frame_34: bool,
-    /// From version 13, in artistic text, the second byte after a paragraph's style id, when it is
-    /// 1, has 64 bytes after it.
+    /// From version 13, in artistic text, the second byte after a paragraph's style id (the one
+    /// after the byte every paragraph has there), when it is 1, has 64 bytes after it.
     extra_64: bool,
 }
 
@@ -113,7 +110,7 @@ const VARIANTS: [Variant; 3] =
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     let mut refused = Refused::Damaged;
     for var in VARIANTS {
-        let mut walk = Walk { on_path: false, moved: false, frames: 0, left, over: false };
+        let mut walk = Walk { on_path: false, frames: 0, left, over: false };
         let read = parse(b, version, var, &mut walk);
         if walk.over {
             refused = Refused::Limit;
@@ -122,7 +119,7 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
         if let Some((paras, end)) = read
             && end == b.len()
         {
-            return Ok(Txsm { paras, on_path: walk.on_path, moved: walk.moved, taken: left - walk.left, frames: walk.frames });
+            return Ok(Txsm { paras, on_path: walk.on_path, taken: left - walk.left, frames: walk.frames });
         }
     }
     Err(refused)
@@ -213,9 +210,7 @@ fn paragraph(r: &mut Rd, version: u16, var: Variant, frame_flag: bool, walk: &mu
     walk.take(n)?;
     let mut styles = Vec::with_capacity(n);
     for _ in 0..n {
-        let s = char_style(r, version)?;
-        walk.moved |= s.moved;
-        styles.push(s);
+        styles.push(char_style(r, version)?);
     }
     let n = r.u32()? as usize;
     let size = if version >= 1200 { 8 } else { 4 };
@@ -302,7 +297,7 @@ fn char_style(r: &mut Rd, version: u16) -> Option<CharStyle> {
 /// The characters of a paragraph (R83), each with its character style's number. Before version 12
 /// each is one byte. From 12 a character whose flags have bit 0 set is a UTF-16 unit of two bytes,
 /// and any other one byte; text whose bytes don't add up so, but are twice the characters, is
-/// UTF-16 throughout.
+/// UTF-16 throughout (R83, unconfirmed by any sample).
 fn units(descs: &[(u16, usize)], text: &[u8], version: u16) -> Option<Vec<(usize, Unit)>> {
     if version < 1200 {
         return (text.len() == descs.len()).then(|| descs.iter().zip(text).map(|(d, b)| (d.1, Unit::Byte(*b))).collect());
@@ -409,7 +404,7 @@ mod tests {
         // One paragraph, two character styles and three characters.
         assert_eq!(txsm(&b, 1100, 5).err(), Some(Refused::Limit));
         let read = txsm(&b, 1100, 6).unwrap();
-        assert_eq!((read.taken, read.moved), (6, true));
+        assert_eq!(read.taken, 6);
         let mut cut = b.clone();
         cut.pop();
         assert_eq!(txsm(&cut, 1100, 6).err(), Some(Refused::Damaged));

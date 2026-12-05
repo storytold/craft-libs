@@ -2638,19 +2638,20 @@ fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
 }
 
 /// Bytes from 0x80 in a Japanese, Korean or Chinese character set, which are not decoded, give the
-/// unsupported-objects warning, in text and in a font name before version 12; ASCII in those sets
-/// reads without it (R85).
+/// unsupported-objects warning, in text and in a font name before version 12 (the font records are
+/// read when the drawing's first text is); ASCII in those sets reads without it (R85).
 #[test]
 fn multibyte_character_sets_are_reported_as_not_read() {
     use synth::{CharStyle, TxChar, TxPara, TxText};
     let v = V(1100);
-    let text_in = |charset: u16, bytes: &[u8]| {
+    let text_object = |charset: u16, bytes: &[u8]| {
         let chars = bytes.iter().map(|b| (0, TxChar::Byte(*b))).collect();
         let styles = vec![CharStyle { font: Some((2, charset)), ..CharStyle::default() }];
         let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
         let args = [(20, 1u32.to_le_bytes().to_vec()), (200, 0x30u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
-        read(&text_drawing(1100, vec![synth::text_object(v, 4, &args, None, &t)]), Limits::default()).unwrap()
+        synth::text_object(v, 4, &args, None, &t)
     };
+    let text_in = |charset: u16, bytes: &[u8]| read(&text_drawing(1100, vec![text_object(charset, bytes)]), Limits::default()).unwrap();
     for charset in [128, 129, 134, 136] {
         let d = text_in(charset, &[0x82, 0xA0]);
         assert_eq!(texts(&d).len(), 1, "{charset}");
@@ -2660,22 +2661,26 @@ fn multibyte_character_sets_are_reported_as_not_read() {
     }
     let named = |name: &str| {
         let fonts = list(b"fntt", vec![synth::font_record(v, 9, 128, name)]);
-        read(&text_drawing_with(1100, vec![fonts], vec![]), Limits::default()).unwrap()
+        read(&text_drawing_with(1100, vec![fonts], vec![text_object(0, b"ab")]), Limits::default()).unwrap()
     };
     assert_eq!(named("G\u{e9}").warnings, vec![Warning::UnsupportedObjects]);
     assert_eq!(named("Gothic").warnings, Vec::<Warning>::new());
 }
 
 /// Underline in a character style and script position in a paragraph font entry are reported
-/// as not read (R82, R84, R85). Explicit character flags replace paragraph flags; case alone
-/// does not give the unsupported-objects warning.
+/// as not read (R82, R84, R85); the case bits alone are not. Explicit character flags replace
+/// paragraph flags.
 #[test]
 fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
     use synth::{CharStyle, FontRow, TextStyle, TxPara, TxText};
     let v = V(1100);
-    for (own, base, warns) in
-        [(Some(0x4_0040), 0x40, true), (None, 0x1000_0040, true), (Some(0x40), 0x4_0040, false), (Some(0x2000_0040), 0x40, false)]
-    {
+    for (own, base, warns) in [
+        (Some(0x4_0040), 0x40, true),
+        (None, 0x1000_0040, true),
+        (Some(0x40), 0x4_0040, false),
+        (Some(0x2000_0040), 0x40, false),
+        (None, 0x8000_0040, false),
+    ] {
         let mut para = TxPara::plain(0x30, "text");
         para.styles[0] = CharStyle { style: own, ..CharStyle::default() };
         let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
@@ -2783,6 +2788,44 @@ fn text_that_names_a_clipped_group_reports_the_group_left_out() {
             let warnings = if counted == 1 { vec![Warning::UnsupportedObjects] } else { vec![] };
             assert_eq!(d.warnings, warnings, "{version} {id:#x}");
             assert_eq!(d.left_out, LeftOut { emptied_clips: counted, ..LeftOut::default() }, "{version} {id:#x}");
+        }
+    }
+}
+
+/// Text that is left out, however it fails, and names a clipped group that holds objects counts as
+/// a container that lost what it clips, beside the text by kind, as text that is read does; one
+/// that names a group holding none counts by kind only.
+#[test]
+fn text_left_out_that_names_a_clipped_group_counts_the_group() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "outside")] };
+    let cut = |node: synth::Node| match node {
+        synth::Node::List(form, kids) => synth::Node::List(
+            form,
+            kids.into_iter()
+                .map(|k| match k {
+                    synth::Node::Chunk(id, mut body) if &id == b"txsm" => {
+                        body.pop();
+                        synth::Node::Chunk(id, body)
+                    }
+                    other => other,
+                })
+                .collect(),
+        ),
+        other => other,
+    };
+    for (what, limits, cut_chunk) in
+        [("past the text limit", Limits { text: 2, ..Limits::default() }, false), ("a chunk cut short", Limits::default(), true)]
+    {
+        for (id, counted) in [(0x77, 1), (0x78, 0), (0x79, 1)] {
+            let args = [(200, 0x30u32.to_le_bytes().to_vec()), synth::container(id)];
+            let object = synth::text_object(v, 4, &args, None, &t);
+            let object = if cut_chunk { cut(object) } else { object };
+            let groups = synth::clpt(vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]), (0x78, vec![])]);
+            let d = read(&text_drawing_with(1100, vec![groups], vec![object]), limits).unwrap();
+            assert!(texts(&d).is_empty(), "{what} {id:#x}");
+            assert_eq!(d.left_out, LeftOut { text: 1, emptied_clips: counted, ..LeftOut::default() }, "{what} {id:#x}");
         }
     }
 }
@@ -2960,6 +3003,49 @@ fn discarded_paragraph_decorations_are_reported() {
             assert_eq!(d.warnings, expected, "{name} {style:#x}");
         }
     }
+}
+
+/// A character style that turns or shifts characters, which no character names, gives no warning.
+#[test]
+fn an_unused_moved_character_style_is_not_reported() {
+    use synth::{CharStyle, TxPara, TxText};
+    let v = V(1100);
+    let mut para = TxPara::plain(0x30, "ab");
+    para.styles.push(CharStyle { shift: Some((0, 40)), ..CharStyle::default() });
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+    let d = read(&text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default()).unwrap();
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "ab");
+    assert_eq!(d.warnings, []);
+}
+
+/// A character that names a character style the paragraph doesn't have takes the paragraph's own
+/// entry, the first, and stays in its run; it is damage.
+#[test]
+fn a_missing_character_style_takes_the_first_entry() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    let v = V(1100);
+    let styles = vec![CharStyle { size: Some(30.0), ..CharStyle::default() }, CharStyle { size: Some(10.0), ..CharStyle::default() }];
+    let chars = vec![(0, TxChar::Byte(b'a')), (9, TxChar::Byte(b'b'))];
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+    let d = read(&text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default()).unwrap();
+    let runs = &texts(&d)[0].paragraphs[0].runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].text.as_str(), runs[0].size.map(f64::round)), ("ab", Some(30.0)));
+    assert_eq!(d.warnings, [Warning::Damaged]);
+}
+
+/// A `font` record that doesn't parse is damage only when the drawing has text.
+#[test]
+fn a_short_font_record_is_damage_only_for_a_drawing_with_text() {
+    use synth::{TxPara, TxText};
+    let v = V(1200);
+    let short = || list(b"fntt", vec![chunk(b"font", vec![0; 4])]);
+    let d = read(&text_drawing_with(1200, vec![short()], vec![]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, []);
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "a")] };
+    let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+    let d = read(&text_drawing_with(1200, vec![short()], vec![object]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, [Warning::Damaged]);
 }
 
 /// Text set along a path comes in as straight text, with the unsupported-objects warning.

@@ -26,7 +26,7 @@ pub struct Limits {
     pub arguments: usize,
     /// Dashes of all outlines together, an outline's counted again for every shape and every run
     /// of text that uses it.
-    /// Past them a shape's outline is solid, with a warning.
+    /// Past them a shape's or a run's outline is solid, with a warning.
     pub dashes: usize,
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
     /// every container that names it. Each search of an object's list for its `loda`, `flgs`,
@@ -46,9 +46,9 @@ pub struct Limits {
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub bitmap_bytes: usize,
     /// Paragraphs, characters and character styles of all text together, counted before they are
-    /// read, a text's counted again for every container that names the clipped group holding it,
-    /// together with the frames of its record from the second time on. Past them a text object is
-    /// left out, with a warning.
+    /// read, a text's counted again for every container that names the clipped group holding it.
+    /// A record that is parsed again instead of reused is also charged its frames, from the second
+    /// time on. Past them a text object is left out, with a warning.
     pub text: usize,
 }
 

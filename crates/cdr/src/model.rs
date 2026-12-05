@@ -342,7 +342,9 @@ pub enum Warning {
     /// read, splines and other objects not read yet; text set along a path, which is read as
     /// straight text; and characters turned or shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
-    /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read.
+    /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
+    /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
+    /// capitals, small capitals) and paragraph spacing are not read either, and give no warning.
     /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
@@ -394,8 +396,9 @@ pub struct LeftOut {
     /// the depth or chunk limits, or its argument for the group is too short to name one. A
     /// container whose clipped group holds no objects is not counted. The objects of a group left
     /// out at the chunk limit count only with its container, not by kind. A bitmap or text object
-    /// that names a group to clip reads as an [`Object::Image`] or [`Object::Text`] without that
-    /// group, and counts here too.
+    /// that names a group to clip, which holds objects or is missing, counts here too: a readable
+    /// one reads as an [`Object::Image`] or [`Object::Text`] without that group, and one that is
+    /// left out counts here as well as by kind in [`LeftOut::bitmaps`] or [`LeftOut::text`].
     pub emptied_clips: usize,
 }
 
