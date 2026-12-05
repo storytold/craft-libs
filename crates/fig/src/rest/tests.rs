@@ -419,6 +419,15 @@ fn the_fixture_maps_onto_the_rest_shape() {
 }
 
 #[test]
+fn a_padding_side_the_file_leaves_out_is_zero() {
+    let out = mapped(&message());
+    // The button stores its left and top padding only.
+    let button = named(&out.json, "Button");
+    assert!(button["paddingLeft"].as_f64() > Some(0.0) && button["paddingTop"].as_f64() > Some(0.0));
+    assert_eq!((button["paddingRight"].as_f64(), button["paddingBottom"].as_f64()), (Some(0.0), Some(0.0)));
+}
+
+#[test]
 fn a_complete_board_sticky_maps_to_a_native_board_item() {
     let record = |id: u64, mut fields: Vec<(&'static str, Kv<'static>)>| {
         fields.push(("guidPath", o(vec![("guids", arr(vec![o(vec![("sessionID", u(40_000_000)), ("localID", u(id))])]))])));
