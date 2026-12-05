@@ -159,13 +159,14 @@ fn label_parts_with_sizes(sizes: &str, pixels_per_point: f32) -> Vec<Rect> {
         .collect()
 }
 
-/// An app's sizes can make the notch more than half a short label: it then stops at the most whole pixels that fit, so
-/// a label whose height is an odd number of pixels still has every edge on a pixel edge.
+/// An app's sizes can make the notch more than half a short label (a label is never shorter than `size.control.sm`, so
+/// that takes a display that shows fewer than one pixel per point): it then stops at the most whole pixels that fit, so a
+/// label whose height is an odd number of pixels still has every edge on a pixel edge.
 #[trial]
 fn a_notch_more_than_half_a_label_of_odd_pixel_height_keeps_every_edge_on_a_pixel_edge() {
     let mut odd = 0;
     for text in [6, 7, 8, 9, 10, 11] {
-        for pixels_per_point in [1.0_f32, 2.0] {
+        for pixels_per_point in [0.5_f32, 1.0, 2.0] {
             let sizes = format!(r#"{{"all":{{"size.tag.notch":8,"size.tag.text":{text},"space.gap.tight":0}}}}"#);
             let parts = label_parts_with_sizes(&sizes, pixels_per_point);
             let what = format!("text {text}, {pixels_per_point} px/pt");
