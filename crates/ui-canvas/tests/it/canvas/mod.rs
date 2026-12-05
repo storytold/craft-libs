@@ -22,6 +22,8 @@ pub(crate) mod overscroll_off_limit;
 
 pub(crate) mod page_step_overlap;
 
+pub(crate) mod pan_whole_pixels;
+
 pub(crate) mod press_focus;
 
 pub(crate) mod pasteboard;
