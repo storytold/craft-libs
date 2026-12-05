@@ -233,7 +233,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
         self.edit.is_none() && (self.lead_row.is_some() || self.tools.len() > 1)
     }
 
-    /// The icon of the lead row and of the idle face.
+    /// The icon of the lead row, of the idle face, and of the selected face of a button with no tools.
     fn idle_glyph(&self) -> IconId {
         self.idle_icon.clone().unwrap_or_else(|| IconId::new("more"))
     }
@@ -258,7 +258,11 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
         // The shown tool's own icon, when it has one and the face stands for it, else its command's.
         let own = if self.click.is_none() { self.tools.get(laid.shown).and_then(|tool| tool.icon.clone()) } else { None };
         let icon = own.unwrap_or_else(|| {
-            IconSpec::svg(self.lead(laid).and_then(|resolved| resolved.icon.clone()).map_or_else(|| IconId::new("more"), IconId::from))
+            IconSpec::svg(
+                self.lead(laid)
+                    .and_then(|resolved| resolved.icon.clone())
+                    .map_or_else(|| if self.tools.is_empty() { self.idle_glyph() } else { IconId::new("more") }, IconId::from),
+            )
         });
         let command = self.click.clone().or_else(|| self.tools.get(laid.shown).map(|tool| tool.command.clone()));
         let face = match command {
