@@ -124,9 +124,10 @@ impl Directories for SystemDirectories {
             (StandardFolder::Movies, movies),
             (StandardFolder::Music, "Music"),
         ];
+        let moved = moved_folders(&home);
         named
             .into_iter()
-            .map(|(kind, sub)| (kind, if sub.is_empty() { home.clone() } else { home.join(sub) }))
+            .map(|(kind, sub)| (kind, if sub.is_empty() { home.clone() } else { moved(kind).unwrap_or_else(|| home.join(sub)) }))
             .filter(|(_, path)| path.is_dir())
             .collect()
     }
@@ -222,7 +223,70 @@ impl Directories for SystemDirectories {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|h| !h.is_empty()).or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty())).map(PathBuf::from)
+    // On Windows `HOME` is often a mapped drive or a tool's folder, never the profile with the Desktop.
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    std::env::var_os(first).filter(|h| !h.is_empty()).or_else(|| std::env::var_os(second).filter(|h| !h.is_empty())).map(PathBuf::from)
+}
+
+/// Where the user moved a standard folder, when it is not `<home>/<name>`: the folders in
+/// `$XDG_CONFIG_HOME/user-dirs.dirs` on Linux and the BSDs, the OneDrive copies on Windows (a
+/// backed-up Desktop lives in `%OneDrive%\Desktop` and `%USERPROFILE%\Desktop` is left empty).
+#[cfg(not(target_arch = "wasm32"))]
+fn moved_folders(home: &Path) -> impl Fn(StandardFolder) -> Option<PathBuf> + use<> {
+    let xdg = if cfg!(windows) || cfg!(target_os = "macos") {
+        String::new()
+    } else {
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|c| !c.is_empty()).map_or_else(|| home.join(".config"), PathBuf::from);
+        std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default()
+    };
+    let clouds: Vec<PathBuf> = if cfg!(windows) {
+        ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let home = home.to_path_buf();
+    move |kind| {
+        if let Some(path) = user_dirs_folder(&xdg, &home, kind) {
+            return Some(path);
+        }
+        let sub = match kind {
+            StandardFolder::Desktop => "Desktop",
+            StandardFolder::Documents => "Documents",
+            StandardFolder::Pictures => "Pictures",
+            _ => return None,
+        };
+        clouds.iter().map(|root| root.join(sub)).find(|path| path.is_dir())
+    }
+}
+
+/// The folder `user-dirs.dirs` (`text`) names for `kind`: `XDG_DESKTOP_DIR="$HOME/Desktop"`, a
+/// path under `home` or an absolute one. `None` when it names none, or only the home folder
+/// itself (the file's way to switch a folder off).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn user_dirs_folder(text: &str, home: &Path, kind: StandardFolder) -> Option<PathBuf> {
+    let key = match kind {
+        StandardFolder::Desktop => "XDG_DESKTOP_DIR",
+        StandardFolder::Documents => "XDG_DOCUMENTS_DIR",
+        StandardFolder::Downloads => "XDG_DOWNLOAD_DIR",
+        StandardFolder::Pictures => "XDG_PICTURES_DIR",
+        StandardFolder::Movies => "XDG_VIDEOS_DIR",
+        StandardFolder::Music => "XDG_MUSIC_DIR",
+        StandardFolder::Home => return None,
+    };
+    let value = text.lines().find_map(|line| line.trim().strip_prefix(key)?.trim_start().strip_prefix('='))?;
+    let value = value.trim().strip_prefix('"')?.split('"').next()?;
+    let path = match value.strip_prefix("$HOME") {
+        Some("") => home.to_path_buf(),
+        Some(rest) => home.join(rest.strip_prefix('/')?),
+        None if value.starts_with('/') => PathBuf::from(value),
+        None => return None,
+    };
+    (path != home).then_some(path)
 }
 
 /// Whether the path has a dot-prefixed name or a Windows or macOS hidden attribute.
