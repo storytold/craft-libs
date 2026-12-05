@@ -93,6 +93,7 @@ pub struct FaceFacts<'a> {
     pub expanded: Option<bool>,
     pub value: Option<&'a str>,
     pub color: Option<craft_theme::Srgba>,
+    /// The axis along which the face's value increases.
     pub orientation: Option<craft_behavior::Axis>,
 }
 

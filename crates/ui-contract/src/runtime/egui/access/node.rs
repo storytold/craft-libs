@@ -64,6 +64,7 @@ pub(crate) struct NodeSpec {
     pub shortcut: Option<String>,
     pub access_key: Option<char>,
     pub numeric: Option<Numeric>,
+    /// The axis along which the sub-node's value increases.
     pub orientation: Option<craft_behavior::Axis>,
     pub expanded: Option<bool>,
     pub has_popup: Option<PopupKind>,

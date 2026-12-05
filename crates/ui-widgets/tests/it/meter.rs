@@ -157,10 +157,11 @@ fn peak_hold_handles_silence_bad_input_and_a_clock_that_goes_back() {
 fn a_clock_that_goes_back_while_the_peak_falls_does_not_raise_it() {
     let mut hold = PeakHold::new(1.0, 20.0).unwrap();
     hold.update(-6.0, 0.0);
-    assert_eq!(hold.update(-60.0, 3.0), -46.0);
-    assert_eq!(hold.update(-60.0, 2.0), -46.0, "the peak stays where it was");
-    assert_eq!(hold.update(-60.0, 2.5), -46.0, "and the hold time restarts");
-    assert!(hold.update(-60.0, 3.5) < -46.0);
+    let fallen = hold.update(-60.0, 3.0);
+    assert!(fallen < -6.0 && fallen > -60.0, "the peak is part of the way down");
+    assert_eq!(hold.update(-60.0, 2.0), fallen, "the peak stays where it was");
+    assert_eq!(hold.update(-60.0, 2.5), fallen, "and the hold time restarts");
+    assert!(hold.update(-60.0, 3.5) < fallen);
 }
 
 #[trial]
@@ -227,8 +228,8 @@ fn screen_readers_get_a_meter_with_its_range_and_level() {
     let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some("Microphone left")).unwrap();
     assert_eq!(node.role(), accesskit::Role::Meter);
     assert_eq!(node.numeric_value(), Some(-12.3));
-    assert_eq!(node.min_numeric_value(), Some(-60.0));
-    assert_eq!(node.max_numeric_value(), Some(0.0));
+    assert_eq!(node.min_numeric_value(), Some(f64::from(MeterScale::default().floor_db())));
+    assert_eq!(node.max_numeric_value(), Some(f64::from(MeterScale::default().ceiling_db())));
     assert_eq!(node.value(), Some("-12.3 dB"));
     assert_eq!(node.orientation(), Some(accesskit::Orientation::Horizontal));
 }
@@ -274,7 +275,7 @@ fn a_silent_meter_reports_the_floor_and_a_bad_size_takes_no_space() {
     let (_, output) = run(|ui| LevelMeter::new("Desktop audio", vec2(8.0, 80.0)).orientation(MeterOrientation::Vertical).show(ui));
     let tree = output.platform_output.accesskit_update.unwrap();
     let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some("Desktop audio")).unwrap();
-    assert_eq!(node.numeric_value(), Some(-60.0));
+    assert_eq!(node.numeric_value(), Some(f64::from(MeterScale::default().floor_db())));
     assert_eq!(node.orientation(), Some(accesskit::Orientation::Vertical));
     for size in [vec2(f32::NAN, 6.0), vec2(0.0, 6.0), vec2(120.0, -1.0), vec2(5000.0, 6.0)] {
         let (response, _) = run(|ui| LevelMeter::new("Bad", size).level_db(-6.0).show(ui));

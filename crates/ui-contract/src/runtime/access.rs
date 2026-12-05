@@ -305,6 +305,7 @@ pub struct Access {
     pub(crate) unit: Option<String>,
     pub(crate) color: Option<Srgba>,
     pub(crate) numeric: Option<Numeric>,
+    /// The axis along which the value increases.
     pub(crate) orientation: Option<craft_behavior::Axis>,
     pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
@@ -553,6 +554,7 @@ pub struct SubNode {
     pub(crate) value: Option<String>,
     /// The colour value of a colour well.
     pub(crate) color: Option<Srgba>,
+    /// The axis along which the value increases.
     pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,

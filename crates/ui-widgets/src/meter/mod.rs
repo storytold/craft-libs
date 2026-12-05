@@ -175,7 +175,8 @@ pub struct LevelMeterStyle {
     /// The outline color of RMS and held-peak markers and zone dividers; transparent hides the outline.
     pub marker_outline: Color32,
     /// The tick across a third of the bar where the `mid` and `high` zones start, so the zones differ by more than color;
-    /// `Stroke::NONE` hides it. A divider is left out where a zone next to it is shorter than twice its width.
+    /// `Stroke::NONE` hides it. A divider is left out where a zone next to it is shorter than twice its drawn width: the
+    /// stroke's width, plus the outline's two edges when `marker_outline` is not transparent.
     pub divider: Stroke,
 }
 
@@ -623,7 +624,7 @@ impl PeakHold {
         self.held_db
     }
 
-    /// Forget the held peak, as after a click on the meter or a change of source.
+    /// Forget the held peak, as after a change of source or a restart of the stream.
     pub fn reset(&mut self) {
         self.caught_db = f32::NEG_INFINITY;
         self.held_db = f32::NEG_INFINITY;
