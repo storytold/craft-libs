@@ -426,3 +426,49 @@ fn an_explicit_available_release_keeps_the_check_dialog_answerable() {
         assert!(matches!(dialogs.borrow_mut().take::<UpdateCheckDialog>(), Some(DialogResult::Ok(CheckChoice::Download))));
     }
 }
+
+/// The fills of the frame's filled rectangles that are clearly red: PdfCraft's accent and the ramp derived from it.
+fn red_fills(fixture: &mut Fixture) -> usize {
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter(|shape| match shape {
+            egui::Shape::Rect(rect) => {
+                let [r, g, b, _] = rect.fill.to_srgba_unmultiplied();
+                r > 120 && u16::from(g) * 2 < u16::from(r) && u16::from(b) * 2 < u16::from(r)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// A simulated update for an app that gives its icon and accent to the updater but not to its host (PdfCraft 0.23):
+/// the prompt the updater opens shows that icon, not the name's initial, the Update chip, and the accent.
+#[trial]
+fn the_updaters_prompt_shows_the_apps_icon_and_accent() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([183, 2, 40, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
+    let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
+    let branded: &'static craft_update::app::App =
+        Box::leak(Box::new(craft_update::app::App { icon_png: Some(icon), accent: Some([0xb7, 0x02, 0x28]), ..craft_update::suite::PDFCRAFT }));
+    let shown = |app: &'static craft_update::app::App| {
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+        let (mut fixture, dialogs) = rig_for(DialogHost::new(), host);
+        let mut u = Updater::new(app, "0.23.0").with_source(Arc::new(|| Ok(Some(newer())))).with_pins_path(no_pins());
+        u.check_now();
+        u.settle_for_tests(&ctx());
+        u.run(&mut dialogs.borrow_mut(), true);
+        fixture.idle(3);
+        assert!(u.prompt_open(), "the check found a newer release");
+        let initial = fixture.texts().iter().any(|t| t.text == "P");
+        let chip = fixture.texts().iter().any(|t| t.text == "Update");
+        (initial, chip, red_fills(&mut fixture))
+    };
+    let (initial, chip, red) = shown(branded);
+    let (plain_initial, _, plain_red) = shown(&craft_update::suite::PDFCRAFT);
+    assert!(!initial && plain_initial, "the updater's icon takes the initial's place");
+    assert!(chip, "the Update chip follows the name");
+    assert!(red > plain_red, "the accent fills the default button and the chip: {red} red fills against {plain_red}");
+}

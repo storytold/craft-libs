@@ -8,7 +8,7 @@ use super::{Env, Restore, Scoped};
 use crate::runtime::egui::child;
 use craft_behavior::MotionMode;
 use craft_i18n::{Direction, WordRows, Words};
-use craft_theme::{Contrast, ControlSize, Mode, Size, ThemeDef};
+use craft_theme::{AccentSeeds, Contrast, ControlSize, Mode, Size, ThemeDef};
 use egui::{Context, Rect, Ui, UiBuilder};
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct ThemeScope {
     theme: Option<Arc<ThemeDef>>,
+    accent: Option<AccentSeeds>,
     mode: Option<Mode>,
     contrast: Option<Contrast>,
     density: Option<Size>,
@@ -35,6 +36,13 @@ impl ThemeScope {
     /// Resolves from `def`: a draft in a theme editor, a theme in a preview card.
     pub fn theme(mut self, def: Arc<ThemeDef>) -> Self {
         self.theme = Some(def);
+        self
+    }
+
+    /// Seeds the accent with `seeds` over whichever theme resolves, as the root's accent does: an app's brand colour on
+    /// its update prompt.
+    pub fn accent(mut self, seeds: AccentSeeds) -> Self {
+        self.accent = Some(seeds);
         self
     }
 
@@ -62,6 +70,9 @@ impl ThemeScope {
         if let Some(def) = &self.theme {
             inputs.theme = def.id.clone();
             inputs.theme_def = Some(def.clone());
+        }
+        if let Some(accent) = self.accent {
+            inputs.accent = Some(accent);
         }
         if let Some(mode) = self.mode {
             inputs.mode = mode;
