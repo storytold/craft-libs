@@ -5,6 +5,12 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+New Document device icons
+Lucide Icons and Contributors, copyright (c) 2026, ISC.
+The smartphone and tablet include Feather icons by Cole Bemis, copyright (c) 2013-present, MIT.
+Phosphor Icons, copyright (c) 2023, MIT.
+The full notices are in crates/ui-contract/icons/lucide/LICENSE and crates/ui-contract/icons/phosphor/LICENSE.
+
 Optional DWG bridge
 
 `craft-dwg` uses `acadrust` 0.6.9 as a separate dependency for DWG reading and writing. It is
