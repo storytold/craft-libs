@@ -217,10 +217,16 @@ fn screenshot_params(mut params: Value) -> Value {
     }
 }
 
+/// Wakes a [`reply`] future after its sender sent or was dropped.
+pub type ReplyWake = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// The future [`reply`] returns: the reply's value.
+pub type ReplyFuture = Pin<Box<dyn Future<Output = Value>>>;
+
 /// A reply future over `rx` and the function that wakes it. The future reads `rx` when polled and otherwise parks its
 /// waker; the wake function wakes it after the sender sends or is dropped. A dropped sender resolves to
 /// `{"ok": false, "error": "request dropped"}`.
-pub fn reply(rx: std::sync::mpsc::Receiver<Value>) -> (std::sync::Arc<dyn Fn() + Send + Sync>, Pin<Box<dyn Future<Output = Value>>>) {
+pub fn reply(rx: std::sync::mpsc::Receiver<Value>) -> (ReplyWake, ReplyFuture) {
     let waker = std::sync::Arc::new(std::sync::Mutex::new(None::<Waker>));
     let wake_state = waker.clone();
     let wake = std::sync::Arc::new(move || {
