@@ -281,6 +281,41 @@ fn a_capped_field_grows_to_its_lines_then_scrolls_with_the_caret_in_view() {
     assert!((rect.get().height() - field.height()).abs() <= SNAP, "the wheel leaves the field's height alone");
 }
 
+/// A multi-line field whose text is taller than the field paints a scroll bar thumb inside its end edge, shorter than the
+/// field; a field whose text fits paints none (wordcraft#8973).
+#[trial]
+fn a_multiline_field_shows_a_scroll_bar_only_while_its_text_overflows() {
+    let text = Rc::new(RefCell::new(String::new()));
+    let rect = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, seen) = (text.clone(), rect.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(TextField::new("Notes", Bind::bound(&mut *shown.borrow_mut())).lines(2).max_lines(2).show(ui).response.rect);
+    });
+    let thumbs = |fixture: &mut Fixture, field: Rect| {
+        fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.rect.width() < 12.0 && rect.rect.height() > 4.0 => Some(rect.rect),
+                _ => None,
+            })
+            .filter(|bar| field.contains_rect(*bar) && bar.height() < field.height() - 1.0 && bar.right() > field.right() - 14.0)
+            .count()
+    };
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.type_text("one");
+    fixture.idle(3);
+    let field = rect.get();
+    assert_eq!(thumbs(&mut fixture, field), 0, "a text that fits shows no scroll bar");
+    for line in 2..=8 {
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.type_text(&line.to_string());
+    }
+    fixture.idle(3);
+    assert!(thumbs(&mut fixture, field) > 0, "a text taller than the field shows a scroll bar thumb inside {field:?}");
+}
+
 /// A wrapping field (`wraps`) holds one paragraph at one line and grows as its text wraps at its width, where a
 /// one-line field keeps its one line and cuts the text; Enter breaks its line.
 #[trial]
