@@ -88,6 +88,25 @@ fn focus(fixture: &mut Fixture, target: &Target) {
     assert!(fixture.focused_stop().is_some_and(|(id, _)| NodeKey::of(id) == target.node), "{target:?} took the focus");
 }
 
+#[trial]
+fn pattern_overlay_angle_accepts_a_signed_full_turn_and_store_zero_at_360() {
+    let kind = EffectKind::PatternOverlay;
+    let mut style = LayerStyle::default();
+    style.effects.push(instance(1, kind, true));
+    let mut draft = LayerStyleDraft::new(style);
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    for (typed, expected) in [("-270", -270.0), ("270", 270.0), ("360", 0.0), ("-360", 0.0)] {
+        let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+        fixture.click(&field);
+        fixture.type_text(typed);
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.idle(2);
+        let actual = host.borrow().draft.style.effects[0].params.number("angle");
+        assert_eq!(actual, Some(expected), "{kind:?}, typed {typed}");
+    }
+}
+
 fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();

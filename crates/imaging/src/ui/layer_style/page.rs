@@ -24,7 +24,8 @@ use super::blending::BlendingOp;
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams, StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams,
+    StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -200,6 +201,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             }
         }
         FieldKind::Angle => {
+            let pattern = input.instance.kind == EffectKind::PatternOverlay;
+            let field_range = if pattern { -360.0..=360.0 } else { ANGLE_RANGE };
             let value = shown.number(key).unwrap_or(0.0);
             let edits = Field::new(label.clone())
                 .id_salt(key)
@@ -210,7 +213,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
-                                .range(ANGLE_RANGE)
+                                .range(field_range.clone())
                                 .id_salt("field")
                                 .show(ui)
                                 .edit;
@@ -222,7 +225,14 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .flatten();
             if let Some((dial, number)) = edits {
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                push_edit(&mut out.edit, style_edit(&number.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                let number = number.map(|v| v.unwrap_or(value));
+                push_edit(
+                    &mut out.edit,
+                    style_edit(&number, input.style, |v| {
+                        let stored = if pattern && v.abs() == 360.0 { 0.0 } else { *v };
+                        param(StyleValue::Number(stored))
+                    }),
+                );
             }
         }
         FieldKind::Color => {
