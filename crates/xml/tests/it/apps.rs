@@ -370,3 +370,52 @@ fn odt_events_with_byte_ranges() {
     assert_eq!(count, 4);
     assert!(matches!(err, Some(Error::Syntax { .. })), "{err:?}");
 }
+
+// ------------------------------------------------------------------ PhotoCraft File Info: one element by its bytes
+
+#[test]
+fn photo_find_element_skips_markup_quoted_in_cdata() {
+    // An XMP History property quoting a Basic tag ahead of the real one.
+    let x = r#"<r:RDF><r:Description><p:History>  Opened
+  <![CDATA[<dc:title>example</dc:title>]]> &amp; closed  </p:History><dc:title><rdf:Alt><rdf:li>Original</rdf:li></rdf:Alt></dc:title></r:Description></r:RDF>"#;
+    let (start, end, inner) = craft_xml::find_element(x, "dc:title").unwrap();
+    let real = x.rfind("<dc:title>").unwrap();
+    assert_eq!(start, real);
+    assert!(inner.contains("Original") && !inner.contains("example"));
+    assert_eq!(&x[end - "</dc:title>".len()..end], "</dc:title>");
+    // The History element is found whole, though its CDATA quotes markup.
+    let (_, _, history) = craft_xml::find_element(x, "p:History").unwrap();
+    assert!(history.contains("<![CDATA[<dc:title>example</dc:title>]]>") && history.ends_with("closed  "));
+}
+
+#[test]
+fn photo_find_element_does_not_end_at_a_closing_tag_in_cdata() {
+    let x = "<a><b>one<![CDATA[</b>]]>two</b></a>";
+    let (_, end, inner) = craft_xml::find_element(x, "b").unwrap();
+    assert_eq!(inner, "one<![CDATA[</b>]]>two");
+    assert_eq!(&x[end..], "</a>");
+    // Without the CDATA section to skip, the first `</b>` ends it.
+    assert_eq!(craft_xml::find_element("<a><b>one</b>two</b></a>", "b").map(|e| e.2), Some("one"));
+}
+
+#[test]
+fn photo_find_element_matches_the_whole_name_and_empty_elements() {
+    let x = "<r><dc:titleX>no</dc:titleX><dc:title\n a='1'/><dc:title>yes</dc:title></r>";
+    let (start, end, inner) = craft_xml::find_element(x, "dc:title").unwrap();
+    assert_eq!((&x[start..end], inner), ("<dc:title\n a='1'/>", ""));
+    assert!(craft_xml::find_element(x, "dc:tit").is_none());
+    // Only quoted in CDATA: not there.
+    assert!(craft_xml::find_element("<r><![CDATA[<dc:title>x</dc:title>]]></r>", "dc:title").is_none());
+}
+
+#[test]
+fn photo_find_element_ends_the_start_tag_outside_quoted_values() {
+    // A `>` inside a quoted attribute value does not end the start tag.
+    let x = r#"<r><b a='x>y' c="1>2">ok</b></r>"#;
+    let (start, end, inner) = craft_xml::find_element(x, "b").unwrap();
+    assert_eq!((&x[start..end], inner), (r#"<b a='x>y' c="1>2">ok</b>"#, "ok"));
+    // Nor does it hide a self-closing `/>` after the value.
+    let x = "<r><b a='x>y'/><c/></r>";
+    let (start, end, inner) = craft_xml::find_element(x, "b").unwrap();
+    assert_eq!((&x[start..end], inner), ("<b a='x>y'/>", ""));
+}
