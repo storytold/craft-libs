@@ -606,6 +606,28 @@ pub enum SampleFormat {
     Compressed,
 }
 
+/// The 64-byte EBU Tech 3285 UMID field, in SMPTE wire order.
+/// A basic identifier uses a zero source pack. Extended identifiers retain all 64 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BwfUmid {
+    /// The first 32 bytes, including the UMID label, length, instance and material number.
+    pub identifier: [u8; 32],
+    /// The extended UMID's source pack, or zero padding for a basic identifier.
+    pub source_pack: [u8; 32],
+}
+
+impl BwfUmid {
+    /// Wrap a newly assigned UUID (network byte order) in a basic SMPTE ST 330 UMID.
+    /// The caller supplies a fresh material UUID for each new managed representation.
+    pub fn from_material_uuid(uuid: [u8; 16]) -> Self {
+        let mut identifier = [0; 32];
+        identifier[..16].copy_from_slice(&[6, 10, 43, 52, 1, 1, 1, 5, 1, 1, 15, 0x20, 0x13, 0, 0, 0]);
+        identifier[16..].copy_from_slice(&uuid);
+        Self { identifier, source_pack: [0; 32] }
+    }
+}
+
 /// Broadcast Wave (`bext`) metadata.
 ///
 /// `#[non_exhaustive]`: build it with `BwfInfo::default()` and the `with_*` methods.
@@ -613,6 +635,9 @@ pub enum SampleFormat {
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BwfInfo {
+    /// Embedded UMID when supplied by the originator (BWF version 1 and later).
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub umid: Option<Box<BwfUmid>>,
     /// `Description` (up to 256 bytes).
     pub description: String,
     /// `Originator` (up to 32 bytes).
@@ -628,6 +653,12 @@ pub struct BwfInfo {
 }
 
 impl BwfInfo {
+    /// Set a basic or extended UMID for the managed output file.
+    pub fn with_umid(mut self, umid: BwfUmid) -> Self {
+        self.umid = Some(Box::new(umid));
+        self
+    }
+
     /// Sets `description`.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
