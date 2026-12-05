@@ -394,7 +394,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             return ci;
         }
         // --- intra
-        let need_intra = f.p.always_intra || best_cost > (((256 * 3) << f.p.depth.shift) + 16 * lam as u64 / 256) * 2;
+        let need_intra = f.p.always_intra || f.p.p_intra || best_cost > (((256 * 3) << f.p.depth.shift) + 16 * lam as u64 / 256) * 2;
         if need_intra {
             let ic = self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, best_cost);
             if ic.cost < best_cost {

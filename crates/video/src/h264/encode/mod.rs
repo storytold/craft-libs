@@ -706,6 +706,7 @@ impl<P: Pixel> Core<P> {
                 rd_t8: false,
                 b_skip_rd: false,
                 always_intra: false,
+                p_intra: false,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
                 depth,
@@ -734,6 +735,7 @@ impl<P: Pixel> Core<P> {
                 rd_t8: high,
                 b_skip_rd: true,
                 always_intra: false,
+                p_intra: true,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
                 depth,
@@ -762,6 +764,7 @@ impl<P: Pixel> Core<P> {
                 rd_t8: high,
                 b_skip_rd: true,
                 always_intra: true,
+                p_intra: true,
                 cavlc_clamp: !cabac,
                 extra_motion_search_starts,
                 depth,
@@ -2747,6 +2750,25 @@ mod tests {
         let on = picture_cost_of(fade, 10, b, |_| {});
         let off = picture_cost_of(fade, 10, b, |c| c.set_implicit_bipred(false));
         assert!(on < off * 0.97, "with {on:.0}, without {off:.0}");
+    }
+
+    /// P macroblocks whose intra candidate is analysed even when their inter cost looks good cost less in squared error
+    /// plus lambda times bits: on smooth gradients growing brighter, intra predicts from the picture's own neighbours
+    /// what the previous picture leaves as a residual.
+    #[test]
+    fn intra_in_every_p_macroblock_lowers_the_cost() {
+        let p = |c: &mut EncoderConfig| {
+            c.bframes = 0;
+            c.rate = RateControl::Qp(22);
+        };
+        let (on, off) = (picture_cost_with(brightening, 8, p, |q| q.p_intra = true), picture_cost_with(brightening, 8, p, |q| q.p_intra = false));
+        assert!(on < off * 0.97, "with {on:.0}, without {off:.0}");
+    }
+
+    /// Smooth gradients growing brighter by a few steps per picture.
+    fn brightening(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let y = (0..w * h).map(|i| (40 + (i % w) / 3 + (i / w) / 2 + 3 * t) as u8).collect();
+        (y, vec![128; w * h / 4], vec![128; w * h / 4])
     }
 
     /// A detailed texture drifting by a fraction of a sample per picture each way, under fresh grain.

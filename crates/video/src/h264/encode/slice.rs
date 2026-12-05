@@ -63,6 +63,8 @@ pub struct EncParams {
     pub b_skip_rd: bool,
     /// Always try intra in P/B frames (otherwise only when inter looks poor).
     pub always_intra: bool,
+    /// Always try intra in P frames.
+    pub p_intra: bool,
     /// Maximum CAVLC level magnitude (Baseline).
     pub cavlc_clamp: bool,
     /// Whether the 16x16 motion search tries skip, zero and co-located starts.
