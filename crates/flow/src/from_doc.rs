@@ -1133,23 +1133,14 @@ fn styled_cell(t: &Table, style: Option<&craft_wordmodel::styles::TableStyleProp
     let cb = cell.props.borders.unwrap_or_default();
     let rowb = row.props.exceptions.as_ref().and_then(|e| e.borders).unwrap_or_default();
     let (first_g, last_g) = (g == row.first_grid(), g + span >= ncols.saturating_sub(row.grid_after()));
+    // The style parts' borders, their inside lines already on each cell's inner sides.
     let rb = craft_wordmodel::styles::part_borders(&part_borders, (ri, nrows), (first_g, last_g));
     let edge = |own: Option<Border>, outer: bool, outer_b: Option<Border>, inner_b: Option<Border>| own.or(if outer { outer_b } else { inner_b });
     let none = Border { style: BorderStyle::None, width: 0.0, color: None, space: 0.0 };
     let top = edge(cb.top.or(if ri == 0 { rowb.top } else { rowb.between }).or(rb.top), ri == 0, tb.top, tb.between);
     let bottom = edge(cb.bottom.or(if ri + 1 == nrows { rowb.bottom } else { rowb.between }).or(rb.bottom), ri + 1 == nrows, tb.bottom, tb.between);
-    let left = edge(
-        cb.left.or(if first_g { rowb.left } else { rowb.inside_v }).or(if first_g { rb.left } else { rb.inside_v }),
-        first_g,
-        tb.left,
-        tb.inside_v,
-    );
-    let right = edge(
-        cb.right.or(if last_g { rowb.right } else { rowb.inside_v }).or(if last_g { rb.right } else { rb.inside_v }),
-        last_g,
-        tb.right,
-        tb.inside_v,
-    );
+    let left = edge(cb.left.or(if first_g { rowb.left } else { rowb.inside_v }).or(rb.left), first_g, tb.left, tb.inside_v);
+    let right = edge(cb.right.or(if last_g { rowb.right } else { rowb.inside_v }).or(rb.right), last_g, tb.right, tb.inside_v);
     out.borders = Borders {
         top: top.or(Some(none)),
         bottom: bottom.or(Some(none)),
@@ -1454,5 +1445,42 @@ mod drawing_link_tests {
         assert!(second_members[0].link.is_none(), "later member exceeds the conversion's remaining bytes");
         assert_eq!(second_root.as_deref(), Some("root"), "a fitting root target remains independent of its member");
         assert_eq!(links.bytes, MAX_RUN_STRINGS);
+    }
+}
+
+#[cfg(test)]
+mod table_style_tests {
+    use craft_wordmodel::props::{Border, BorderStyle, Borders};
+    use craft_wordmodel::styles::{PartFormat, TablePart};
+
+    /// A row part of the table style (the first row here) keeps its `inside_v` between the cells
+    /// of that row: `part_borders` has already put it on each cell's inner sides.
+    #[test]
+    fn a_table_style_row_part_keeps_its_inside_vertical_borders() {
+        let mut d = craft_wordmodel::Document::from_text("text");
+        let none = Some(Border { style: BorderStyle::None, width: 0.0, color: None, space: 0.0 });
+        let st = std::sync::Arc::make_mut(&mut d.styles).get_mut("TableGrid").unwrap();
+        st.set_table_part(
+            TablePart::WholeTable,
+            PartFormat {
+                borders: Some(Borders { top: none, bottom: none, left: none, right: none, between: none, inside_v: none }),
+                ..Default::default()
+            },
+        );
+        st.set_table_part(
+            TablePart::FirstRow,
+            PartFormat { borders: Some(Borders { inside_v: Some(Border::single(1.5)), ..Borders::default() }), ..Default::default() },
+        );
+        let mut t = craft_wordmodel::Table::new(2, 3, 468.0);
+        t.props.style = Some("TableGrid".into());
+        let style = d.styles.table_style("TableGrid");
+        let width = |b: Option<Border>| b.filter(|b| b.style != BorderStyle::None).map_or(0.0, |b| b.width);
+        let side = |ri, ci| {
+            let c = super::styled_cell(&t, style.as_ref(), (ri, ci), 3).unwrap();
+            (width(c.borders.left), width(c.borders.right))
+        };
+        // The first row's inner sides have the line, its outer sides and the second row none.
+        assert_eq!([side(0, 0), side(0, 1), side(0, 2)], [(0.0, 1.5), (1.5, 1.5), (1.5, 0.0)]);
+        assert_eq!(side(1, 1), (0.0, 0.0));
     }
 }
