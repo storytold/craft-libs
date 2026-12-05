@@ -7,7 +7,8 @@ use super::predicate::{DropTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState, SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState,
+    SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
@@ -66,6 +67,8 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    /// The host's concrete keyboard lead, read before input and written when the lead moves.
+    keyboard_lead: Option<Bind<'a, Option<K>>>,
     /// The column arrangement the caller owns: the header starts each pass from it and writes each change into it.
     #[prop]
     column_layout: Option<Bind<'a, ColumnLayout>>,
@@ -117,6 +120,25 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
+    /// Binds the host's keyboard lead. An unbound list retains its own lead; a bound `None` clears it.
+    pub fn keyboard_lead(mut self, lead: Bind<'a, Option<K>>) -> Self {
+        self.items = self.items.keyboard_lead(lead.value().cloned().flatten());
+        self.keyboard_lead = Some(lead);
+        self
+    }
+
+    /// Selects an unselected grabbed row at drag start when requested, preserving selection by default.
+    pub fn drag_selection(mut self, selection: DragSelection) -> Self {
+        self.items = self.items.drag_selection(selection);
+        self
+    }
+
+    /// Chooses the dragged rows independently of Delete and stacking actions; defaults to the selection.
+    pub fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.items = self.items.drag_scope(scope);
+        self
+    }
+
     /// A list named `label`, with multiple selection.
     pub fn new(label: impl Into<Label>) -> Self {
         List {
@@ -124,6 +146,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             props: ContainerProps::new().sizing(Sizing::Fill),
             items: CollectionProps::new().select(SelectMode::Multi),
             selection: None,
+            keyboard_lead: None,
             column_layout: None,
             reveal: None,
             tree: false,
@@ -238,8 +261,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
         }
     }
 
-    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
-        cx.collection_response()
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> Self::Output {
+        let out = cx.collection_response();
+        if let Some(binding) = self.keyboard_lead.as_mut()
+            && let Some(key) = out.events.iter().rev().find_map(|event| match event {
+                crate::contract::CollectionEvent::LeadMoved { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+        {
+            let before = binding.value().cloned().flatten();
+            let label = cx.label_arc();
+            binding.reborrow().write(&mut cx, &craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(before), Some(key), label, None));
+        }
+        out
     }
 }
 
@@ -252,6 +286,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn items(&self) -> &CollectionProps {
         &self.items
+    }
+
+    fn shows_row_focus(&self) -> bool {
+        true
     }
 
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, env: &Env, kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {
