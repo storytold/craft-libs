@@ -245,7 +245,8 @@ impl CropTool {
 
     /// The view an image-mode gesture of this pass moved, which the host takes in the next pass; the frame of this pass
     /// shows through it. A control hung on the frame later in the same pass maps the frame through it too, so it does
-    /// not jump by the step for a pass. `None` when no gesture moved the view.
+    /// not jump by the step for a pass. It holds this pass's canvas rect, as the frame paints. `None` when no gesture moved
+    /// the view.
     pub fn pending_view(&self) -> Option<CanvasView> {
         self.view
     }

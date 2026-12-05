@@ -860,6 +860,11 @@ impl Component for CropOverlay<'_> {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         self.report.scrolls_at = live.drag.as_ref().and_then(|drag| drag.scrolls_at(self.image_mode, self.auto_center));
+        // A gesture's view comes from the press: it shows in this pass's canvas rect, as the canvas settles it, so the
+        // frame painted through it and a host mapping through the reported view meet the same place.
+        if let Some(reported) = self.report.view.as_mut() {
+            reported.rect = view.rect;
+        }
         *cx.memory::<Live>() = live;
     }
 
@@ -867,11 +872,8 @@ impl Component for CropOverlay<'_> {
         let mut space = space_of(&cx.env, cx.rect);
         // An image-mode gesture moves the view with the frame, and the host takes that view in the next pass: painted
         // through this pass's view the frame would jump by the step for a pass and back, so it paints through the new one.
-        // The gesture's view comes from the press, so it keeps this pass's canvas rect, as the canvas settles it.
         if let Some(view) = self.report.view {
-            let rect = space.view.rect;
             space.view = view;
-            space.view.rect = rect;
         }
         let live = cx.recall::<Live>();
         let frame = self.shown(cx.value(), &space.view);
