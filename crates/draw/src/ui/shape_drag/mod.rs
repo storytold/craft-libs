@@ -251,6 +251,8 @@ pub enum ShapeDragEvent {
         at: Point,
         /// The tool's shape kind.
         kind: ShapeKind,
+        /// Whether release differs from the press within the click slop. False for keyboard activation.
+        moved: bool,
         /// Modifier keys held.
         mods: Mods,
     },
