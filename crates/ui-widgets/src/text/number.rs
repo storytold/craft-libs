@@ -418,6 +418,23 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// Tab keeps focus and is reported in the edit response (`EditResponse::tab`): `Some(true)` for Tab, `Some(false)`
+    /// for Shift+Tab. The caller moves the focus (a pair of fields that Tab cycles between); the draft commits as the
+    /// field loses it.
+    #[must_use]
+    pub fn tab_reports(mut self) -> Self {
+        self.options.tab = crate::primitives::TabKey::Reports;
+        self
+    }
+
+    /// With `on`, selects the whole text in this pass, so typing replaces it, unless the field is composing text; with
+    /// a focus request in the same pass, the selection waits for the focus to arrive.
+    #[must_use]
+    pub fn select_all(mut self, on: bool) -> Self {
+        self.options.select_all = on;
+        self
+    }
+
     /// Identifies the target of this field's edit, for a control reused across drawings or selections.
     /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
     /// two bound values are equal. Late composition commits cannot enter the new target's draft.
