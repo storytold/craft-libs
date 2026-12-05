@@ -1029,6 +1029,35 @@ fn enter_in_the_full_dialogs_hex_field_confirms_the_typed_colour() {
     assert_eq!(result.picked.color.to_hex(), "#336699", "with the typed colour");
 }
 
+/// A host can start the full picker in Lab regardless of the model that supplied the opening colour.
+#[trial]
+fn lab_lightness_can_take_initial_focus_and_tab_continues_to_lab_a() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+    let color = Srgba::rgb(0.2, 0.4, 0.6);
+    let dialog = ColorPickerDialog::new("foreground", "Color Picker", color).kept(HsbModel.from_srgb(color)).focus_lab_lightness();
+    dialogs.borrow_mut().open(dialog);
+    fixture.idle(6);
+
+    let assert_focus = |fixture: &Fixture, name| {
+        let tree = fixture.tree();
+        let focused = craft_ui::testing::access::focused_key(tree);
+        assert_eq!(tree.name_of(focused), Some(name));
+        assert_eq!(tree.role_of(focused), Some(Role::SPIN_BUTTON));
+    };
+    assert_focus(&fixture, "Lightness");
+
+    // Typing without clicking or selecting first replaces the opening number.
+    fixture.type_text("73").key(Key::Tab, Modifiers::NONE).settle();
+    let model = dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current).and_then(|color| color.model).unwrap();
+    assert_eq!(model.model, LabModel.id());
+    assert_eq!(model.values[0], 73.0);
+    assert_focus(&fixture, "Green-red");
+}
+
 /// A request that asks for the swatches opens the picker on its Color Swatches view; one that doesn't opens it on the
 /// Color Models.
 #[trial]
