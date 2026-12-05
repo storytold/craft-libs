@@ -77,6 +77,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Result<Mesh>` instead of `Mesh`, and callers must handle or propagate it.
   `primitives::builtin` still returns `Option<Mesh>` and returns `None` when one of them fails;
   call the constructor directly to read the error.
+- `Mesh::map_material_uvs` and `Mesh::map_material_uvs_with` now return `Result<()>` instead of `()`,
+  and callers must handle or propagate it; ignoring it is an `unused_must_use` warning. Before, they
+  never failed: an invalid mesh, a material that shares triangles with another material or a map
+  that returned a NaN UV was remapped anyway and could leave the mesh broken. Now they return
+  `GeomError::Invalid` and leave the mesh unchanged when `Mesh::validate` fails, `m` is not a
+  material of the mesh, a submesh starts or ends inside a triangle, another material also lists
+  one of the material's triangles, the remap could push a vertex index past `u32`, or the map
+  returns a non-finite UV. To migrate, add `?` (or handle the error) at each call; no crate in
+  this repository outside mesh-ops calls either function.
+- After a remap, the tangents of the material's vertices are computed again from the new UVs, so
+  a map that turns or mirrors the UVs no longer leaves tangents along the old U axis. A map that
+  leaves every UV as it was keeps the stored tangents, and other materials keep theirs. Where the
+  new tangent frames differ between the corners of one vertex (a mirrored UV, for example), the
+  vertex is split and the copy is appended to the mesh, so the vertex count can grow
+  by more than the shared vertices the remap already duplicated. Callers that keep per-vertex
+  data beside the mesh must expect appended vertices and re-indexed triangles of the material.
+- `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
+  `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
+  overflowing. The remaps rely on this check.
 
 ## v0.1.0 — 2026-10-12
 
