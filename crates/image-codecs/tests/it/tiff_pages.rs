@@ -176,6 +176,52 @@ fn extra_samples_that_are_not_alpha_are_kept_apart() {
     assert_eq!(img.meta.extra_samples, extra(2, 1));
 }
 
+/// TIFF 6.0: an extra sample is alpha only when ExtraSamples says so; without the tag it is
+/// unspecified data, as with ExtraSamples 0. A 16-bit RGB file with a fourth sample and no tag
+/// (3ds Max 2027 renders, storytold/photocraft#18321) opens as RGB with that sample as an extra
+/// plane, not as transparency, and so does gray with a second sample.
+#[test]
+fn a_fourth_sample_without_extra_samples_is_not_alpha() {
+    let (w, h) = (5usize, 3usize);
+    let t = truth(w * h * 5, 9);
+    let pick =
+        |spp: usize, keep: std::ops::Range<usize>| -> Vec<u16> { t.u16s[..w * h * spp].chunks(spp).flat_map(|p| p[keep.clone()].to_vec()).collect() };
+    for little in [true, false] {
+        for planar in [false, true] {
+            let file = u16s(&t.u16s[..w * h * 4], little);
+            let chunks = if planar { planar_strips(&file, w, h, 4, 2, 2) } else { file.chunks(w * 4 * 2 * 2).map(<[u8]>::to_vec).collect() };
+            let mut d = Dir { entries: base(w as u32, h as u32, 16, 4, 2), chunks, tiled: false }.tag(278, LONG, &[2]);
+            if planar {
+                d = d.tag(284, SHORT, &[2]);
+            }
+            let img = decode_ok(&build(little, false, &[d], &[0]).bytes);
+            let what = format!("little {little}, planar {planar}");
+            assert_eq!(img.layout(), ChannelLayout::Rgb, "{what}");
+            assert_eq!(img.sample_type(), SampleType::U16, "{what}");
+            assert_eq!(img.data(), &ne16(&pick(4, 0..3))[..], "{what}");
+            assert_eq!(img.meta.extra_samples, vec![ExtraSample { kind: 0, data: ne16(&pick(4, 3..4)) }], "{what}");
+        }
+    }
+    // Planar RGB with five samples and ExtraSamples [0] has four samples left after the extra one,
+    // which the `tiff` crate also reports as RGBA: still RGB, with the two samples as extra planes.
+    let px = &t.u8s[..w * h * 5];
+    let d = Dir { entries: base(w as u32, h as u32, 8, 5, 2), chunks: planar_strips(px, w, h, 5, 1, 2), tiled: false }
+        .tag(278, LONG, &[2])
+        .tag(284, SHORT, &[2])
+        .tag(338, SHORT, &[0]);
+    let img = decode_ok(&build(true, false, &[d], &[0]).bytes);
+    assert_eq!(img.layout(), ChannelLayout::Rgb);
+    let u8_pick = |keep: std::ops::Range<usize>| -> Vec<u8> { px.chunks(5).flat_map(|p| p[keep.clone()].to_vec()).collect() };
+    assert_eq!(img.data(), &u8_pick(0..3)[..]);
+    assert_eq!(img.meta.extra_samples, vec![ExtraSample { kind: 0, data: u8_pick(3..4) }, ExtraSample { kind: 0, data: u8_pick(4..5) }]);
+    let file = u16s(&t.u16s[..w * h * 2], true);
+    let d = strips(w as u32, h as u32, 16, 2, 1, 3, &file);
+    let img = decode_ok(&build(true, false, &[d], &[0]).bytes);
+    assert_eq!(img.layout(), ChannelLayout::Gray);
+    assert_eq!(img.data(), &ne16(&pick(2, 0..1))[..]);
+    assert_eq!(img.meta.extra_samples, vec![ExtraSample { kind: 0, data: ne16(&pick(2, 1..2)) }]);
+}
+
 /// A file may hold more extra samples than the `MAX_EXTRA_SAMPLES` a decode keeps (up to 64
 /// samples a pixel open): the first ones open, and a warning counts those left out, so nothing
 /// is lost without notice.
