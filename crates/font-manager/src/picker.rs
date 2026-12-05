@@ -1,7 +1,7 @@
 //! [`FontPicker`]: the font family field of the type tool, the Character panel, the style panels and the Glyphs
 //! panel. A text field that filters the installed families as the user types, with a list under it of family rows
-//! drawn in their own face, favourites (stars), recent families at the top, class and feature filters above the
-//! list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
+//! drawn in their own face, favourites (stars), recent families at the top, class, feature and Appearance filters
+//! above the list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
 
 pub(crate) mod banner;
 #[cfg(feature = "suite")]
@@ -353,7 +353,8 @@ pub enum FontFigures {
 ///   glyph or draws its capital's box; standard when a comparable pair has different boxes. Without every capital
 ///   or with an unavailable outline comparison and no differing pair, the family is left out of both case filters;
 /// - figures: oldstyle when the top of `0` is below halfway between the x-height and the cap height (`sCapHeight`,
-///   else the top of `H`), lining otherwise.
+///   else the top of `H`), lining otherwise. A face whose cap height is not above its x-height is left out of both
+///   figures filters.
 ///
 /// A family the property cannot be read for is left out while the property is chosen.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -884,6 +885,26 @@ fn deferred_origin(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String
     typing.steps_origin_family = family;
 }
 
+/// Drops the closed field's queued steps with the selection they were queued against. A wheel run that an earlier
+/// replay began is committed, since its queued end is among the dropped steps, unless the host changed the selection
+/// since, which cancels it as the replay does.
+fn drop_steps(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String>) {
+    let typing = cx.memory::<Typing>();
+    let had_steps = !typing.steps.is_empty();
+    typing.steps.clear();
+    typing.steps_ready = false;
+    let family_written = std::mem::take(&mut typing.steps_origin_family);
+    let before = typing.steps_origin.take();
+    if had_steps && cx.in_wheel_run() {
+        let origin = (cx.value().cloned(), current_host.cloned());
+        if before.is_some_and(|before| before.0 != origin.0 || (before.1 != origin.1 && !(family_written && origin.1.is_none()))) {
+            cx.cancel(CancelReason::HostChanged);
+        } else {
+            cx.wheel_run(WheelPhase::End, None);
+        }
+    }
+}
+
 /// The list was open when the last `update` ended. While it is, the text part holds its draft: a press in the list (a
 /// row's disclosure or star, a filter) keeps the field's focus and the typed query that filters the list.
 #[derive(Clone, Copy, Default)]
@@ -984,8 +1005,9 @@ pub struct FontPicker<'a> {
     /// clears them when turned off. Off: no dropdowns, and only properties already in the bound filters narrow the list.
     /// Outline properties load through the host's jobs. The list shows a loading message until those reads finish.
     /// On WebAssembly each picker runs at most one queued family read per frame on the UI thread.
-    /// Closed-field arrows and wheel steps wait until the filtered family order is ready.
-    /// Moving focus away cancels pending steps.
+    /// Closed-field arrows and wheel steps wait until the filtered family order is ready; moving the focus away or
+    /// opening the list cancels the steps that wait. Every picker queues and replays its closed-field steps the same
+    /// way, with or without this option.
     #[prop]
     properties: bool,
     /// Picks the layout of the filter area.
@@ -1120,7 +1142,8 @@ impl<'a> FontPicker<'a> {
     }
 
     /// What the closed field's arrows and wheel step through: the host face and action rows in group order, then the
-    /// families in the list's narrowed order. A notice takes no step.
+    /// families in the list's narrowed order. A notice takes no step. `None` while that order still waits on font
+    /// information reads.
     fn stops(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<Stop>> {
         #[cfg(feature = "screen-testing")]
         craft_ui::runtime::memory::with_session::<StopBuilds, _>(&cx.response.ctx, stop_builds_id(), |builds| builds.0 += 1);
@@ -1133,7 +1156,8 @@ impl<'a> FontPicker<'a> {
         Some(host.chain(self.ordered(cx, settings, filters)?.into_iter().map(|row| Stop::Family(row.family))).collect())
     }
 
-    /// The stop that `along` wheel steps reach from `from`: one stop per whole step, backward for a negative `along`, and
+    /// The stop that `along` wheel steps reach from `from`: one stop per whole step, forward (as the down arrow) for a
+    /// negative `along` and backward for a positive one, and
     /// at most one pass over `stops`, so a huge or non-finite delta takes bounded time.
     fn wheel_stop(stops: &[usize], from: Option<usize>, along: f64) -> Option<usize> {
         Self::wheel_walk(stops.len(), from, along, |stop, forward| step_stop(stops, stop, forward))
@@ -1292,7 +1316,8 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group, which the arrows and the wheel step through.
+    /// group, which the arrows and the wheel step through. `None` while that order still waits on font information
+    /// reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
@@ -1450,7 +1475,7 @@ impl Component for FontPicker<'_> {
         let focused = cx.is_focused();
         let was_focused = std::mem::replace(&mut cx.memory::<Typing>().focused, focused);
         if was_focused && !focused && !cx.memory::<Typing>().steps_ready {
-            cx.memory::<Typing>().steps.clear();
+            drop_steps(cx, self.current_host.as_ref());
         }
         let list = cx.popup(POPUP);
         let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
@@ -1483,7 +1508,7 @@ impl Component for FontPicker<'_> {
         let open = list.is_open(cx);
         cx.memory::<ListOpen>().0 = open;
         if open {
-            cx.memory::<Typing>().steps.clear();
+            drop_steps(cx, self.current_host.as_ref());
             return;
         }
         // The one place the picker forgets what belongs to an open list.
