@@ -12,6 +12,7 @@ fn shapes(objects: &[Object]) -> Vec<&craft_cdr::model::Shape> {
     while let Some(o) = stack.pop() {
         match o {
             Object::Shape(s) => out.push(&**s),
+            Object::Image(_) => {}
             Object::Group { objects: kids, .. } => stack.extend(kids.iter().rev()),
             Object::Clip { container, objects } => {
                 out.push(&**container);
@@ -1368,7 +1369,7 @@ fn a_container_that_lost_what_it_clips_is_counted() {
     let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
     let container = |id: u32| clip_rect(v, 40.0, &[synth::container(id)], [0.0, 0.0]);
     let groups = vec![
-        (1, vec![raw(4), raw(5)]),
+        (1, vec![raw(4), raw(0x30)]),
         (2, vec![list(b"grp ", vec![])]),
         (3, vec![raw(4), clip_rect(v, 10.0, &[], [0.0, 0.0])]),
         // An object whose record is missing is damage, and is left out too.
@@ -1377,7 +1378,7 @@ fn a_container_that_lost_what_it_clips_is_counted() {
     let d = read(&clip_drawing(1100, groups, vec![container(1), container(2), container(3), container(4)]), Limits::default()).unwrap();
     let objects = &d.pages[0].layers[0].objects;
     assert!(matches!(objects.as_slice(), [Object::Shape(_), Object::Shape(_), Object::Clip { .. }, Object::Shape(_)]), "{objects:?}");
-    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 1, emptied_clips: 2, ..LeftOut::default() });
+    assert_eq!(d.left_out, LeftOut { text: 2, other: 1, emptied_clips: 2, ..LeftOut::default() });
 }
 
 /// The objects of a clipped group cut off at the clipped chunk limit count with its container
@@ -1633,6 +1634,7 @@ fn flags_hide_and_lock_layers_groups_and_objects() {
             .iter()
             .map(|o| match o {
                 Object::Shape(s) => s.flags,
+                Object::Image(i) => i.flags,
                 Object::Group { flags, .. } => *flags,
                 Object::Clip { container, .. } => container.flags,
             })
@@ -1849,18 +1851,18 @@ fn linked_groups_are_left_out_with_a_warning() {
     assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
 }
 
-/// The objects left out are counted by kind: text (type 4), bitmaps (type 5) and the types the
-/// reader does not know; the shapes read are not counted.
+/// The objects left out are counted by kind: text (type 4), linked groups and the types the
+/// reader does not know; the shapes read are not counted. `bitmap.rs` counts the bitmaps.
 #[test]
 fn objects_left_out_are_counted_by_kind() {
     let v = V(1100);
     let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
     let rect = clip_rect(v, 10.0, &[], [0.0, 0.0]);
-    let objects = vec![raw(4), rect, raw(5), raw(4), raw(0x30), raw(5), raw(5), list(b"lnkg", vec![raw(1)])];
+    let objects = vec![raw(4), rect, raw(0x31), raw(4), raw(0x30), list(b"lnkg", vec![raw(1)])];
     let d = read(&clip_drawing(1100, Vec::new(), objects), Limits::default()).unwrap();
     assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
-    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 3, linked_groups: 1, other: 1, emptied_clips: 0 });
-    assert_eq!(d.left_out.objects(), 7);
+    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 0, linked_groups: 1, other: 2, emptied_clips: 0 });
+    assert_eq!(d.left_out.objects(), 5);
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
 }
 

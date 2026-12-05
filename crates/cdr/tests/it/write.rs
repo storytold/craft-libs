@@ -189,6 +189,7 @@ fn rounded(mut d: Drawing) -> Drawing {
     while let Some(o) = stack.pop() {
         match o {
             Object::Shape(s) => rs(s),
+            Object::Image(_) => {}
             Object::Group { objects, .. } => stack.extend(objects.iter_mut()),
             Object::Clip { container, objects } => {
                 rs(container);
@@ -215,6 +216,7 @@ fn as_read(d: Drawing) -> Drawing {
     while let Some(o) = stack.pop() {
         let shape = match o {
             Object::Shape(s) => s,
+            Object::Image(_) => continue,
             Object::Group { objects, .. } => {
                 stack.extend(objects.iter_mut());
                 continue;
