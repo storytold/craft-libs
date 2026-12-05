@@ -588,7 +588,8 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     }
     let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
     let origin = facts.inner?.min;
-    let scale = host::scale_of(ctx, &facts).unwrap_or(1.0).max(f32::EPSILON);
+    // The window's points are its pixels over its scale and the interface zoom.
+    let scale = (host::scale_of(ctx, &facts).unwrap_or(1.0) * ctx.zoom_factor()).max(f32::EPSILON);
     let work = host::monitor_of(ctx, &facts).map(|monitor| {
         let (pos, size) = monitor.work_px.unwrap_or((monitor.pos_px, monitor.size_px));
         let min = Pos2::new(pos[0] as f32, pos[1] as f32) / scale;

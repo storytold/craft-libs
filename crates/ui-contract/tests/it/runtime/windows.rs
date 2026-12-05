@@ -624,6 +624,45 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
 }
 
+/// A popup window opened in a palette stays inside the work area of the palette's monitor at interface zoom 2, where a
+/// scale-1 monitor 1080 pixels high is 540 of the palette's points high: a menu too tall to fit below its opener there
+/// opens where it fits.
+#[trial]
+fn a_popup_window_stays_on_its_palettes_monitor_at_interface_zoom_2() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("screen", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
+    windows.root_info(focus(false));
+    let placed = Rect::from_min_size(Pos2::new(400.0, 400.0), Vec2::new(300.0, 100.0));
+    windows.child_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(placed),
+        outer_rect: Some(placed),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("popup").show(ui, |ui, _| {
+                    ui.allocate_space(Vec2::new(120.0, 200.0));
+                });
+            });
+        })
+    };
+    let outs: Vec<Out> = (0..6).map(|_| frame()).collect();
+    let palette = builder_titled(&outs[0], "tool").0;
+    let popup = outs.iter().find_map(|out| popup_window(out, palette)).expect("the menu shows in a popup window");
+    let built = outs.iter().flat_map(|out| out.builders.iter()).filter(|(id, _)| *id == popup).map(|(_, builder)| builder);
+    let placed = built.filter_map(|builder| builder.position.zip(builder.inner_size)).next_back();
+    let Some((corner, size)) = placed else { panic!("the popup window was placed") };
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 540.0));
+    assert!(work.contains_rect(Rect::from_min_size(corner, size)), "the popup at {corner:?} of {size:?} lies on the monitor's {work:?}");
+}
+
 /// A popup a host's dialog shows in a palette, outside any layer's body, shows in a popup window and is still a child
 /// of the layer the dialog was opened from: it is in that layer's family, so a press in its window leaves the opener
 /// open.
@@ -1646,6 +1685,51 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
     let host = WindowHost::of(&windows.ctx);
     assert_eq!(host.monitor_of(id).map(|monitor| monitor.key), Some(second.key), "the window is on the second monitor");
     assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(second.scale), "the window takes the second monitor's scale");
+}
+
+/// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a
+/// window's points are its physical pixels over its own scale: a window at pixel 2200 on a scale-2 monitor right of a
+/// scale-1 one reports its corner at 1100 points, and is on the second monitor, though 1100 at the first monitor's
+/// scale lies inside the first. On macOS a window's points are desktop points and each monitor's pixel area is its
+/// points at its own scale: a scale-1 window at 1500 points, right of a scale-2 monitor 1440 points wide, is on the
+/// second monitor, though 1500 at the window's scale lies inside the first monitor's pixels. At interface zoom 2 a
+/// window's points are halved again: a window at pixel 2200 on the scale-2 monitor reports 550 points.
+#[trial]
+fn a_window_with_its_own_scale_reports_the_monitor_under_it_on_a_mixed_scale_desktop() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let monitor_at = |os: Os, monitors: Vec<Monitor>, corner: Pos2, scale: f32, zoom: f32| {
+        let system = Arc::new(FakeSystem::new());
+        system.set_monitors(monitors);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            })
+        };
+        let (id, _) = builder_titled(&frame(), "tool");
+        let placed = Rect::from_min_size(corner, Vec2::new(300.0, 200.0));
+        windows.child_info(ViewportInfo {
+            inner_rect: Some(placed),
+            outer_rect: Some(placed),
+            native_pixels_per_point: Some(scale),
+            ..ViewportInfo::default()
+        });
+        frame();
+        frame();
+        WindowHost::of(&windows.ctx).monitor_of(id).map(|monitor| monitor.key.name)
+    };
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [3840, 2160]), [1920, 0], [3840, 2160], 2.0);
+    let found = monitor_at(Os::Windows, vec![first.clone(), second.clone()], Pos2::new(1100.0, 50.0), 2.0, 1.0);
+    assert_eq!(found.as_deref(), Some("second"), "Windows: the window is on the second monitor");
+    let found = monitor_at(Os::Windows, vec![first, second], Pos2::new(550.0, 25.0), 2.0, 2.0);
+    assert_eq!(found.as_deref(), Some("second"), "Windows at zoom 2: the window is on the second monitor");
+    let first = Monitor::new(MonitorKey::new("first", [2880, 1800]), [0, 0], [2880, 1800], 2.0);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1440, 0], [1920, 1080], 1.0);
+    let found = monitor_at(Os::Mac, vec![first, second], Pos2::new(1500.0, 50.0), 1.0, 1.0);
+    assert_eq!(found.as_deref(), Some("second"), "macOS: the window is on the second monitor");
 }
 
 /// A palette's window over the main window is the window under a point inside it while it is shown. While the app's
