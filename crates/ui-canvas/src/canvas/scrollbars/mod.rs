@@ -63,6 +63,11 @@ fn bar_size(tokens: &UiTokens, document_chrome: bool) -> (f32, f32) {
     (tokens.size.icon.md, margin)
 }
 
+/// Whether `part` is one of the bars' own parts (a track, its thumb or arrows, or the corner).
+pub(crate) fn is_bar_part(part: PartRef) -> bool {
+    [HORIZONTAL, VERTICAL, CORNER].contains(&part.key)
+}
+
 /// The thumb part that `PartsCx::scroll` declares for the bar `bar`.
 fn thumb_of(bar: PartKey) -> PartRef {
     bar.at(THUMB)

@@ -54,7 +54,7 @@ pub struct PointerFrame {
     /// them down for every press and drag. Key chords read the keyboard's own modifiers instead.
     pub mods: Mods,
     /// The modifiers of the pass's last button release, with the latched ones added; the held `mods` in a pass with no
-    /// release and in a rerun pass. The one source of a pick's and a drop's modifiers.
+    /// release and in a rerun pass. A deferred drop uses the release retained by the drag service.
     pub pick_mods: Mods,
     /// The modifiers of the release that ended the primary press, with the latched ones added; the held `mods` in a
     /// pass whose click completes without one (a release held for the pass after it). A click's activation reads these:
@@ -891,6 +891,11 @@ pub(crate) fn record_body_layer(ctx: &Context, layer: Layer, parent: Layer, root
     });
 }
 
+/// Whether `layer` showed the transformed body of the root `root` on `parent` in the last pass.
+pub(crate) fn is_body_of(ctx: &Context, layer: Layer, root: Id, parent: Layer) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_bodies.get(&layer) == Some(&(root, parent)))
+}
+
 /// Records the egui widgets that stand for the root at `root` (`click` when they sense a click): the root's own at
 /// step 8, and the `over` widgets of its members after their bodies.
 pub(crate) fn record_widgets(ctx: &Context, layer: Layer, root: Id, widgets: &[Id], click: bool) {
@@ -1147,6 +1152,8 @@ pub(crate) fn made_lookups(ctx: &Context, viewport: ViewportId) -> u32 {
 pub(crate) struct PressWinners {
     pub click: Option<(Winner<Id>, Id)>,
     pub drag: Option<(Winner<Id>, Id)>,
+    /// The topmost of the two: the one the top shape under the point won.
+    top: Option<(Winner<Id>, Id)>,
 }
 
 impl PressWinners {
@@ -1165,6 +1172,12 @@ impl PressWinners {
     /// The shape of `root` a press goes to: its click's, else its drag's.
     pub(crate) fn hit_of(&self, root: Id) -> Option<Winner<Id>> {
         [self.click, self.drag].into_iter().flatten().find(|(_, owner)| *owner == root).map(|(winner, _)| winner)
+    }
+
+    /// The shape of `root` that hovers: its topmost winner, so a member's drag-only shape over its root's own click
+    /// shape (a node over its graph) hovers though the click is the root's; else `hit_of`.
+    pub(crate) fn hover_of(&self, root: Id) -> Option<Winner<Id>> {
+        self.top.filter(|(_, owner)| *owner == root).map(|(winner, _)| winner).or_else(|| self.hit_of(root))
     }
 }
 
@@ -1492,6 +1505,7 @@ fn winners_of(mut ranked: Vec<Ranked>) -> PressWinners {
         match (winners.click.is_some(), winners.drag.is_some()) {
             // The top root takes what its shape senses; one that takes both kinds takes the whole press.
             (false, false) => {
+                winners.top = (clicks || drags).then_some((winner, root));
                 winners.click = clicks.then_some((winner, root));
                 winners.drag = drags.then_some((winner, root));
                 if clicks && drags {
@@ -1566,6 +1580,13 @@ pub(crate) fn foreign_target(ctx: &Context, widget: Id) -> bool {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         !registered_in(&record.last, widget) && !record.last_texts.contains_key(&widget) && !record.last_grounds.contains(&widget)
     })
+}
+
+/// The ids of the layers under `parent` that have a transform (a node graph's transformed body), and of those under
+/// them in turn: a press on one of them is a press on content of `parent`'s window region even though no part of
+/// `parent` lies under the pointer there. An untransformed child, such as a popup, is left out with everything under it.
+pub fn transformed_sublayers(ctx: &egui::Context, parent: crate::runtime::egui::LayerId) -> Vec<egui::Id> {
+    crate::runtime::egui::areas::transformed_descendants(ctx, parent).into_iter().map(|layer| layer.id).collect()
 }
 
 /// Every shape of the last pass on the topmost layer at `at` (screen points) whose area contains it, as

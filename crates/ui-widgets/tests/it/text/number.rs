@@ -1015,6 +1015,51 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
 }
 
+/// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value
+/// it committed, under the root's `NumberEnter`; and how many times Enter in a plain text field beside it did.
+fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32) {
+    use craft_ui::text::TextField;
+    let value = std::rc::Rc::new(RefCell::new(Some(START)));
+    let defaults = std::rc::Rc::new(Cell::new(0u32));
+    let (held, seen) = (value.clone(), defaults.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let shown = *held.borrow();
+        if let Some(typed) = NumberField::new("Number", Bind::given(shown)).id_salt("number").show(ui).value().copied() {
+            *held.borrow_mut() = typed;
+        }
+        TextField::new("Name", Bind::given(String::from("a"))).id_salt("name").show(ui);
+        if craft_ui::testing::focus::take_submit(ui.ctx()) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.values.set(enter);
+    fixture.root(root).settle();
+    let number = fixture.by_label("Number").expect("the number field");
+    fixture.click(&number).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    let from_number = defaults.get();
+    let name = fixture.by_label("Name").expect("the text field");
+    fixture.click(&name).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let committed = *value.borrow();
+    (from_number, committed, defaults.get() - from_number)
+}
+
+/// board-q151: with the root's `NumberEnter::Commits` (an app whose windows never close on Enter), Enter in a focused
+/// number field commits the typed value and never reaches the scope's default action; by default it goes on to it.
+/// Enter in a plain text field reaches it either way.
+#[trial]
+fn the_roots_number_enter_decides_whether_a_number_fields_enter_reaches_the_default_action() {
+    use craft_ui::text::NumberEnter;
+    let (number, committed, text) = enter_reaches_the_default(NumberEnter::Commits);
+    assert_eq!((number, committed), (0, Some(12.0)), "Commits: Enter commits 12 and leaves the default action alone");
+    assert!(text > 0, "Commits: Enter in a plain text field still reaches the default action");
+    let (number, committed, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
+    assert!(number > 0 && committed == Some(12.0), "by default Enter commits and goes on to the default action: {number} {committed:?}");
+    assert!(text > 0, "by default Enter in a plain text field reaches the default action");
+}
+
 #[trial]
 fn changing_a_number_fields_edit_target_clears_the_old_draft_with_equal_values() {
     use craft_ui::testing::Fixture;

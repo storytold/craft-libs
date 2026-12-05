@@ -68,7 +68,7 @@ pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &T
     } else if cx.mods.cmd {
         None
     } else {
-        SelectionOperation::resolve(*bar, cx.mods, probe.has_selection()).badge()
+        SelectionOperation::hover_badge(*bar, cx.mods, probe.has_selection())
     };
     // Under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the pointer is the crosshair,
     // its centre the point the outline takes, with the operation's badge.

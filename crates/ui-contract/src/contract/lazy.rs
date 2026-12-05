@@ -95,11 +95,13 @@ impl Lazy {
         // runs or not, so what scrolls into reach does not change the body's content.
         let real = !sizing && !crate::runtime::measure::active(&ctx);
         // A memoized view whose content filled the axis the body around it shares is one of the children that fill
-        // that body: a real run shows it in its share, as the body gives a child that fills it directly.
+        // that body: a real run shows it in its share, its content's weight times the share of one, as the body gives a
+        // child that fills it directly.
         let share = env
             .shares()
-            .filter(|axis| memo && real && lazy::fills(&ctx, id, sizing) == Some(*axis))
-            .and_then(|axis| crate::layout::fill_share(&env, axis).map(|share| (axis, share)));
+            .filter(|_| memo && real)
+            .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis))
+            .and_then(|(axis, weight)| crate::layout::fill_share(&env, axis).map(|share| (axis, share * weight)));
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -139,6 +141,7 @@ impl Lazy {
             }
         }
         let layout = *ui.layout();
+        let access = crate::runtime::egui::access::builds_nodes(&ctx);
         let place = Place {
             room: available,
             clip: ui.clip_rect(),
@@ -146,7 +149,8 @@ impl Lazy {
             layout,
             pixels_per_point: ctx.pixels_per_point(),
             atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
-            access: crate::runtime::egui::access::builds_nodes(&ctx),
+            access,
+            access_map: access.then(|| crate::runtime::egui::areas::to_parent(&ctx, ui.layer_id())).flatten(),
             opacity: ui.opacity(),
             env: env.key,
             flow: flow_around(&ctx, &env, memo),
@@ -342,17 +346,18 @@ fn share_of(region: Rect, rtl: bool, axis: Axis, share: f32) -> Rect {
 
 /// Places the extent `rect` of the memoized view `id` in flow in `ui` (`place_view`) as one unit of the body around it,
 /// and returns the rect it took. `fills` is the axis the body shares which the view's content filled in a measuring
-/// run: the view is then one of the children that fill the body, as a child shown there directly is. It takes its
-/// share along the axis once the body knows it; in the first sweep of the body's measuring run it is counted and takes
+/// run, with the filling child's weight: the view is then one of the children that fill the body, as a child shown
+/// there directly is. It takes its share along the axis once the body knows it; in the first sweep of the body's
+/// measuring run it is counted with that weight and takes
 /// nothing there (`counting_fills`), outside the least measure, where it takes what its content took. In a shrinking
 /// row it is a unit that does not narrow below what it takes, as a body that fills the row is.
 ///
 /// Any other view reports its extent to the shrinking row around it: what it takes, in the row's counting sweep, and
 /// its least, in the sweep that asks the row's body units for theirs. Like a body unit, it narrows from what it takes
 /// in no room down to what it takes with every leaf at its least.
-fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills): (Option<Shrink>, Option<Axis>), id: egui::Id, rect: Rect, rtl: bool) -> Rect {
+fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills): (Option<Shrink>, Option<(Axis, f32)>), id: egui::Id, rect: Rect, rtl: bool) -> Rect {
     let ctx = ui.ctx().clone();
-    let Some(axis) = fills.filter(|axis| env.shares() == Some(*axis)) else {
+    let Some((axis, weight)) = fills.filter(|(axis, _)| env.shares() == Some(*axis)) else {
         let took = place_view(ui, env, rect);
         match shrink {
             Some(Shrink::Count(row)) => crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), None, (false, None)),
@@ -363,9 +368,9 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills): (Option<Shrink>, Option<A
     };
     let content = rect.size();
     let along = match crate::layout::fill_share(env, axis) {
-        Some(share) => Some(share),
+        Some(share) => Some(share * weight),
         None if crate::layout::counting_fills(&ctx, env, axis) && !env.least => {
-            crate::layout::count_fill_view(&ctx, env);
+            crate::layout::count_fill_view(&ctx, env, weight);
             Some(0.0)
         }
         None => None,

@@ -19,6 +19,10 @@ use std::cell::RefCell;
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
 const NONE_DIAGONAL_INSET: f32 = 0.15;
 
+/// How far a layer's zoom may be from 1 before its text is laid out again at the zoomed size: closer, the stretch is
+/// below a device pixel on a long label.
+const SHARP_SCALE_TOLERANCE: f32 = 1e-3;
+
 /// What a swatch well shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -438,12 +442,24 @@ impl<'a> Draw<'a> {
             return;
         }
         let ink = ink_color(self.env.tokens, self.env.ink);
-        if layout.rotation == 0.0 {
-            self.painter.galley(pos, layout.galley.clone(), ink);
-        } else {
-            let shape = egui::epaint::TextShape::new(pos, layout.galley.clone(), ink).with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
-            self.painter.add(shape);
+        // On a zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
+        let scale = crate::runtime::egui::areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
+        let scaled = (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
+            .then(|| super::text::galley_at_scale(self.painter.ctx(), &layout.galley, scale))
+            .flatten();
+        let (galley, at, scale) = match scaled {
+            Some(galley) => (galley, Pos2::new(pos.x * scale, pos.y * scale), scale),
+            None => (layout.galley.clone(), pos, 1.0),
+        };
+        let mut shape = egui::epaint::TextShape::new(at, galley, ink);
+        if layout.rotation != 0.0 {
+            shape = shape.with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
         }
+        let mut shape = Shape::Text(shape);
+        if scale != 1.0 {
+            shape.transform(egui::emath::TSTransform::from_scaling(1.0 / scale));
+        }
+        self.painter.add(shape);
         if !layout.flags.is_empty() {
             let flags: Vec<_> =
                 layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();

@@ -45,7 +45,7 @@
 //! [`CanvasTool`]: craft_ui::canvas::CanvasTool
 
 use craft_behavior::geometry::SelectionOperation;
-use craft_behavior::{EditEvent, GestureId, PixelSize};
+use craft_behavior::{Cursor, EditEvent, GestureId, PixelSize};
 use craft_ui::canvas::{CanvasSpace, ToolContext};
 use egui::Pos2;
 use kurbo::{Point, Rect};
@@ -238,6 +238,13 @@ pub trait SelectionProbe {
     /// [`inside_selection`](Self::inside_selection).
     fn on_floating(&self, at: Point) -> bool {
         self.inside_selection(at)
+    }
+
+    /// The cursor Cmd shows inside the selection when the active layer has no pixels to cut (a type layer): the app's
+    /// Move tool cursor. Only the hover cursor follows it; the drag stays what [`drag_kind`] answers. Default: `None`,
+    /// the scissors.
+    fn uncut_layer_cursor(&self) -> Option<Cursor> {
+        None
     }
 }
 

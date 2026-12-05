@@ -19,7 +19,7 @@ use egui::{Color32, Rect, Response, Vec2, pos2};
 
 use super::style::tones;
 use crate::ui::curve::ToneRamp;
-use crate::ui::histogram::{ChannelColor, Histogram, HistogramData, PlotHeight, StaleMark};
+use crate::ui::histogram::{ChannelColor, Histogram, HistogramData, LevelRange, PlotHeight, StaleMark};
 
 /// One channel's levels: the input black and white points with the gamma between them, and the
 /// output black and white points.
@@ -94,6 +94,38 @@ impl Levels {
     }
 }
 
+impl Levels {
+    /// The output for the input `x`: `x` is normalised to the input ends and clamped, raised to `1/gamma` and mapped to
+    /// the output ends.
+    ///
+    /// The gamma thumb sits at `t = 0.5^gamma` between the input ends, so the output there is halfway between the
+    /// output ends. Input ends that meet give the output black for every `x`, as does a value that is not finite.
+    pub fn transfer_at(&self, x: f64) -> f64 {
+        let span = self.in_white - self.in_black;
+        if !(x.is_finite() && span.is_finite() && self.gamma.is_finite()) || span == 0.0 {
+            return self.out_black;
+        }
+        let t = ((x - self.in_black) / span).clamp(0.0, 1.0);
+        self.out_black + (self.out_white - self.out_black) * t.powf(1.0 / self.gamma)
+    }
+}
+
+/// One of the five values of [`Levels`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum LevelsPart {
+    /// The input black point.
+    InBlack,
+    /// The midtone gamma.
+    Gamma,
+    /// The input white point.
+    InWhite,
+    /// The output black point.
+    OutBlack,
+    /// The output white point.
+    OutWhite,
+}
+
 /// Which input end an Alt (Option) drag is moving, for the host's clipping view
 /// ([`LevelsEditorOutput::clipping`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -131,6 +163,9 @@ craft_ui::words! {
 
 /// Gamma's step, on its thumb and in its field.
 const GAMMA_STEP: f64 = 0.01;
+
+/// The points of the transfer line, both range ends included: 96 straight steps across the plot.
+const TRANSFER_SAMPLES: usize = 97;
 
 /// How far inside the black and white thumbs a gamma drag keeps its thumb, as a fraction of the
 /// span between them: it never passes them, and the gamma stays finite.
@@ -218,6 +253,9 @@ impl Outcome for LevelsEditorOutput {
 /// - Each field shows its thumb's value and takes values within the thumb's bounds.
 /// - While Alt is held during an input black or white drag, [`LevelsEditorOutput::clipping`] says
 ///   which end, for the host's clipping view; Alt is not the fine scale on those two thumbs.
+/// - A [`locked`](Self::locked) part keeps its thumb where it is and disables its field. Without
+///   [`fields`](Self::fields) the two field rows are neither measured nor shown. With [`transfer`](Self::transfer) the
+///   plot shades the levels outside the input ends and draws the transfer curve ([`Levels::transfer_at`]) over the bars.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub struct LevelsEditor<'a> {
     #[common]
@@ -251,6 +289,16 @@ pub struct LevelsEditor<'a> {
     /// Whether the "Input Levels" and "Output Levels" captions show.
     #[prop]
     captions: bool,
+    /// Whether the number fields show.
+    #[prop]
+    fields: bool,
+    /// Hands the editor's histogram the kept band and the transfer line.
+    #[prop(flag)]
+    transfer: bool,
+    /// The locked parts, in the order of [`LevelsPart`]; set through [`LevelsEditor::locked`]. A prop, so a lock
+    /// change invalidates a reused measure and paint.
+    #[prop(name = "locks", vis = "pub(crate)")]
+    locks: [bool; 5],
     clip: Option<LevelsClip>,
     /// The width of a levels field and of the gamma field, as the fields measure themselves (`measure`).
     field_widths: [f32; 2],
@@ -271,14 +319,58 @@ impl<'a> LevelsEditor<'a> {
             histogram: None,
             stale: false,
             captions: true,
+            fields: true,
+            transfer: false,
+            locks: [false; 5],
             clip: None,
             field_widths: [0.0; 2],
         }
         .label(label)
     }
 
+    /// Locks `part`'s thumb and disables its number field; repeated calls lock more parts.
+    #[must_use]
+    pub fn locked(self, part: LevelsPart) -> Self {
+        let mut locks = self.locks;
+        locks[part as usize] = true;
+        self.locks(locks)
+    }
+
+    fn is_locked(&self, part: LevelsPart) -> bool {
+        self.locks[part as usize]
+    }
+
     fn ends(&self) -> (f64, f64) {
         (self.range.start().min(*self.range.end()), self.range.start().max(*self.range.end()))
+    }
+
+    /// The transfer line's heights for `levels`: [`TRANSFER_SAMPLES`] outputs at inputs evenly spaced over the range,
+    /// each normalised over the range to `0..=1` of the plot; none without [`transfer`](Self::transfer).
+    fn transfer_heights(&self, levels: &Levels) -> Vec<f32> {
+        if !self.transfer {
+            return Vec::new();
+        }
+        let (start, end) = self.ends();
+        let span = end - start;
+        let last = (TRANSFER_SAMPLES - 1) as f64;
+        (0..TRANSFER_SAMPLES)
+            .map(|i| {
+                let height = (levels.transfer_at(start + i as f64 / last * span) - start) / span;
+                if height.is_finite() { height.clamp(0.0, 1.0) as f32 } else { 0.0 }
+            })
+            .collect()
+    }
+
+    /// The kept range of `levels` in the bin positions of a plot of `bins` bins: its edges fall at the input thumbs'
+    /// fractions of the range, which the plot spans. `None` without [`transfer`](Self::transfer) or bins.
+    fn kept(&self, levels: &Levels, bins: usize) -> Option<LevelRange> {
+        if !self.transfer || bins == 0 {
+            return None;
+        }
+        let (start, end) = self.ends();
+        let fraction = |v: f64| if end > start { ((v - start) / (end - start)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let n = bins as f32;
+        Some(LevelRange::new(fraction(levels.in_black) * n, fraction(levels.in_white) * n - 1.0))
     }
 
     /// The input row showing `shown`: black and white ordered a gap apart, the gamma thumb placed by them.
@@ -287,14 +379,25 @@ impl<'a> LevelsEditor<'a> {
         let gap = self.min_gap * self.step;
         let ordered = |below, above| Order::between(below, above, gap);
         let thumbs = [
-            Thumb::new(words.in_black.clone()).face(tones::BLACK).order(ordered(None, Some(2))).reset(start).alt_reports(),
+            Thumb::new(words.in_black.clone())
+                .face(tones::BLACK)
+                .order(ordered(None, Some(2)))
+                .reset(start)
+                .alt_reports()
+                .locked(self.is_locked(LevelsPart::InBlack)),
             Thumb::new(words.gamma.clone())
                 .face(tones::GRAY)
                 .follows(&self.gamma_range, GAMMA_STEP, Follow::new(gamma_at, gamma_from))
                 .reset(1.0)
                 .unset_at(1.0)
-                .falling(),
-            Thumb::new(words.in_white.clone()).face(tones::WHITE).order(ordered(Some(0), None)).reset(end).alt_reports(),
+                .falling()
+                .locked(self.is_locked(LevelsPart::Gamma)),
+            Thumb::new(words.in_white.clone())
+                .face(tones::WHITE)
+                .order(ordered(Some(0), None))
+                .reset(end)
+                .alt_reports()
+                .locked(self.is_locked(LevelsPart::InWhite)),
         ];
         let bind = match shown {
             Some(levels) => Bind::given(levels.input()),
@@ -306,8 +409,10 @@ impl<'a> LevelsEditor<'a> {
     /// The output row showing `shown`, hanging from a black to channel bar.
     fn output_row<'c>(&self, words: &LevelsWords, shown: Option<Levels>, bar: &'c [DataColor; 2]) -> ThumbRow<'c, 2> {
         let (start, end) = self.ends();
-        let thumbs =
-            [Thumb::new(words.out_black.clone()).face(tones::BLACK).reset(start), Thumb::new(words.out_white.clone()).face(tones::WHITE).reset(end)];
+        let thumbs = [
+            Thumb::new(words.out_black.clone()).face(tones::BLACK).reset(start).locked(self.is_locked(LevelsPart::OutBlack)),
+            Thumb::new(words.out_white.clone()).face(tones::WHITE).reset(end).locked(self.is_locked(LevelsPart::OutWhite)),
+        ];
         let bind = match shown {
             Some(levels) => Bind::given(levels.output()),
             None => Bind::given(Mixed::Mixed),
@@ -320,10 +425,20 @@ impl<'a> LevelsEditor<'a> {
             .ltr_axis()
     }
 
-    /// The histogram plot over `data`.
-    fn plot<'c>(&self, words: &LevelsWords, data: &'c HistogramData) -> Histogram<'c> {
-        let plot = Histogram::new(words.histogram.clone(), data).height(PlotHeight::Standard).bordered();
-        if self.stale { plot.stale(StaleMark::Mark(Label::Empty)) } else { plot }
+    /// The histogram plot over `data` for `levels`, with the transfer line through `transfer`
+    /// ([`transfer_heights`](Self::transfer_heights)) when [`transfer`](Self::transfer) is set.
+    fn plot<'c>(&self, words: &LevelsWords, data: &'c HistogramData, levels: &Levels, transfer: &'c [f32]) -> Histogram<'c> {
+        let mut plot = Histogram::new(words.histogram.clone(), data).height(PlotHeight::Standard).bordered();
+        if self.stale {
+            plot = plot.stale(StaleMark::Mark(Label::Empty));
+        }
+        if self.transfer {
+            plot = plot.transfer(transfer);
+        }
+        if let Some(kept) = self.kept(levels, data.bin_count()) {
+            plot = plot.kept(kept);
+        }
+        plot
     }
 
     /// The three input fields (black, gamma, white) showing `base`, with the thumbs at `placed`.
@@ -332,7 +447,8 @@ impl<'a> LevelsEditor<'a> {
         let values = [base.in_black, base.gamma, base.in_white];
         std::array::from_fn(|i| {
             let step = if i == 1 { GAMMA_STEP } else { self.step };
-            let field = self.field(labels[i].clone(), values[i], input_range(self, i, placed), step);
+            let part = [LevelsPart::InBlack, LevelsPart::Gamma, LevelsPart::InWhite][i];
+            let field = self.field(labels[i].clone(), values[i], input_range(self, i, placed), step).enabled(!self.is_locked(part));
             if i == 1 { field.fixed_decimals(decimals_for_step(GAMMA_STEP)) } else { field }
         })
     }
@@ -361,16 +477,19 @@ struct Rows {
 }
 
 /// The height of everything but the plot, with the gaps between all rows but the plot and the input row, which touch.
-fn fixed_height(captions: bool, style: &LevelsEditorStyle) -> f32 {
+/// The captions and the field rows count only when they show.
+fn fixed_height(captions: bool, fields: bool, style: &LevelsEditorStyle) -> f32 {
     let caption = if captions { style.caption } else { 0.0 };
-    let rows = if captions { 6.0 } else { 4.0 };
-    2.0 * caption + style.row + style.bar_row + 2.0 * style.fields + style.metrics.gap * (rows - 1.0)
+    let field = if fields { style.fields } else { 0.0 };
+    // The plot with the input row, and the output row; then the two captions and the two field rows.
+    let rows = 2.0 + 2.0 * f32::from(u8::from(captions) + u8::from(fields));
+    2.0 * caption + style.row + style.bar_row + 2.0 * field + style.metrics.gap * (rows - 1.0)
 }
 
 /// The rows in a room of `size`: the plot takes what the other rows leave.
-fn arrange(size: Vec2, captions: bool, style: &LevelsEditorStyle) -> Rows {
+fn arrange(size: Vec2, captions: bool, fields: bool, style: &LevelsEditorStyle) -> Rows {
     let gap = style.metrics.gap;
-    let plot = (size.y - fixed_height(captions, style)).max(0.0);
+    let plot = (size.y - fixed_height(captions, fields, style)).max(0.0);
     let mut y = 0.0;
     let mut row = |height: f32, shown: bool, gap: f32| {
         let rect = Rect::from_min_size(pos2(0.0, y), Vec2::new(size.x, height));
@@ -382,10 +501,10 @@ fn arrange(size: Vec2, captions: bool, style: &LevelsEditorStyle) -> Rows {
     let caption_in = row(style.caption, captions, gap);
     let plot = row(plot, true, 0.0);
     let input = row(style.row, true, gap);
-    let fields_in = row(style.fields, true, gap);
+    let fields_in = row(style.fields, fields, gap);
     let caption_out = row(style.caption, captions, gap);
     let output = row(style.bar_row, true, gap);
-    let fields_out = row(style.fields, true, gap);
+    let fields_out = row(style.fields, fields, gap);
     Rows { caption_in, plot, input, fields_in, caption_out, output, fields_out }
 }
 
@@ -454,16 +573,19 @@ impl Component for LevelsEditor<'_> {
         let words = cx.words::<LevelsWords>();
         let width = cx.room.unwrap_or(cx.style.width);
         let empty = HistogramData::tone(&[0u32; 256], self.channel);
-        let mut plot = self.plot(&words, self.histogram.unwrap_or(&empty));
-        let plot = cx.child("plot", &mut plot, Proposal::Width(width)).y;
         let base = cx.value().copied().unwrap_or_else(|| Levels::identity(self.range.clone()));
-        let placed = self.input_row(&words, cx.value().copied()).rules().placed(&base.input());
+        let transfer = self.transfer_heights(&base);
+        let mut plot = self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer);
+        let plot = cx.child("plot", &mut plot, Proposal::Width(width)).y;
         let mut widths = [0.0f32; 3];
-        for (i, field) in self.input_fields(&words, &base, placed).into_iter().enumerate() {
-            widths[i] = cx.child(("in-field", i), &mut field.sizing(Sizing::Content), Proposal::Ideal).x;
+        if self.fields {
+            let placed = self.input_row(&words, cx.value().copied()).rules().placed(&base.input());
+            for (i, field) in self.input_fields(&words, &base, placed).into_iter().enumerate() {
+                widths[i] = cx.child(("in-field", i), &mut field.sizing(Sizing::Content), Proposal::Ideal).x;
+            }
         }
         self.field_widths = [widths[0].max(widths[2]), widths[1]];
-        Vec2::new(width, fixed_height(self.captions, cx.style) + plot)
+        Vec2::new(width, fixed_height(self.captions, self.fields, cx.style) + plot)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Levels>> {
@@ -479,7 +601,7 @@ impl Component for LevelsEditor<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<LevelsWords>();
         let shown = cx.value().copied();
-        let rows = arrange(cx.rect.size(), self.captions, cx.style);
+        let rows = arrange(cx.rect.size(), self.captions, self.fields, cx.style);
         let at = |rect: Rect| rect.translate(cx.rect.min.to_vec2());
         let base = shown.unwrap_or_else(|| Levels::identity(self.range.clone()));
         let in_row = self.input_row(&words, shown);
@@ -498,26 +620,35 @@ impl Component for LevelsEditor<'_> {
         // The plot spans the travel of the input thumbs, so bin 0 and the last bin lie under the thumbs at the range ends.
         let empty = HistogramData::tone(&[0u32; 256], self.channel);
         let plot = Rect::from_x_y_ranges(input.travel, at(rows.plot).y_range());
-        ui.child("plot", plot, self.plot(&words, self.histogram.unwrap_or(&empty)));
-        let fields = field_rects(rows.fields_in, self.field_widths[0], self.field_widths[1], 3);
-        let typed: Vec<_> = self
-            .input_fields(&words, &base, placed)
-            .into_iter()
-            .enumerate()
-            .map(|(i, field)| ui.child(("in-field", i), at(fields[i]), field))
-            .collect();
+        let transfer = self.transfer_heights(&base);
+        ui.child("plot", plot, self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer));
+        let typed: Vec<_> = if self.fields {
+            let fields = field_rects(rows.fields_in, self.field_widths[0], self.field_widths[1], 3);
+            self.input_fields(&words, &base, placed)
+                .into_iter()
+                .enumerate()
+                .map(|(i, field)| ui.child(("in-field", i), at(fields[i]), field))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let output = ui.child("output", at(rows.output), self.output_row(&words, shown, &bar));
-        let fields = field_rects(rows.fields_out, self.field_widths[0], 0.0, 2);
-        let (low, high) = self.ends();
-        let out_labels = [words.out_black.clone(), words.out_white.clone()];
-        let out_values = [base.out_black, base.out_white];
-        let typed_out: Vec<_> = (0..2)
-            .map(|i| {
-                let field = self.field(out_labels[i].clone(), out_values[i], low..=high, self.step);
-                ui.child(("out-field", i), at(fields[i]), field)
-            })
-            .collect();
+        let typed_out: Vec<_> = if self.fields {
+            let fields = field_rects(rows.fields_out, self.field_widths[0], 0.0, 2);
+            let (low, high) = self.ends();
+            let out_labels = [words.out_black.clone(), words.out_white.clone()];
+            let out_values = [base.out_black, base.out_white];
+            let out_parts = [LevelsPart::OutBlack, LevelsPart::OutWhite];
+            (0..2)
+                .map(|i| {
+                    let field = self.field(out_labels[i].clone(), out_values[i], low..=high, self.step).enabled(!self.is_locked(out_parts[i]));
+                    ui.child(("out-field", i), at(fields[i]), field)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         cx.adopt(&input.edit, &base, |value, mine| *mine = mine.with_input(value));
         cx.adopt(&output.edit, &base, |value, mine| *mine = mine.with_output(value));

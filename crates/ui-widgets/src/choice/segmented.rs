@@ -2,7 +2,8 @@
 //! so no segment is cut. A leaf with a part per segment; each segment wears a
 //! face that is flat and muted, with a hover fill, and takes the selection fill and edge while it is picked. The row is one Tab stop over its segments: arrows, Home and End move focus between them, Space,
 //! Enter or a click picks the focused one. In a column narrower than the strip, the segments that do not fit move to
-//! the next line; in a row or bar the strip keeps one line.
+//! the next line (`SegmentedLayout::Wrap`, the default); in a row or bar, and with `SegmentedLayout::Row`, the strip
+//! keeps one line. Wrapped segments stay one Tab stop, in reading order.
 
 use crate::buttons::ActiveLook;
 use crate::buttons::face::{self, FaceLook, FaceSpec};
@@ -32,13 +33,28 @@ pub struct SegmentedStyle {
 }
 
 /// A row of segments over one value. A `Mixed` binding picks none.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 #[component(probe(Segmented<'static, u8>))]
 pub struct Segmented<'a, T: Value + 'static> {
     #[common]
     common: Common,
     value: Bind<'a, T>,
     entries: &'a [Entry<T>],
+    /// Whether the segments stay on one row or flow onto further rows when the room is narrower.
+    #[prop]
+    layout: SegmentedLayout,
+}
+
+/// How a [`Segmented`] row lays its segments out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SegmentedLayout {
+    /// One row of segments, whatever the room: in a narrower one the segments are cut at the strip's edges.
+    Row,
+    /// Segments flow onto further rows, each the control height, `space.gap.item` apart, when the column's room is
+    /// narrower than one row; in a row or bar they keep one line.
+    #[default]
+    Wrap,
 }
 
 impl<'a, T: Value + 'static> Segmented<'a, T> {
@@ -46,7 +62,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     /// when it has an icon; separators are not segments.
     pub fn new(label: impl Into<Label>, value: Bind<'a, T>, entries: &'a [Entry<T>]) -> Self {
         debug_assert!(entries.iter().all(|entry| !entry.is_separator()), "a `Segmented` has no separators");
-        Segmented { common: Common::new(), value, entries }.label(label)
+        Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default() }.label(label)
     }
 
     fn part(at: usize) -> PartRef {
@@ -69,11 +85,11 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     }
 
     /// The segments measured and flowed into lines `room` wide. At the least proposal the room is the widest segment,
-    /// so each segment keeps its whole face. In a row or bar the strip keeps one line, so its least is the whole line
-    /// and the row's shrink step never wraps it.
+    /// so each segment keeps its whole face. In a row or bar, and with `SegmentedLayout::Row`, the strip keeps one
+    /// line, so its least is the whole line and the row's shrink step never wraps it.
     fn arrange(&self, cx: &MeasureCx<'_, Self>, room: f32) -> Placement {
         let wants = self.widths(cx);
-        let room = if cx.in_row() {
+        let room = if self.layout == SegmentedLayout::Row || cx.in_row() {
             f32::INFINITY
         } else if cx.proposal == Proposal::Min {
             wants.iter().copied().fold(0.0, f32::max).min(room)
@@ -178,7 +194,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     /// that line. A segment with an icon, or one cut to its line, shows its label as its tooltip.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (gap, rtl) = (cx.style.gap, cx.flow.is_rtl());
-        let one_line = rect.height() < 2.0 * cx.style.height + gap - 0.5;
+        let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
         let placement = if one_line { place(&self.widths(cx), f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
         let current = self.position_of(cx.value());
         for (at, entry) in self.entries.iter().enumerate() {
@@ -195,6 +211,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
                 part.flags(Flags::CHECKED).selected();
             }
         }
+        // Parts are keyed by entry index, so the flat roving order is reading order across lines.
         cx.roving(Roving::new(NavShape::Flat));
     }
 
