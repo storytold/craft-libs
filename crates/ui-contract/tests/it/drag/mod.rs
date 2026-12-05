@@ -1,6 +1,6 @@
 //! Drag and drop (8.4): the session, drop targets, the operation, cancel and the ghost layer's preview.
 
-use craft_behavior::{DropOperation, PartKey, PressPhase};
+use craft_behavior::{DropOperation, PartKey, PressCancel, PressPhase};
 use craft_host::target::ShellInfo;
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, Mount, OsFiles, Overlay, PartsCx, Pointer as _,
@@ -50,6 +50,8 @@ struct Seen {
     refused: Vec<Option<&'static str>>,
     /// Drops a window-wide target took.
     caught: usize,
+    /// Why each press of the chip's grip that ended without a release ended.
+    cancelled: Vec<PressCancel>,
 }
 
 /// Starts a drag from its grip and reads how the drop went.
@@ -81,6 +83,9 @@ impl Component for Chip<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if matches!(cx.part(GRIP).press.phase, PressPhase::DragStart { .. }) {
             cx.start_drag(Payload(7), self.preview.clone());
+        }
+        if let PressPhase::Cancel { reason, .. } = cx.part(GRIP).press.phase {
+            self.seen.borrow_mut().cancelled.push(reason);
         }
         if let Some(end) = cx.drag_ended::<Payload>() {
             let mut seen = self.seen.borrow_mut();
@@ -770,6 +775,108 @@ fn a_cancelled_drag_reports_no_end() {
     let seen = seen.borrow();
     assert!(seen.dropped.is_empty(), "the cancelled drag drops nothing");
     assert!(seen.ended.is_empty(), "a cancel is no end: {:?}", seen.ended);
+}
+
+/// A drag cancelled from another window's pass (the main window opens a modal while a tool window's drag runs) ends
+/// the source's press in the source's window, once, and the release that follows is no release of the grip.
+#[trial]
+fn a_drag_cancelled_from_another_windows_pass_ends_the_press_in_its_own_window() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let cancel = Cell::new(false);
+    let frame = |child: Vec<egui::Event>| {
+        windows.frame(vec![], child, |ui| {
+            if cancel.take() {
+                drag::cancel(ui.ctx(), craft_behavior::CancelReason::Dismissed);
+            }
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(other_ui, CHIP);
+            });
+        });
+    };
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(60.0, 0.0)] {
+        frame(vec![moved(to)]);
+    }
+    assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the chip's drag runs");
+    cancel.set(true);
+    frame(vec![]);
+    frame(vec![moved(from + Vec2::new(70.0, 0.0))]);
+    frame(vec![release(from + Vec2::new(70.0, 0.0))]);
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    let seen = seen.borrow();
+    assert_eq!(seen.cancelled, [PressCancel::FocusLost], "the source window's press ended once");
+    assert!(seen.ended.is_empty(), "a cancel is no end: {:?}", seen.ended);
+}
+
+/// A drag cancelled from a child window's pass ends the source's press in its parent window once, whether the source
+/// shows in the parent's pass before the child's pass or after it, with the release already in that pass's input.
+#[trial]
+fn a_drag_cancelled_from_a_child_pass_ends_the_press_in_the_parent() {
+    for source_first in [true, false] {
+        cancel_from_child(source_first);
+    }
+}
+
+fn cancel_from_child(source_first: bool) {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let cancel = Cell::new(false);
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            let chip = |ui: &mut Ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            };
+            if source_first {
+                chip(ui);
+            }
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                if cancel.take() {
+                    drag::cancel(other_ui.ctx(), craft_behavior::CancelReason::Escape);
+                }
+            });
+            if !source_first {
+                chip(ui);
+            }
+        });
+    };
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(60.0, 0.0)] {
+        frame(vec![moved(to)]);
+    }
+    assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the chip's drag runs");
+    cancel.set(true);
+    // A source shown after the child reads the release of the cancel's pass; one shown before it has run that pass.
+    let up = vec![release(from + Vec2::new(60.0, 0.0))];
+    if source_first {
+        frame(Vec::new());
+        frame(up);
+    } else {
+        frame(up);
+    }
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![press(from)]);
+    frame(vec![moved(from + Vec2::new(30.0, 0.0))]);
+    let seen = seen.borrow();
+    assert_eq!(seen.cancelled, [PressCancel::Escape], "the source window's press ended once, for its reason (source first: {source_first})");
+    assert!(seen.ended.is_empty(), "a cancel is no end (source first: {source_first}): {:?}", seen.ended);
+    assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the next press drags again (source first: {source_first})");
 }
 
 /// A drop whose release already found its target is over for the user: an Escape in the frame its drop is delivered

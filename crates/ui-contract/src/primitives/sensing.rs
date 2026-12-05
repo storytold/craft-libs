@@ -341,8 +341,8 @@ struct ArenaState {
     root: Option<RootInfo>,
     machine: PressMachine<Hit>,
     outcome: Option<Outcome>,
-    /// The host asked to end the open press (`cancel_press_of`): the arena's next lifecycle run ends it.
-    host_cancel: bool,
+    /// The host asked to end the open press (`cancel_press_of`), and why: the arena's next lifecycle run ends it.
+    host_cancel: Option<craft_behavior::PressCancel>,
     /// The part the open press was handed to (`hand_over_press`) and the pass that handed it: it reads the press in
     /// that pass, though it was first declared then.
     handed: Option<(PartRef, u64)>,
@@ -483,10 +483,25 @@ pub fn cancel_press_of(ctx: &Context, owner: Id) {
     PerViewport::<Arenas>::each(ctx, |arenas| {
         for state in arenas.by_root.values_mut() {
             if state.machine.target().is_some_and(|target| target.owner == owner) {
-                state.host_cancel = true;
+                state.host_cancel = Some(craft_behavior::PressCancel::Host);
             }
         }
     });
+}
+
+/// Marks the press `owner` holds open in `viewport` for an end with `reason` at its arena's next lifecycle run, as
+/// [`cancel_press_of`] does, without ending a drag session. Returns whether `owner` holds one there.
+pub(crate) fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: craft_behavior::PressCancel) -> bool {
+    PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        let mut found = false;
+        for state in arenas.by_root.values_mut() {
+            if state.machine.target().is_some_and(|target| target.owner == owner) {
+                state.host_cancel = Some(reason);
+                found = true;
+            }
+        }
+        found
+    })
 }
 
 /// Gives the held primary press to the part `part` of the root `owner`, as a drag from `origin`: the move band of a
@@ -513,7 +528,7 @@ pub(crate) fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: P
         };
         let Some(start) = state.machine.start() else { return Held::Elsewhere };
         state.machine = PressMachine::default();
-        state.host_cancel = false;
+        state.host_cancel = None;
         Held::Taken(start.time)
     });
     let time = match held {
@@ -1197,11 +1212,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         .as_ref()
         .map_or((0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| (frame.slop, frame.delta, frame.pos, frame.buttons));
     let (body_layer, host_cancel) = with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel)));
-    let cancel = if enabled {
-        pointer::cancel_of_pass(ctx).or(host_cancel.then_some(craft_behavior::PressCancel::Host))
-    } else {
-        Some(craft_behavior::PressCancel::Disabled)
-    };
+    let cancel = if enabled { pointer::cancel_of_pass(ctx).or(host_cancel) } else { Some(craft_behavior::PressCancel::Disabled) };
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
     // What the viewport's one resolution of the pointer puts on this arena (`pointer::Under`): hover shows where a press
     // would go.
@@ -1341,7 +1352,7 @@ fn sweep_undrawn(ctx: &Context) {
             };
             if orphaned(state) {
                 state.machine.remove();
-                state.host_cancel = false;
+                state.host_cancel = None;
                 gone = true;
             }
             if state.pass != pass_nr && !held && state.machine.removal_pending() {
