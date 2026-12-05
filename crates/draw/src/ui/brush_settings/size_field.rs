@@ -3,6 +3,7 @@
 use craft_ui::contract::{Bind, EditResponse, Outcome, Props as _, Show as _};
 use craft_ui::form::SliderField;
 use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::text::RangeAlert;
 use craft_ui::value_drag::SliderScale;
 use egui::{Response, Ui};
 
@@ -15,6 +16,9 @@ pub struct BrushSizeOutput {
     pub response: Response,
     /// The slider field's edit.
     pub edit: EditResponse<f64>,
+    /// A value typed into the field outside 1 to the maximum and clamped, in the pass it committed; never for a slider
+    /// drag or a step. The host shows the range alert.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for BrushSizeOutput {
@@ -31,7 +35,7 @@ impl Outcome for BrushSizeOutput {
 }
 
 /// The brush Size row of Brush Tip Shape and of the Brush Preset picker's head: the label and a number field (px,
-/// whole pixels, 1 to the maximum) on one line, a log slider below.
+/// whole pixels, 1 to the maximum; a typed fraction is cut off, 2.5 is 2) on one line, a log slider below.
 ///
 /// The field and the slider show one value: a slider drag rounds to whole pixels and stays one gesture while the
 /// binding takes the rounded value; a typed value is a `Set`. Escape during a drag cancels. With
@@ -62,13 +66,13 @@ impl<'a> BrushSizeField<'a> {
             Some(original) => diameter.reset(original.clamp(1.0, max)),
             None => diameter,
         };
-        let edit = SliderField::new(label, diameter, 1.0..=max)
+        let shown = SliderField::new(label, diameter, 1.0..=max)
             .scale(SliderScale::Log)
             .step(1.0)
+            .truncate_typed()
             .unit_kind(UnitKind::Pixels)
             .enabled(max > 1.0)
-            .show(ui)
-            .edit;
-        BrushSizeOutput { response: edit.response.clone(), edit }
+            .show(ui);
+        BrushSizeOutput { response: shown.edit.response.clone(), edit: shown.edit, out_of_range: shown.out_of_range }
     }
 }
