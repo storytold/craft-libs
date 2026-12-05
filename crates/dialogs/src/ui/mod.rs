@@ -22,16 +22,23 @@ craft_ui::words! {
 
 craft_ui::words! {
     /// What a feature tells the user when `Picked::Unavailable` says no file dialog can open. `{cause}` stands for the
-    /// technical cause the answer carries.
+    /// technical cause the answer carries. `message` names the desktop portal and zenity, which only Linux and the BSDs
+    /// use; `other` is what every other system shows.
     pub struct UnavailableWords {
         message: template "fileService.unavailable" = "No file dialog can open: {cause}. Install xdg-desktop-portal with a backend (xdg-desktop-portal-gtk, -kde or -gnome) and libdbus, or zenity. Meanwhile, drop a file onto the window or paste a copied image.";
+        other: template "fileService.unavailableOther" = "No file dialog can open: {cause}. Meanwhile, drop a file onto the window or paste a copied image.";
     }
 }
 
 impl UnavailableWords {
     /// The sentence for `cause`, the text of a `Picked::Unavailable`.
     pub fn sentence(&self, cause: &str) -> String {
-        self.message.fill(&[("cause", cause)])
+        let words = if cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")) {
+            &self.message
+        } else {
+            &self.other
+        };
+        words.fill(&[("cause", cause)])
     }
 }
 

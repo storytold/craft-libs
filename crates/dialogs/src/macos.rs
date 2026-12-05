@@ -11,8 +11,8 @@
 //! rfd's Save panel lists the extensions of every type and has no menu to choose one
 //! (rfd 0.17.2 `backend/macos/file_dialog/panel_ffi.rs:107-120`). Other Saves and message boxes
 //! are rfd's sheets. rfd falls back to the blocking `runModal` when the app isn't running or has no
-//! window (`modal_future.rs:79-118`), so [`sheet_parent`] lets a sheet start only with a parent in a
-//! running app.
+//! window (`modal_future.rs:79-118`), so [`sheet_parent`] lets a sheet start only in a running app that
+//! has a window.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -44,24 +44,31 @@ pub(crate) fn raise(panel: &Panel) {
     }
 }
 
-/// The parent a sheet can be shown on, or why there is none.
-pub(crate) fn sheet_parent<W: HasWindowHandle>(parent: Option<&W>) -> Result<&W, String> {
+/// The parent a sheet can be shown on: `Ok(Some(parent))` for a window of the app, `Ok(None)` when the app has no
+/// parent to give (a windowless root, as WordCraft's, or one that isn't on screen) but has a window of its own
+/// that can take the sheet, or why there is none. rfd then shows the sheet on the app's main or first window, and
+/// [`show_save_sheet`] on [`app_window`].
+pub(crate) fn sheet_parent<W: HasWindowHandle>(parent: Option<&W>) -> Result<Option<&W>, String> {
     let mtm = MainThreadMarker::new().ok_or(NOT_MAIN)?;
     let app = NSApplication::sharedApplication(mtm);
     if !app.isRunning() {
         return Err(NOT_RUNNING.into());
     }
-    let parent = parent.ok_or("no window to show the dialog on")?;
-    // rfd `expect`s the parent's view to be in a window (rfd 0.17.2 `backend/macos/utils.rs:34-46`),
-    // and a panic aborts under `panic = "abort"`. Look for the view among the app's windows.
-    let view = match parent.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr().cast_const(),
-        _ => return Err("the window has no macOS view".into()),
-    };
-    if !app.windows().iter().any(|window| window.contentView().is_some_and(|content| contains(&content, view))) {
-        return Err("the window to show the dialog on isn't on screen".into());
+    if let Some(parent) = parent
+        && window_of(mtm, parent).is_some()
+    {
+        return Ok(Some(parent));
     }
-    Ok(parent)
+    // rfd `expect`s a parent's view to be in a window (rfd 0.17.2 `backend/macos/utils.rs:34-46`), and a panic
+    // aborts under `panic = "abort"`, so a parent that is in none is dropped, not passed on.
+    app_window(mtm).map(|_| None).ok_or_else(|| "no window to show the dialog on".into())
+}
+
+/// The window a sheet shows on when its parent gives none: the key window, else the main window, else the first
+/// visible one. The key window is the document the user works in, as the root of a multi-window app has none.
+fn app_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+    let app = NSApplication::sharedApplication(mtm);
+    app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().iter().find(|w| w.isVisible()))
 }
 
 /// Whether `view` is `root` or one of its subviews.
@@ -98,13 +105,13 @@ const MENU: NSSize = NSSize::new(260.0, 26.0);
 /// an accessory set after the sheet began made macOS dismiss the sheet at once (storytold/vectorcraft#1800). The
 /// completion handler holds the panel, the menu and the menu's target until the sheet closes; the target holds the
 /// panel weakly.
-pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, reply: Reply) -> Result<(), Reply> {
+pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: Option<&W>, reply: Reply) -> Result<(), Reply> {
     let entries = format_menu::entries(&d.filters);
     if entries.is_empty() {
         return Err(reply);
     }
     let Some(mtm) = MainThreadMarker::new() else { return Err(reply) };
-    let Some(window) = window_of(mtm, parent) else { return Err(reply) };
+    let Some(window) = parent.and_then(|p| window_of(mtm, p)).or_else(|| app_window(mtm)) else { return Err(reply) };
     let Some(panel) = craft_appkit::save_panel::new_save_panel(mtm) else {
         reply.send(Answer::Unavailable("macOS returned no Save panel".into()));
         return Ok(());

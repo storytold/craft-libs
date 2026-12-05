@@ -5,7 +5,7 @@
 //!   path is always a sheet: on the parent's window, else the app's main or first window
 //!   (`backend/macos/modal_future.rs:71-75`). Without a running app and a window it falls back to
 //!   the blocking `runModal` (`modal_future.rs:79-118`), the crash this crate exists to avoid, so
-//!   a sheet starts only with a parent in a running app ([`crate::macos::sheet_parent`]). Open and
+//!   a sheet starts only in a running app with a window ([`crate::macos::sheet_parent`]). Open and
 //!   Folder don't go through rfd at all on macOS: see [`crate::macos`].
 //! - Windows: the dialog runs on a thread rfd starts when the worker first polls the future.
 //! - Linux and the BSDs: the desktop portal (zenity as a fallback) works when the worker polls the
@@ -68,7 +68,7 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, parent: Optio
         Kind::Save => match crate::macos::sheet_parent(parent) {
             Ok(parent) => match crate::macos::show_save_sheet(&d, parent, reply) {
                 Ok(()) => return Shown::default(),
-                Err(reply) => (Some(parent), reply),
+                Err(reply) => (parent, reply),
             },
             Err(why) => {
                 reply.send(Answer::Unavailable(why));
@@ -191,7 +191,7 @@ where
 fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Option<&W>, reply: Reply) {
     #[cfg(target_os = "macos")]
     let parent = match crate::macos::sheet_parent(parent) {
-        Ok(parent) => Some(parent),
+        Ok(parent) => parent,
         Err(why) => return reply.send(Answer::Unavailable(why)),
     };
     let level = match m.level {
