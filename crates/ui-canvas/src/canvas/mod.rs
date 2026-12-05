@@ -1453,8 +1453,9 @@ fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, children: Vec<eg
 impl Container for Canvas<'_> {}
 
 /// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
-/// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
-/// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
+/// and a tool's alike. An explicit Ctrl/Cmd + Home/End limit placement stays put across passes. `bounds` is the
+/// document's size and the room, in points, the view may scroll past its edges ([`ViewTarget::scroll`]). A view with
+/// no rect yet, or a canvas without a document, is left as it is.
 fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     if let Some(target) = bounds
         && !target.is_unbounded()
@@ -1463,11 +1464,16 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.height() > 0.0
     {
         let document = DocRect::from_origin_size(Point::ZERO, target.document);
-        if target.scroll == ScrollBounds::Image {
-            CanvasScrollbars::clamp_image(&mut view, document);
+        let before = view;
+        let moved = if target.scroll == ScrollBounds::Image {
+            CanvasScrollbars::clamp_image(&mut view, document)
         } else {
             let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
+            CanvasScrollbars::clamp_with_margin(&mut view, document, margin)
+        };
+        // Otherwise the normal clamp would undo a deliberate Ctrl/Cmd corner jump in its release or next idle pass.
+        if moved && PageKey::at_limit(&before, target.document) {
+            view = before;
         }
     }
     view
