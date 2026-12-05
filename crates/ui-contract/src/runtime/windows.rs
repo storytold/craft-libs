@@ -56,6 +56,7 @@ pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, sho
 pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
+#[cfg(not(target_arch = "wasm32"))]
 const FLUSH_SECONDS: f64 = 1.0;
 
 /// Seconds after an app-modal layer opens until its window takes the keyboard from a window it blocks: an OS dialog
@@ -94,6 +95,9 @@ pub(crate) struct Shared {
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
     last_flush: f64,
+    /// The placement store's write in flight, if any ([`flush_store`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    saving: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
     layouts: Option<LayoutWatch>,
@@ -800,24 +804,53 @@ fn sync_movable(ctx: &Context) {
     });
 }
 
+/// Writes a changed placement store to its file at most every [`FLUSH_SECONDS`], on a thread of its own: the write
+/// syncs the file to the disk, which held a pass 10-400 ms once a second while the window was being resized
+/// (photocraft#20682). One write is in flight at a time; once it has finished, the store learns which change reached
+/// the disk, so a change made meanwhile is written next.
+#[cfg(not(target_arch = "wasm32"))]
 fn flush_store(ctx: &Context) {
     let now = pass::now(ctx);
-    let store = shared(ctx, |shared| {
-        if now - shared.last_flush < FLUSH_SECONDS {
+    let Some(store) = shared(ctx, |shared| {
+        // A second writer would race the one in flight for the file.
+        if shared.saving.as_ref().is_some_and(|saving| !saving.is_finished()) {
             return None;
         }
-        shared.last_flush = now;
         shared.store.clone()
-    });
-    if let Some(store) = store {
-        let mut store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if store.is_dirty()
-            && let Err(error) = store.save()
-        {
-            log::warn!("window placement not saved: {error}");
+    }) else {
+        return;
+    };
+    if let Some(saving) = shared(ctx, |shared| shared.saving.take()) {
+        match saving.join() {
+            Ok(Ok(generation)) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(generation),
+            Ok(Err(error)) => log::warn!("window placement not saved: {error}"),
+            Err(_) => log::warn!("window placement not saved: the write panicked"),
         }
     }
+    let due = shared(ctx, |shared| {
+        if now - shared.last_flush < FLUSH_SECONDS {
+            return false;
+        }
+        shared.last_flush = now;
+        true
+    });
+    if !due {
+        return;
+    }
+    let Some(pending) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_pending() else {
+        return;
+    };
+    let generation = pending.generation;
+    let write = move || craft_window::restore::write_pending(&pending).map(|()| generation);
+    match std::thread::Builder::new().name("craft-placement-save".into()).spawn(write) {
+        Ok(saving) => shared(ctx, |shared| shared.saving = Some(saving)),
+        Err(error) => log::warn!("window placement not saved: {error}"),
+    }
 }
+
+/// On the web there is no file to write.
+#[cfg(target_arch = "wasm32")]
+fn flush_store(_ctx: &Context) {}
 
 /// Keeps the app's state and the stacking order of its windows current from the windows' facts. A palette's window
 /// level and visibility follow the state: the mounts build their viewports with the state of the moment, and a change
