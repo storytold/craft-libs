@@ -783,6 +783,39 @@ fn custom_note_mark_stays_in_the_note() {
     }
 }
 
+/// Read back, a custom mark is plain text at the start of its note. Saving that again put an
+/// automatic number in front of it. A note cited by its number still gets one.
+#[test]
+fn custom_note_mark_gets_no_number_on_a_second_save() {
+    let mut d = Document::new();
+    let mut p = Paragraph::with_text("Text", CharProps::default());
+    for (kind, part) in [(NoteKind::Footnote, PartKind::Footnote), (NoteKind::Endnote, PartKind::Endnote)] {
+        for custom in ["*", ""] {
+            let id = d.add_part(part, vec![para_block(Paragraph::with_text(" The note.", CharProps::default()))]);
+            let mark = InlineObject::NoteRef { kind, id, custom: custom.into() };
+            if !custom.is_empty() {
+                let mut note = Paragraph::with_text(" The note.", CharProps::default());
+                note.insert_object(0, mark.clone(), &CharProps::default()).unwrap();
+                d.parts.get_mut(&id).unwrap().blocks = vec![para_block(note)];
+            }
+            let end = p.len();
+            p.insert_object(end, mark, &CharProps::default()).unwrap();
+        }
+    }
+    d.body = vec![para_block(p)];
+
+    let first = craft_docx::write(&d).expect("write");
+    let second = craft_docx::write(&craft_docx::read(&first).expect("read")).expect("write again");
+    for bytes in [first, second] {
+        for (file, mark) in [("word/footnotes.xml", "<w:footnoteRef/>"), ("word/endnotes.xml", "<w:endnoteRef/>")] {
+            let xml = part_xml(&bytes, file);
+            let (custom, numbered) = xml.split_once("The note.").expect("the custom-marked note comes first");
+            assert!(custom.contains('*') && !custom.contains(mark), "{file}: {xml}");
+            assert_eq!(numbered.matches(mark).count(), 1, "{file}: {xml}");
+        }
+    }
+}
+
 /// A note read from a Word file starts with its own number (a reference to itself, from the
 /// `w:footnoteRef` mark). Saving writes that mark back exactly once, with its character style, and
 /// never as a `w:footnoteReference`; reading the saved file gives the same note again.
