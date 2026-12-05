@@ -6,6 +6,7 @@ use egui::{Context, Id};
 
 mod apply;
 mod env;
+mod erased;
 mod finish;
 pub(crate) mod id;
 mod label;

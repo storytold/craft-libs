@@ -1,10 +1,11 @@
 //! The grip of an edge pane and its drag.
 
 use super::BodyHooks;
+use super::view::BodyParts;
 use crate::contract::cx::CxCore;
 use crate::contract::mount::{PaneGrip, pane_extent_id, pane_grip_id};
 use crate::contract::overlay::{PlacementChange, PlacementKind};
-use crate::contract::{Container, ContainerProps, Mount, PaneEdge, PartsCx};
+use crate::contract::{ContainerProps, Mount, PaneEdge};
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::layout_memory;
 use crate::runtime::windows::ResizeEdge;
@@ -25,9 +26,10 @@ impl BodyHooks<'_> {
     /// The grip of an edge pane (`Mount::Pane`) on its inner edge, the edge toward the centre, inside the pane: dragging
     /// it gives the pane a new extent along its edge (`pane_drag`). A pane its caller lays out (`ShellPane::at`) and the
     /// central pane have none. Returns the edge the grip sits on and the least extent it gives.
-    pub(super) fn pane_grip<C: Container>(props: &ContainerProps, rect: Rect, pcx: &mut PartsCx<'_, C>) -> Option<(ResizeEdge, f32)> {
+    pub(super) fn pane_grip(props: &ContainerProps, rect: Rect, pcx: &mut dyn BodyParts<'_>) -> Option<(ResizeEdge, f32)> {
         let Mount::Pane(pane) = &props.mount else { return None };
-        let rtl = pcx.flow.is_rtl();
+        let at = pcx.at();
+        let rtl = at.flow.is_rtl();
         let edge = match pane.edge {
             _ if pane.at.is_some() => return None,
             PaneEdge::Start if rtl => ResizeEdge::Left,
@@ -38,7 +40,7 @@ impl BodyHooks<'_> {
             PaneEdge::Bottom => ResizeEdge::Top,
             _ => return None,
         };
-        let tokens = pcx.tokens.tokens();
+        let tokens = at.tokens.tokens();
         let (handle, least) = (tokens.size.handle.sm, tokens.size.pane.least);
         let (grip, cursor) = match edge {
             ResizeEdge::Left => (Rect::from_min_max(rect.min, Pos2::new(rect.min.x + handle, rect.max.y)), CursorIcon::ResizeHorizontal),

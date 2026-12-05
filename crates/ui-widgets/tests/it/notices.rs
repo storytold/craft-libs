@@ -320,6 +320,34 @@ fn a_centred_notice_draws_a_large_icon_above_its_message() {
     assert!(text.min.y >= 30.0, "the icon above the message is large: the message starts at {}", text.min.y);
 }
 
+/// A centered notice keeps the stack gap between its icon, title and message, and the section gap above its actions,
+/// so an empty state's parts do not touch.
+#[trial]
+fn a_centred_notice_spaces_its_parts_by_the_stack_and_section_gaps() {
+    let gaps = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let seen = gaps.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
+        seen.set((tokens.space.gap.stack, tokens.space.gap.section));
+        let _ = Notice::new(Tone::Neutral, "Keep graphics here to use them in any document.")
+            .layout(NoticeLayout::Centred)
+            .title("Local Libraries")
+            .icon(craft_ui::notices::NoticeIcon::Custom(craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("library"))))
+            .action(NoticeAction::new("Create New Library"))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(500.0, 400.0));
+    fixture.settle();
+    let (stack, section) = gaps.get();
+    assert!(stack > 0.0 && section > stack, "the theme gives the gaps: stack {stack}, section {section}");
+    let texts = fixture.texts();
+    let rect_of = |needle: &str| texts.iter().find(|run| run.text.contains(needle)).map(|run| run.rect).expect("the text is painted");
+    let (title, message) = (rect_of("Local Libraries"), rect_of("Keep graphics"));
+    let action = fixture.by_label("Create New Library").expect("the action").rect;
+    assert!(message.min.y - title.max.y >= stack - 0.5, "title {title:?} and message {message:?} are a stack gap apart");
+    assert!(action.min.y - message.max.y >= section - 0.5, "message {message:?} and action {action:?} are a section gap apart");
+}
+
 /// Background senders share the shown center, which applies the policy at delivery and consumes each post once.
 #[trial]
 fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {

@@ -547,7 +547,9 @@ impl DialogHost {
     /// ones that finished and stores their results; opens the next queued startup modal when the stack is empty.
     /// Call once per pass, after the app's own UI. Each pass of a frame shows every dialog again and applies only its
     /// own input. A dialog opened during the run shows from the next pass. A dialog the host removes, here or by a
-    /// confirm, cancel or replacing open, ends its shown life at once, so its next open is a first pass.
+    /// confirm, cancel or replacing open, ends its shown life at once, so its next open is a first pass. Each dialog's
+    /// components take their ids under the dialog's own id, so a dialog keeps them when one under it closes, and a
+    /// dialog that opens where a closed one stood takes none of that one's ids.
     pub fn run(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.release_replaced(&ctx);
@@ -556,15 +558,17 @@ impl DialogHost {
         }
         self.open_next_queued();
         let ids: Vec<DialogId> = self.stack.ids().collect();
-        for (place, id) in ids.into_iter().enumerate() {
+        for (place, &id) in ids.iter().enumerate() {
             // A dialog that finished earlier in the run took the dialogs over it off the stack.
             if !self.stack.contains(id) {
                 continue;
             }
             let Some(at) = self.position_by_id(id) else { continue };
+            // The dialog's own ids: by its id, and by how many dialogs of the same id are under it.
+            let scope = id.with(ids[..place].iter().filter(|&&under| under == id).count());
             let stack = &self.stack;
             let dialog = &mut self.open[at];
-            let shown = crate::runtime::overlay::stack_place(&ctx, place, id, || dialog.show_erased(ui, stack));
+            let shown = crate::runtime::overlay::stack_place(ui, place, id, scope, |ui| dialog.show_erased(ui, stack));
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();

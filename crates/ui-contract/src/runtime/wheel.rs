@@ -401,7 +401,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let wheel_before_press = input::wheel_before_press(ctx);
     // A Ctrl+wheel the input layer folded into a pinch is wheel input too, for a modal's hold on the turn.
     let pinched = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, egui::Event::Zoom(_))));
-    let zoom_lines = input::zoom_wheel_lines(ctx);
+    let (zoom_lines, zoom_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
     // A text field the app drew itself holds key focus: it reads its own wheel.
@@ -430,6 +430,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let wheel_like = wheel_in.is_some()
         || pinched
         || zoom_lines != Vec2::ZERO
+        || zoom_fine
         || frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some() || frame.zoom != 1.0 || frame.rotation != 0.0);
     let under = hover.filter(|_| wheel_like).and_then(|at| crate::runtime::overlay::layer_under(ctx, at));
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
@@ -503,6 +504,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
             let moves = scroll != Vec2::ZERO
                 || zoom != 1.0
                 || zoom_lines != Vec2::ZERO
+                || zoom_fine
                 || touch_zoom != 1.0
                 || frame.rotation != 0.0
                 || touch_rotation != 0.0
@@ -515,6 +517,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .source(source)
                     .zoom(zoom)
                     .zoom_lines(zoom_lines)
+                    .zoom_fine(zoom_fine)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)
