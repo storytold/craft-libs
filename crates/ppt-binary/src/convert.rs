@@ -663,7 +663,14 @@ impl<'a> Ctx<'a> {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
             let inner = Map::into_group(&at, &raw.group_rect.unwrap_or(anchor));
-            let children = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            let children: Vec<Shape> = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            // A table is a group PowerPoint marks as one: its cells and border lines become the table.
+            let is_table = raw.props.get(crate::table::TABLE_PROPERTIES).is_some_and(|f| f & crate::table::IS_TABLE != 0);
+            let heights = raw.props.complex(crate::table::TABLE_ROW_PROPERTIES).map(|b| crate::table::row_heights(b, inner.sy));
+            if is_table && let Some(t) = crate::table::from_shapes(&children, heights.as_deref()) {
+                s.kind = ShapeKind::Table(t);
+                return Some(s);
+            }
             let child = Xfrm::new(at.x, at.y, at.w, at.h);
             s.kind = ShapeKind::Group { children, child };
             return Some(s);

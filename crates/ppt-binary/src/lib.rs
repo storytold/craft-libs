@@ -32,6 +32,7 @@ mod ppt95;
 mod record;
 mod show;
 mod sound;
+mod table;
 mod text;
 mod transition;
 mod write;

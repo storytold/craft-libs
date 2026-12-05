@@ -172,6 +172,8 @@ pub(crate) struct Drawing<'p> {
     outline: Vec<Outline>,
     /// The fill of the group being written, for children that take their group's fill.
     group_fill: Option<Fill>,
+    /// How much the groups being written scale their children's sizes, across and down.
+    scale: (f64, f64),
 }
 
 struct Outline {
@@ -234,6 +236,7 @@ impl<'p> Drawing<'p> {
             body_slots: 0,
             outline: Vec::new(),
             group_fill: None,
+            scale: (1.0, 1.0),
         }
     }
 
@@ -426,14 +429,24 @@ impl<'p> Drawing<'p> {
                     f => f.clone(),
                 };
                 let outer = std::mem::replace(&mut self.group_fill, fill);
+                let ratio = |a: f64, b: f64| if a.is_finite() && b.is_finite() && b.abs() > 1e-9 { (a / b).abs() } else { 1.0 };
+                let outer_scale = self.scale;
+                self.scale = (outer_scale.0 * ratio(x.w, space.w), outer_scale.1 * ratio(x.h, space.h));
                 for c in children {
                     if let Some(r) = self.record(w, c, Some(()), depth + 1) {
                         parts.push(r);
                     }
                 }
+                self.scale = outer_scale;
                 self.group_fill = outer;
                 Some(container(rt::SPGR_CONTAINER, 0, &parts))
             }
+            // A table is a group: its cells sit a level down.
+            ShapeKind::Table(_) if depth >= MAX_GROUP_DEPTH => {
+                w.lose("groups nested more than 32 deep");
+                None
+            }
+            ShapeKind::Table(t) => self.table(w, sh, t, &x, in_group),
             _ => self.leaf(w, sh, &x, in_group),
         }
     }
@@ -458,6 +471,81 @@ impl<'p> Drawing<'p> {
                     .map_or(self.body_slots, |i| i as i32 + 1)
             }
         }
+    }
+
+    /// A table: a group marked as one, holding a rectangle per cell and the border lines, with
+    /// the rows' heights ([`crate::table`]).
+    fn table(&mut self, w: &mut Writer, sh: &Shape, t: &craft_pptx::Table, x: &Xfrm, in_group: bool) -> Option<Vec<u8>> {
+        let flat = Xfrm { rot: 0.0, flip_h: false, flip_v: false, ..*x };
+        // Hand-built tables may have short rows; the writer needs a full grid.
+        if t.over_cap() {
+            w.lose("table cells past the cell limit (the last rows are left out)");
+        }
+        let mut t = t.normalized();
+        // Narrower rows and columns would read back as one grid line, as slide points after the
+        // enclosing groups' scaling.
+        let fit = |s: f64| if s.is_finite() && s > 1e-9 { crate::table::SNAP / s } else { crate::table::SNAP };
+        let (min_w, min_h) = (fit(self.scale.0), fit(self.scale.1));
+        let thin = |v: f64, min: f64| v.is_nan() || v < min;
+        if t.rows.iter().any(|r| thin(r.height, min_h)) || t.cols.iter().any(|c| thin(*c, min_w)) {
+            w.lose("table rows and columns under half a point (written half a point wide)");
+            t.rows.iter_mut().for_each(|r| r.height = r.height.max(min_h));
+            t.cols.iter_mut().for_each(|c| *c = c.max(min_w));
+        }
+        let (shapes, heights) = crate::table::to_shapes(&t, &flat);
+        let spid = self.spid(w);
+        let mut flags = 0x201;
+        if in_group {
+            flags |= 0x2;
+        }
+        // The group's child space is its own box, in master units, so cells keep slide positions.
+        let rect = [flat.x, flat.y, flat.x + flat.w, flat.y + flat.h].map(|v| (v * MU).round().clamp(-1e9, 1e9) as i32);
+        let mut head = vec![atom_ver(1, rt::FSPGR, 0, &rect.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()), fsp(0, spid, flags)];
+        let mut props = vec![];
+        name_props(&mut props, sh);
+        if sh.hidden {
+            props.push(Prop::new(prop::GROUP_BOOLS, 0x0002_0002));
+        }
+        if !props.is_empty() {
+            head.push(fopt(props));
+        }
+        let mut rows = Vec::with_capacity(6 + heights.len() * 4);
+        let n = heights.len().min(0xFFFF) as u16;
+        for v in [n, n, 4] {
+            rows.extend_from_slice(&v.to_le_bytes());
+        }
+        // Heights from rounded row lines, so they add up to the cells' own edges.
+        let mut y = flat.y;
+        for h in heights.iter().take(usize::from(n)) {
+            let next = y + h.max(0.0);
+            let mu = ((next * MU).round() - (y * MU).round()).clamp(0.0, 1e9) as i32;
+            rows.extend_from_slice(&mu.to_le_bytes());
+            y = next;
+        }
+        let tertiary = vec![
+            Prop::new(crate::table::TABLE_PROPERTIES, crate::table::IS_TABLE),
+            Prop { id: 0x8000 | crate::table::TABLE_ROW_PROPERTIES, op: rows.len() as u32, complex: rows },
+        ];
+        head.push(fopt_as(rt::TERTIARY_FOPT, tertiary));
+        head.push(anchor(&flat, in_group));
+        let mut parts = vec![container(rt::SP_CONTAINER, 0, &head)];
+        for c in &shapes {
+            let cx = c.xfrm?;
+            if let Some(r) = self.leaf(w, c, &cx, true) {
+                parts.push(r);
+            }
+        }
+        if x.rot.abs() > f64::EPSILON || x.flip_h || x.flip_v {
+            w.lose("turned or flipped tables (written upright)");
+        }
+        // Cells keep only their own look; the caller bakes a style in beforehand.
+        if crate::table::hidden_columns(&t) {
+            w.lose("table columns every row merges across (written joined)");
+        }
+        if !t.style.is_empty() && t.style != "none" {
+            w.lose("table styles (cells keep their own fill and borders)");
+        }
+        Some(container(rt::SPGR_CONTAINER, 0, &parts))
     }
 
     /// Where a shape sits: its own box, else (for a placeholder) its layout's or master's.
@@ -490,10 +578,6 @@ impl<'p> Drawing<'p> {
             }
             ShapeKind::Opaque { .. } => w.lose("embedded objects without a picture"),
             ShapeKind::Model3d { .. } => w.lose("3-D models"),
-            ShapeKind::Table(_) => {
-                w.lose("tables");
-                return None;
-            }
             ShapeKind::Chart(_) => {
                 w.lose("charts");
                 return None;
@@ -549,15 +633,7 @@ impl<'p> Drawing<'p> {
         }
         let (lp, mp) = self.parents(sh);
         if let Some((media, crop)) = picture {
-            match w.pictures.index(w.p, media) {
-                Ok(i) => props.push(Prop::new(0x4000 | prop::PIB, i)),
-                Err(why) => w.lose(why),
-            }
-            for (id, c) in [(prop::CROP_LEFT, crop[0]), (prop::CROP_TOP, crop[1]), (prop::CROP_RIGHT, crop[2]), (prop::CROP_BOTTOM, crop[3])] {
-                if c.abs() > 1e-6 {
-                    props.push(Prop::new(id, ((c.clamp(-1.0, 1.0) * 65536.0).round() as i32) as u32));
-                }
-            }
+            picture_props(&mut props, w, media, crop);
         }
         // Fill and line: the shape's own, its placeholder parents', then its style's.
         // A style's fill and line are the theme's, in the style's colour.
@@ -1014,7 +1090,12 @@ impl Prop {
 }
 
 /// An `FOPT` with the properties sorted by id, complex data after the table in the same order.
-fn fopt(mut props: Vec<Prop>) -> Vec<u8> {
+fn fopt(props: Vec<Prop>) -> Vec<u8> {
+    fopt_as(rt::FOPT, props)
+}
+
+/// [`fopt`] as another property table record (the tertiary one).
+fn fopt_as(kind: u16, mut props: Vec<Prop>) -> Vec<u8> {
     props.sort_by_key(|p| p.id & 0x3FFF);
     props.dedup_by_key(|p| p.id & 0x3FFF);
     let mut b = Vec::with_capacity(props.len() * 6);
@@ -1025,7 +1106,20 @@ fn fopt(mut props: Vec<Prop>) -> Vec<u8> {
     for p in &props {
         b.extend_from_slice(&p.complex);
     }
-    atom_ver(3, rt::FOPT, props.len().min(0xFFF) as u16, &b)
+    atom_ver(3, kind, props.len().min(0xFFF) as u16, &b)
+}
+
+/// A picture's index in the file's picture store and its crop.
+fn picture_props(props: &mut Vec<Prop>, w: &mut Writer, media: MediaId, crop: [f64; 4]) {
+    match w.pictures.index(w.p, media) {
+        Ok(i) => props.push(Prop::new(0x4000 | prop::PIB, i)),
+        Err(why) => w.lose(why),
+    }
+    for (id, c) in [(prop::CROP_LEFT, crop[0]), (prop::CROP_TOP, crop[1]), (prop::CROP_RIGHT, crop[2]), (prop::CROP_BOTTOM, crop[3])] {
+        if c.abs() > 1e-6 {
+            props.push(Prop::new(id, ((c.clamp(-1.0, 1.0) * 65536.0).round() as i32) as u32));
+        }
+    }
 }
 
 /// A text box's insets, wrapping and anchoring: its own, else its layout's, else its master's.
