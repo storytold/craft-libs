@@ -165,6 +165,63 @@ impl Shape {
     }
 }
 
+/// How a paragraph's lines line up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    /// No alignment set: the lines start at the left.
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+    /// Lines spread to both edges, all but the last.
+    Justify,
+    /// Every line spread to both edges, the last included.
+    ForceJustify,
+}
+
+/// A stretch of characters that look the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    /// The characters. A line break inside the paragraph is `\n`.
+    pub text: String,
+    /// The font family's name, when the file names the font. Runs in the same font share one
+    /// copy of the name.
+    pub font: Option<Arc<str>>,
+    /// The size in points, when the file gives one.
+    pub size: Option<f64>,
+    /// The weight, 100 (thin) to 900 (heavy); 400 is regular.
+    pub weight: u16,
+    pub italic: bool,
+    pub fill: Option<Color>,
+    pub outline: Option<Outline>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paragraph {
+    pub align: Align,
+    /// In reading order.
+    pub runs: Vec<Run>,
+}
+
+/// Artistic text, set from a point, or paragraph text, set in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    /// `None` for artistic text, whose first line's baseline passes through the origin: the line
+    /// starts there unless its paragraph is centered, which puts the line's middle at the origin,
+    /// or aligned right, which ends the line there (R84). For paragraph
+    /// text, the frame's width and height: the frame spans from the origin, its top left corner,
+    /// to (`w`, -`h`).
+    pub frame: Option<(f64, f64)>,
+    /// Places the text, as [`Shape::matrix`] places a shape.
+    pub matrix: Matrix,
+    pub paragraphs: Vec<Paragraph>,
+    /// 1 opaque, 0 clear.
+    pub opacity: f32,
+    pub blend: Blend,
+    pub flags: Flags,
+}
+
 /// The pixels of a bitmap, row after row from the top, each row left to right.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pixels {
@@ -229,6 +286,7 @@ pub struct Mono {
 pub enum Object {
     Shape(Box<Shape>),
     Image(Box<Image>),
+    Text(Box<Text>),
     Group {
         objects: Vec<Object>,
         flags: Flags,
@@ -280,8 +338,16 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text, splines, bitmaps before version 6 or in color models not read, and other objects not
-    /// read yet.
+    /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
+    /// read, splines and other objects not read yet; text set along a path, which is read as
+    /// straight text; and characters turned or shifted by their style, which are read in place.
+    /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
+    /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
+    /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
+    /// capitals, small capitals) and paragraph spacing are not read either, and give no warning.
+    /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
+    /// shifted characters and the text formatting not read belong to objects that are read, and
+    /// it does not count them.
     UnsupportedObjects,
     /// Fountain, pattern, texture and PostScript fills.
     UnsupportedFills,
@@ -302,6 +368,47 @@ pub enum Warning {
     Damaged,
 }
 
+/// What a read left out, counted. A read counts each object of a kind it does not read, and
+/// counts the copies of a clipped group's objects once for each container that clips that group.
+/// When the reader cannot tell how many objects it passed over (the records after an object of
+/// unknown length in a version 1 or 2 file, the images a `.cmx` page jumps over), the
+/// unsupported-objects warning is listed with no count for them. Objects the reader skips at its
+/// limits are not counted by kind either: an object it stops at the object limit, the records
+/// after it in a version 1 or 2 file, and the objects in groups or content it skips at the depth,
+/// chunk or object limits. The too-deep warning is listed for them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Text objects the reader leaves out: those before version 7 or from version 16, and those
+    /// without a `txsm` chunk, with a damaged one, or past the text limits.
+    pub text: usize,
+    /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
+    /// damaged, of a color model or bit depth not read, or past the bitmap limits.
+    pub bitmaps: usize,
+    /// Linked groups: blends, contours, brush strokes and other groups that place their objects
+    /// with a matrix of their own.
+    pub linked_groups: usize,
+    /// Objects of the other kinds the reader does not read, such as arcs and pies in a version 1
+    /// or 2 file, and ellipses and rectangles in a `.cmx` file.
+    pub other: usize,
+    /// Clipping containers that read as a plain [`Object::Shape`] because nothing they clip was
+    /// read: the objects of their clipped group were all left out (by kind, as damage or at a
+    /// limit), or the group is missing, is one of the groups around the container, lies past
+    /// the depth or chunk limits, or its argument for the group is too short to name one. A
+    /// container whose clipped group holds no objects is not counted. The objects of a group left
+    /// out at the chunk limit count only with its container, not by kind. A bitmap or text object
+    /// that names a group to clip, which holds objects or is missing, counts here too: a readable
+    /// one reads as an [`Object::Image`] or [`Object::Text`] without that group, and one that is
+    /// left out counts here as well as by kind in [`LeftOut::bitmaps`] or [`LeftOut::text`].
+    pub emptied_clips: usize,
+}
+
+impl LeftOut {
+    /// The objects counted by kind: every count but [`LeftOut::emptied_clips`].
+    pub fn objects(&self) -> usize {
+        self.text + self.bitmaps + self.linked_groups + self.other
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawing {
     /// In hundreds, as a RIFF file stores it: 300 to 2799. A file of version 1 or 2 stores no
@@ -316,4 +423,7 @@ pub struct Drawing {
     /// Guidelines every page shows, kept outside any layer.
     pub guides: Vec<Guideline>,
     pub warnings: Vec<Warning>,
+    /// How many objects of each kind were left out, and how many clipping containers lost what
+    /// they clip.
+    pub left_out: LeftOut,
 }
