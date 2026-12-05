@@ -97,6 +97,10 @@ pub struct FileDialog {
     /// The label of the file type menu a macOS Save panel with two or more file types shows; `None` shows
     /// [`FORMAT_LABEL`]. Other platforms' dialogs label their menu themselves.
     pub format_label: Option<String>,
+    /// The portal's Save dialog shows `file_name` with its extension instead of the stem: the
+    /// service asks again for a name the document portal did not grant, and only that exact name
+    /// is granted.
+    pub(crate) keeps_extension: bool,
 }
 
 /// The English label of the macOS Save panel's file type menu.
@@ -105,7 +109,7 @@ pub const FORMAT_LABEL: &str = "Format:";
 impl FileDialog {
     /// A dialog of `kind` with nothing else set.
     pub fn new(kind: Kind) -> Self {
-        Self { kind, title: None, filters: Vec::new(), directory: None, file_name: None, format_label: None }
+        Self { kind, title: None, filters: Vec::new(), directory: None, file_name: None, format_label: None, keeps_extension: false }
     }
 
     /// Choose one existing file.

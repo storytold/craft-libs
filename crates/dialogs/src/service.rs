@@ -15,7 +15,9 @@
 //! uppercase extension is lowercased, while an existing file keeps its spelling (`file_dialog.rs:210 lowercased_extension`, `:365 saved_path`); the
 //! steps are separate settings of the [`ExtensionPolicy`]. A name the panel left alone takes the
 //! extension of the file type picked in the panel (`with_chosen_type`): the GTK file chooser keeps
-//! the typed name when another type is picked, and the format follows the extension.
+//! the typed name when another type is picked, and the format follows the extension. In a sandbox
+//! the panel answers a path in the document portal, which places only that exact name in the folder
+//! picked, so a name the policy would change is asked for again in a second Save panel.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -156,6 +158,29 @@ impl Default for ExtensionPolicy {
     }
 }
 
+/// Whether `path` is a file in the document portal's mount (`/run/user/<uid>/doc/<id>/<name>`, or
+/// `/run/flatpak/doc/<id>/<name>` inside a Flatpak sandbox), where a sandboxed app's Save panel
+/// answers point. The portal puts only the name the panel answered into the folder picked in it: a
+/// file written there under another name is written without an error and never reaches that folder.
+pub(crate) fn in_document_portal(path: &Path) -> bool {
+    use std::path::Component;
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return false;
+    }
+    let names: Vec<&str> = parts.map(|c| if let Component::Normal(n) = c { n.to_str().unwrap_or("") } else { "" }).collect();
+    let rest = match names.as_slice() {
+        ["var", rest @ ..] => rest,
+        rest => rest,
+    };
+    let below_doc = match rest {
+        ["run", "user", uid, "doc", below @ ..] if !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) => below,
+        ["run", "flatpak", "doc", below @ ..] => below,
+        _ => return false,
+    };
+    below_doc.len() >= 2 && below_doc.iter().all(|n| !n.is_empty())
+}
+
 /// An extension as compared: without the dot, in lower case.
 pub(crate) fn normal(ext: &str) -> String {
     ext.trim_start_matches('.').to_ascii_lowercase()
@@ -227,6 +252,9 @@ struct Pending {
     awaiting_replace: Option<ReplaceQuestion>,
     /// What a [`Files::save`] writes to the settled path.
     bytes: Option<Vec<u8>>,
+    /// The name the Save panel was opened again with (`ask_again`): its answer is settled against
+    /// this name instead of the request's.
+    asked_name: Option<String>,
 }
 
 /// A Save answer that collides with an existing file after the extension policy: the path the
@@ -717,12 +745,14 @@ impl FilePanels {
     /// the policy and guard, `Unavailable` stays `Unavailable` with the cause, and a `Cancelled` on a
     /// system where the probe found no dialog backend becomes `Unavailable` with the probe's
     /// cause. A Save that needs the replace
-    /// question stays pending and returns the question for the caller to ask. The answer of a
+    /// question stays pending and returns the question for the caller to ask. A native panel's
+    /// Save answer in the document portal whose name the policy would change opens the panel again
+    /// with the settled name (`ask_again`) and stays pending. The answer of a
     /// forgotten pick is dropped. `from_panel` says a native panel answered, not the fallback
     /// chooser, whose Cancel is always the user's, nor a forced answer ([`Files::answer_next`]),
     /// whose Cancel is the caller's.
     fn finish(&mut self, id: PickId, answer: Answer, from_panel: bool) -> Option<ReplaceQuestion> {
-        let Pending { request, forgotten, awaiting_replace, bytes } = lock(&self.inner).pending.remove(&id)?;
+        let Pending { request, forgotten, awaiting_replace, bytes, asked_name } = lock(&self.inner).pending.remove(&id)?;
         if forgotten {
             return None;
         }
@@ -733,10 +763,24 @@ impl FilePanels {
                 if replace { Picked::Saved { path: question.settled, file_type: question.file_type } } else { Picked::Cancelled }
             }
             (Answer::Saved { path, filter }, _) => {
-                let settled = Self::settled_save_path(self.extension_policy, &path, &request, filter);
+                // The name a second panel was opened with is the one its answer left alone or changed.
+                let settled = match asked_name {
+                    Some(name) => {
+                        let asked = PickRequest { file_name: Some(name), ..request.clone() };
+                        Self::settled_save_path(self.extension_policy, &path, &asked, filter)
+                    }
+                    None => Self::settled_save_path(self.extension_policy, &path, &request, filter),
+                };
+                // Only a native panel's answer comes from the portal; a forced answer and the
+                // in-app chooser's are settled as before, without a panel the caller did not ask for.
+                if from_panel && settled != path && in_document_portal(&path) {
+                    self.ask_again(id, request, bytes, &path, &settled);
+                    return None;
+                }
                 if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
-                    lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes });
+                    let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                    lock(&self.inner).pending.insert(id, pending);
                     return Some(question);
                 }
                 Picked::Saved { path: settled, file_type: filter }
@@ -748,7 +792,8 @@ impl FilePanels {
                     let settled = Self::settled_save_path(self.extension_policy, &path, &request, None);
                     if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                         let question = ReplaceQuestion { answered: path, settled, file_type: None };
-                        lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes });
+                        let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                        lock(&self.inner).pending.insert(id, pending);
                         return Some(question);
                     }
                     Picked::Paths(vec![settled])
@@ -766,11 +811,24 @@ impl FilePanels {
         None
     }
 
+    /// Opens the Save panel of pick `id` again, in the folder of the document portal's answer
+    /// `answered`, suggesting the `settled` name with its extension: the portal grants only the name
+    /// its panel answered. The pick stays pending, and the new panel's answer settles it.
+    fn ask_again(&mut self, id: PickId, request: PickRequest, bytes: Option<Vec<u8>>, answered: &Path, settled: &Path) {
+        let mut dialog = self.file_dialog(&request, None);
+        let name = settled.file_name().map(|n| n.to_string_lossy().into_owned());
+        dialog.directory = answered.parent().map(Path::to_path_buf);
+        dialog.file_name = name.clone();
+        dialog.keeps_extension = true;
+        lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: None, bytes, asked_name: name });
+        self.dialogs.ask(dialog, id);
+    }
+
     /// Ends the pick whose replace question has been answered: the settled path on Replace,
     /// `Cancelled` otherwise. A forgotten pick has nothing to settle.
     #[cfg(feature = "ui")]
     fn settle_replace(&mut self, id: PickId, replace: bool) {
-        let Some(Pending { request, forgotten: false, awaiting_replace: Some(question), bytes }) = lock(&self.inner).pending.remove(&id) else {
+        let Some(Pending { request, forgotten: false, awaiting_replace: Some(question), bytes, .. }) = lock(&self.inner).pending.remove(&id) else {
             return;
         };
         let picked = if replace { Picked::Saved { path: question.settled, file_type: question.file_type } } else { Picked::Cancelled };
@@ -809,7 +867,7 @@ impl FileService {
             let mut inner = lock(&self.inner);
             inner.next += 1;
             let id = PickId(inner.next);
-            inner.pending.insert(id, Pending { request: request.clone(), forgotten: false, awaiting_replace: None, bytes });
+            inner.pending.insert(id, Pending { request: request.clone(), forgotten: false, awaiting_replace: None, bytes, asked_name: None });
             id
         };
         // The panels gone (the app is shutting down) leaves the ticket unanswered.
@@ -996,6 +1054,72 @@ pub(crate) mod service_tests {
         let add_only = ExtensionPolicy { lowercase: false, add_suggested: true, picked_type: false };
         assert_eq!(saved_as(&service, &mut panels, add_only), path("/x/Photo.PNG"), "adding does not lowercase");
         assert_eq!(saved_as(&service, &mut panels, add_only), path("/x/Photo.png"));
+    }
+
+    /// The Save dialog of a logged request: its folder, its suggested name, and whether it shows the
+    /// extension.
+    fn save_panel(log: &Log, at: usize) -> (Option<PathBuf>, Option<String>, bool) {
+        match log.borrow().get(at) {
+            Some(Request::File(d)) => (d.directory.clone(), d.file_name.clone(), d.keeps_extension),
+            other => panic!("no Save panel at {at}: {other:?}"),
+        }
+    }
+
+    // The document portal places only the name its panel answered in the picked folder, so a
+    // name the policy would change is asked for again there, extension shown, and the second answer
+    // settles the pick. A look-alike path outside the portal is settled at once.
+    #[trial]
+    fn a_document_portal_answer_is_asked_for_again_instead_of_renamed() {
+        for portal in ["/run/user/1000/doc/a1b2c3d4", "/run/flatpak/doc/a1b2c3d4"] {
+            let folder = PathBuf::from(portal);
+            let (service, mut panels, log) = service_with(vec![
+                Answer::Saved { path: folder.join("poster"), filter: None },
+                Answer::Saved { path: folder.join("poster.png"), filter: None },
+            ]);
+            let id = service.pick(PickRequest::save("export").suggested_extension("png"));
+            panels.pump(NONE);
+            assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: None });
+            assert_eq!(log.borrow().len(), 2, "the Save panel opens again");
+            assert_eq!(save_panel(&log, 1), (Some(folder.clone()), Some("poster.png".into()), true));
+        }
+
+        let folder = PathBuf::from("/run/user/1000/doc/a1b2c3d4");
+        // PDF picked with the PNG name left alone, then PNG picked again in the second panel with its
+        // PDF name left alone: each panel's own name is the one left alone.
+        let saved = |name: &str, filter| Answer::Saved { path: folder.join(name), filter: Some(filter) };
+        let (service, mut panels, log) = service_with(vec![saved("Untitled-1.png", 1), saved("Untitled-1.pdf", 0), Answer::Cancelled]);
+        let id = service.pick(PickRequest::save("export").file_name("Untitled-1.png").filter("PNG", &["png"]).filter("PDF", &["pdf"]));
+        panels.pump(NONE);
+        assert_eq!(save_panel(&log, 1).1.as_deref(), Some("Untitled-1.pdf"), "the picked type's extension");
+        assert_eq!(save_panel(&log, 2).1.as_deref(), Some("Untitled-1.png"));
+        assert_eq!(answered(&service, id), Picked::Cancelled, "Cancel in a later panel ends the pick");
+
+        // A forced answer is settled without opening a panel.
+        let (service, mut panels, log) = service_with(vec![]);
+        assert_eq!(service.answer_next(Picked::Saved { path: folder.join("poster"), file_type: None }), Ok(()));
+        let id = service.pick(PickRequest::save("export").suggested_extension("png"));
+        panels.pump(NONE);
+        assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: None });
+        assert!(log.borrow().is_empty());
+
+        let outside = PathBuf::from("/home/me/run/user/1000/doc/a1b2c3d4");
+        let (service, mut panels, log) = service_with(vec![Answer::Paths(vec![outside.join("poster")])]);
+        let id = service.pick(PickRequest::save("export").suggested_extension("png"));
+        panels.pump(NONE);
+        assert_eq!(answered(&service, id), Picked::Paths(vec![outside.join("poster.png")]));
+        assert_eq!(log.borrow().len(), 1);
+    }
+
+    // Answers in the document portal's mount, by-app folders included, are told from other paths.
+    #[trial]
+    fn document_portal_paths_are_told_from_others() {
+        assert!(in_document_portal(Path::new("/run/user/1000/doc/a1b2/poster.pdf")));
+        assert!(in_document_portal(Path::new("/var/run/user/1000/doc/by-app/org.example.App/a1b2/poster.pdf")));
+        assert!(in_document_portal(Path::new("/run/flatpak/doc/a1b2/poster.pdf")));
+        assert!(!in_document_portal(Path::new("/run/user/1000/doc/poster.pdf")), "a file needs a document folder");
+        assert!(!in_document_portal(Path::new("/run/user/me/doc/a1b2/poster.pdf")), "the user id is a number");
+        assert!(!in_document_portal(Path::new("/home/me/run/user/1000/doc/a1b2/poster.pdf")));
+        assert!(!in_document_portal(Path::new("run/user/1000/doc/a1b2/poster.pdf")));
     }
 
     // A forced answer answers the next pick with no panel, through the same settling: the folder

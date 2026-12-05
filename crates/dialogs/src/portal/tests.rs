@@ -69,3 +69,17 @@ fn an_answer_of_another_shape_is_not_read() {
         assert!(answer_with(uris, None).is_err(), "{shape}");
     }
 }
+
+/// The Save dialog shows the suggested name's stem and starts on its type; a dialog that keeps the
+/// extension (asked again for a name the document portal did not grant) shows the whole name.
+#[trial]
+fn a_save_dialog_shows_the_stem_unless_it_keeps_the_extension() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("PNG", &["png"]), Filter::new("PDF", &["pdf"])];
+    dialog.file_name = Some("poster.pdf".into());
+    let shown = SaveRequest::new(&dialog, String::new());
+    assert_eq!((shown.name.as_deref(), shown.current), (Some("poster"), Some(1)));
+    dialog.keeps_extension = true;
+    let shown = SaveRequest::new(&dialog, String::new());
+    assert_eq!((shown.name.as_deref(), shown.current), (Some("poster.pdf"), Some(1)));
+}
