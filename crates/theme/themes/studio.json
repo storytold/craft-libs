@@ -104,6 +104,7 @@
         "state.match": "#2c2c2c",
         "state.pressed": "#4b4b4b",
         "state.selected": "#333333",
+        "state.stripe": "#212121",
         "state.text_selection": "#2f6bdf",
         "state.text_selection_ink": "#ffffff",
         "status.info.bg": "#202b40",

@@ -147,6 +147,30 @@ fn filmcraft_studio_dark_info_tone_follows_its_blue_accent() {
     }
 }
 
+/// FilmCraft's dark Studio lifts every second row of a striped list on a solid band, as its production lists were
+/// (row 1780): the band shows on a sunken well and on a panel alike, and a hovered or selected band row still stands
+/// out from it.
+#[test]
+fn filmcraft_studio_dark_stripe_is_a_solid_band_between_its_surfaces_and_its_hover() {
+    let theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.studio").unwrap();
+    let app = theme.apps.keys().find(|app| app.as_str() == "filmcraft").unwrap();
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let own = resolve(theme, appearance, Some(app)).tokens;
+    let level = |token: ColorToken| {
+        let [r, g, b, a] = own.color(token).0;
+        (u32::from(r) + u32::from(g) + u32::from(b), a)
+    };
+    let (stripe, alpha) = level(ColorToken::StateStripe);
+    assert_eq!(alpha, level(ColorToken::SurfaceSunken).1, "the band is as solid as the well it lies on");
+    for surface in [ColorToken::SurfaceSunken, ColorToken::SurfacePanel] {
+        assert!(stripe > level(surface).0, "the band is lighter than {surface:?}");
+    }
+    for state in [ColorToken::StateHover, ColorToken::StateSelected] {
+        assert!(level(state).0 > stripe, "{state:?} is lighter than the band");
+    }
+}
+
 /// FilmCraft's own blocks keep its plain sliders' knob round, as its production sliders were; its faders take the tab
 /// cap by asking for it (`SliderThumb::Cap`), so an app shape that made every knob a tab would cap every slider.
 #[test]
