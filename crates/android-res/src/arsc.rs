@@ -238,6 +238,7 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
     }
     match get8(13) {
         Some(1) => q.push("notouch".into()),
+        Some(2) => q.push("stylus".into()),
         Some(3) => q.push("finger".into()),
         _ => {}
     }
@@ -719,6 +720,21 @@ mod tests {
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
         assert_eq!(l, "es-rMX");
+    }
+
+    #[test]
+    fn touchscreen_stylus_is_rendered() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[13] = 2;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "stylus");
+        // Neighbours keep their distinct qualifiers.
+        cfg[13] = 1;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "notouch");
+        cfg[13] = 3;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "finger");
+        cfg[13] = 0;
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "default");
     }
 
     fn le_u16(v: &mut Vec<u8>, x: u16) {
