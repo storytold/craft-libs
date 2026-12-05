@@ -1501,6 +1501,19 @@ fn built_placeholder(spid: u32, kind: u8, build: Option<u8>, paras: &[(&str, u16
     )
 }
 
+/// A subtitle following a title master whose subtitle isn't built isn't built either, though the
+/// main master's body is.
+#[test]
+fn a_subtitle_follows_its_title_master_before_the_main_master() {
+    let master = master_with(&[built_placeholder(1031, 0x02, Some(0x03), &[("B", 0)])]);
+    let title_master = container(rt::SLIDE, 0, &[slide_atom(0, MASTER_ID, 0x7), drawing(None, &[built_placeholder(3002, 0x04, None, &[("S", 0)])])]);
+    let sub = built_placeholder(2050, 0x10, Some(super::anim97::FOLLOW_MASTER), &[("Sub", 0)]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, TITLE_MASTER_ID, 0x7), drawing(None, &[sub])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master, slide, Some(title_master), &[], &[]));
+    assert!(p.slides[0].shapes.iter().any(|sh| sh.ph_type() == Some(PhType::SubTitle)), "{:?}", p.slides[0].shapes);
+    assert_eq!(p.slides[0].animations, []);
+}
+
 /// A placeholder whose build follows the master builds as the master's placeholder does: not at
 /// all when that has no build, by second-level paragraphs when it builds them.
 #[test]
