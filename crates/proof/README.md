@@ -16,6 +16,7 @@ craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "<commit>
 | English (en-US, en-CA, en-AU, en-GB and the British-spelling Englishes such as en-NZ) | SCOWL 2026 Hunspell dictionary per English + `en-extra.txt`, dialect policy (`en-variants.txt`); a dictionaries-folder English first; without SCOWL the installed Hunspell English, else the built-in Moby list ([below](#english-is-always-checked)) | yes | Moby list, our patterns, heuristic |
 | Polish, Portuguese (pt-BR; pt-PT and the regions that write like Portugal, such as pt-AO and pt-MZ, read `pt_PT`), Italian | the installed Hunspell dictionary | yes | TeX patterns (embedded, or a Language pack) |
 | Croatian, Turkish, Russian, Czech, Indonesian, Spanish (es, es-MX, es-419, es-UY) | the installed Hunspell dictionary (Russian also `ru-extra.txt`) | yes | Turkish and Russian rules; English fallback otherwise |
+| Romanian (ro, ro-RO, ro-MD) | the installed Hunspell `ro_RO` (or `ro_MD`); cedilla ş/ţ read as ș/ț, hyphenated forms (`într-o`, `s-a`) part by part | yes | a `ro` Language pack, else the English fallback |
 | French (fr-FR, fr-CA and other French pack locales) | the installed Language pack or Hunspell dictionary; dictionary-driven elisions and accent-oriented suggestions | conservative typography and basic checks, with Quebec punctuation spacing in fr-CA | the Language pack (generic fr fallback) |
 | German | — | — | TeX patterns (embedded, or a Language pack) |
 | Bulgarian | — | — | syllable rules |
@@ -224,6 +225,9 @@ CRAFT_PROOF_EMBED=en CRAFT_I18N_DIR=/abs/path/craft-i18n cargo test -p craft-pro
 cargo test -p craft-proof   # without Language data
 cargo check -p craft-proof --target wasm32-unknown-unknown
 ```
+
+Romanian against a real dictionary (optional; no dictionary data is committed):
+`CRAFT_ROMANIAN_TEST_DICT=/absolute/dictionaries cargo test -p craft-proof --test romanian_dictionary -- --ignored`.
 
 CI: `.github/workflows/proof.yml`.
 
