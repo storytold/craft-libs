@@ -71,6 +71,26 @@ pub struct ValueDrag {
     fine: f64,
     coarse: Option<f64>,
     modifiers: DragModifiers,
+    accelerates: bool,
+}
+
+/// The pointer speed, in points per second, up to which an accelerated drag moves at its normal rate.
+const ACCEL_FLOOR: f64 = 300.0;
+
+/// The pointer speed, in points per second, at which an accelerated drag reaches its cap.
+const ACCEL_CEILING: f64 = 1500.0;
+
+/// The most an accelerated drag multiplies its rate by.
+const ACCEL_CAP: f64 = 4.0;
+
+/// The factor a drag whose pointer moves at `speed` points per second multiplies its rate by: 1 up to 300, rising
+/// linearly to 4 at 1500 and staying there. A speed that is not finite and positive gives 1.
+pub fn acceleration_factor(speed: f64) -> f64 {
+    if !(speed.is_finite() && speed > ACCEL_FLOOR) {
+        return 1.0;
+    }
+    let along = ((speed - ACCEL_FLOOR) / (ACCEL_CEILING - ACCEL_FLOOR)).min(1.0);
+    1.0 + (ACCEL_CAP - 1.0) * along
 }
 
 /// The factor Alt (Option) applies to travel when a drag sets none.
@@ -96,6 +116,7 @@ impl ValueDrag {
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
+            accelerates: false,
         }
     }
 
@@ -110,6 +131,7 @@ impl ValueDrag {
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
+            accelerates: false,
         }
     }
 
@@ -149,6 +171,18 @@ impl ValueDrag {
     pub const fn hide_cursor(mut self, on: bool) -> Self {
         self.hide_cursor = on;
         self
+    }
+
+    /// Opts a relative drag in to velocity acceleration ([`DragAccel`], [`ValueDrag::value_accelerated`]): travel counts
+    /// for more the faster the pointer moves. Off by default; an absolute drag ignores it.
+    pub const fn accelerate(mut self, on: bool) -> Self {
+        self.accelerates = on;
+        self
+    }
+
+    /// Whether the drag accelerates with the pointer's speed.
+    pub const fn accelerates(&self) -> bool {
+        self.accelerates && matches!(self.mapping, Mapping::Relative { .. })
     }
 
     /// Whether the pointer warps at a window edge.
@@ -193,6 +227,12 @@ impl ValueDrag {
     /// [`ValueDrag::value`] for a pointer that warped by `shift` in total ([`DragWarp::shift`]): the pointer
     /// counts as where it would be without the warps, so the value stays continuous across them.
     pub fn value_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64> {
+        Some(self.fit(self.raw_shifted(start, press, rtl, shift)?))
+    }
+
+    /// [`ValueDrag::value_shifted`] before the value is kept in the range: an accelerating drag adds its bonus to
+    /// this, so the one `fit` at the end can still reach either bound.
+    fn raw_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64> {
         let (origin, pos) = match press.phase {
             PressPhase::DragStart { start, pos } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } => {
                 (start.origin, pos)
@@ -223,7 +263,50 @@ impl ValueDrag {
                 start + travel * rate * fine
             }
         };
-        Some(self.fit(raw))
+        Some(raw)
+    }
+
+    /// [`ValueDrag::value_shifted`] for a drag that accelerates: `accel` follows the pointer's speed from pass to pass
+    /// and `time` is this pass's time in seconds. The factor applies on top of the Alt and Shift factors, and not on
+    /// the first pass, which has no speed yet. A drag that does not accelerate gives what `value_shifted` gives.
+    pub fn value_accelerated(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2, accel: &mut DragAccel, time: f64) -> Option<f64> {
+        let base = self.value_shifted(start, press, rtl, shift)?;
+        let Mapping::Relative { rate } = &self.mapping else { return Some(base) };
+        if !self.accelerates {
+            return Some(base);
+        }
+        // The bonus goes on the unclamped value and `fit` runs once, on the total: adding it to the clamped base
+        // would lose any travel past a bound, so the scrub could never reach that bound while a bonus stood.
+        let raw = self.raw_shifted(start, press, rtl, shift)?;
+        let pos = match press.phase {
+            PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => pos - shift,
+            _ => return None,
+        };
+        let along = f64::from(self.along(pos));
+        match accel.last {
+            None => accel.last = Some((along, time)),
+            // A second pass in the same instant has no speed; its travel counts with the next pass.
+            Some((last_along, last_time)) if time > last_time => {
+                let sign = if self.axis == Axis::Y || rtl { -1.0 } else { 1.0 };
+                let travel = (along - last_along) * sign;
+                let factor = acceleration_factor((along - last_along).abs() / (time - last_time));
+                accel.bonus += travel * rate * self.modifier_factor(press) * (factor - 1.0);
+                accel.last = Some((along, time));
+            }
+            Some(_) => {}
+        }
+        Some(self.fit(raw + accel.bonus))
+    }
+
+    /// The factor the held modifiers apply to travel.
+    fn modifier_factor(&self, press: &PressState) -> f64 {
+        if self.modifiers.fine.is_some_and(|binding| binding.held(press)) {
+            self.fine
+        } else if self.modifiers.coarse.is_some_and(|binding| binding.held(press)) {
+            self.coarse.unwrap_or(1.0)
+        } else {
+            1.0
+        }
     }
 
     /// The value at `pos` on an absolute drag's track, in the range: what a press there sets. `None` for a relative
@@ -300,6 +383,13 @@ impl DragWarp {
     }
 }
 
+/// What an accelerating drag remembers between passes: the pointer's last sample and the value its speed has added.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DragAccel {
+    last: Option<(f64, f64)>,
+    bonus: f64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +453,79 @@ mod tests {
         assert_eq!(at(&mut warp, landed + Vec2::new(10.0, 0.0)), Some(209.0));
         assert_eq!(scrub.warp_by(pos2(250.0, 100.0), bounds), None, "no warp away from the edges");
         assert_eq!(ValueDrag::relative(1.0, 0.0..=1.0).warp_by(edge, bounds), None, "a drag that does not warp stays put");
+    }
+
+    #[test]
+    fn acceleration_factor_is_flat_then_linear_then_capped() {
+        assert_eq!(acceleration_factor(0.0), 1.0);
+        assert_eq!(acceleration_factor(300.0), 1.0);
+        assert_eq!(acceleration_factor(900.0), 2.5);
+        assert_eq!(acceleration_factor(1500.0), 4.0);
+        assert_eq!(acceleration_factor(9000.0), 4.0);
+        assert_eq!(acceleration_factor(f64::NAN), 1.0);
+        assert!(acceleration_factor(600.0) < acceleration_factor(700.0));
+    }
+
+    /// The value after a drag from x = 0 that is at `at` points at each `(x, time)` sample.
+    fn accelerated(scrub: &ValueDrag, mods: Mods, samples: &[(f32, f64)]) -> f64 {
+        let mut accel = DragAccel::default();
+        let mut value = 0.0;
+        for &(x, time) in samples {
+            let press = drag(pos2(0.0, 0.0), pos2(x, 0.0), mods);
+            value = scrub.value_accelerated(0.0, &press, false, Vec2::ZERO, &mut accel, time).expect("a drag gives a value");
+        }
+        value
+    }
+
+    #[test]
+    fn acceleration_changes_a_fast_drag_only_when_on_and_not_on_the_first_pass() {
+        let off = ValueDrag::relative(1.0, -10000.0..=10000.0);
+        let on = off.clone().accelerate(true);
+        // 10 points per pass at 100 passes a second is 1000 points a second: 1 + 3 * 700 / 1200 = 2.75.
+        let fast = [(10.0, 0.0), (20.0, 0.01)];
+        assert_eq!(accelerated(&off, Mods::NONE, &fast), 20.0);
+        assert_eq!(accelerated(&on, Mods::NONE, &fast), 10.0 + 10.0 * 2.75, "the first pass has no speed; the second is accelerated");
+        let slow = [(10.0, 0.0), (20.0, 0.1)];
+        assert_eq!(accelerated(&on, Mods::NONE, &slow), 20.0, "100 points a second is below the floor");
+        assert_eq!(accelerated(&on, Mods::NONE, &[(10.0, 0.0)]), 10.0, "one pass alone is not accelerated");
+    }
+
+    #[test]
+    fn acceleration_stacks_on_the_modifier_factors() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).coarse(10.0).accelerate(true);
+        let fast = [(10.0, 0.0), (20.0, 0.01)];
+        let plain = accelerated(&on, Mods::NONE, &fast);
+        let coarse = accelerated(&on, Mods::SHIFT, &fast);
+        let fine = accelerated(&on, Mods::ALT, &fast);
+        assert_eq!(coarse, 10.0 * plain, "Shift scales the accelerated travel");
+        assert!((fine - 0.1 * plain).abs() < 1e-9, "Alt scales the accelerated travel");
+    }
+
+    #[test]
+    fn acceleration_follows_the_drag_back() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).accelerate(true);
+        let value = accelerated(&on, Mods::NONE, &[(0.0, 0.0), (100.0, 0.05), (0.0, 10.0)]);
+        assert!(value > 0.0, "the way out was fast and the way back slow, so the drag ends past where it began");
+        let left = accelerated(&on, Mods::NONE, &[(0.0, 0.0), (-100.0, 0.05)]);
+        assert!(left < -100.0, "leftward travel is accelerated too");
+    }
+
+    #[test]
+    fn acceleration_can_still_reach_either_bound() {
+        let on = ValueDrag::relative(1.0, 0.0..=100.0).accelerate(true);
+        let from = |scrub: &ValueDrag, samples: &[(f32, f64)]| {
+            let mut accel = DragAccel::default();
+            let mut value = 0.0;
+            for &(x, time) in samples {
+                let press = drag(pos2(0.0, 0.0), pos2(x, 0.0), Mods::NONE);
+                value = scrub.value_accelerated(50.0, &press, false, Vec2::ZERO, &mut accel, time).expect("a drag gives a value");
+            }
+            value
+        };
+        // A fast pass right earns a +60 bonus; a long slow pass left must still reach 0, not stop at the bonus.
+        assert_eq!(from(&on, &[(0.0, 0.0), (20.0, 0.01), (-200.0, 2.01)]), 0.0);
+        // And the mirror image: a -60 bonus must not keep a long slow pass right from reaching 100.
+        assert_eq!(from(&on, &[(0.0, 0.0), (-20.0, 0.01), (200.0, 2.01)]), 100.0);
     }
 
     #[test]
