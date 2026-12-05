@@ -13,6 +13,8 @@ workspace = true
 
 [features]
 default = []
+# Bounded asynchronous output capture on native Unix and Windows.
+process-capture = ["dep:futures-lite", "dep:async-io", "dep:async-process"]
 # `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
 appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
 # `browser`: downloads, and the file picker and save through `rfd`.
@@ -47,12 +49,16 @@ serde_json = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 
-[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
-zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+# The same optional dependencies serve the Unix appearance fallback and explicit native capture.
+# Appearance also activates these on Windows/macOS; defaults do not enable these dependencies.
+[target.'cfg(all(not(target_arch = "wasm32"), any(unix, windows)))'.dependencies]
 futures-lite = { version = "2", optional = true }
-async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
 async-process = { version = "2", optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+async-channel = { version = "2", optional = true }
 x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
 
 # Wayland's offer list; the version arboard (feature `wayland-data-control`) already locks.
