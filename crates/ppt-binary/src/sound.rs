@@ -42,8 +42,8 @@ pub(crate) struct Library<'a> {
 impl<'a> Library<'a> {
     pub fn new(document: &Rec<'a>) -> Self {
         let mut by_id = HashMap::new();
-        let sounds = document.child(SOUND_COLLECTION).into_iter().flat_map(|c| c.children_of(SOUND).collect::<Vec<_>>());
-        for s in sounds.take(MAX_SOUNDS) {
+        let sounds = document.child(SOUND_COLLECTION).into_iter().flat_map(|c| c.children_of(SOUND).take(MAX_SOUNDS).collect::<Vec<_>>());
+        for s in sounds {
             let id = s.children().find(|r| r.kind == rt::CSTRING && r.instance == 2).and_then(|r| text(&r).trim().parse::<u32>().ok());
             // The first sound with an id wins.
             if let Some(id) = id.filter(|&id| id != 0) {
