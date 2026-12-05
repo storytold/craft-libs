@@ -66,6 +66,27 @@ fn adam7_compressions() {
 }
 
 #[test]
+fn png_from_borrowed_rgba8_matches_encoding_an_image() {
+    let img = synth(37, 23, ChannelLayout::Rgba, SampleType::U8, 9042, 0.5);
+    for interlace in [false, true] {
+        let opts = EncodeOptions { png_interlaced: interlace, ..Default::default() };
+        let borrowed = encode_png_rgba8(img.width(), img.height(), img.data(), &opts).unwrap();
+        assert_eq!(borrowed, encode(&img, Format::Png, &opts).unwrap(), "interlaced {interlace}");
+        assert_eq!(decode(&borrowed).unwrap().data(), img.data());
+    }
+}
+
+#[test]
+fn png_from_borrowed_rgba8_rejects_a_buffer_of_the_wrong_size() {
+    let pixels = [0u8; 4 * 4 * 4];
+    let opts = EncodeOptions::default();
+    for (w, h, data) in [(4, 4, &pixels[..pixels.len() - 1]), (4, 3, &pixels[..]), (0, 4, &[][..])] {
+        let result = encode_png_rgba8(w, h, data, &opts);
+        assert!(matches!(result, Err(CodecError::InvalidImage(_))), "{w}x{h} with {} bytes: {result:?}", data.len());
+    }
+}
+
+#[test]
 fn png_palette_and_low_bit_depth_expand() {
     // Build a 2-bit gray PNG and a palette PNG with tRNS using the png crate.
     let mut out = Vec::new();
@@ -103,6 +124,18 @@ fn jpeg_grayscale_decodes_as_gray() {
     let back = decode(&encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap()).unwrap();
     assert_eq!(back.layout(), ChannelLayout::Gray);
     assert!(psnr(&img, &back) > 35.0);
+}
+
+#[test]
+fn jpeg_roundtrip_preserves_inch_density_and_single_exif_prefix() {
+    let mut img = synth(40, 30, ChannelLayout::Rgb, SampleType::U8, 2, 0.02);
+    img.meta.dpi = Some((300.0, 240.0));
+    img.meta.exif = Some(b"II*\0\x08\0\0\0\0\0\0\0\0\0\0".to_vec());
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    assert_eq!(bytes.windows(6).filter(|w| *w == b"Exif\0\0").count(), 1);
+    let back = decode(&bytes).unwrap();
+    assert_eq!(back.meta.dpi, Some((300.0, 240.0)));
+    assert_eq!(back.meta.exif.as_deref(), img.meta.exif.as_deref());
 }
 
 #[test]
@@ -196,6 +229,7 @@ fn png_output_matches_oracle_all_layouts() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_output_matches_oracle() {
     for l in [ChannelLayout::Gray, ChannelLayout::Rgb, ChannelLayout::Rgba] {
         for s in [SampleType::U8, SampleType::U16] {
@@ -208,6 +242,7 @@ fn tiff_output_matches_oracle() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_f32_output_matches_oracle() {
     let img = test_image(ChannelLayout::Rgba, SampleType::F32);
     let b = encode(&img, Format::Tiff, &EncodeOptions { tiff_compression: TiffCompression::None, ..Default::default() }).unwrap();
@@ -490,37 +525,103 @@ fn png_rows_fail_like_decode_on_damaged_files() {
 }
 
 // ---------------------------------------------------------------------------
-// PngSuite corpus (repo-root corpus/pngsuite/*.png; feature `corpus`, fetched by
-// `cargo xtask corpus --all`; missing = failure)
+// PngSuite corpus (repo-root corpus/pngsuite/; feature `corpus`). The tests read the PNGs that
+// tests/it/common/pngsuite.tsv lists, each checked against its SHA-256 first; a missing or changed
+// listed file fails the test, and an unlisted file is not read.
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "corpus")]
 #[test]
-fn pngsuite_corpus_matches_oracle() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/pngsuite");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        panic!("{} is missing: run `cargo xtask corpus --all`", dir.display());
-    };
+fn feature_config_pngsuite_corpus_matches_oracle() {
     let mut checked = 0;
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("png") {
-            continue;
-        }
-        let bytes = std::fs::read(&p).unwrap();
+    for (name, bytes) in common::pngsuite::pngs() {
         let oracle = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png);
         let ours = decode(&bytes);
         match (ours, oracle) {
             (Ok(a), Ok(b)) => {
-                assert_eq!(a.to_rgba16(), b.into_rgba16().into_raw(), "{}", p.display());
+                assert_eq!(a.to_rgba16(), b.into_rgba16().into_raw(), "{name}");
                 checked += 1;
             }
-            (Err(e), Ok(_)) => panic!("{}: we failed but oracle decoded: {e}", p.display()),
+            (Err(e), Ok(_)) => panic!("{name}: we failed but oracle decoded: {e}"),
             _ => {}
         }
     }
     eprintln!("pngsuite: {checked} files compared");
-    assert!(checked > 100, "{}: only {checked} PNGs compared: run `cargo xtask corpus --all`", dir.display());
+    assert!(checked > 100, "only {checked} PNGs compared");
+}
+
+/// The pinned list names the 178 files of the 2017 archive and `LICENSE`, a copy of the archive's
+/// `PngSuite.LICENSE` with the same SHA-256: 179 names, 176 of them PNGs, every name once.
+#[test]
+fn pngsuite_manifest_lists_the_whole_suite() {
+    use common::pngsuite::{MANIFEST, parse};
+    let rows = parse(MANIFEST).unwrap();
+    assert_eq!(rows.len(), 179);
+    assert_eq!(rows.keys().filter(|n| n.ends_with(".png")).count(), 176);
+    assert_eq!(rows["LICENSE"], rows["PngSuite.LICENSE"]);
+    for name in ["PngSuite.README", "PngSuite.png", "basn0g01.png", "xs7n0g01.png", "z09n2c08.png"] {
+        assert!(rows.contains_key(name), "{name}");
+    }
+    assert_eq!(MANIFEST.lines().filter(|l| l.starts_with('#')).count(), 7);
+}
+
+/// A row with a bad digest, a path, a hidden name or a repeated name is refused, and so is a list
+/// with no rows. Extra columns, blank lines and comments are accepted.
+#[test]
+fn pngsuite_manifest_refuses_bad_rows() {
+    use common::pngsuite::parse;
+    let d = "a".repeat(64);
+    assert_eq!(parse(&format!("# note\n\n{d}\tx.png\tCC0-1.0\thttps://example.com/x.png\n")).unwrap().len(), 1);
+    for bad in [
+        format!("{d}\tx.png\n{d}\tx.png\n"),
+        format!("{d}\t../x.png\n"),
+        format!("{d}\tdir/x.png\n"),
+        format!("{d}\tdir\\x.png\n"),
+        format!("{d}\t.x.png\n"),
+        format!("{d}\t\n"),
+        format!("{d}  x.png\n"),
+        format!("{}\tx.png\n", "a".repeat(63)),
+        format!("{}\tx.png\n", "A".repeat(64)),
+        format!("{}\tx.png\n", "g".repeat(64)),
+        "# only a comment\n".to_string(),
+        String::new(),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad:?}");
+    }
+}
+
+/// The corpus reader returns every listed PNG with its bytes and nothing else: an unlisted PNG in
+/// the folder is not read, and a listed PNG that is missing, changed or not a regular file fails.
+#[test]
+fn pngsuite_reader_takes_only_listed_files_that_match() {
+    use common::pngsuite::{pinned_pngs, sha256_hex};
+    let dir = std::env::temp_dir().join(format!("craft-image-codecs-pngsuite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = encode(&synth(5, 4, ChannelLayout::Rgb, SampleType::U8, 1, 0.5), Format::Png, &EncodeOptions::default()).unwrap();
+    let b = encode(&synth(3, 7, ChannelLayout::Gray, SampleType::U16, 2, 0.5), Format::Png, &EncodeOptions::default()).unwrap();
+    std::fs::write(dir.join("a.png"), &a).unwrap();
+    std::fs::write(dir.join("b.png"), &b).unwrap();
+    std::fs::write(dir.join("unlisted.png"), &a).unwrap();
+    let manifest = format!("# test\n{}\ta.png\n{}\tb.png\n{}\tnotes.txt\n", sha256_hex(&a), sha256_hex(&b), "0".repeat(64));
+
+    let got = pinned_pngs(&dir, &manifest).unwrap();
+    assert_eq!(got, vec![("a.png".to_string(), a.clone()), ("b.png".to_string(), b.clone())]);
+
+    let mut changed = b.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    std::fs::write(dir.join("b.png"), &changed).unwrap();
+    let err = pinned_pngs(&dir, &manifest).unwrap_err();
+    assert!(err.contains("b.png") && err.contains("does not match"), "{err}");
+    std::fs::write(dir.join("b.png"), &b).unwrap();
+
+    std::fs::remove_file(dir.join("a.png")).unwrap();
+    assert!(pinned_pngs(&dir, &manifest).unwrap_err().contains("a.png"));
+    std::fs::create_dir(dir.join("a.png")).unwrap();
+    assert!(pinned_pngs(&dir, &manifest).unwrap_err().contains("regular file"));
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The preflight charges the decoded layout's bytes per pixel: a 1000×1000 Gray8 PNG (1 MB) fits a
@@ -538,41 +639,23 @@ fn png_preflight_uses_the_output_layout() {
 
 #[cfg(feature = "corpus")]
 #[test]
-fn png_rows_equal_decode_on_the_pngsuite_corpus() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/pngsuite");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        panic!("{} is missing: run `cargo xtask corpus --all`", dir.display());
-    };
+fn feature_config_png_rows_equal_decode_on_the_pngsuite_corpus() {
     let mut checked = 0;
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("png") {
-            continue;
-        }
-        let bytes = std::fs::read(&p).unwrap();
-        assert_steps_equal_decode(&bytes, &p.display().to_string());
+    for (name, bytes) in common::pngsuite::pngs() {
+        assert_steps_equal_decode(&bytes, &name);
         checked += 1;
     }
-    assert!(checked > 100, "{}: only {checked} PNGs compared: run `cargo xtask corpus --all`", dir.display());
+    assert!(checked > 100, "only {checked} PNGs compared");
 }
 
 /// Row-by-row decoding gives `decode`'s pixels and metadata for every PngSuite file it takes (all
 /// but the interlaced ones), and fails where `decode` fails.
 #[cfg(feature = "corpus")]
 #[test]
-fn pngsuite_corpus_rows_match_the_whole_decode() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/pngsuite");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        panic!("{} is missing: run `cargo xtask corpus --all`", dir.display());
-    };
+fn feature_config_pngsuite_corpus_rows_match_the_whole_decode() {
     let opts = DecodeOptions { keep_orientation: true, ..Default::default() };
     let (mut streamed, mut refused, mut skipped) = (0, 0, 0);
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("png") {
-            continue;
-        }
-        let bytes = std::fs::read(&p).unwrap();
+    for (name, bytes) in common::pngsuite::pngs() {
         // The importer only streams files `detect` takes for PNG.
         if detect(&bytes) != Some(Format::Png) {
             skipped += 1;
@@ -596,24 +679,23 @@ fn pngsuite_corpus_rows_match_the_whole_decode() {
         match (whole, rows) {
             (Ok(img), Ok(Some(x))) => {
                 let h = header.unwrap();
-                assert_eq!((img.width(), img.height(), img.layout(), img.sample_type()), (h.width, h.height, h.layout, h.sample), "{}", p.display());
-                assert!(img.data() == data, "{}: pixels", p.display());
+                assert_eq!((img.width(), img.height(), img.layout(), img.sample_type()), (h.width, h.height, h.layout, h.sample), "{name}");
+                assert!(img.data() == data, "{name}: pixels");
                 assert_eq!(
                     (&img.icc, &img.meta.exif, &img.meta.text, &img.meta.xmp, &img.warnings),
                     (&x.icc, &x.meta.exif, &x.meta.text, &x.meta.xmp, &x.warnings),
-                    "{}",
-                    p.display()
+                    "{name}"
                 );
-                assert_eq!(img.meta.dpi, x.meta.dpi, "{}", p.display());
+                assert_eq!(img.meta.dpi, x.meta.dpi, "{name}");
                 streamed += 1;
             }
             (Ok(_), Ok(None)) => refused += 1,
-            (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{}", p.display()),
-            (a, b) => panic!("{}: whole {:?}, rows {:?}", p.display(), a.map(|_| ()), b.map(|r| r.map(|_| ()))),
+            (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{name}"),
+            (a, b) => panic!("{name}: whole {:?}, rows {:?}", a.map(|_| ()), b.map(|r| r.map(|_| ()))),
         }
     }
     eprintln!("pngsuite: {streamed} streamed, {refused} refused (interlaced), {skipped} skipped (not detected as PNG)");
-    assert!(streamed > 100, "only {streamed} PNGs streamed: run `cargo xtask corpus --all`");
+    assert!(streamed > 100, "only {streamed} PNGs streamed");
 }
 
 /// Streaming a PNG's rows a group at a time gives the pixels and metadata `decode` gives, holds
