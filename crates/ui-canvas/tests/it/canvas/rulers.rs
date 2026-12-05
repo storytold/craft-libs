@@ -570,12 +570,18 @@ use craft_ui::canvas::RulerPart;
 /// click asked for: the rulers' context part and whether the tool was asked.
 type Asked = Rc<RefCell<(Option<RulerPart>, bool)>>;
 
-fn rulers_over_a_tool(make: fn(Rulers<'_>) -> Rulers<'_>) -> (Fixture, Rect, Asked) {
+/// A component to watch, and whether it has made a context request since the watch began: one it leaves for the
+/// containers around it to read.
+type Watched = Rc<(Cell<Option<egui::Id>>, Cell<bool>)>;
+
+fn rulers_over_a_tool(make: fn(Rulers<'_>) -> Rulers<'_>) -> (Fixture, Rect, Asked, Watched) {
     use craft_ui::canvas::{ToolHost, tool_pass};
     const UNITS: [UnitKind; 2] = [UnitKind::Pixels, UnitKind::Inches];
     let zero = Rc::new(RefCell::new(Point::ZERO));
     let asked: Asked = Rc::new(RefCell::new((None, false)));
     let (shown_zero, seen) = (Rc::clone(&zero), Rc::clone(&asked));
+    let watched: Watched = Rc::new((Cell::new(None), Cell::new(false)));
+    let watch = Rc::clone(&watched);
     let room = Rc::new(Cell::new(Rect::NOTHING));
     let shown_room = Rc::clone(&room);
     let tool = RefCell::new(Overpaint);
@@ -594,10 +600,13 @@ fn rulers_over_a_tool(make: fn(Rulers<'_>) -> Rulers<'_>) -> (Fixture, Rect, Ask
         let mut seen = seen.borrow_mut();
         seen.0 = seen.0.or(canvas.output.rulers.as_ref().and_then(|rulers| rulers.context));
         seen.1 |= host_asked;
+        if let Some(id) = watch.0.get() {
+            watch.1.set(watch.1.get() || craft_ui::testing::focus::context_request(ui.ctx(), id).is_some());
+        }
     });
     fixture.room(Vec2::new(500.0, 400.0)).settle();
     let rect = room.get();
-    (fixture, rect, asked)
+    (fixture, rect, asked, watched)
 }
 
 /// Right-clicks at `at` and reports what it asked for and whether the units menu opened.
@@ -612,21 +621,51 @@ fn right_click_at(fixture: &mut Fixture, asked: &Asked, at: Pos2) -> ((Option<Ru
     (*asked.borrow(), opened)
 }
 
-/// With the corner's menu off, a right click on the corner opens nothing and reaches nothing beneath it, while a right
+/// With the corner's menu off, a right click on the corner opens nothing and reaches nothing beneath it, and the Menu
+/// key or Shift+F10 on the focused corner opens nothing and asks nothing of the containers around it, while a right
 /// click on either strip still opens the units menu.
 #[trial]
 fn without_the_corner_menu_a_right_click_on_the_corner_opens_nothing() {
-    let (mut fixture, canvas, asked) = rulers_over_a_tool(|rulers| rulers.corner_menu(false));
+    let (mut fixture, canvas, asked, watched) = rulers_over_a_tool(|rulers| rulers.corner_menu(false));
     let corner = canvas.min + Vec2::splat(4.0);
     assert_eq!(right_click_at(&mut fixture, &asked, corner), ((None, false), false), "the corner opens no menu and the tool is not asked");
     let top = egui::pos2(canvas.center().x, canvas.min.y + 4.0);
     assert_eq!(right_click_at(&mut fixture, &asked, top), ((Some(RulerPart::Horizontal), false), true), "the top strip keeps its menu");
     let left = egui::pos2(canvas.min.x + 4.0, canvas.center().y);
     assert_eq!(right_click_at(&mut fixture, &asked, left), ((Some(RulerPart::Vertical), false), true), "the left strip keeps its menu");
+    for (key, mods) in [(egui::Key::F10, egui::Modifiers::SHIFT), (egui::Key::Menu, egui::Modifiers::NONE)] {
+        let keyed = menu_key_on_corner(&mut fixture, &asked, &watched, corner, key, mods);
+        assert_eq!(keyed, ((None, false), false, false), "{key:?} on the corner opens nothing and leaves no request");
+    }
 
-    let (mut fixture, canvas, asked) = rulers_over_a_tool(|rulers| rulers);
+    let (mut fixture, canvas, asked, watched) = rulers_over_a_tool(|rulers| rulers);
     let corner = canvas.min + Vec2::splat(4.0);
     assert_eq!(right_click_at(&mut fixture, &asked, corner), ((Some(RulerPart::Corner), false), true), "by default the corner opens the menu");
+    let keyed = menu_key_on_corner(&mut fixture, &asked, &watched, corner, egui::Key::F10, egui::Modifiers::SHIFT);
+    assert_eq!(keyed, ((Some(RulerPart::Corner), false), true, false), "by default Shift+F10 on the corner opens the menu");
+}
+
+/// Focuses the rulers' corner at `corner` with a click, presses `key` with `mods`, and reports what it asked for,
+/// whether the units menu opened, and whether the rulers left a context request for the containers around them.
+fn menu_key_on_corner(
+    fixture: &mut Fixture,
+    asked: &Asked,
+    watched: &Watched,
+    corner: Pos2,
+    key: egui::Key,
+    mods: egui::Modifiers,
+) -> ((Option<RulerPart>, bool), bool, bool) {
+    fixture.click_at(corner).settle();
+    let (rulers, part) = fixture.focused_stop().expect("the click focuses the corner");
+    assert!(part.is_some(), "the click focuses the corner, a part of the rulers");
+    *asked.borrow_mut() = (None, false);
+    watched.0.set(Some(rulers));
+    watched.1.set(false);
+    fixture.key(key, mods).settle();
+    watched.0.set(None);
+    let opened = fixture.by_label("Reset Zero Point").is_some();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    (*asked.borrow(), opened, watched.1.get())
 }
 
 /// The pointer a hover at `at` settles on.
@@ -640,8 +679,8 @@ fn pointer_at(fixture: &mut Fixture, at: Pos2) -> Option<craft_behavior::Cursor>
 /// shows its own pointer.
 #[trial]
 fn the_arrow_pointer_stays_the_default_arrow_over_the_strips_and_the_corner() {
-    let (mut plain, canvas, _) = rulers_over_a_tool(|rulers| rulers.arrow_pointer(true));
-    let (mut shaped, _, _) = rulers_over_a_tool(|rulers| rulers);
+    let (mut plain, canvas, ..) = rulers_over_a_tool(|rulers| rulers.arrow_pointer(true));
+    let (mut shaped, ..) = rulers_over_a_tool(|rulers| rulers);
     let spots = [
         ("the corner", canvas.min + Vec2::splat(4.0)),
         ("the top strip", egui::pos2(canvas.center().x, canvas.min.y + 4.0)),
