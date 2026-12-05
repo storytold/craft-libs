@@ -38,6 +38,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
 
+### mesh-ops
+
+- `Mesh::map_material_uvs` and `Mesh::map_material_uvs_with` now return `Result<()>` instead of `()`,
+  and callers must handle or propagate it; ignoring it is an `unused_must_use` warning. Before, they
+  never failed: an invalid mesh, a material that shares triangles with another material or a map
+  that returned a NaN UV was remapped anyway and could leave the mesh broken. Now they return
+  `GeomError::Invalid` and leave the mesh unchanged when `Mesh::validate` fails, `m` is not a
+  material of the mesh, a submesh starts or ends inside a triangle, another material also lists
+  one of the material's triangles, the remap could push a vertex index past `u32`, or the map
+  returns a non-finite UV. To migrate, add `?` (or handle the error) at each call; no crate in
+  this repository outside mesh-ops calls either function.
+- After a remap, the tangents of the material's vertices are computed again from the new UVs, so
+  a map that turns or mirrors the UVs no longer leaves tangents along the old U axis. A map that
+  leaves every UV as it was keeps the stored tangents, and other materials keep theirs. Where a
+  mirrored UV needs a split vertex, the copy is appended to the mesh, so the vertex count can grow
+  by more than the shared vertices the remap already duplicated.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

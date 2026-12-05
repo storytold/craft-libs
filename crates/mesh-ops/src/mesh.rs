@@ -712,6 +712,8 @@ impl Mesh {
         if m >= self.materials.len().max(1) {
             return Err(GeomError::Invalid(format!("material {m} is out of range")));
         }
+        // This whole-triangle check and the shared-triangle check below duplicate what
+        // https://github.com/storytold/craft-libs/pull/3663 adds to `Mesh::validate`; drop both once it lands.
         if self.submeshes.iter().any(|s| !s.start.is_multiple_of(3) || !s.count.is_multiple_of(3)) {
             return Err(GeomError::Invalid("UV remap needs submeshes that start and end on triangles".into()));
         }
