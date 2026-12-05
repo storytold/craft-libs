@@ -2,6 +2,7 @@
 //! only the value from before the last drag or arrow step (storytold/photocraft#19645).
 
 use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers, Vec2};
@@ -176,4 +177,22 @@ fn escape_puts_back_the_value_the_step_started_from() {
     escape(&mut fixture);
     assert!(!slider_open(&fixture), "Escape closed the slider");
     assert_eq!(value.get(), Some(60.0), "Escape put back the number the step started from");
+}
+
+/// A blank field, two Right presses that land in one pass, then Escape: only the second step is undone, so the value
+/// is the first step's, not the blank.
+#[trial]
+fn escape_after_two_steps_from_blank_in_one_pass_undoes_only_the_second() {
+    let (mut fixture, once) = opacity_from(None, true);
+    open(&mut fixture);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let once = now(&once);
+
+    let (mut fixture, value) = opacity_from(None, true);
+    open(&mut fixture);
+    fixture.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE), key_press(Key::ArrowRight, Modifiers::NONE)]).settle();
+    assert!(now(&value) > once, "both presses stepped the value: {once} then {}", now(&value));
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(value.get(), Some(once), "Escape undid the second step only");
 }
