@@ -115,6 +115,29 @@ fn a_drag_reports_its_absolute_angle_including_the_final_release_position() {
 }
 
 #[trial]
+fn a_second_press_drag_keeps_its_intermediate_angles_and_reset_local() {
+    for momentary in [false, true] {
+        let mut rig = Rig::new(momentary, 40.0);
+        let origin = rig.at(0.0);
+        rig.press();
+        rig.fixture.frame(vec![pointer::release(origin)]);
+        rig.events.borrow_mut().clear();
+        // The next press is close enough in time and position to take the reset route.
+        rig.fixture.frame_held(vec![pointer::press(origin)]);
+        let at = rig.at(-30.0);
+        rig.fixture.frame(vec![pointer::moved(at)]);
+        let dragged = rig.view.get().expect("the second press's dragged view").rotation;
+        let shared_during_drag = rig.angle.get();
+        assert!((dragged - 40.0).abs() > 1.0, "the held second press really rotates the initiating view");
+        rig.fixture.frame(vec![pointer::release(at)]);
+        assert_eq!(rig.view.get().expect("the double-press reset").rotation, 0.0);
+        assert_eq!(rig.events.borrow().last().and_then(|reply| reply.gesture), Some(GesturePhase::Commit));
+        assert_eq!(shared_during_drag, None, "the local reset must not leave other views at an interim drag angle");
+        assert!(rig.events.borrow().iter().all(|reply| reply.rotation.is_none()));
+    }
+}
+
+#[trial]
 fn escape_and_direct_angle_edits_report_no_shared_rotation() {
     for momentary in [false, true] {
         let mut rig = Rig::new(momentary, 40.0);

@@ -899,7 +899,12 @@ impl CanvasTool for RotateViewTool {
         let mut view = *start;
         view.rotation = turn.drag(pointer.pos, pointer.mods.shift, start.flip_x);
         let rows = angle_row(&cx.words::<CanvasWords>(), &cx.units(), view.rotation);
-        cx.rotate_view(view);
+        // A second press resets only this view on release, so its interim turns stay local too.
+        if pointer.clicks >= 2 {
+            cx.set_view(view);
+        } else {
+            cx.rotate_view(view);
+        }
         cx.readout(rows);
     }
 
