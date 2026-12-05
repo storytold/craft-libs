@@ -1369,23 +1369,39 @@ fn a_marks_highlight_survives_what_paints_no_background() {
     }
 }
 
-/// A highlight paints over character shading, so it is the colour a flow exports when a run has
-/// both (storytold/wordcraft#8694).
+/// A run with a highlight and character shading exports both: the mark, and the shading it
+/// paints over (storytold/wordcraft#8694).
 #[test]
-fn a_highlight_exports_over_the_shading_it_paints_on() {
+fn a_highlight_exports_as_a_mark_over_its_shading() {
     let flow = parse(r#"<p><span style="background-color:#ff0000"><mark>marked</mark></span></p>"#);
     let html = export_flow(&flow, "en").to_ascii_lowercase();
-    assert!(html.contains("background-color:#ffff00"), "the highlight is what shows: {html}");
-    assert!(!html.contains("background-color:#ff0000"), "the shading under it does not: {html}");
+    assert!(html.contains("<mark>"), "the highlight is a mark: {html}");
+    assert!(html.contains("background-color:#ff0000"), "the shading under it is kept: {html}");
 }
 
-/// HTML has no highlight of its own, so a flow's highlight goes out as the background colour it
-/// paints, as a document's highlight does (storytold/wordcraft#8694).
+/// A highlight goes out as the `<mark>` that means one, so it comes back as a highlight
+/// (storytold/wordcraft#8694).
 #[test]
-fn a_flows_highlight_exports_as_a_background_colour() {
+fn a_flows_highlight_exports_as_a_mark() {
     let flow = parse("<p><mark>marked</mark></p>");
     let html = export_flow(&flow, "en");
-    assert!(html.to_ascii_lowercase().contains("background-color:#ffff00"), "the mark stays yellow: {html}");
+    assert!(html.contains("<mark>marked</mark>"), "the mark goes out as a mark: {html}");
+}
+
+/// A document's highlight survives an HTML round trip: the export writes the `<mark>` that
+/// means one, and the import reads it back as a highlight (storytold/wordcraft#8694).
+#[test]
+fn a_documents_highlight_survives_an_html_round_trip() {
+    let doc = import("<p><mark>marked</mark></p>");
+    let html = export(&doc);
+    assert!(html.contains("<mark>"), "the export carries the mark: {html}");
+    let back = import(&html);
+    let craft_wordmodel::Block::Para(p) = &*back.body[0] else { panic!("expected paragraph") };
+    assert!(!p.runs.is_empty(), "expected a run");
+    for r in &p.runs {
+        assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "the highlight comes back");
+        assert_eq!(r.props.shading, None, "not as character shading");
+    }
 }
 
 /// Verify that table background colors cascade down to cell shading through implicit or explicit

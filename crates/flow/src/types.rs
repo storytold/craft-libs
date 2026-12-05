@@ -493,6 +493,10 @@ pub struct FlowOpts {
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
+    /// A text highlight stays a highlight ([`Fmt::highlight`) rather than becoming the
+    /// background colour the other formats write, for the formats that have one of their own
+    /// (HTML's `<mark>`).
+    pub highlights: bool,
 }
 
 /// Base text size (points) a phonetic guide falls back to when the source states none: the
