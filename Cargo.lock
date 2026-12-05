@@ -3448,6 +3448,7 @@ dependencies = [
  "craft-quit",
  "craft-theme",
  "craft-ui",
+ "craft-ui-test-kit",
  "craft-window",
  "egui",
  "objc2 0.6.5",
