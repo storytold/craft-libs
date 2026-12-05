@@ -49,6 +49,38 @@ fn apart_overlapping_diagonal_and_inside() {
     assert!(run(Rect::new(f64::NAN, 0.0, 1.0, 1.0), canvas).0.is_empty());
 }
 
+/// A box beside the first on one axis, its span on the other within the first box's (photocraft#19835): only the gap
+/// is measured, through the shared span; the second box's first edge continues to the first box's far edge and its
+/// near edge back to the first box's first edge. A box whose span sticks out keeps its like-edge distances.
+#[trial]
+fn one_axis_neighbour_measures_only_the_gap() {
+    let run = |a: Rect, b: Rect| {
+        let (lines, measures) = box_distances(a, b, |len, _| format!("{len}"));
+        assert!(lines.iter().all(|l| l.extension && l.dotted));
+        (
+            measures.into_iter().map(|m| (m.a, m.b, m.label.unwrap_or_default())).collect::<Vec<_>>(),
+            lines.into_iter().map(|l| (l.a, l.b)).collect::<Vec<_>>(),
+        )
+    };
+    let p = Point::new;
+    let selected = Rect::new(600.0, 400.0, 750.0, 520.0);
+    // The measured case: F above B, F's x range inside B's.
+    let (m, e) = run(selected, Rect::new(650.0, 150.0, 700.0, 250.0));
+    assert_eq!(m, vec![(p(675.0, 250.0), p(675.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(650.0, 250.0), p(650.0, 520.0)), (p(650.0, 250.0), p(600.0, 250.0))]);
+    // The same layout turned: a box left of B, its y range inside B's.
+    let (m, e) = run(selected, Rect::new(450.0, 420.0, 500.0, 480.0));
+    assert_eq!(m, vec![(p(500.0, 450.0), p(600.0, 450.0), "100".into())]);
+    assert_eq!(e, vec![(p(500.0, 420.0), p(500.0, 400.0)), (p(500.0, 420.0), p(750.0, 420.0))]);
+    // Below B and sharing B's left edge: nothing to continue back to.
+    let (m, e) = run(selected, Rect::new(600.0, 600.0, 700.0, 650.0));
+    assert_eq!(m.len(), 1);
+    assert_eq!(e, vec![(p(600.0, 600.0), p(600.0, 400.0))]);
+    // Wider than B on x: like-edge distances as before.
+    let (m, _) = run(selected, Rect::new(550.0, 150.0, 700.0, 250.0));
+    assert_eq!(m.len(), 3);
+}
+
 /// The tool for the fixture: it builds a pass over the shared line for every call and applies the events the pass
 /// reported, as the app would.
 struct Driven {
