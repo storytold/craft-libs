@@ -53,7 +53,8 @@ pub enum CentredActions {
 }
 
 /// How large an app draws its empty states (centred notices): their picture, their title and their buttons. An app sets
-/// it once at its root (`RootEnv::values`); every centred notice reads it from the env.
+/// it at its root (`RootEnv::values`) or around the panels that draw it (`with_env`); every centred notice reads it
+/// from the env.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -63,7 +64,7 @@ pub enum EmptyStateLook {
     #[default]
     Standard,
     /// A feature's invitation: a picture two large icons wide, the title in the heading role, and the buttons at
-    /// least about 200 points wide at the 13 point body. FilmCraft's, as production drew its Text panel's empty
+    /// least about 200 points wide at the 12 point body. FilmCraft's, as production drew its Text panel's empty
     /// states (Add captions, Transcribe sequence).
     Feature,
 }
@@ -72,8 +73,8 @@ pub enum EmptyStateLook {
 const EMPTY_ICON_IN_LARGE: f32 = 1.5;
 /// How many large icons wide the picture of a feature empty state ([`EmptyStateLook::Feature`]) is.
 const FEATURE_ICON_IN_LARGE: f32 = 2.0;
-/// The least width of a feature empty state's buttons, in body text sizes: about 200 at the 13 point body.
-const FEATURE_ACTIONS_IN_BODY: f32 = 15.5;
+/// The least width of a feature empty state's buttons, in body text sizes: about 200 at the 12 point body.
+const FEATURE_ACTIONS_IN_BODY: f32 = 16.7;
 
 /// The icon of a notice.
 #[derive(Clone, Debug, Default, PartialEq)]
