@@ -130,8 +130,8 @@ fn layers_under(ctx: &Context, point: Pos2, skipped: Option<LayerId>) -> Vec<Lay
 }
 
 /// The screen rects of the layers that lie over `layer` in the layer order, without `layer`'s own sublayers and the
-/// modal scrim `scrim`: what can hide a canvas from a pointer.
-pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) -> Vec<Rect> {
+/// modal scrims `scrims`: what can hide a canvas from a pointer.
+pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrims: &[LayerId]) -> Vec<Rect> {
     let own = |other: LayerId| {
         other == layer || ctx.memory(|memory| memory.areas().parent_layer(other) == Some(layer) || memory.areas().parent_layer(layer) == Some(other))
     };
@@ -141,7 +141,7 @@ pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) 
     let above: std::collections::HashSet<LayerId> = order.into_iter().skip(skip).collect();
     interactive_layers(ctx, None)
         .into_iter()
-        .filter(|(other, _)| above.contains(other) && !own(*other) && Some(*other) != scrim)
+        .filter(|(other, _)| above.contains(other) && !own(*other) && !scrims.contains(other))
         .map(|(_, rect)| rect)
         .collect()
 }

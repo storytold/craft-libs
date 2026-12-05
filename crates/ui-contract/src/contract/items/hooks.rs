@@ -162,7 +162,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             Some(Mixed::Same(pos)) => Scrolled { y: pos.y, x: pos.x, anchor: None },
             _ => Scrolled::default(),
         });
-        let read = read_scroll(stage, id, bound, self.scrolls, self.own_wheel);
+        let read = read_scroll(stage, id, bound, (self.scrolls, self.in_view), self.own_wheel);
         (self.offset, self.offset_x, self.anchor) = (read.offset.y, read.offset.x, read.anchor);
         (self.offset_at_read, self.offset_x_at_read, self.anchor_at_read) = (read.at_read.y, read.at_read.x, read.anchor);
         if let Some((factor, about)) = read.zoom {
@@ -238,7 +238,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.edge_parts(comp, pcx);
         self.row_parts(pcx);
         self.notch = comp.items().wheel_notch(pcx.tokens.typography.body.line_height);
-        if !self.scrolls {
+        if !self.scrolls || self.in_view {
             return;
         }
         let view = self.below_header(pcx.content_rect);
@@ -277,7 +277,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
         self.offset = self.offset.clamp(0.0, self.max_offset(view));
         let header_held = self.header_step(cx);
-        self.offset_x = self.offset_x.clamp(0.0, f64::from((self.content.x - rect.width()).max(0.0)));
+        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
         self.follow_lead_source(comp);
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
@@ -358,7 +358,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             });
         }
         if let Some(at) = self.page_reveal.take().filter(|&at| layout.shown(at)) {
-            cx.core.reveal = Some(self.screen(&layout, rect, at, ScrollPos::default(), rtl));
+            // A row shown through a view's transform reveals where it shows.
+            let row = self.screen(&layout, rect, at, ScrollPos::default(), rtl);
+            cx.core.reveal = Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))));
         }
     }
 
@@ -784,7 +786,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             content: self.content,
             offset: ScrollPos { x: self.offset_x, y: self.offset },
             rtl,
-            scrolls: self.scrolls,
+            scrolls: self.scrolls && !self.in_view,
             surface: own,
             xf: self.xf,
         };
@@ -808,7 +810,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.scrolls
             && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
         {
-            let max = f64::from((self.content.x - self.rows_rect(cx).width()).max(0.0));
+            let max = self.max_offset_x(self.rows_rect(cx).width());
             self.offset_x = (self.offset_x + by).clamp(0.0, max);
             crate::runtime::egui::repaint::request(&cx.core.ctx);
         }
@@ -996,6 +998,7 @@ struct RowsFrame {
     /// The scroll offset the rows end the pass at.
     offset: ScrollPos,
     rtl: bool,
+    /// The rows scroll, outside a view's body.
     scrolls: bool,
     /// The surface the collection paints, else the one it sits on.
     surface: Option<SurfaceKind>,
@@ -1265,14 +1268,18 @@ struct ReadScroll {
 
 /// Reads the scroll position of the collection `id`: the app's bound position `bound`, else the one the collection
 /// keeps in session memory, then takes this pass's wheel share (peeks it while measuring) unless the collection
-/// takes the wheel itself (`own_wheel`). A collection whose rows do not scroll stays at the origin.
-fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, scrolls: bool, own_wheel: bool) -> ReadScroll {
+/// takes the wheel itself (`own_wheel`). `(scrolls, in_view)` say whether the rows scroll and whether the collection
+/// sits in a view's body (a canvas's node graph), where the view pans what it shows and the body it paints at its own
+/// origin (wires, captions) could not follow an offset. A collection whose rows do not scroll, or that sits in a view's
+/// body, stays at the origin; the wheel share is still taken while the rows scroll.
+fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scrolls, in_view): (bool, bool), own_wheel: bool) -> ReadScroll {
     let scrolled = match bound {
         Some(bound) => bound,
         None => stage.session::<Scrolled>(sub(id, "scroll")).clone(),
     };
-    let at_read = if scrolls { ScrollPos { x: scrolled.x, y: scrolled.y } } else { ScrollPos::default() };
-    let mut read = ReadScroll { offset: at_read, at_read, anchor: scrolled.anchor.filter(|_| scrolls), zoom: None };
+    let moves = scrolls && !in_view;
+    let at_read = if moves { ScrollPos { x: scrolled.x, y: scrolled.y } } else { ScrollPos::default() };
+    let mut read = ReadScroll { offset: at_read, at_read, anchor: scrolled.anchor.filter(|_| moves), zoom: None };
     if !scrolls {
         return read;
     }
