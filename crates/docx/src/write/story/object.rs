@@ -96,6 +96,11 @@ impl Writer<'_> {
                     }
                     return;
                 }
+                // A note reference inside a footnote or endnote makes the file non-conformant
+                // (ECMA-376 Part 1 §17.11.7, §17.11.14): a note can't cite another, so it is left out.
+                if self.in_notes {
+                    return;
+                }
                 let nid = self.note_id(*id, foot);
                 let mut p = props.clone();
                 if p.style.is_none() && p.vert_align.is_none() {

@@ -39,6 +39,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         anchor_z: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
+        in_notes: false,
         hf: Vec::new(),
         linked_headers: Default::default(),
         wm_header: (0..=u32::MAX).rev().find(|id| !doc.parts.contains_key(id)).unwrap_or(u32::MAX),
@@ -353,6 +354,7 @@ fn write_notes(
     overrides: &mut Vec<(String, String)>,
     rels: &mut PartRels,
 ) {
+    wr.in_notes = true;
     for foot in [true, false] {
         let seps = if foot { &doc.footnote_separators } else { &doc.endnote_separators };
         if !notes_part(doc, wr, foot) {
@@ -416,6 +418,7 @@ fn write_notes(
             prels,
         );
     }
+    wr.in_notes = false;
 }
 
 fn write_comments(
