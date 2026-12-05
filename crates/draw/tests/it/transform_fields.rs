@@ -327,3 +327,88 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
         assert!((link.center().y - middle).abs() <= 1.0, "the link is centred across the two rows: {dump}");
     }
 }
+
+#[trial]
+fn column_order_tabs_through_position_then_size_without_moving_rows() {
+    use craft_ui::testing::{access::focused_key, focus::AccessActionKind};
+    let labels = ["X position", "Y position", "Width", "Height", "Maintain aspect ratio", "Reference point"];
+    let mut baseline_row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut baseline_linked = true;
+    let mut baseline = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut baseline_row), START, Bind::bound(&mut baseline_linked))
+            .arrangement(FieldArrangement::PositionFirst)
+            .show(ui);
+    });
+    baseline.room(egui::vec2(400.0, 400.0)).settle();
+    let baseline_rects = labels.map(|name| baseline.by_label(name).unwrap_or_else(|| panic!("missing baseline {name}")).rect);
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .arrangement(FieldArrangement::PositionFirstColumnOrder)
+            .show(ui);
+    });
+    fixture.room(egui::vec2(400.0, 400.0)).settle();
+    let fields = ["X position", "Y position", "Width", "Height"].map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")));
+    let [x, y, w, h] = fields;
+    for (name, expected) in labels.into_iter().zip(baseline_rects) {
+        let actual = fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")).rect;
+        assert!(
+            (actual.min - expected.min).length() <= 0.5 && (actual.max - expected.max).length() <= 0.5,
+            "{name} moved: baseline {expected:?}, column order {actual:?}"
+        );
+    }
+    fixture.access(AccessActionKind::Focus, &x).settle();
+    assert_eq!(focused_key(fixture.tree()), x.node);
+    for field in [y, w, h] {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused_key(fixture.tree()), field.node);
+    }
+    for field in [w, y, x] {
+        fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+        assert_eq!(focused_key(fixture.tree()), field.node);
+    }
+}
+
+#[trial]
+fn column_order_reference_only_keeps_the_existing_layout() {
+    let bounds = |arrangement| {
+        let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut linked = true;
+        let mut groups = TransformGroups::NONE;
+        groups.reference = true;
+        let mut fixture = Fixture::new(move |ui| {
+            TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+                .arrangement(arrangement)
+                .groups(groups)
+                .show(ui);
+        });
+        fixture.room(egui::vec2(400.0, 400.0)).settle();
+        fixture.by_label("Reference point").expect("reference shows").rect
+    };
+    assert_eq!(bounds(FieldArrangement::PositionFirstColumnOrder), bounds(FieldArrangement::PositionFirst));
+}
+
+#[trial]
+fn column_order_skips_hidden_groups() {
+    use craft_ui::testing::{access::focused_key, focus::AccessActionKind};
+    for (position, first, second) in [(true, "X position", "Y position"), (false, "Width", "Height")] {
+        let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut linked = true;
+        let mut groups = TransformGroups::NONE;
+        groups.position = position;
+        groups.size = !position;
+        let mut fixture = Fixture::new(move |ui| {
+            TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+                .arrangement(FieldArrangement::PositionFirstColumnOrder)
+                .groups(groups)
+                .show(ui);
+        });
+        fixture.settle();
+        let first = fixture.by_label(first).expect("first field shows");
+        let second = fixture.by_label(second).expect("second field shows");
+        fixture.access(AccessActionKind::Focus, &first).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused_key(fixture.tree()), second.node);
+    }
+}
