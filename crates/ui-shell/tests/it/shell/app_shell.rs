@@ -1082,3 +1082,90 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
         assert!((button.center().y - slot.center().y).abs() <= 1.0, "{ppp}: the button {button:?} sits on the slot's middle {slot:?}");
     }
 }
+
+/// A versioned `AppShell` slot's `levelled_unit` re-measures when input changes its content at the same version as well
+/// as when the slot's version bumps, while reusing cached widths on pure resizes in between.
+#[trial]
+fn a_versioned_slots_levelled_unit_remeasures_on_input_at_same_version_and_on_version_bump() {
+    struct State {
+        version: u64,
+        narrow: bool,
+        shown_level: Option<usize>,
+        level0_probes: usize,
+        button_rect: Rect,
+    }
+
+    let mut state = State { version: 1, narrow: false, shown_level: None, level0_probes: 0, button_rect: Rect::NOTHING };
+    let mut frames = Frames::new();
+    let show = |frames: &mut Frames, events: Vec<Event>, width: f32, state: &mut State| {
+        frames.frame(events, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 300.0))), |ui| {
+                AppShell::new(WindowKey::main())
+                    .options_bar(
+                        true,
+                        |s: &State| Some(s.version),
+                        |ui, _, s: &mut State| {
+                            Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                                craft_ui::layout::levelled_unit(ui, egui::Id::unique("shell_unit"), 2, |ui, level| {
+                                    if ui.is_sizing_pass() && level == 0 && !craft_ui::testing::in_audit_run(ui.ctx()) {
+                                        s.level0_probes += 1;
+                                    }
+                                    let w = match (s.narrow, level) {
+                                        (false, 0) => 260.0,
+                                        (false, _) => 90.0,
+                                        (true, 0) => 120.0,
+                                        (true, _) => 50.0,
+                                    };
+                                    let (_rect, response) = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::click());
+                                    if !ui.is_sizing_pass() {
+                                        s.shown_level = Some(level);
+                                        s.button_rect = response.rect;
+                                        if response.clicked() {
+                                            s.narrow = !s.narrow;
+                                            craft_ui::runtime::frame::request_repaint(ui.ctx());
+                                        }
+                                    }
+                                });
+                            });
+                        },
+                    )
+                    .body(|_, _, _| {})
+                    .show(ui, state);
+            });
+        });
+    };
+
+    for _ in 0..3 {
+        show(&mut frames, vec![], 200.0, &mut state);
+    }
+    assert_eq!(state.shown_level, Some(1), "wide level 0 (260) exceeds 200 so level 1 is chosen");
+
+    // Click inside the slot flips content to narrow (120) while version stays 1.
+    let at = state.button_rect.center();
+    show(&mut frames, vec![moved(at)], 200.0, &mut state);
+    show(&mut frames, vec![press(at)], 200.0, &mut state);
+    show(&mut frames, vec![release(at)], 200.0, &mut state);
+    assert!(state.narrow, "click inside slot changed content at the same version");
+
+    state.level0_probes = 0;
+    show(&mut frames, vec![moved(egui::Pos2::new(10.0, 200.0))], 200.0, &mut state);
+    assert!(state.level0_probes > 0, "hover leaving after slot input at same version must re-measure");
+    assert_eq!(state.shown_level, Some(0), "narrow level 0 (120) fits 200 at the same version");
+
+    // First input-free resize refreshes the cache entry, and the next pure resize reuses it.
+    show(&mut frames, vec![], 190.0, &mut state);
+    assert_eq!(state.shown_level, Some(0));
+
+    state.level0_probes = 0;
+    show(&mut frames, vec![], 180.0, &mut state);
+    assert_eq!(state.level0_probes, 0, "next pure resize reuses the refreshed cache entry");
+    assert_eq!(state.shown_level, Some(0));
+
+    // Bumping the host version re-measures and switches back to level 1.
+    state.narrow = false;
+    state.version = 2;
+    state.level0_probes = 0;
+    show(&mut frames, vec![], 180.0, &mut state);
+    assert!(state.level0_probes > 0, "bumping slot version must invalidate cache and re-measure");
+    assert_eq!(state.shown_level, Some(1), "wide level 0 (260) exceeds 180 after version bump");
+}
