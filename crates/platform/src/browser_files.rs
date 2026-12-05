@@ -10,6 +10,8 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use crate::browser::{DownloadOptions, download_bytes};
 
+mod input;
+
 /// How much a browser pick may hand over.
 #[derive(Clone, Copy, Debug)]
 pub struct PickLimits {
@@ -296,6 +298,21 @@ impl Files for BrowserFiles {
             PickKind::Folder => return self.answer_now(Picked::Unavailable("the browser picks no folders".into())),
             PickKind::Save => return self.answer_now(Picked::Unavailable("the browser saves through Files::save".into())),
         };
+        // WebKit can report transient activation even after the input handler returned, but
+        // ignores the synthetic click rfd sends then. Give the user a real file input to click.
+        if web_sys::window().is_some_and(|window| {
+            Reflect::get(window.navigator().as_ref(), &JsValue::from_str("vendor")).ok().and_then(|vendor| vendor.as_string()).as_deref()
+                == Some("Apple Computer, Inc.")
+        }) {
+            let id = self.start(request.clone());
+            let (state, wake, limits) = (Arc::clone(&self.state), self.wake.clone(), self.limits);
+            spawn_local(async move {
+                let remaining = limits.pending_bytes.saturating_sub(lock(&state).held_bytes());
+                let picked = input::pick(&request, many, limits.files, remaining).await;
+                finish(&state, &wake, id, picked);
+            });
+            return id;
+        }
         let mut dialog = rfd::AsyncFileDialog::new();
         if let Some(title) = &request.title {
             dialog = dialog.set_title(title.as_str());
