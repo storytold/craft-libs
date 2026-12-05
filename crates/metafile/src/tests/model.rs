@@ -632,7 +632,7 @@ fn an_image_this_build_cannot_decode_is_listed_and_drawn_from_the_callers_copy()
     // A format with no decoder in this build; other crates in one build can switch WebP or TIFF
     // on in `image`. Only the signature matters here.
     let Some(img) =
-        [(image::ImageFormat::WebP, b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0".to_vec()), (image::ImageFormat::Tiff, b"II*\0\x08\0\0\0\0\0".to_vec())]
+        [(image::ImageFormat::WebP, b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0".to_vec()), (image::ImageFormat::Tiff, b"II*\0\x08\0\0\0\0\0\0\0".to_vec())]
             .into_iter()
             .find(|(f, _)| !f.reading_enabled())
             .map(|(_, b)| b)
@@ -654,4 +654,17 @@ fn an_image_this_build_cannot_decode_is_listed_and_drawn_from_the_callers_copy()
     assert!(drawn.dropped_images < parse(&file).unwrap().dropped_images);
     assert_eq!(bitmaps(&copy(vec![0; 3])), 0, "a copy whose pixels don't match its size is refused");
     assert_eq!(bitmaps(&parse(&file).unwrap()), 0, "the hook ends with its parse");
+
+    // A hook that parses the same file again isn't called from inside itself.
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (c, inner) = (calls.clone(), file.clone());
+    let _ = crate::parse_with(
+        &file,
+        std::rc::Rc::new(move |_: &[u8]| {
+            c.set(c.get() + 1);
+            let _ = crate::parse(&inner);
+            None
+        }),
+    );
+    assert_eq!(calls.get(), 1);
 }

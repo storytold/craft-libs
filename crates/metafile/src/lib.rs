@@ -272,6 +272,7 @@ pub type Substitute = dyn Fn(&[u8]) -> Option<Decoded>;
 
 /// [`parse`], asking `substitute` for every image file inside (EMF+ images, nested ones too) that
 /// this build can't decode. A host that converts such pictures itself hands its copies back here.
+/// A [`parse`] made from inside `substitute` doesn't call it, so it can't recurse.
 pub fn parse_with(bytes: &[u8], substitute: std::rc::Rc<Substitute>) -> Result<Picture, Error> {
     let _guard = dib::HookGuard::set(substitute);
     parse(bytes)

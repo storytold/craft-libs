@@ -150,7 +150,9 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
 
 /// The caller's bitmap for an image file this build has no decoder for, held to the same caps.
 fn substitute(bytes: &[u8]) -> Option<Rgba> {
-    let hook = SUBSTITUTE.with(|s| s.borrow().clone())?;
+    // Out while it runs: a `parse` inside the hook doesn't call it again.
+    let hook = SUBSTITUTE.with(|s| s.borrow_mut().take())?;
+    let _back = HookGuard(Some(hook.clone()));
     let d = hook(bytes)?;
     let (w, h) = (d.width as usize, d.height as usize);
     let side = MAX_COMPRESSED_SIDE as usize;
