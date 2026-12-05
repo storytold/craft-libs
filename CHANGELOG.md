@@ -67,15 +67,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Result<Mesh>` instead of `Mesh`, and callers must handle or propagate it.
   `primitives::builtin` still returns `Option<Mesh>` and returns `None` when one of them fails;
   call the constructor directly to read the error.
-- `Mesh::map_material_uvs` and `Mesh::map_material_uvs_with` now return `Result<()>` instead of `()`,
-  and callers must handle or propagate it; ignoring it is an `unused_must_use` warning. Before, they
-  never failed: an invalid mesh, a material that shares triangles with another material or a map
-  that returned a NaN UV was remapped anyway and could leave the mesh broken. Now they return
-  `GeomError::Invalid` and leave the mesh unchanged when `Mesh::validate` fails (a mesh without
-  normals or tangents is accepted), `m` is not a material of the mesh, a submesh starts or ends
-  inside a triangle, another material also lists one of the material's triangles, the remap could
-  push a vertex index past `u32`, or the map returns a non-finite UV. To migrate, add `?` (or handle the error) at each call; no crate in
-  this repository outside mesh-ops calls either function.
+- `Mesh::map_material_uvs` and `Mesh::map_material_uvs_with` now return `Result<()>` instead of
+  `()`, and callers must handle or propagate it; ignoring it is an `unused_must_use` warning.
+  Before, they never failed: an invalid mesh, a material that shares triangles with another material
+  or a map that returned a NaN UV was remapped anyway and could leave the mesh broken. Now they run
+  a relaxed check, `Mesh::validate` except that absent normals or tangents are allowed and stay
+  absent, and return `GeomError::Invalid` and leave the mesh unchanged when it fails, `m` is not a
+  material of the mesh, a submesh starts or ends inside a triangle, another material also lists one
+  of the material's triangles, the remap could push a vertex index past `u32`, or the map returns a
+  non-finite UV. A mesh without normals or tangents is remapped but still fails `Mesh::validate`
+  afterwards. To migrate, add `?` (or handle the error) at each call; no crate in this repository
+  outside mesh-ops calls either function.
 - After a remap, the tangents of the material's vertices are computed again from the new UVs, so
   a map that turns or mirrors the UVs no longer leaves tangents along the old U axis. A map that
   leaves every UV as it was keeps the stored tangents, and other materials keep theirs. Where the

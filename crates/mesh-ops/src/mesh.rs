@@ -732,12 +732,14 @@ impl Mesh {
     /// mesh must expect appended vertices and re-indexed triangles of the material.
     ///
     /// A mesh without normals or tangents is remapped too: copies leave those arrays absent, and
-    /// without tangents none are recomputed.
+    /// without tangents none are recomputed. The mesh a remap returns for such an input still lacks
+    /// them, so [`Mesh::validate`] still rejects it.
     ///
-    /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails (an absent
-    /// normals or tangents array is accepted), the vertex count plus six per material triangle exceeds 2^32, `m` is not a material of the mesh, a
-    /// submesh starts or ends inside a triangle, another material also lists one of the
-    /// material's triangles, or `f` returns a non-finite UV.
+    /// The remap runs a relaxed check first: [`Mesh::validate`], except that an absent normals or
+    /// tangents array is allowed. It returns an error and leaves the mesh unchanged when that
+    /// check fails, the vertex count plus six per material triangle exceeds 2^32, `m` is not a
+    /// material of the mesh, a submesh starts or ends inside a triangle, another material also
+    /// lists one of the material's triangles, or `f` returns a non-finite UV.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) -> Result<()> {
         self.remap_material_uvs(m, false, |_, uv| f(uv))
     }
