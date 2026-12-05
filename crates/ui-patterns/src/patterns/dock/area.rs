@@ -922,7 +922,26 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             for edit in &result.edit {
                 workspace.reborrow().write(body, edit);
             }
-            result.actions.extend(dropped.take());
+            if let Some(action) = dropped.take() {
+                // A drop that moves a native window moves its OS window too: the window records the place the drop marked.
+                let placed = match &action {
+                    Action::MoveFloating { panel, rect, .. } => {
+                        current.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| {
+                            // A size the window reported in this pass stays: the drop changes only its place.
+                            let reported = result.actions.iter().rev().find_map(|action| match action {
+                                Action::SetNative { panel, placement: Some(placement), .. } if window.contains(panel) => Some(placement.clone()),
+                                _ => None,
+                            });
+                            let mut window = window.clone();
+                            window.native = reported.or(window.native);
+                            native::dropped(&ctx, &window, *rect)
+                        })
+                    }
+                    _ => None,
+                };
+                result.actions.push(action);
+                result.actions.extend(placed);
+            }
             if !result.actions.is_empty() {
                 let proposed = std::mem::take(&mut result.actions);
                 let applied = apply_actions(body, workspace.reborrow(), &current, specs, locked, &label, proposed);
@@ -2115,8 +2134,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
     /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the area's column runs
-    /// ([`AreaMemory::column_runs`]), what the scope hands down ([`Env::inherited_key`]), the column's groups and the
-    /// versions of the panels it shows. `None` where one of those panels has no version ([`DockPanels::content`]), where
+    /// ([`AreaMemory::column_runs`]), what the scope hands down ([`Env::inherited_key`]), the column's groups and what
+    /// it shows ([`Pass::feed_column`]: whether each group shows apart, and the versions of the panels it shows). `None` where one of those panels has no version ([`DockPanels::content`]), where
     /// the active panel of one of its groups is the app's own egui code (`PanelSpec::host_body`: its measure takes the style of the `Ui` the
     /// area was shown in, which no key follows), or where the scope holds an input a key cannot follow.
     fn stepped_key(&self, ui: &Ui, column: &Column<P>, width: f32, in_window: bool) -> Option<u128> {
@@ -2127,12 +2146,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut key = self.area_key(None);
         scene.sizes.key(&mut key);
         key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
-        key.feed_hash(&Env::of(ui).inherited_key()?);
+        key.feed_hash(&Env::of(ui).inherited_key(ui.ctx())?);
         for group in &column.groups {
             let panels: Vec<PanelKey> = group.panels.iter().map(PanelKey::of).collect();
             key.feed_hash(&(panels, group.active, group.minimized));
         }
-        self.feed_versions(&mut key, column_shows(column, [None, scene.rail_footer]))?;
+        self.feed_column(&mut key, column, [None, scene.rail_footer], in_window)?;
         Some(key.finish())
     }
 
