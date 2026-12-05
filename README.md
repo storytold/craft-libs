@@ -72,7 +72,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 
 - [`craft-automation`](crates/automation/README.md): drive a running app from tests, agents and the CLI: control channel, screenshot queue, frame profiler and trace (native only); recorded actions, their playback and the Actions panel (every target).
 - [`craft-atomic`](crates/atomic/README.md): Crash-safe atomic file writing and replacement with same-directory staging, directory fsync, Apple `F_FULLFSYNC` fallback, transient lock backoff, and fault injection for the Craft suite.
-- [`craft-xtask`](crates/xtask/README.md): a library for the apps' `cargo xtask` binaries: the gate's step runner (steps in order, stop at the first failure, the ok, FAIL and skip summary, workspace tests that exclude the running xtask package), an optional slot lock held across processes and an optional per-step JSON report. Each app keeps its step list and its own policy. Planned for DesignCraft and LightCraft.
+- [`craft-xtask`](crates/xtask/README.md): a library for the apps' `cargo xtask` binaries: the gate's step runner (steps in order, stop at the first failure, the ok, FAIL and skip summary, workspace tests that exclude the running xtask package), the asset attribution check, an optional slot lock held across processes, an optional per-step JSON report, and PNG images packed into `.ico` and `.icns` files. Each app keeps its step list and its own policy. Planned for DesignCraft and LightCraft; icon packing for DeckCraft, CADCraft, craft-launcher and MaterialCraft.
 - [`craft-captions`](crates/captions/README.md): caption and subtitle files behind one neutral
   model (cues with exact tick times): SubRip, WebVTT, Scenarist SCC, MacCaption MCC, EBU STL and
   TTML / IMSC1 / DFXP readers and writers, and CEA-608 / CEA-708 byte-pair coding. Carved from
@@ -211,6 +211,17 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   every frame's position, delay, disposal and transparent colour, the loop count and the first
   frame's colour table, without decompressing pixels. Tells an animation from a still and whether
   a file can hold the picture it declares before a decoder runs.
+- [`craft-gpu-yuv`](crates/gpu-yuv/README.md): the `craft.yuv` GPU provider. It converts RGBA to
+  NV12, P010 and I420, scaled to the output size, in BT.601, BT.709 and BT.2020 at limited or full
+  range, through the `craft-gpu` job registry on the null context or on a device. Each output texel
+  averages the part of the source it covers. The crate also has the render passes for a caller's
+  own encoder, read-back layouts with unpacking to a packed frame, and the same conversion on the
+  CPU. Encoders and scopes stay in each app.
+- [`craft-gpu-device`](crates/gpu-device/README.md): choosing and opening a wgpu device: Auto,
+  low power, a named adapter that survives a reordered list and a driver update, or software;
+  corrections for drivers that crash; the next adapter and then a software one when a device fails
+  to open; a capability report; device-loss and error recording without panics; and what to reopen
+  after a loss. Settings pages and the window stay in each app.
 - [`craft-gridcraft-format`](crates/gridcraft-format/README.md): GridCraft's native JSON workbook
   (`.json`, `.scjson`): the extensions, the reader, the pretty writer, and newer entries kept
   unread and written back into a list. The workbook model and what follows a read stay in GridCraft.
@@ -301,8 +312,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-macho`](crates/macho/src/lib.rs): Mach-O header pieces from untrusted bytes, from Craft Anything: universal (fat and fat64) slice tables checked against the file, CPU and load command names, the fixed size each load command needs before its fields are read, and the thread-state program counter.
 - [`craft-markdown`](crates/markdown/README.md): Markdown read and written (a CommonMark subset with GitHub tables and strikethrough), to and from the craft-flow model.
 - [`craft-math`](crates/math/README.md): equations as one tree (the Office Math object model) with its syntaxes, read and written: OMML, presentation MathML, LaTeX math and the UnicodeMath linear format.
+- [`craft-media-catalog`](crates/media-catalog/README.md) indexes designated folders and verifies OP-Atom and Broadcast Wave media by embedded identity.
 - [`craft-media`](crates/media/README.md): bit-level I/O (`bitstream`), clean-room MP4/MOV
-  (`isobmff`), Matroska/WebM (`matroska`) and MXF (`mxf`) demuxers and muxers, Ogg (`ogg`), AVI (`avi`) and
+  (`isobmff`), Matroska/WebM (`matroska`) and MXF (`mxf`) demuxers and muxers, Ogg (`ogg`), AVI (`avi`), Bink (`bink`) and
   MPEG-TS/PS (`mpegts`) demuxers, from FilmCraft, a Sierra VMD (`vmd`) demuxer, and an ISO BMFF box reader. Containers only; codecs are in `craft-audio`, and
   video codecs will go in a separate crate.
 - [`craft-lottie`](crates/lottie/README.md): Lottie (Bodymovin) JSON: the document model of
@@ -318,6 +330,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   of polygons with per-corner indices, materials, a node hierarchy): STL, OBJ with MTL, PLY,
   glTF 2.0 / GLB, FBX and 3MF, one feature each. Readers are bounded by `Limits`, never open a file
   themselves and never panic. Carved from EffectCraft, SolidCraft, TextureCraft and MaterialCraft.
+- [`craft-mesh-ops`](crates/mesh-ops/README.md): operations on triangle meshes: smooth normals,
+  MikkTSpace tangents, welding, UV unwrapping, a UV-space G-buffer, primitives with UVs and a
+  BVH for ray casts, and an orbit camera. From TextureCraft and MaterialCraft.
 - [`craft-midi`](crates/midi/README.md): Standard MIDI Files: a bounded reader for formats 0, 1 and
   2 and a format-1 writer, over a neutral model of notes and channel events in ticks at 960 per
   quarter note. From SoundCraft.
@@ -333,7 +348,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
-- [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, and the password hashes of document and sheet protection.
+- [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, the RC4 and RC4 CryptoAPI encryption of the Office 97-2003 binary formats, and the password hashes of document and sheet protection.
 - [`craft-ods`](crates/ods/README.md): OpenDocument spreadsheets (`.ods`, `.ots`) on `craft-odf`: the tables of `content.xml` with typed values, displayed text, formulas as text, style names, repeats expanded and merged cells, with dates and durations as serial numbers. Bounded cells, merges and text; strict XML.
 - [`craft-opc`](crates/opc/README.md): Open Packaging Conventions, the ZIP container of DOCX, XLSX and PPTX
   files: bounded readers (every part up front, or on demand), part names, relationships, content
@@ -377,8 +392,14 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   with a password. Salvages damaged files. Bounded and panic-free on hostile input. What an item
   means stays in each app.
 
-- [`craft-quit`](crates/quit/src/lib.rs): native macOS quit, egui close handling and an optional
-  app menu. Unsaved-document decisions and save prompts stay in each app.
+- [`craft-quit`](crates/quit/README.md): native macOS quit, a window close held for unsaved
+  documents, the Quit menu item id and the unsaved-changes question one document at a time
+  (`CloseGuard`). The prompt and the saving stay in each app.
+- [`craft-raster3d`](crates/raster3d/README.md): a CPU renderer for a prepared 3D scene, from
+  EffectCraft: clipping, rasterization with a top-left fill rule, physically based shading,
+  shadow maps, a box resolve of supersampled output and sRGB encoding. Scenes and sizes are
+  checked before the target is allocated. `Limits` bounds sizes and coverage work. Preparation can
+  allocate clipping and triangle buffers before a work-limit error. Building the scene stays in each app.
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
   (`\uN`, `\'hh`, single-byte and East Asian multibyte pages), escaping and dates, and a reader and writer
   for a small neutral model (paragraphs, character formatting, outline levels, tables).
@@ -388,6 +409,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
 - [`craft-settings`](crates/settings/README.md): `config.toml` settings storage for every app: platform folders, portable mode and overrides, atomic saves while running, backup, damaged-file recovery and schema migrations, plus remembered dialog options and preset folders (also on wasm32). Policy in [docs/settings-storage.md](docs/settings-storage.md).
+- [`craft-shared-vec`](crates/shared-vec/README.md): an ordered, indexed list whose clones share storage, for document trees kept in an undo history: an edit copies the blocks on its path instead of the whole list, and `bytes_not_in` counts what keeping two versions costs. Reads and writes as a plain sequence with `serde`.
 - [`craft-sheet`](crates/sheet/README.md): spreadsheet vocabulary shared by `craft-xls`, `craft-xlsx` and `craft-ods`: cell positions and A1 text, cell values and error values, sheet-name quoting, Excel's built-in number formats and indexed colour palette. Not a file format; no dependencies.
 - [`craft-sf2`](crates/sf2/README.md): SoundFont 2 (`.sf2`) reader: the sample pool and, per preset, the key and velocity regions a note sounds, with tuning, loop points, pan, level and volume envelope resolved from the preset and instrument zones. Bounded on hostile input. From LoopCraft.
 - [`craft-silhouette-studio`](crates/silhouette-studio/src/lib.rs): bounded, fail-closed reader for Silhouette Studio `.studio` and `.studio3` documents: outlines, line colours and page size in millimetres. Protected designs are refused.
@@ -410,11 +432,18 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   reference picking, selection statistics, error tags and filter buttons (`ui` feature).
 - [`craft-testkit`](crates/testkit/README.md): test support for the apps' own tests. Its `guards` module
   reports source patterns that broke platforms before: muda's predefined Quit item, WGSL float literals
-  out of range, and `std::time::Instant` in code the web build runs. Its `deadline` module fails a test
-  whose body runs past a limit, or whose condition does not hold in time; a variable the caller names
-  replaces each limit. Its `hostile` module runs a parser on every truncation and on seeded damaged
-  copies of a valid input, and fails the test with the case that panicked or did not finish. Its `rng`
-  module holds two seeded generators for repeatable test input. Not published.
+  out of range, and `std::time::Instant` in code the web build runs. Its `fonts` module makes test fonts
+  from font bytes the caller supplies: a face with a renamed family and a TrueType collection. Its
+  `deadline` module fails a test whose body runs past a limit, or whose condition does not hold in time;
+  a variable the caller names replaces each limit. Its `hostile` module runs a parser on every truncation
+  and on seeded damaged copies of a valid input, and fails the test with the case that panicked or did
+  not finish. Its `rng` module holds two seeded generators for repeatable test input. Its `skip` module
+  prints a `SKIPPED:` line when a test lacks a program, a corpus or the craft-fonts faces, or fails the
+  test when the variable the caller names is `1`. Any other value of that variable except empty fails
+  the test as a configuration error. Its `corpus` module (the `corpus` feature) checks a corpus folder
+  against a pinned SHA-256 list. Its `fixtures` module (native targets only) generates test fixtures
+  under `target/fixtures` and publishes each one under a lock. Its `temp` module makes a new test folder, private to the user on
+  Unix, that is removed with its contents when dropped (best effort). Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
   hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
   for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and
@@ -422,8 +451,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (ruler, Tabs, Paragraph, Columns and Hyperlink dialogs, notes editor, find); `spell` and `find`
   (regex) are features.
 - [`craft-texture`](crates/texture/README.md): linear float image planes, gray or RGBA, with
-  nearest and bilinear sampling that repeats or clamps, resizing and display conversion. Sizes are
-  bounded by `Limits`. From MaterialCraft.
+  nearest and bilinear sampling that repeats or clamps, resizing and display conversion, and
+  (optional features) PNG, TIFF, Radiance HDR and OpenEXR decoding that keeps 16-bit and float
+  samples. Sizes are bounded by `Limits`. From MaterialCraft.
 - [`craft-timeline`](crates/timeline/README.md): timelines: exact media time, frame rates,
   timecode, the playback clock, a frame cache and frame server, and editorial interchange (ALE,
   CMX 3600 EDL, Final Cut Pro 7 XML, FCPXML, OpenTimelineIO), all egui-free; the timeline panel,
@@ -463,6 +493,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-xcf`](crates/xcf/README.md): GIMP XCF images (`.xcf`, `.xcf.gz`), read: header, properties, parasites, layers with their item paths, channels, and tiled pixels (uncompressed, RLE, zlib) at every precision, under a caller's byte budget. From PhotoCraft.
 - [`craft-xml`](crates/xml/README.md): bounded XML for hostile input: an owned element tree with limits on size, depth, nodes and attributes, streaming of repeated elements, namespace handling (as written, by local name, or canonical prefixes by URI), escaping and a writer. No DTDs and no entity expansion.
 - [`craft-zip`](crates/zip/README.md): ZIP archives from untrusted files: an entry-count check before the archive is indexed (ZIP64 included), entry reads within per-entry and total budgets that count real bytes, duplicate-name detection, a strict structure preflight, and a deterministic stored/deflate writer. The shared ZIP layer for the package formats. With the `lenient` feature, also a reader of the raw bytes without the `zip` crate, from Craft Anything, for inspectors that must describe damaged archives rather than refuse them: the central-directory listing with ZIP64, prepended-stub and multi-volume checks, CP437 and Info-ZIP Unicode Path names, and entry reads (stored, DEFLATE, and bzip2, LZMA, XZ and Zstandard behind `lenient-*` features) checked against the declared size and CRC-32.
+- [`craft-snappy`](crates/snappy/src/lib.rs): Snappy raw (unframed) compression from untrusted bytes: decompress to the length the caller expects, checked before anything is allocated; compress; read a stream's declared length. Written from the public Snappy format description; used by Hap video.
 
 ## Craft framework
 

@@ -6,7 +6,7 @@
 //! start it through [`ease`].
 
 use super::frame_step;
-use super::navigate::{TouchpadGlide, WheelNavigation};
+use super::navigate::{PanRest, TouchpadGlide, WheelNavigation};
 use crate::runtime::frame;
 use crate::runtime::memory::{global, with_session};
 use craft_behavior::canvas::zoom;
@@ -96,6 +96,13 @@ impl ZoomAnimation {
         view
     }
 
+    /// Records the owner's constrained display view so input mapping and a restarted ease use what was drawn.
+    pub(super) fn record_shown(&mut self, shown: Option<CanvasView>) {
+        if let (Some(run), Some(shown)) = (self.run.as_mut(), shown) {
+            run.shown = shown;
+        }
+    }
+
     /// Whether a zoom is easing.
     pub fn running(&self) -> bool {
         self.run.is_some()
@@ -138,6 +145,19 @@ pub(crate) struct ViewMotion {
     pub(crate) scrolled_in: Option<u64>,
     /// The wheel zoom still owed under `NavigationOptions::eased_wheel_zoom`.
     pub(crate) wheel_zoom: WheelZoomEase,
+    /// The owned middle press over content: press-time hits, screen origin and drag slop.
+    pub(crate) middle_content: Option<MiddleContent>,
+    /// The part of a device pixel the canvas's own pans (the wheel and its ease, the touchpad glide, a middle-button
+    /// pan, autoscroll, a reveal) have not moved yet.
+    pub(crate) pan_rest: PanRest,
+}
+
+/// An owned middle press kept until release, even when the pointer leaves the canvas or its content moves.
+#[derive(Clone, Debug)]
+pub(crate) struct MiddleContent {
+    pub(crate) origin: egui::Pos2,
+    pub(crate) dragging: bool,
+    pub(crate) hit_owners: Vec<egui::Id>,
 }
 
 /// A wheel zoom paid out over the passes after its notch (`NavigationOptions::eased_wheel_zoom`), as egui eases the
@@ -312,6 +332,8 @@ pub struct ZoomDrag {
     anchor: Pos2,
     doc: Point,
     zoom0: f64,
+    scrub_limit: Option<(f32, f64)>,
+    left_first_scrub_limit: bool,
     corner: Option<Pos2>,
 }
 
@@ -321,7 +343,14 @@ impl ZoomDrag {
 
     /// A drag pressed at `screen` on `view`. `scrubby` is the Zoom tool's Scrubby Zoom option.
     pub fn begin(view: &CanvasView, screen: Pos2, scrubby: bool, pixels_per_point: f32) -> Self {
-        Self { anchor: screen, doc: view.to_doc(screen), zoom0: zoom::device(view, pixels_per_point), corner: (!scrubby).then_some(screen) }
+        Self {
+            anchor: screen,
+            doc: view.to_doc(screen),
+            zoom0: zoom::device(view, pixels_per_point),
+            scrub_limit: None,
+            left_first_scrub_limit: false,
+            corner: (!scrubby).then_some(screen),
+        }
     }
 
     /// The pointer moved to `pointer`: a scrub zooms `view` about the press point; a rectangle moves its corner (the
@@ -330,7 +359,19 @@ impl ZoomDrag {
         match self.corner.as_mut() {
             Some(corner) => *corner = pointer,
             None => {
-                let next = Self::scrub_zoom(self.zoom0, pointer.x - self.anchor.x, size, scheme);
+                let (origin_x, origin_zoom) = self.scrub_limit.unwrap_or((self.anchor.x, self.zoom0));
+                let next = Self::scrub_zoom(origin_zoom, pointer.x - origin_x, size, scheme);
+                if !self.left_first_scrub_limit && pointer.x.is_finite() {
+                    match self.scrub_limit {
+                        // Follow the pointer while it stays at the first limit. The zoom anchor stays fixed.
+                        Some((_, limit)) if next == limit => self.scrub_limit = Some((pointer.x, limit)),
+                        Some(_) => self.left_first_scrub_limit = true,
+                        None if next == scheme.min(size) || next == scheme.max_device() => {
+                            self.scrub_limit = Some((pointer.x, next));
+                        }
+                        None => {}
+                    }
+                }
                 if (next / zoom::device(view, pixels_per_point) - 1.0).abs() > 1e-12 {
                     zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
                 }
