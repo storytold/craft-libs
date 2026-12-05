@@ -1,0 +1,19 @@
+[package]
+name = "craft-sbs-eval"
+description = "Evaluate the SBS entry graph of an MCMAT v3 material to texture maps on the shared node-graph evaluator, with node, depth, size and memory limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-mcmat = { workspace = true }
+craft-sbs = { workspace = true }
+craft-material-graph = { workspace = true }
+thiserror = { workspace = true }
+# The XML tree craft-sbs parses into (the same version, so no new package).
+roxmltree = "0.21"
