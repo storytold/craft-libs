@@ -3,6 +3,63 @@ use craft_theme::TextSize;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 
+/// A saved feature can stay pressed while the host cannot apply it. Pointer and keyboard
+/// activation must leave it alone, and adjacent editable features must still return edits.
+#[trial]
+fn opentype_reasons_disable_individual_buttons_without_changing_their_values() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let received = Rc::clone(&edits);
+    let restricted = Rc::new(Cell::new(false));
+    let restrict = Rc::clone(&restricted);
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { opentype: vec!["swsh"], ..Default::default() };
+        let reasons = [("swsh", "Missing substitution".into()), ("dlig", "Font information pending".into())];
+        let controls = CharacterControls::new("Character", &values, &[], &[]);
+        let out = if restrict.get() { controls.disabled_opentype(&reasons) } else { controls }.show(ui);
+        for edit in out.edits {
+            if let Some(CharacterChange::OpenType { tag, on }) = edit.value() {
+                received.borrow_mut().push((*tag, *on));
+            }
+        }
+    });
+    fixture.room(vec2(420.0, 800.0)).settle();
+    let swash = fixture.by_label("Swash").expect("Swash starts editable");
+    fixture.access(AccessActionKind::Focus, &swash);
+    assert_eq!(fixture.tree().focused_key(), swash.node);
+    restricted.set(true);
+    fixture.idle(2).key(egui::Key::Space, egui::Modifiers::NONE);
+    assert!(edits.borrow().is_empty(), "Space must not switch a feature after its font becomes unavailable");
+    for (label, pressed, reason) in [("Swash", true, "Missing substitution"), ("Discretionary Ligatures", false, "Font information pending")] {
+        let target = fixture.by_label(label).expect("the disabled button is present");
+        assert!(fixture.tree().is_disabled_key(target.node));
+        assert_eq!(fixture.tree().toggled_of(target.node), Some(Mixed::Same(pressed)));
+        assert_eq!(fixture.tree().description_of(target.node), Some(reason));
+        fixture.click(&target).idle(2);
+        fixture.access(AccessActionKind::Click, &target).idle(2);
+        assert!(edits.borrow().is_empty());
+    }
+    let fractions = fixture.by_label("Fractions").expect("an omitted tag is editable");
+    assert!(!fixture.tree().is_disabled_key(fractions.node));
+    fixture.click(&fractions).idle(2);
+    assert_eq!(&*edits.borrow(), &[("frac", true)]);
+    restricted.set(false);
+    fixture.idle(2);
+    let swash = fixture.by_label("Swash").expect("the saved feature is still present");
+    assert!(!fixture.tree().is_disabled_key(swash.node));
+    assert_eq!(fixture.tree().description_of(swash.node), None);
+    assert_eq!(fixture.tree().toggled_of(swash.node), Some(Mixed::Same(true)));
+    fixture.access(AccessActionKind::Focus, &swash).key(egui::Key::Space, egui::Modifiers::NONE).idle(2);
+    assert_eq!(&*edits.borrow(), &[("frac", true), ("swsh", false)]);
+}
+
 #[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
     let mut fixture = Fixture::new(|ui| {
