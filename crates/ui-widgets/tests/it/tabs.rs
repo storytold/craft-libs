@@ -210,6 +210,35 @@ fn an_arrow_moves_the_focus_and_enter_shows_the_tab() {
     assert_eq!(shown.get(), 1, "Enter shows the focused tab");
 }
 
+/// An AccessKit Focus on a tab moves the focus lead to that tab without picking it, and an AccessKit Click on a tab
+/// picks that tab.
+#[trial]
+fn an_access_focus_moves_the_lead_and_click_picks_a_tab() {
+    let shown = Rc::new(Cell::new(0_usize));
+    let now = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = TabStrip::new("Documents").shown(now.get()).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        for event in &out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(key) = keys.last()
+            {
+                now.set(*key);
+            }
+        }
+    });
+    fixture.settle();
+    let two = fixture.by_label("Two").expect("second tab");
+    fixture.access(AccessActionKind::Focus, &two).settle();
+    assert_eq!(shown.get(), 0, "AccessKit Focus moves the lead without picking the tab");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 1, "Enter after AccessKit Focus shows the focused tab");
+    let three = fixture.by_label("Three").expect("third tab");
+    fixture.access(AccessActionKind::Click, &three).settle();
+    assert_eq!(shown.get(), 2, "AccessKit Click picks the clicked tab");
+}
+
 /// The rects of the focus rings in `shapes`: rect strokes and closed outlines at least two points wide.
 fn rings(shapes: &[egui::Shape]) -> Vec<Rect> {
     shapes
