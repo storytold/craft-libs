@@ -8,6 +8,9 @@ use egui::{Pos2, Rect, pos2};
 
 /// The width of the strip along a window edge where the pointer reveals the edge's hidden slots.
 pub(crate) const EDGE_REVEAL_STRIP: f32 = 8.0;
+const SHOW_DELAY: f64 = 0.65;
+const FULL_SCREEN_END_SHOW_DELAY: f64 = 0.7;
+const HIDE_DELAY: f64 = 0.85;
 
 /// The reveal state of one window.
 ///
@@ -25,6 +28,7 @@ pub(crate) struct Reveal {
     panels_hidden: bool,
     tab: bool,
     edges: [bool; 3],
+    deadlines: [Option<f64>; 3],
     shown: Vec<(RevealEdge, Rect)>,
     /// The edge a reveal request pinned, with the pointer the pinning pass saw: the pin holds while the pointer stays
     /// the same.
@@ -97,6 +101,7 @@ impl Reveal {
                     self.pinned = None;
                     if self.tab {
                         self.edges = [false; 3];
+                        self.cancel_dwell();
                     }
                 }
             }
@@ -121,11 +126,13 @@ impl Reveal {
             }
             ChromeToggle::Reveal(Some(edge)) if allow_reveal && !self.tab && (self.only(host_only) || self.chrome || self.panels_hidden()) => {
                 self.edges = [false; 3];
+                self.cancel_dwell();
                 self.edges[at(edge)] = true;
                 self.pinned = Some((edge, None));
             }
             ChromeToggle::Reveal(None) => {
                 self.edges = [false; 3];
+                self.cancel_dwell();
                 self.pinned = None;
             }
             _ => {}
@@ -143,7 +150,12 @@ impl Reveal {
     fn end_reveal(&mut self) {
         self.tab = false;
         self.edges = [false; 3];
+        self.cancel_dwell();
         self.pinned = None;
+    }
+
+    pub(crate) fn cancel_dwell(&mut self) {
+        self.deadlines = [None; 3];
     }
 
     /// Whether the window shows the body only: the screen mode says so or the user hid the chrome.
@@ -185,20 +197,24 @@ impl Reveal {
     /// Updates the reveal at the start of a pass. A held button or an open popup freezes the edge reveal and a pinned
     /// edge: they neither start nor end. Hidden panels reveal from the start and end strips as body-only mode does; the
     /// top strip is body-only mode's alone.
-    pub(crate) fn track(&mut self, mode: Tracking, aim: Aim) {
+    /// Returns the earliest pending pointer transition as a delay for the next viewport repaint.
+    pub(crate) fn track(&mut self, mode: Tracking, aim: Aim, delay_sides: bool, screen: ScreenMode, now: f64) -> Option<f64> {
         if !mode.allow_reveal || !(mode.only || self.panels_hidden()) {
             self.end_reveal();
-            return;
+            return None;
         }
         if self.tab || (!mode.edge_reveal && self.pinned.is_none()) {
             self.edges = [false; 3];
-            return;
+            self.cancel_dwell();
+            return None;
         }
         if aim.frozen {
-            return;
+            self.cancel_dwell();
+            return None;
         }
         // The pin holds while the pointer is where the pinning pass saw it (a request carries no pointer, so the first
         // pass records it); a move or a leave hands the edge back to the strips.
+        let pinned_edge = self.pinned.map(|(edge, _)| edge);
         if let Some((edge, seen)) = self.pinned {
             match seen {
                 None => self.pinned = Some((edge, Some(aim.pointer))),
@@ -209,23 +225,48 @@ impl Reveal {
         if let Some((edge, _)) = self.pinned {
             self.edges = [false; 3];
             self.edges[at(edge)] = true;
-            return;
+            return None;
         }
         if !mode.edge_reveal {
             self.edges = [false; 3];
-            return;
+            self.cancel_dwell();
+            return None;
         }
         let pointer = aim.pointer.filter(|point| aim.window.contains(*point));
+        let mut next: Option<f64> = None;
         for edge in EDGES {
-            if !mode.only && edge == RevealEdge::Top {
-                self.edges[at(edge)] = false;
-                continue;
-            }
+            let index = at(edge);
             let in_zone = pointer.is_some_and(|point| strip(aim.window, edge, aim.rtl).contains(point));
             let over_slot =
-                self.edges[at(edge)] && pointer.is_some_and(|point| self.shown.iter().any(|(shown, rect)| *shown == edge && rect.contains(point)));
-            self.edges[at(edge)] = in_zone || over_slot;
+                self.edges[index] && pointer.is_some_and(|point| self.shown.iter().any(|(shown, rect)| *shown == edge && rect.contains(point)));
+            let wanted = (edge != RevealEdge::Top || mode.only) && (in_zone || over_slot);
+            if !delay_sides || edge == RevealEdge::Top || pinned_edge == Some(edge) {
+                self.edges[index] = wanted;
+                self.deadlines[index] = None;
+            } else if let Some(remaining) = self.track_delay(index, edge, wanted, screen, now) {
+                next = Some(next.map_or(remaining, |earliest| earliest.min(remaining)));
+            }
         }
+        next
+    }
+
+    fn track_delay(&mut self, index: usize, edge: RevealEdge, wanted: bool, screen: ScreenMode, now: f64) -> Option<f64> {
+        if self.edges[index] == wanted {
+            self.deadlines[index] = None;
+            return None;
+        }
+        let delay = match (wanted, screen, edge) {
+            (false, _, _) => HIDE_DELAY,
+            (true, ScreenMode::FullScreen, RevealEdge::End) => FULL_SCREEN_END_SHOW_DELAY,
+            (true, _, _) => SHOW_DELAY,
+        };
+        let deadline = *self.deadlines[index].get_or_insert(now + delay);
+        if now < deadline {
+            return Some(deadline - now);
+        }
+        self.edges[index] = wanted;
+        self.deadlines[index] = None;
+        None
     }
 
     /// Whether `slot` on `edge` shows in `mode`. The screen bar shows in Focus and Immersive only; the drop-down slot in
