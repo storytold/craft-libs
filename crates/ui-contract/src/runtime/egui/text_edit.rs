@@ -122,8 +122,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     } = edit;
     // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
-    // Behind selected text and the selected text itself: the field's roles.
-    let selection = (tokens.color.accent.soft, tokens.color.text.normal);
+    // Behind selected text and the selected text itself: the theme's selected-text fill, and the field's ink.
+    let selection = (tokens.color.state.text_selection, tokens.color.text.normal);
     let facts = crate::fonts::stack_facts(ui.ctx());
     let mut font_id = tokens.font(facts, role, mono);
     // A size of the caller's own keeps the role's face; the optical size follows the size the text is set at.
