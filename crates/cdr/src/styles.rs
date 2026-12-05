@@ -1,6 +1,6 @@
 //! The style table in a `LIST stlt` of versions 7 to 15 (R45): the fill and outline records that a
 //! style gives the objects that name it and have no fill or outline argument of their own, and the
-//! font, alignment and presence of indents it gives the paragraphs of text that name it (R81).
+//! font, alignment and presence of indents it gives the paragraphs of text that name it (R84).
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +20,7 @@ struct Style {
     indent: u32,
 }
 
-/// A font entry of the style table, for the Latin script (R81): the `font` record id, the
+/// A font entry of the style table, for the Latin script (R84): the `font` record id, the
 /// character set, the size in points and the style flags.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FontEntry {
@@ -75,13 +75,13 @@ impl Styles {
         self.fonts.get(&id).copied()
     }
 
-    /// The alignment that style `id` gives (R81): 0 none, 1 left, 2 center, 3 right, 4 justified,
+    /// The alignment that style `id` gives (R84): 0 none, 1 left, 2 center, 3 right, 4 justified,
     /// 5 justified to the last line.
     pub(crate) fn align(&self, id: u32) -> Option<u32> {
         self.aligns.get(&id).copied()
     }
 
-    /// Whether style `id` gives any nonzero right, first-line or left indent (R81).
+    /// Whether style `id` gives any nonzero right, first-line or left indent (R84).
     pub(crate) fn indented(&self, id: u32) -> bool {
         self.indents.get(&id).is_some_and(|&indented| indented != 0)
     }
@@ -141,7 +141,7 @@ fn parse(b: &[u8], version: u16, take: &mut dyn FnMut(usize) -> bool) -> Option<
     })
 }
 
-/// The indent table (R81): a u32 count and 28-byte entries of a table id, 12 bytes and the right,
+/// The indent table (R84): a u32 count and 28-byte entries of a table id, 12 bytes and the right,
 /// first-line and left indents (i32 coordinates). Each id maps to whether any indent is nonzero.
 fn indents(r: &mut Rd, take: &mut dyn FnMut(usize) -> bool) -> Option<HashMap<u32, u32>> {
     let n = r.u32()? as usize;
@@ -158,7 +158,7 @@ fn indents(r: &mut Rd, take: &mut dyn FnMut(usize) -> bool) -> Option<HashMap<u3
     Some(out)
 }
 
-/// The font table (R81): a u32 count and entries of 44 bytes (60 from version 10), each a table id
+/// The font table (R84): a u32 count and entries of 44 bytes (60 from version 10), each a table id
 /// and, for the Latin, East Asian and other scripts in turn, the `font` record id (u16) and
 /// character set (u16) of each, then the size of each (one before version 10), then the style
 /// flags of each. Gives the entries, and each table id's place among them.
@@ -261,7 +261,7 @@ fn bullet(r: &mut Rd, version: u16) -> Option<()> {
 /// A style record: its kind (u32), id, parent, 8 bytes, a name length and the name (bytes before
 /// version 12, UTF-16 units from it), the fill and outline entries, then the entries of text
 /// styles: for kinds above 1 the font and alignment entries first, and for kinds above 2 the
-/// tab, bullet, indent, hyphenation and drop cap entry ids (R81).
+/// tab, bullet, indent, hyphenation and drop cap entry ids (R84).
 fn style(r: &mut Rd, version: u16) -> Option<(u32, Style)> {
     let kind = r.u32()?;
     let (id, parent) = (r.u32()?, r.u32()?);

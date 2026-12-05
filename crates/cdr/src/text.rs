@@ -1,18 +1,18 @@
 //! Artistic and paragraph text of versions 7 to 15: the `txsm` chunk a text object's list holds
-//! (R78), its paragraphs and character styles (R79), the characters (R80) and the `font` records
-//! that name the fonts (R82). Fonts, sizes and alignments that a paragraph's style gives come from
-//! the style table (`styles.rs`, R81).
+//! (R81), its paragraphs and character styles (R82), the characters (R83) and the `font` records
+//! that name the fonts (R85). Fonts, sizes and alignments that a paragraph's style gives come from
+//! the style table (`styles.rs`, R84).
 
 use crate::bytes::Rd;
 
 /// Object types (R6).
 pub(crate) const ARTISTIC: u32 = 4;
 pub(crate) const PARAGRAPH: u32 = 6;
-/// The versions whose `txsm` chunk this module reads (R78): 7 to 15.
+/// The versions whose `txsm` chunk this module reads (R81): 7 to 15.
 pub(crate) const FIRST: u16 = 700;
 pub(crate) const AFTER: u16 = 1600;
 
-/// What one character style sets (R79); the rest comes from the paragraph's style.
+/// What one character style sets (R82); the rest comes from the paragraph's style.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct CharStyle {
     /// The `font` record id and character set.
@@ -29,7 +29,7 @@ pub(crate) struct CharStyle {
     pub(crate) moved: bool,
 }
 
-/// One character as stored (R80): a byte in its style's character set, or a UTF-16 unit.
+/// One character as stored (R83): a byte in its style's character set, or a UTF-16 unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unit {
     Byte(u8),
@@ -58,7 +58,7 @@ pub(crate) struct Txsm {
 /// Why a `txsm` chunk is not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
-    /// No layout of R78 reads it to its end.
+    /// No layout of R81 reads it to its end.
     Damaged,
     /// It holds more characters and character styles than the read may still take.
     Limit,
@@ -90,7 +90,7 @@ impl Walk {
     }
 }
 
-/// The layouts R78 leaves open, tried in turn until one reads the chunk to its end.
+/// The layouts R81 leaves open, tried in turn until one reads the chunk to its end.
 #[derive(Clone, Copy)]
 struct Variant {
     /// A version 8 paragraph frame holds 34 bytes after its fields, not 32.
@@ -141,7 +141,7 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
     Some((paras, r.pos()))
 }
 
-/// The header and frames before the paragraphs (R78), passed over: whether one of them puts the
+/// The header and frames before the paragraphs (R81), passed over: whether one of them puts the
 /// text on a path.
 fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<bool> {
     r.skip(32)?;
@@ -187,7 +187,7 @@ fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<bo
     Some(on_path)
 }
 
-/// One paragraph (R78): its style id, a byte (and from version 13 in artistic text one more), its
+/// One paragraph (R81): its style id, a byte (and from version 13 in artistic text one more), its
 /// character styles, its character descriptions (4 bytes each, 8 from version 12: flags u16, then
 /// the character style's number in the top 7 bits of a byte), from version 12 the count of bytes
 /// of text, the text, and a byte that, when set, puts the text on a path, with 24 bytes a
@@ -231,7 +231,7 @@ fn paragraph(r: &mut Rd, version: u16, var: Variant, frame_flag: bool, walk: &mu
     Some(Para { style, styles, chars: units(&descs, text, version)? })
 }
 
-/// A character style (R79): the count of characters, the flags of the fields it sets, from
+/// A character style (R82): the count of characters, the flags of the fields it sets, from
 /// version 8 a second flags byte, then the fields.
 fn char_style(r: &mut Rd, version: u16) -> Option<CharStyle> {
     r.skip(2)?;
@@ -279,7 +279,7 @@ fn char_style(r: &mut Rd, version: u16) -> Option<CharStyle> {
     }
     // A flag byte; when it is set, a block follows: from version 15 52 bytes after the byte,
     // before it 4 bytes starting at the byte. Before version 15 a flag of 0 is looked at and not
-    // taken, so the next field starts at it (R79).
+    // taken, so the next field starts at it (R82).
     if more & 0x20 != 0 {
         if version >= 1500 {
             if r.u8()? != 0 {
@@ -292,7 +292,7 @@ fn char_style(r: &mut Rd, version: u16) -> Option<CharStyle> {
     Some(s)
 }
 
-/// The characters of a paragraph (R80), each with its character style's number. Before version 12
+/// The characters of a paragraph (R83), each with its character style's number. Before version 12
 /// each is one byte. From 12 a character whose flags have bit 0 set is a UTF-16 unit of two bytes,
 /// and any other one byte; text whose bytes don't add up so, but are twice the characters, is
 /// UTF-16 throughout.
@@ -315,7 +315,7 @@ fn units(descs: &[(u16, usize)], text: &[u8], version: u16) -> Option<Vec<(usize
         .collect()
 }
 
-/// The family name in a `font` record (R82), with its id and character set: the id (u16), the
+/// The family name in a `font` record (R85), with its id and character set: the id (u16), the
 /// character set (u16), the style flags (u32), 10 bytes, then the name up to a NUL, in UTF-16LE from
 /// version 12 and in the record's character set before. A name keeps its first `max` characters.
 pub(crate) fn font_name(b: &[u8], version: u16, max: usize) -> Option<(u16, u16, String)> {
@@ -332,7 +332,7 @@ pub(crate) fn font_name(b: &[u8], version: u16, max: usize) -> Option<(u16, u16,
     Some((id, charset, name))
 }
 
-/// A byte of text in character set `charset` (R82): the Windows character set numbers of fonts,
+/// A byte of text in character set `charset` (R85): the Windows character set numbers of fonts,
 /// such as 0 Latin, 204 Cyrillic and 238 Central European. A set without a single-byte code page
 /// reads as Windows-1252.
 pub(crate) fn byte_char(charset: u16, b: u8) -> char {
@@ -340,7 +340,7 @@ pub(crate) fn byte_char(charset: u16, b: u8) -> char {
     craft_codepage::code_page_byte(page, b)
 }
 
-/// The weight (100 to 900) and italic of style flags (R82): the highest of the low 18 bits set
+/// The weight (100 to 900) and italic of style flags (R85): the highest of the low 18 bits set
 /// names thin, extra light, light, normal, medium, semibold, bold, extra bold or heavy, the even
 /// bits upright and the odd bits italic. No bit set is normal.
 pub(crate) fn weight(style: u32) -> (u16, bool) {

@@ -12,6 +12,7 @@ fn shapes(objects: &[Object]) -> Vec<&craft_cdr::model::Shape> {
     while let Some(o) = stack.pop() {
         match o {
             Object::Shape(s) => out.push(&**s),
+            Object::Image(_) => {}
             Object::Text(_) => {}
             Object::Group { objects: kids, .. } => stack.extend(kids.iter().rev()),
             Object::Clip { container, objects } => {
@@ -1577,6 +1578,7 @@ fn flags_hide_and_lock_layers_groups_and_objects() {
             .iter()
             .map(|o| match o {
                 Object::Shape(s) => s.flags,
+                Object::Image(i) => i.flags,
                 Object::Text(t) => t.flags,
                 Object::Group { flags, .. } => *flags,
                 Object::Clip { container, .. } => container.flags,
@@ -2339,7 +2341,7 @@ fn texts(d: &craft_cdr::Drawing) -> Vec<&Text> {
     d.pages[0].layers[0].objects.iter().filter_map(|o| if let Object::Text(t) = o { Some(&**t) } else { None }).collect()
 }
 
-/// The versions whose text layouts differ (R78): 7, 8, 8.01, 10, 12, 13, 14 and 15.
+/// The versions whose text layouts differ (R81): 7, 8, 8.01, 10, 12, 13, 14 and 15.
 const TEXT_VERSIONS: [u16; 8] = [700, 800, 801, 1000, 1200, 1300, 1400, 1500];
 
 /// Artistic text of versions 7 to 15 opens as text: each character takes the font, size and
@@ -2392,7 +2394,7 @@ fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
 }
 
 /// Underline in a character style and script position in a paragraph font entry are reported
-/// as not read (R79, R81, R82). Explicit character flags replace paragraph flags; case alone
+/// as not read (R82, R84, R85). Explicit character flags replace paragraph flags; case alone
 /// does not give the unsupported-objects warning.
 #[test]
 fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
@@ -2420,7 +2422,7 @@ fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
     }
 }
 
-/// Nonzero paragraph indents, including inherited ones, are reported as not read (R81); an
+/// Nonzero paragraph indents, including inherited ones, are reported as not read (R84); an
 /// explicit entry of all zeros overrides the parent's indents without a warning of its own.
 #[test]
 fn discarded_paragraph_indents_are_reported() {

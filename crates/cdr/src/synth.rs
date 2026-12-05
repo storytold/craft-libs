@@ -483,7 +483,7 @@ pub fn mcfg(v: V, w: f64, h: f64) -> Node {
 }
 
 /// A style of a [`stlt_body`]: its id, its parent's id, its fill and outline table entries, and
-/// an optional indent entry's id and left indent in points (R81).
+/// an optional indent entry's id and left indent in points (R84).
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
     pub id: u32,
@@ -540,7 +540,7 @@ pub fn stlt_body(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[
             b.extend([0x5a; 16]);
         }
     }
-    // Indents (R81): preserve the existing record when `text`, then add the supplied entries.
+    // Indents (R84): preserve the existing record when `text`, then add the supplied entries.
     let indents: Vec<_> = styles.iter().filter_map(|s| s.indent).collect();
     b.extend(n.saturating_add(indents.len() as u32).to_le_bytes());
     if text {
@@ -587,7 +587,7 @@ pub fn stlt(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[Style
     Node::Chunk(*b"LIST", [b"stlt".to_vec(), stlt_body(v, fills, outlines, styles, text)].concat())
 }
 
-/// A font entry of a [`stlt_text`] (R81), for the Latin script: its table id, `font` record id,
+/// A font entry of a [`stlt_text`] (R84), for the Latin script: its table id, `font` record id,
 /// character set, size in points and style flags. The East Asian and other scripts name record
 /// `font + 100`, character set 0, 1 point and heavy italic flags.
 #[derive(Clone, Copy, Debug)]
@@ -599,7 +599,7 @@ pub struct FontRow {
     pub style: u32,
 }
 
-/// A text style of a [`stlt_text`] (R45, R81): its id, its parent's, and its fill, font and
+/// A text style of a [`stlt_text`] (R45, R84): its id, its parent's, and its fill, font and
 /// alignment table entries.
 #[derive(Clone, Copy, Debug)]
 pub struct TextStyle {
@@ -660,7 +660,7 @@ pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, 
     Node::Chunk(*b"LIST", [b"stlt".to_vec(), b].concat())
 }
 
-/// A `font` record of `v` (R82): `id`, `charset`, regular style flags, 10 bytes, then `name` with
+/// A `font` record of `v` (R85): `id`, `charset`, regular style flags, 10 bytes, then `name` with
 /// a NUL, in UTF-16LE from version 12 and one byte a character before.
 pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
     let mut b = id.to_le_bytes().to_vec();
@@ -675,7 +675,7 @@ pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
     chunk(b"font", b)
 }
 
-/// What a character style of a [`TxPara`] sets (R79).
+/// What a character style of a [`TxPara`] sets (R82).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CharStyle {
     /// A `font` record id and character set.
@@ -726,7 +726,7 @@ impl TxPara {
     }
 }
 
-/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R78, R79, R80).
+/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83).
 pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
@@ -831,7 +831,7 @@ pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
     b
 }
 
-/// A text object list of `v` (R6, R22, R78): an object of `kind` (4 artistic, 6 paragraph) with
+/// A text object list of `v` (R6, R22, R81): an object of `kind` (4 artistic, 6 paragraph) with
 /// `args` and `matrix`, and its `txsm` chunk holding `t`.
 pub fn text_object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64; 6]>, t: &TxText) -> Node {
     match object(v, kind, args, matrix) {
@@ -843,7 +843,7 @@ pub fn text_object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64
     }
 }
 
-/// The coordinates argument (30) of a paragraph text's frame of `w` × `h` points (R78): 4 bytes,
+/// The coordinates argument (30) of a paragraph text's frame of `w` × `h` points (R81): 4 bytes,
 /// then the width and height.
 pub fn frame_arg(v: V, w: f64, h: f64) -> (u32, Vec<u8>) {
     (30, [vec![0; 4], v.coord(w), v.coord(h)].concat())
@@ -878,6 +878,87 @@ pub fn transparency(percent: f64, merge: u8) -> (u32, Vec<u8>) {
     out.extend((body.len() as u32).to_le_bytes());
     out.extend(body);
     (8000, out)
+}
+
+/// One record of a `bmp ` chunk: its color model, bits a pixel, size and palette (blue, green and
+/// red each), and its rows of pixels from the top, without padding.
+#[derive(Clone, Debug)]
+pub struct Bitmap {
+    pub model: u32,
+    pub bpp: u32,
+    pub width: u32,
+    pub height: u32,
+    pub palette: Vec<[u8; 3]>,
+    pub rows: Vec<Vec<u8>>,
+}
+
+impl Bitmap {
+    /// The record (R78): its rows stored from the bottom up, each padded to 4 bytes (R80).
+    pub fn record(&self) -> Vec<u8> {
+        let line = (self.width as usize * self.bpp as usize).div_ceil(8).div_ceil(4) * 4;
+        let mut pixels = Vec::new();
+        for row in self.rows.iter().rev() {
+            let mut r = row.clone();
+            r.resize(line, 0);
+            pixels.extend(r);
+        }
+        let mut palette = Vec::new();
+        if !self.palette.is_empty() {
+            palette.extend([0, 0]);
+            palette.extend((self.palette.len() as u16).to_le_bytes());
+            palette.extend(self.palette.iter().flatten());
+        }
+        let head = 78 + palette.len();
+        let mut out = 0x4952u16.to_le_bytes().to_vec();
+        let len = head + pixels.len();
+        for v in [len, 0, head, self.model as usize, 1, self.width as usize, self.height as usize, 1, self.bpp as usize, line, pixels.len()] {
+            out.extend((v as u32).to_le_bytes());
+        }
+        out.extend([0; 32]);
+        out.extend(palette);
+        out.extend(pixels);
+        out
+    }
+}
+
+/// A `bmp ` chunk of version 6 on (R78) holding bitmap `id`: the id, 4 bytes from version 7, the
+/// header with the offsets of the color record and of the alpha record when there is one, then
+/// the records.
+pub fn bmp(v: V, id: u32, color: &Bitmap, alpha: Option<&Bitmap>) -> Node {
+    let color = color.record();
+    let alpha = alpha.map(Bitmap::record).unwrap_or_default();
+    let mut out = id.to_le_bytes().to_vec();
+    if v.0 >= 700 {
+        out.extend(1u32.to_le_bytes());
+    }
+    let alpha_at = if alpha.is_empty() { 0 } else { 32 + color.len() };
+    out.extend(0x4955u16.to_le_bytes());
+    out.extend([0, 0]);
+    for f in [32 + color.len() + alpha.len(), 0, 32, alpha_at, 0, 2, 0xff] {
+        out.extend((f as u32).to_le_bytes());
+    }
+    out.extend(color);
+    out.extend(alpha);
+    chunk(b"bmp ", out)
+}
+
+/// A bitmap object (object type 5) showing bitmap `id` in the box from `top_left` to
+/// `bottom_right` (points), placed by `matrix` (R79).
+pub fn bitmap_object(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>) -> Node {
+    bitmap_object_with(v, id, top_left, bottom_right, matrix, &[])
+}
+
+/// A bitmap object as [`bitmap_object`] builds it, with the arguments `extra` after argument 30.
+pub fn bitmap_object_with(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>, extra: &[(u32, Vec<u8>)]) -> Node {
+    let mut arg = Vec::new();
+    for c in [top_left.0, top_left.1, bottom_right.0, bottom_right.1] {
+        arg.extend(v.coord(c));
+    }
+    arg.extend([0; 32]);
+    arg.extend(id.to_le_bytes());
+    arg.extend([0; 20]);
+    let args: Vec<(u32, Vec<u8>)> = std::iter::once((30, arg)).chain(extra.iter().cloned()).collect();
+    object(v, 5, &args, matrix)
 }
 
 /// A property list (R11, R12) of 12-byte color `color` and, when `name` is given, a type 8
