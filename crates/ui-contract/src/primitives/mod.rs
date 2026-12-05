@@ -39,7 +39,7 @@ mod tool;
 pub use auto_scroll_mark::AutoScrollMark;
 pub use color_ranges::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 pub use content::{ContentPainterCx, DocRun, DocText, FaceRun};
-pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, MixedMark, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
+pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, MeshShapes, MixedMark, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
 pub use face::FacePaint;
 pub use faces::FacesCx;
 pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
@@ -89,6 +89,9 @@ pub(crate) use draw::DataMode;
 #[doc(hidden)]
 pub use draw::DrawEnv;
 pub(crate) use draw::surface_look_shapes;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use draw::take_kept_mesh_builds;
 #[doc(hidden)]
 pub use record::PaintRecord;
 pub(crate) use record::{Adopted, FaceRecord, face_id};
