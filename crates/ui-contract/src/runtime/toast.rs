@@ -233,6 +233,10 @@ struct Live {
     /// The hold ended in this pass: the timer starts over and skips this pass's countdown, whose elapsed time covers
     /// the whole hold (`last_tick` is the last end hook, which can lie before a long still hover).
     fresh: bool,
+    /// The clock of the pass that first showed the card, until a later frame starts its timer. That frame's elapsed
+    /// time covers the frame the card was painted in: the idle spell before it, and a long command it ran after
+    /// reading the clock (photocraft#12589).
+    first_shown: Option<f64>,
 }
 
 impl Live {
@@ -298,7 +302,7 @@ pub fn post_to(ctx: &Context, viewport: ViewportId, window: &WindowKey, toast: T
         let remaining = toast.timeout;
         let mut dropped = Vec::new();
         let live = queue.window(window);
-        live.push(Live { card: Card { id, toast }, shown: false, remaining, held: false, fresh: false });
+        live.push(Live { card: Card { id, toast }, shown: false, remaining, held: false, fresh: false, first_shown: None });
         while live.len() > MAX_CARDS {
             // The new card is last and never the one dropped; a kept card has no timer, so it counts as sticky. A
             // progress card stands for a running job and is never dropped.
@@ -401,6 +405,7 @@ pub fn snapshot(ctx: &Context) -> Vec<(WindowKey, Card)> {
 /// The host shows `id` in this pass; `held` says the pointer or focus is on it. The first show announces it. A card
 /// whose hold ends gets its whole timeout again.
 pub fn shown(ctx: &Context, id: ToastId, text: &str, held: bool) {
+    let now = frame::clock(ctx);
     let announce = PerViewport::<Queue>::with(ctx, pass::current_viewport(ctx), |queue| {
         let live = queue.live().find(|live| live.card.id == id)?;
         // A kept card has no timer (`keep`), and keeps none. A second pass in the frame finds the hold already ended
@@ -412,6 +417,9 @@ pub fn shown(ctx: &Context, id: ToastId, text: &str, held: bool) {
         live.held = held;
         let first = !live.shown;
         live.shown = true;
+        if first {
+            live.first_shown = Some(now);
+        }
         first.then_some(live.card.toast.politeness)
     });
     if let Some(politeness) = announce {
@@ -419,8 +427,9 @@ pub fn shown(ctx: &Context, id: ToastId, text: &str, held: bool) {
     }
 }
 
-/// The end hook: runs the timers of the shown, unheld cards (not a card whose hold ended in this pass), drops the
-/// expired ones (reporting `Expired`) and asks for a pass when the next one expires.
+/// The end hook: runs the timers of the shown, unheld cards (not a card whose hold ended in this pass, nor one first
+/// shown in this frame or the frame before), drops the expired ones (reporting `Expired`) and asks for a pass when the
+/// next one expires, or at once while a card waits for the frame that starts its timer.
 pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let now = frame::clock(ctx);
@@ -429,6 +438,12 @@ pub(crate) fn end_pass(ctx: &Context) {
         queue.last_tick = Some(now);
         for live in queue.live() {
             if std::mem::take(&mut live.fresh) {
+                continue;
+            }
+            if let Some(first) = live.first_shown {
+                if now > first {
+                    live.first_shown = None;
+                }
                 continue;
             }
             if live.shown
@@ -448,6 +463,9 @@ pub(crate) fn end_pass(ctx: &Context) {
             }
         }
         queue.windows.retain(|(_, live)| !live.is_empty());
+        if queue.live().any(|live| live.first_shown.is_some() && live.remaining.is_some()) {
+            return Some(0.0);
+        }
         queue.live().filter(|live| live.shown && !live.held).filter_map(|live| live.remaining).reduce(f32::min)
     });
     if let Some(seconds) = wake {

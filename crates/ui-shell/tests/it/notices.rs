@@ -301,3 +301,62 @@ fn a_decision_card_ends_by_its_close_button_or_its_action() {
         assert!(ends.borrow().contains(&ended), "the end is {ended:?}: {:?}", ends.borrow());
     }
 }
+
+/// The queue the expiry tests post into: a card posts at the start of the pass `post` is set in, before the shell
+/// shows its toasts, as a command run in the frame's input stage does.
+fn posting_shell(window: &WindowKey, message: &'static str, timeout: f32) -> (craft_ui::testing::Fixture, std::rc::Rc<std::cell::Cell<bool>>) {
+    let post = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (shell, asks) = (window.clone(), post.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if asks.take() {
+            toast::post(ui.ctx(), &shell, Toast::new(message).timeout(Some(timeout)));
+        }
+        AppShell::embedded(shell.clone()).body(|_, _, _| {}).show(ui, &mut ());
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0));
+    fixture.settle();
+    (fixture, post)
+}
+
+/// photocraft#12589: a command that runs longer than the delay posts its notice in a frame whose clock was read before
+/// the command ran, so the next frame's elapsed time covers the whole command. The card was painted only when that
+/// frame ended; its delay counts from the next frame, not from before the command.
+#[trial]
+fn a_card_posted_by_a_long_command_gets_its_whole_delay() {
+    const TIMEOUT: f32 = 2.0;
+    let window = WindowKey::new("toast-long-command");
+    let (mut fixture, post) = posting_shell(&window, "Opened poster.jpg with 1 warning.", TIMEOUT);
+    post.set(true);
+    fixture.frame(Vec::new());
+    let card = toast::cards(fixture.ctx(), &window).first().map(|card| card.id).expect("the command posted its card");
+    let queued = |fixture: &Fixture| toast::cards(fixture.ctx(), &window).iter().any(|shown| shown.id == card);
+
+    // The command took five delays; the next frame is the first after the card was painted.
+    fixture.advance(f64::from(TIMEOUT) * 5.0).frame(Vec::new());
+    assert!(queued(&fixture), "the command's run counts nothing against the card it posted");
+    fixture.advance(f64::from(TIMEOUT) * 0.75).frame(Vec::new());
+    assert!(queued(&fixture), "the card has its whole delay from the frame after it was painted");
+    fixture.advance(f64::from(TIMEOUT) * 0.5).frame(Vec::new());
+    assert!(!queued(&fixture), "a full delay later the card is gone");
+}
+
+/// A card posted in the first frame after the app sat idle (a shortcut pressed after a long still spell) is not
+/// charged the idle spell before it: no pass ran then, so the elapsed time of its first frame covers the whole spell.
+#[trial]
+fn a_card_posted_after_an_idle_spell_gets_its_whole_delay() {
+    const TIMEOUT: f32 = 2.0;
+    let window = WindowKey::new("toast-after-idle");
+    let (mut fixture, post) = posting_shell(&window, "poster.png was saved.", TIMEOUT);
+    fixture.advance(f64::from(TIMEOUT) * 5.0);
+    post.set(true);
+    fixture.frame(Vec::new());
+    let card = toast::cards(fixture.ctx(), &window).first().map(|card| card.id).expect("the shortcut posted its card");
+    let queued = |fixture: &Fixture| toast::cards(fixture.ctx(), &window).iter().any(|shown| shown.id == card);
+    assert!(queued(&fixture), "the idle spell counts nothing against the card");
+
+    fixture.advance(0.1).frame(Vec::new());
+    fixture.advance(f64::from(TIMEOUT) * 0.75).frame(Vec::new());
+    assert!(queued(&fixture), "the card has its whole delay");
+    fixture.advance(f64::from(TIMEOUT) * 0.5).frame(Vec::new());
+    assert!(!queued(&fixture), "a full delay later the card is gone");
+}
