@@ -79,10 +79,9 @@ pub(super) struct Body<'a> {
     /// drawings were waiting before it.
     loose_open: Option<(usize, usize, usize)>,
     fmt: Vec<Fmt>,
-    /// For each paragraph being read: the size its heading, title or code style gives its text.
-    para_sizes: Vec<(Option<f32>, bool)>,
-    /// That size for the paragraph being finished.
-    para_size: Option<f32>,
+    /// For each paragraph being read: the size its heading, title or code style gives its text,
+    /// whether it states it, and the font its formatting gives (a run that has it names none of its own).
+    para_sizes: Vec<(Option<f32>, bool, Option<std::sync::Arc<str>>)>,
     para: Option<Para>,
     /// The text read last ended in a space collapsed from XML whitespace (not a `text:s`).
     xml_space_end: bool,
@@ -259,7 +258,6 @@ impl<'a> Body<'a> {
             spaces_left: MAX_EXTRA_SPACES,
             para_cont: false,
             para_sizes: Vec::new(),
-            para_size: None,
             lists: Vec::new(),
             lists_saved: Vec::new(),
             item_used: Vec::new(),
@@ -989,7 +987,7 @@ impl Body<'_> {
             self.para_cont = false;
         }
         let kind_size = matches!(kind, Kind::Code | Kind::Heading(_) | Kind::Title).then(|| style.and_then(|s| self.styles.named_size(s))).flatten();
-        self.para_sizes.push((kind_size, style.is_some_and(|s| self.styles.states_size(s))));
+        self.para_sizes.push((kind_size, style.is_some_and(|s| self.styles.states_size(s)), base.font.clone()));
         self.fmt.push(base);
         // Drawings waiting outside a paragraph come first in it, when it is the text's own (not
         // a text box's, a note's or a cell's).
@@ -1008,10 +1006,11 @@ impl Body<'_> {
         self.index_marks.clear();
         let Some(mut p) = self.para.take() else { return };
         self.glue_connectors(&mut p);
-        self.para_size = self.para_sizes.pop().and_then(|(size, stated)| size.filter(|_| stated));
+        let look = self.para_sizes.pop().map(|(size, stated, font)| (size.filter(|_| stated), font)).unwrap_or_default();
         // A paragraph without text has its own text formatting as its mark's: its size is its
         // height, and its drawings' runs have it.
-        if let Some(base) = self.fmt.pop()
+        let base = self.fmt.pop();
+        if let Some(base) = base
             && p.textless()
             && base != model::Fmt::default()
         {
@@ -1022,7 +1021,7 @@ impl Body<'_> {
         if p.mark_ins.is_none() {
             p.mark_ins = self.open_insertion().map(Box::new);
         }
-        self.finish_para(p);
+        self.finish_para(p, look);
     }
 
     /// The innermost insertion open where text is being read (the body, or deleted content).
@@ -1035,7 +1034,8 @@ impl Body<'_> {
     }
 
     /// Add a finished paragraph to the current container.
-    fn finish_para(&mut self, mut p: Para) {
+    /// `look`: what its style gives the paragraph's text: the size it states and the font.
+    fn finish_para(&mut self, mut p: Para, look: (Option<f32>, Option<std::sync::Arc<str>>)) {
         // Spaces next to tracked text are part of a change.
         let tracked = self.del.is_some()
             || p.mark_ins.is_some()
@@ -1061,12 +1061,15 @@ impl Body<'_> {
         if matches!(p.kind, Kind::Code | Kind::Heading(_) | Kind::Title) {
             // The style says the size of its text, stated again or not: text of another size keeps
             // its own.
-            let style_size = self.para_size;
+            let (style_size, para_font) = look;
             for i in &mut p.inlines {
                 if let Inline::Text(_, f) = i {
                     if p.kind == Kind::Code {
                         f.code = false;
-                        f.font = None;
+                        // The font is the style's, but a run that names another (not a monospaced one) keeps it.
+                        if f.font.as_deref().is_none_or(model::is_mono) || f.font == para_font {
+                            f.font = None;
+                        }
                     }
                     if f.size == style_size {
                         f.size = None;
@@ -1641,7 +1644,7 @@ impl Body<'_> {
                 let base = self.cur_fmt();
                 // A size in percent is of the size it is in: its heading's, where nothing nearer
                 // states one.
-                let sized = Fmt { size: base.size.or(self.para_sizes.last().and_then(|(size, _)| *size)), ..base.clone() };
+                let sized = Fmt { size: base.size.or(self.para_sizes.last().and_then(|(size, ..)| *size)), ..base.clone() };
                 let fmt = get(a, "text:style-name").map_or_else(
                     || base.clone(),
                     |s| {
