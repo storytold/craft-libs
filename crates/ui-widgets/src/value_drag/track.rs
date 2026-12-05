@@ -182,11 +182,13 @@ impl<'a> TrackFace<'a> {
 pub(crate) struct MarkSpace {
     pub label_gap: f32,
     pub snap: f32,
+    /// The least clear room between two labels' glyphs down a vertical track, so no two labels touch.
+    pub clear: f32,
 }
 
 impl MarkSpace {
     pub fn new(cx: &StyleCx<'_>) -> Self {
-        MarkSpace { label_gap: cx.tokens.space.gap.tight, snap: cx.tokens.size.handle.md }
+        MarkSpace { label_gap: cx.tokens.space.gap.tight, snap: cx.tokens.size.handle.md, clear: cx.tokens.space.gap.tight }
     }
 }
 
@@ -251,6 +253,12 @@ impl Marks {
         if along.axis == Axis::X { (at, at + extent) } else { (at + ink.min, at + ink.max) }
     }
 
+    /// The least room between two labels' spans along `axis`: a vertical track's labels are spaced by their glyphs,
+    /// which stand clear of each other; a horizontal track's by their lines, which already hold their side bearings.
+    fn clear(&self, axis: Axis) -> f32 {
+        if axis == Axis::X { 0.0 } else { self.space.clear }
+    }
+
     /// Whether any measured label spans overlap along the track.
     pub fn overlaps(&self, scale: &Scale, along: Along, whole: Rect) -> bool {
         let mut spans: Vec<(f32, f32)> = self
@@ -260,13 +268,15 @@ impl Marks {
             .map(|(value, _, size, ink)| Self::span(scale, along, whole, *value, *size, *ink))
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        spans.windows(2).any(|pair| pair[0].1 > pair[1].0)
+        let clear = self.clear(along.axis);
+        spans.windows(2).any(|pair| pair[0].1 + clear > pair[1].0)
     }
 
     /// These marks less each label that would overlap one kept before it: `first`'s values are tried first, then the
     /// rest in order. A mark keeps its tick and snap only with its label.
     pub fn thinned(&self, first: &Marks, scale: &Scale, along: Along, whole: Rect) -> Marks {
         let firsts = first.values.iter().filter_map(|value| self.shaped.iter().position(|(own, _, _, _)| own.total_cmp(value).is_eq()));
+        let clear = self.clear(along.axis);
         let mut kept: Vec<(f32, f32)> = Vec::new();
         let mut keep = vec![false; self.shaped.len()];
         for index in firsts.chain(0..self.shaped.len()) {
@@ -275,7 +285,7 @@ impl Marks {
                 continue;
             }
             let span = Self::span(scale, along, whole, *value, *size, *ink);
-            if kept.iter().all(|other| other.1 <= span.0 || span.1 <= other.0) {
+            if kept.iter().all(|other| other.1 + clear <= span.0 || span.1 + clear <= other.0) {
                 kept.push(span);
                 keep[index] = true;
             }

@@ -80,11 +80,22 @@ impl FieldStyle {
     }
 
     /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
-    /// [`InlineHover`](crate::style::InlineHover)); the other looks return `self`. It sets no sizing.
+    /// [`InlineHover`](crate::style::InlineHover)), and in a rack of dense rows ([`ControlPlace::Rack`]) it stands as
+    /// its text does, a body line and `space.gap.tight` high and its text half that gap in from each side, as a rack's
+    /// buttons stand a caption line high. The other looks return `self`.
+    ///
+    /// [`ControlPlace::Rack`]: crate::buttons::ControlPlace::Rack
     #[must_use]
     pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
         if look == FieldLook::Inline {
             self.surface = cx.inline_field();
+            if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::Rack {
+                let tight = cx.tokens.space.gap.tight;
+                self.metrics.min_size.y = cx.tokens.typography.get(crate::style::TypeRole::Body).line_height + tight;
+                // Its text stands half the tight gap in from each side too, so a rack's column of values is as narrow
+                // as they are (a panner's fields beside its pad).
+                (self.metrics.padding.start, self.metrics.padding.end) = (tight / 2.0, tight / 2.0);
+            }
         }
         self
     }

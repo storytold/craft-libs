@@ -86,6 +86,20 @@ fn a_short_fader_thins_its_marks_so_no_labels_overlap() {
     }
 }
 
+/// At every height a fader's kept labels stand clear of each other: no two labels' glyphs touch, as production's
+/// printed scale spaced them.
+#[trial]
+fn a_fader_scale_keeps_its_labels_clear_at_every_height() {
+    for height in (120..=600).step_by(10) {
+        let labels = label_glyphs(height as f32);
+        for (index, rect) in labels.iter().enumerate() {
+            for other in &labels[index + 1..] {
+                assert!(!rect.intersects(*other), "at {height} two scale labels touch: {rect:?} and {other:?}");
+            }
+        }
+    }
+}
+
 /// Two labels whose lines overlap only in their leading both stand: the fader keeps a label production's scale shows
 /// where the lines, but not the glyphs, meet.
 #[trial]
@@ -154,6 +168,81 @@ fn surround_fields_write_their_bindings_and_report_commits() {
     let target = fixture.by_label("Center").expect("the field");
     fixture.click(&target).settle().key(Key::A, Modifiers::COMMAND).type_text("99").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*center.borrow(), before, "the binding's check still refuses the edit");
+}
+
+/// In a strip's width both fields stand beside the square, each a text line high rather than a control high, so the
+/// column stays near the square's height instead of pushing the strip's controls below down.
+#[trial]
+fn surround_fields_both_stand_beside_the_square_in_a_strip() {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Bind, Show as _};
+    let mut fixture = Fixture::new(|ui| {
+        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 100.0]))).center(Bind::given(100.0)).lfe(Bind::given(-96.0)).show(ui);
+        Button::new("Control").show(ui);
+    });
+    let room = 96.0;
+    fixture.room(egui::vec2(room, 300.0)).settle();
+    let square = fixture.by_label("Surround").expect("the square").rect;
+    let control = fixture.by_label("Control").expect("the button").rect.height();
+    // The square is at least a short plot, two control heights a side, as production's pad stood beside its fields.
+    assert!(square.width() >= 2.0 * control - 0.5, "the square keeps a short plot's side, two controls of {control}: {square:?}");
+    for label in ["Center", "LFE"] {
+        let field = fixture.by_label(label).expect("the field").rect;
+        assert!(field.left() >= square.right(), "{label} stands beside the square: {field:?}, square {square:?}");
+        assert!(field.right() <= room + 0.5, "{label} keeps its room inside the strip's {room}: {field:?}");
+        assert!(field.height() < control, "{label} stands a text line high, under a control's {control}: {field:?}");
+    }
+}
+
+/// A panner with both fields in a strip `room` wide.
+fn strip_panner(room: f32) -> Fixture {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Bind;
+    let mut fixture = Fixture::new(|ui| {
+        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 100.0]))).center(Bind::given(100.0)).lfe(Bind::given(-96.0)).show(ui);
+    });
+    fixture.room(egui::vec2(room, 300.0)).settle();
+    fixture
+}
+
+/// Each name sits on its field and the two pairs touch, as production's column stood: a rack row's height already
+/// holds its tight gap, so the column ends near the square's foot instead of a gap per row below it.
+#[trial]
+fn surround_field_rows_touch_so_the_column_ends_near_the_square() {
+    let fixture = strip_panner(96.0);
+    let text = |label: &str| fixture.texts().iter().find(|text| text.text == label).expect("the name").rect;
+    let field = |label: &str| fixture.by_label(label).expect("the field").rect;
+    let rows = [text("Center"), field("Center"), text("LFE"), field("LFE")];
+    for pair in rows.windows(2) {
+        assert!(pair[1].top() <= pair[0].bottom() + 0.5, "a row stands a gap below the one over it: {:?} under {:?}", pair[1], pair[0]);
+    }
+}
+
+/// The speakers are dots in the names' dim ink, not squares in the text's: production's room marks stood back from
+/// the puck.
+#[trial]
+fn surround_speakers_are_dim_dots() {
+    let mut fixture = strip_panner(96.0);
+    let square = fixture.by_label("Surround").expect("the square").rect;
+    let shapes = fixture.frame_shapes();
+    let name_ink = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Center" => {
+                let color = text.galley.job.sections.first()?.format.color;
+                Some(if color == egui::Color32::PLACEHOLDER { text.fallback_color } else { color })
+            }
+            _ => None,
+        })
+        .expect("the Center name");
+    let dots = shapes
+        .iter()
+        .filter(|shape| matches!(shape, egui::Shape::Circle(circle) if square.contains(circle.center) && circle.fill == name_ink))
+        .count();
+    assert!(dots >= 5, "the five speakers are dots in the names' dim ink {name_ink:?}: {dots} found");
 }
 
 /// A script drags a fader from the middle of its keyed node, as production keyed the cap: the node is the part a press

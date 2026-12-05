@@ -172,11 +172,13 @@ impl EnvValue for SignSpacing {
 }
 
 impl SignSpacing {
-    /// `unit` after a number as this spacing writes it: a space before a lone sign under `Spaced`.
+    /// `unit` after a number as this spacing writes it: a space before a lone sign under `Spaced`. A multiplication
+    /// sign is a factor, not a unit, and stands against its number under both (`1.5×`).
     pub fn suffix(self, unit: &str) -> String {
         let mut chars = unit.chars();
-        let sign = chars.next().is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace()) && chars.next().is_none();
-        if sign && self == SignSpacing::Attached { unit.to_owned() } else { format!(" {unit}") }
+        let first = chars.next();
+        let sign = first.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace()) && chars.next().is_none();
+        if sign && (self == SignSpacing::Attached || first == Some('×')) { unit.to_owned() } else { format!(" {unit}") }
     }
 }
 

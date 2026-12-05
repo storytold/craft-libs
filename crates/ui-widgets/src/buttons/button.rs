@@ -386,6 +386,14 @@ impl Component for Button<'_> {
             style.metrics.min_size.y = style.metrics.min_size.y.max(page.button);
             (padding.start, padding.end) = (padding.start.max(page.button_side), padding.end.max(page.button_side));
         }
+        // A rack's row: the caption text, a caption line and the tight gap high, its glyphs no taller than its text.
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::Rack && key.arrangement == Arrangement::Inline {
+            let line = cx.tokens.typography.get(TypeRole::Caption).line_height;
+            style.text.role = TypeRole::Caption;
+            style.metrics.min_size.y = line + cx.tokens.space.gap.tight;
+            (style.metrics.padding.top, style.metrics.padding.bottom) = (0.0, 0.0);
+            style.icon.side = style.icon.side.min(line);
+        }
         // A side menu's row: the large body text, padded as a list row of places, not as a control.
         if cx.env::<super::ControlPlace>() == super::ControlPlace::SideMenu && key.arrangement == Arrangement::Inline {
             let pad = &cx.tokens.space.pad;

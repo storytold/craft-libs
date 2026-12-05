@@ -92,6 +92,9 @@ pub enum ControlPlace {
     PageAction,
     /// Over document pictures, with flat controls that reveal their surface on interaction.
     OverPicture,
+    /// In a rack of dense rows, as a mixer strip's effect and send slots: a button is a caption line and
+    /// `space.gap.tight` high, its label in the caption role, so a strip shows its slots at a glance.
+    Rack,
 }
 
 /// How an icon button, a toggle button or a segment that is on shows it. A tool rail sets it for its buttons (`ToolRail::active_look`),

@@ -116,6 +116,53 @@ fn a_drag_paints_the_node_label_and_ring_at_the_same_value() {
     rig.fixture.frame(vec![pointer::release(from + vec2(70.0, -35.0))]);
 }
 
+/// An editor's plot takes the app's `size.plot.editor` and a preview plot keeps `size.plot.height`: an app that sets the
+/// editor height taller shows its parametric equaliser taller than its graphic one; one that sets neither shows both
+/// alike.
+#[trial]
+fn an_editor_plot_takes_the_editor_height_and_a_preview_keeps_the_plot_height() {
+    use craft_audio::ui::response::PlotKind;
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+    let height = |kind: PlotKind, sizes: &[u8]| {
+        let mut fixture = Fixture::new(move |ui| {
+            ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).kind(kind).show(ui);
+        });
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        fixture.root(root).room(vec2(640.0, 600.0)).settle();
+        fixture.by_label("Response").expect("the plot shows").rect.height()
+    };
+    let tall = br#"{"all":{"size.plot.editor":320}}"#;
+    assert!(height(PlotKind::Editor, tall) > height(PlotKind::Standard, tall), "the editor's plot stands taller than a preview");
+    let plain = br#"{"all":{}}"#;
+    assert_eq!(height(PlotKind::Editor, plain), height(PlotKind::Standard, plain), "an app that sets neither keeps both alike");
+}
+
+/// A node's name stands inside its ring, centred on it, so close nodes never crowd each other's names.
+#[trial]
+fn a_node_name_is_centred_in_its_ring() {
+    let mut rig = Rig::new();
+    let at = rig.node("Peak").center();
+    let shapes = rig.fixture.frame_shapes_with(vec![]);
+    let name = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "Peak" => Some(text.pos + text.galley.size() / 2.0),
+            _ => None,
+        })
+        .expect("the node's name is painted");
+    let ring = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Circle(circle) => Some(circle.center),
+            _ => None,
+        })
+        .min_by(|a, b| a.distance_sq(at).total_cmp(&b.distance_sq(at)))
+        .expect("the node's ring is painted");
+    assert!(name.distance(ring) < 1.0, "the name is centred on its ring: name {name:?}, ring {ring:?}");
+}
+
 /// Equal distances along a log axis are equal frequency ratios, the level follows the pointer on a linear axis, a
 /// node that keeps its level keeps it, Escape restores the value, and one drag is one gesture. A node is found by the
 /// key its host gives it.

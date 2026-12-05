@@ -29,6 +29,11 @@ fn slider_vertical_table(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Vertical tab")]
+fn slider_vertical_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Slider::new(data.bind("band", 0.0), -24.0..=24.0).axis(Axis::Y).thumb(SliderThumb::Tab).step(0.5).label("Band").show(ui).into()
+}
+
 /// A slider of the "Values" group: `label` at `start` over 0 to 100.
 fn value_row(ui: &mut Ui, data: &mut StoryData, label: &str, start: f64) -> StoryOutput {
     Slider::new(data.bind_ranged("value", start, RANGE), RANGE).label(label.to_owned()).show(ui).into()

@@ -16,6 +16,7 @@ use craft_behavior::{
     AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, Proposal, Sense, ValueDrag, Wheel,
     decimals_for_step, wheel_step,
 };
+use craft_theme::PlotHeight;
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::ops::RangeInclusive;
@@ -64,6 +65,8 @@ pub struct PointPickerStyle {
     puck_inset: f32,
     /// The side of the square that grabs the point.
     hit: f32,
+    /// The well's least side: a plot's height in control heights (`least`), else the square that grabs the point.
+    least: f32,
 }
 
 /// How a point picker marks its point.
@@ -128,6 +131,12 @@ pub struct PointPicker<'a> {
     /// The width over the height of the image the well shows; the plot is the image fitted in the well.
     #[prop(quantity = "aspect ratio")]
     aspect: Option<f32>,
+    /// The well's least side, as a plot of this height ([`PlotHeight`], in control heights) stands: a pad beside a
+    /// strip's fields keeps a short plot's side rather than the room they leave. Without one, the well narrows to the
+    /// square that grabs the point.
+    #[style_key]
+    #[prop]
+    least: Option<PlotHeight>,
     /// Paints the image under the point; without one the well shows a checkerboard.
     #[prop(func = "FnOnce(&ContentPainterCx, Rect)")]
     backdrop: Option<Backdrop<'a>>,
@@ -194,6 +203,7 @@ impl<'a> PointPicker<'a> {
             step: None,
             steps: None,
             aspect: None,
+            least: None,
             backdrop: None,
             same: None,
             mark: PointMark::Cross,
@@ -379,16 +389,20 @@ impl Component for PointPicker<'_> {
     type Style = PointPickerStyle;
     type Output = EditResponse<[Mixed<f64>; 2]>;
 
-    fn style(cx: &StyleCx<'_>, _: PointPickerStyleKey) -> PointPickerStyle {
+    fn style(cx: &StyleCx<'_>, key: PointPickerStyleKey) -> PointPickerStyle {
+        let hit = cx.tokens.size.hit.target;
+        let least = key.least.map_or(hit, |plot| (cx.control().height * plot.controls()).max(hit));
         PointPickerStyle {
-            // At its least the well is the square that grabs the point; it asks for a plot (`measure`).
-            metrics: Metrics::new().min_size(Vec2::splat(cx.tokens.size.hit.target)),
+            // At its least the well is the square that grabs the point, or the plot side asked for; it asks for a plot
+            // (`measure`).
+            metrics: Metrics::new().min_size(Vec2::splat(least)),
             focus: cx.focus_look(),
             thumb: cx.tokens.size.icon.md,
             marker: cx.marker(),
             puck: cx.tone(Tone::Accent),
             puck_inset: cx.tokens.space.pad.control,
-            hit: cx.tokens.size.hit.target,
+            hit,
+            least,
         }
     }
 
@@ -402,19 +416,26 @@ impl Component for PointPicker<'_> {
         self.aspect.is_some_and(|aspect| aspect.is_finite() && aspect > 0.0)
     }
 
-    /// A plot when it has the room, down to the square that grabs the point, so a narrow column (a mixer strip's panner)
-    /// takes it at the width it leaves. With an aspect the well is as tall as its image at the width it is given, never
-    /// taller than a plot.
+    /// A plot when it has the room, down to its least side (the square that grabs the point, or `least`), so a narrow
+    /// column (a mixer strip's panner) takes it at the width it leaves. With an aspect the well is as tall as its image
+    /// at the width it is given, never taller than a plot.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let plot = Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height);
+        let least = cx.style.least;
+        let plot = Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height).max(Vec2::splat(least));
         let tall_at = |width: f32| match self.aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0) {
             Some(aspect) => (width / aspect).min(plot.y),
             None => plot.y,
         };
         match cx.proposal {
-            Proposal::Min => Vec2::splat(cx.style.hit),
-            Proposal::Width(width) => Vec2::new(width.min(plot.x), tall_at(width.min(plot.x))),
-            Proposal::Size(room) => Vec2::new(room.x.min(plot.x), tall_at(room.x.min(plot.x))),
+            Proposal::Min => Vec2::splat(least),
+            Proposal::Width(width) => {
+                let width = width.clamp(least, plot.x);
+                Vec2::new(width, tall_at(width).max(least))
+            }
+            Proposal::Size(room) => {
+                let width = room.x.clamp(least, plot.x);
+                Vec2::new(width, tall_at(width).max(least))
+            }
             _ => plot,
         }
     }

@@ -864,6 +864,20 @@ fn review(marker: &Marker, format: TimeFormat) -> MarkerDialog {
     MarkerDialog::new(marker, format).fields(MarkerFields::Review).link_rule(web)
 }
 
+/// In a narrow window the Review dialog keeps Time beside its field, in the label column with Name: the range and
+/// duration wrap under the start rather than pushing the label above the row.
+#[trial]
+fn a_narrow_review_dialog_keeps_time_in_the_label_column() {
+    let point = Marker { id: MarkerId(1), start: secs(1.0), name: "Music hit".into(), ..Marker::default() };
+    let mut dialog = dialog(review(&point, TimeFormat::timecode(FrameRate::FPS_30)));
+    dialog.fixture.room(vec2(520.0, 720.0));
+    dialog.fixture.settle();
+    let words = MarkerWords::default();
+    let run = |text: &str| dialog.fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).unwrap_or_else(|| panic!("{text} shows"));
+    let (time, name) = (run(words.time.as_str()), run(words.name.as_str()));
+    assert!((time.right() - name.right()).abs() < 1.0, "Time ends in the label column with Name: time {time:?}, name {name:?}");
+}
+
 /// Range checked on a point marker starts it one frame long at the format's rate: at 119.88 fps one frame of that
 /// rate, not one frame of its 120 fps timecode base.
 #[trial]

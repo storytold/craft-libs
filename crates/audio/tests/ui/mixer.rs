@@ -356,6 +356,81 @@ fn a_clip_strip_heads_with_its_mode_and_a_track_strip_keeps_it_under_its_pan() {
     assert!(pan < mode, "a track strip's mode is under its pan: {mode} against {pan}");
 }
 
+/// A strip's slots are a rack of dense rows: a button there stands shorter than the same button in the strip's pan
+/// region, so the strip shows its slots at a glance.
+#[trial]
+fn a_slot_button_stands_shorter_than_the_same_button_elsewhere_in_the_strip() {
+    let mut fixture = Fixture::new(move |ui| {
+        StripRow::new("Mixer").show(ui, &[0], |ui, _| {
+            ChannelStrip::new("A1", "Audio 1")
+                .slots(|ui, _| {
+                    Button::new("Slot").show(ui);
+                })
+                .pan(|ui, _| {
+                    Button::new("Pan").show(ui);
+                })
+                .show(ui);
+        });
+    });
+    fixture.room(Vec2::new(400.0, 600.0)).settle();
+    let height = |label: &str| fixture.by_label(label).expect("the button shows").rect.height();
+    let (slot, pan) = (height("Slot"), height("Pan"));
+    assert!(slot < pan, "a slot stands shorter than a button outside the rack: {slot} against {pan}");
+}
+
+/// A clip strip in a short Clip Mixer fits its whole fader in the strip: the track ends above the strip's value, so the
+/// scale compresses to the room and keeps its floor rather than losing its bottom under the value.
+#[trial]
+fn a_short_clip_strip_shows_its_whole_fader_above_the_value() {
+    use craft_audio::ui::controls::Fader;
+    use craft_audio::ui::mixer::fader_meter;
+    use craft_ui::contract::Bind;
+    use craft_ui::value_drag::SliderScale;
+    const TAPER: [(f64, f64); 4] = [(-96.0, 0.0), (-20.0, 0.38), (0.0, 0.76), (15.0, 1.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        // A Clip Mixer's row scrolls only sideways, so its strips fit the room's height.
+        Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, _| {
+            StripRow::new("Clip Mixer").share(true).show(ui, &[0], |ui, _| {
+                ChannelStrip::new("A1", "Audio 1")
+                    .kind(StripKind::Clip)
+                    .mode(|ui, _| {
+                        Button::new("Read").show(ui);
+                    })
+                    .pan(|ui, _| {
+                        Text::new("Pan").show(ui);
+                    })
+                    .switches(|ui, _| {
+                        Button::new("M").show(ui);
+                    })
+                    .fader_meter(fader_meter(
+                        |ui| {
+                            Fader::new("Volume", Bind::given(-8.0), -96.0..=15.0)
+                                .scale(SliderScale::Table(&TAPER))
+                                .marks(vec![15.0, 6.0, 0.0, -6.0, -12.0, -20.0, -30.0, -40.0, -60.0, -96.0])
+                                .thin_marks(vec![15.0, 0.0, -12.0, -30.0, -96.0])
+                                .floor_text("−∞".into())
+                                .unit("dB".into())
+                                .show(ui);
+                        },
+                        |ui| {
+                            Stack::new().fill().show(ui, |ui, _| Text::new("Meter").show(ui));
+                        },
+                    ))
+                    .value(|ui, _| {
+                        Text::new("-8.0").show(ui);
+                    })
+                    .show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(120.0, 200.0)).settle();
+    let texts = fixture.texts();
+    let run = |text: &str| texts.iter().find(|run| run.text == text).map(|run| run.rect);
+    let value = run("-8.0").expect("the value shows");
+    let floor = run("−∞").expect("the scale keeps its floor label");
+    assert!(floor.bottom() <= value.top(), "the scale's floor stands above the strip's value: floor {floor:?}, value {value:?}");
+}
+
 /// The rects of the last slot and of the strip's name in a strip whose slots need more height than the view gives.
 fn tall_strip_rects() -> (Rect, Rect) {
     let mut fixture = Fixture::new(move |ui| {
