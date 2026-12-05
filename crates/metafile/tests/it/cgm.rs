@@ -1,0 +1,792 @@
+//! Binary Computer Graphics Metafiles read from hand-built elements: the picture's frame and its
+//! scale, lines, shapes, arcs, figures, markers, text, cell arrays and clips; elements written in
+//! partitions; and files that aren't binary CGM, hold no picture, are cut short or hold more than
+//! one picture.
+
+use kurbo::{Rect, Shape};
+
+use craft_metafile::{Cap, CgmError, Item, Join, VAlign, bez_path, is_cgm, parse_cgm};
+
+/// Big-endian 16-bit words.
+fn be(v: &[i16]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_be_bytes()).collect()
+}
+
+/// One element in the short form (or the long form past 30 bytes, in one partition), padded to
+/// an even length.
+fn el(class: u16, id: u16, data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    if data.len() < 31 {
+        b.extend(((class << 12) | (id << 5) | data.len() as u16).to_be_bytes());
+    } else {
+        b.extend(((class << 12) | (id << 5) | 31).to_be_bytes());
+        b.extend((data.len() as u16).to_be_bytes());
+    }
+    b.extend(data);
+    if data.len() % 2 == 1 {
+        b.push(0);
+    }
+    b
+}
+
+/// A string parameter.
+fn s(text: &str) -> Vec<u8> {
+    [vec![text.len() as u8], text.as_bytes().to_vec()].concat()
+}
+
+/// A metafile of one picture: `descriptor` after METAFILE VERSION, `picture` after BEGIN PICTURE
+/// and `body` after BEGIN PICTURE BODY.
+fn cgm(descriptor: &[Vec<u8>], picture: &[Vec<u8>], body: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = el(0, 1, &s("test"));
+    b.extend(el(1, 1, &be(&[1])));
+    descriptor.iter().for_each(|e| b.extend(e));
+    b.extend(el(0, 3, &s("p1")));
+    picture.iter().for_each(|e| b.extend(e));
+    b.extend(el(0, 4, &[]));
+    body.iter().for_each(|e| b.extend(e));
+    b.extend(el(0, 5, &[]));
+    b.extend(el(0, 2, &[]));
+    b
+}
+
+/// A VDC extent of 1000 × 500 units. Read with an abstract side of 576 pt, a unit is 0.576 pt.
+fn extent() -> Vec<u8> {
+    el(2, 6, &be(&[0, 0, 1000, 500]))
+}
+
+/// Direct color selection: colors as 8-bit RGB.
+fn direct() -> Vec<u8> {
+    el(2, 2, &be(&[1]))
+}
+
+fn read(bytes: &[u8]) -> craft_metafile::Cgm {
+    parse_cgm(bytes, 576.0).unwrap()
+}
+
+/// A VDC point of the 1000 × 500 extent in points: y runs up from the bottom.
+fn pt(x: f64, y: f64) -> kurbo::Point {
+    kurbo::Point::new(x * 0.576, (500.0 - y) * 0.576)
+}
+
+fn bounds(item: &Item) -> Rect {
+    let Item::Path { segs, .. } = item else { panic!("expected a path, got {item:?}") };
+    bez_path(segs).bounding_box()
+}
+
+fn near(a: Rect, b: Rect, tol: f64) -> bool {
+    [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)].iter().all(|(x, y)| (x - y).abs() <= tol)
+}
+
+fn solid() -> Vec<u8> {
+    el(5, 22, &be(&[1]))
+}
+
+#[test]
+fn a_picture_is_its_extent_with_the_first_corner_at_the_bottom_left() {
+    let bytes = cgm(&[], &[extent(), direct()], &[solid(), el(5, 23, &[255, 0, 0]), el(4, 11, &be(&[100, 100, 300, 200]))]);
+    assert!(is_cgm(&bytes));
+    let c = read(&bytes);
+    assert_eq!((c.picture.width, c.picture.height), (576.0, 288.0));
+    assert_eq!(c.picture.items.len(), 1);
+    let Item::Path { fill, stroke, .. } = &c.picture.items[0] else { panic!("a path") };
+    assert_eq!((*fill, *stroke), (Some([255, 0, 0, 255]), None));
+    assert!(near(bounds(&c.picture.items[0]), Rect::from_points(pt(100.0, 100.0), pt(300.0, 200.0)), 1e-3));
+    // An extent whose first corner is its top left turns the picture over.
+    let flipped = cgm(&[], &[el(2, 6, &be(&[0, 500, 1000, 0]))], &[solid(), el(4, 11, &be(&[100, 100, 300, 200]))]);
+    assert!(near(bounds(&read(&flipped).picture.items[0]), Rect::new(57.6, 57.6, 172.8, 115.2), 1e-3));
+}
+
+#[test]
+fn a_metric_picture_keeps_its_size_and_others_take_the_abstract_side() {
+    // 0.1 mm a unit: 100 × 50 mm, whatever the abstract side.
+    let metric = el(2, 1, &[be(&[1]), 0.1f32.to_be_bytes().to_vec()].concat());
+    let bytes = cgm(&[], &[metric, extent()], &[el(4, 1, &be(&[0, 0, 1000, 500]))]);
+    let p = parse_cgm(&bytes, 100.0).unwrap().picture;
+    let mm = 72.0 / 25.4;
+    assert!((f64::from(p.width) - 100.0 * mm).abs() < 1e-3 && (f64::from(p.height) - 50.0 * mm).abs() < 1e-3, "{p:?}");
+    let p = parse_cgm(&cgm(&[], &[extent()], &[]), 100.0).unwrap().picture;
+    assert_eq!((p.width, p.height), (100.0, 50.0));
+}
+
+#[test]
+fn a_picture_whose_frame_overflows_is_left_out() {
+    let body = [el(4, 1, &be(&[0, 0, 1000, 500]))];
+    let background = el(2, 7, &[255, 0, 0]);
+    let bytes = cgm(&[], &[extent(), background.clone()], &body);
+    let p = parse_cgm(&bytes, f64::MAX).unwrap().picture;
+    assert!(p.width.is_finite() && p.height.is_finite() && p.items.is_empty());
+    assert!(p.truncated);
+    assert_eq!(p.truncation_reason, Some(craft_metafile::TruncationReason::OpcodeLimitExceeded));
+    let metric = el(2, 1, &[be(&[1]), f32::MAX.to_be_bytes().to_vec()].concat());
+    let p = read(&cgm(&[], &[extent(), metric, background], &body)).picture;
+    assert!(p.width.is_finite() && p.height.is_finite() && p.items.is_empty());
+    assert!(p.truncated);
+    assert_eq!(p.truncation_reason, Some(craft_metafile::TruncationReason::OpcodeLimitExceeded));
+}
+
+#[test]
+fn lines_take_their_width_color_type_caps_and_joins() {
+    let bytes = cgm(
+        &[],
+        // Widths in VDC units, and line type -1: 200 units, a quarter on and three off.
+        &[extent(), el(2, 3, &be(&[0])), el(2, 17, &be(&[-1, 200, 1, 3]))],
+        &[
+            // Color 9 from the color table.
+            el(5, 34, &[9, 0, 200, 0]),
+            el(5, 4, &[9]),
+            el(5, 3, &be(&[10])),
+            el(5, 2, &be(&[2])),
+            el(5, 37, &be(&[2, 2])),
+            el(5, 38, &be(&[4])),
+            el(4, 1, &be(&[0, 0, 500, 0, 500, 250])),
+            el(5, 2, &be(&[-1])),
+            el(4, 2, &be(&[0, 400, 100, 400, 200, 400, 300, 400])),
+        ],
+    );
+    let items = read(&bytes).picture.items;
+    assert_eq!(items.len(), 2);
+    let Item::Path { stroke: Some((c, w)), line, fill: None, .. } = &items[0] else { panic!("a stroke") };
+    assert_eq!(*c, [0, 200, 0, 255]);
+    assert!((w - 5.76).abs() < 1e-4, "{w}");
+    assert_eq!((line.cap, line.join, line.dash.len()), (Cap::Flat, Join::Bevel, 2));
+    let Item::Path { segs, line, .. } = &items[1] else { panic!("a stroke") };
+    assert_eq!(segs.len(), 4, "two separate lines");
+    assert!((line.dash[0] - 28.8).abs() < 1e-3 && (line.dash[1] - 86.4).abs() < 1e-3, "{:?}", line.dash);
+}
+
+#[test]
+fn stroke_widths_and_dash_lengths_that_overflow_are_left_out_and_counted() {
+    let precision = el(1, 5, &be(&[0, 12, 52]));
+    let defined = el(2, 17, &[be(&[-1]), 1e40f64.to_be_bytes().to_vec(), be(&[1, 1])].concat());
+    for edges in [false, true] {
+        for (width, kind) in [(1e40f64, 1), (1.5e38, 2), (1.0, -1)] {
+            let (width_id, type_id) = if edges { (28, 27) } else { (3, 2) };
+            let primitive = if edges { el(4, 11, &be(&[0, 0, 100, 100])) } else { el(4, 1, &be(&[0, 0, 100, 100])) };
+            let bytes = cgm(
+                std::slice::from_ref(&precision),
+                &[extent(), defined.clone()],
+                &[
+                    solid(),
+                    el(5, 30, &be(&[1])),
+                    el(5, width_id, &width.to_be_bytes()),
+                    el(5, type_id, &be(&[kind])),
+                    primitive.clone(),
+                    el(5, width_id, &1.0f64.to_be_bytes()),
+                    el(5, type_id, &be(&[1])),
+                    primitive,
+                ],
+            );
+            let c = read(&bytes);
+            assert_eq!(c.notes.damaged_elements, 1, "edges {edges}, type {kind}");
+            assert_eq!(c.picture.items.len(), 1);
+            assert!(!c.picture.truncated);
+            let Item::Path { stroke: Some((_, width)), line, .. } = &c.picture.items[0] else { panic!("a stroke") };
+            assert!(width.is_finite() && line.dash.iter().all(|v| v.is_finite()));
+        }
+    }
+}
+
+#[test]
+fn widths_and_marker_sizes_that_overflow_unit_conversion_are_left_out_and_counted() {
+    for (spec_id, size_id, primitive_id) in [(3, 3, 1), (4, 7, 3), (5, 28, 11)] {
+        let primitive = el(4, primitive_id, &be(if primitive_id == 3 { &[100, 100] } else { &[0, 0, 100, 100] }));
+        let bytes = cgm(
+            &[el(1, 5, &be(&[0, 12, 52]))],
+            &[extent(), el(2, spec_id, &be(&[3]))],
+            &[
+                solid(),
+                el(5, 30, &be(&[1])),
+                el(5, size_id, &1e308f64.to_be_bytes()),
+                primitive.clone(),
+                el(5, size_id, &1.0f64.to_be_bytes()),
+                primitive,
+            ],
+        );
+        let c = read(&bytes);
+        assert_eq!(c.notes.damaged_elements, 1, "size attribute {size_id}");
+        assert_eq!(c.picture.items.len(), 1, "size attribute {size_id}");
+        assert!(!c.picture.truncated);
+    }
+}
+
+#[test]
+fn circles_ellipses_and_arcs_are_curves_in_their_place() {
+    let bytes = cgm(
+        &[],
+        &[extent()],
+        &[
+            solid(),
+            el(4, 12, &be(&[500, 250, 100])),
+            el(4, 17, &be(&[200, 100, 300, 100, 200, 125])),
+            // A half circle from (900, 250) through (800, 350) to (700, 250): the top half.
+            el(4, 13, &be(&[900, 250, 800, 350, 700, 250])),
+            // A quarter circle around (100, 400), from east to north, closed as a pie.
+            el(4, 16, &be(&[100, 400, 1, 0, 0, 1, 50, 0])),
+            // Reversed: clockwise from east to north, three quarters.
+            el(4, 20, &be(&[500, 250, 1, 0, 0, 1, 50])),
+        ],
+    );
+    let items = read(&bytes).picture.items;
+    assert_eq!(items.len(), 5);
+    // Cubic Béziers stand in for the curves: within 0.03% of the radius.
+    let tol = 0.05;
+    assert!(near(bounds(&items[0]), Rect::from_points(pt(400.0, 150.0), pt(600.0, 350.0)), tol));
+    assert!(near(bounds(&items[1]), Rect::from_points(pt(100.0, 75.0), pt(300.0, 125.0)), tol));
+    assert!(near(bounds(&items[2]), Rect::from_points(pt(700.0, 250.0), pt(900.0, 350.0)), tol));
+    assert!(matches!(items[2], Item::Path { fill: None, .. }), "an open arc is stroked");
+    assert!(near(bounds(&items[3]), Rect::from_points(pt(100.0, 400.0), pt(150.0, 450.0)), tol));
+    assert!(matches!(items[3], Item::Path { fill: Some(_), .. }), "a closed arc is filled");
+    assert!(near(bounds(&items[4]), Rect::from_points(pt(450.0, 200.0), pt(550.0, 300.0)), tol));
+}
+
+#[test]
+fn edges_outline_shapes_and_polygon_sets_skip_their_hidden_edges() {
+    let bytes = cgm(
+        &[],
+        &[extent(), direct()],
+        &[
+            solid(),
+            el(5, 30, &be(&[1])),
+            el(5, 29, &[0, 0, 255]),
+            // Two squares; the first one's closing edge is hidden.
+            el(4, 8, &be(&[0, 0, 1, 100, 0, 1, 100, 100, 1, 0, 100, 2, 200, 0, 1, 300, 0, 1, 300, 100, 1, 200, 100, 3])),
+        ],
+    );
+    let items = read(&bytes).picture.items;
+    assert_eq!(items.len(), 2, "a fill and its edges");
+    let Item::Path { segs, .. } = &items[0] else { panic!("a fill") };
+    assert_eq!(segs.iter().filter(|s| matches!(s, craft_metafile::Seg::Close)).count(), 2);
+    let Item::Path { segs, stroke: Some((c, _)), .. } = &items[1] else { panic!("edges") };
+    assert_eq!(*c, [0, 0, 255, 255]);
+    assert_eq!(segs.iter().filter(|s| matches!(s, craft_metafile::Seg::Move(..))).count(), 2);
+    assert_eq!(segs.iter().filter(|s| matches!(s, craft_metafile::Seg::Close)).count(), 1);
+}
+
+#[test]
+fn polygon_set_edges_join_until_a_hidden_edge() {
+    use craft_metafile::Seg;
+
+    for hidden in [false, true] {
+        let flag = if hidden { 0 } else { 1 };
+        let c = read(&cgm(&[], &[extent()], &[solid(), el(5, 30, &be(&[1])), el(4, 8, &be(&[0, 0, 1, 100, 0, flag, 100, 100, 1, 0, 100, 3]))]));
+        let [_, Item::Path { segs, stroke: Some(_), .. }] = &c.picture.items[..] else { panic!("a fill and its edges") };
+        if hidden {
+            // The visible edges run C→D→A→B, one run through the first point.
+            assert!(matches!(&segs[..], [Seg::Move(..), Seg::Line(..), Seg::Line(..), Seg::Line(..)]), "{segs:?}");
+        } else {
+            assert!(matches!(&segs[..], [Seg::Move(..), Seg::Line(..), Seg::Line(..), Seg::Line(..), Seg::Close]));
+        }
+        assert_eq!(c.notes.damaged_elements, 0);
+        assert!(!c.picture.truncated);
+    }
+}
+
+#[test]
+fn polygon_set_edges_that_run_through_the_first_point_join_there() {
+    use craft_metafile::Seg;
+
+    // A, B, C, D with flags 1, 0, 1, 3: the visible edges C→D→A→B are one run.
+    let c = read(&cgm(&[], &[extent()], &[solid(), el(5, 30, &be(&[1])), el(4, 8, &be(&[0, 0, 1, 100, 0, 0, 100, 100, 1, 0, 100, 3]))]));
+    let [_, Item::Path { segs, stroke: Some(_), .. }] = &c.picture.items[..] else { panic!("a fill and its edges") };
+    let [Seg::Move(..), Seg::Line(..), Seg::Line(ax, ay), Seg::Line(..)] = &segs[..] else { panic!("one run: {segs:?}") };
+    let a = pt(0.0, 0.0);
+    assert!((f64::from(*ax) - a.x).abs() < 1e-3 && (f64::from(*ay) - a.y).abs() < 1e-3, "A is inside the run");
+}
+
+#[test]
+fn a_figure_fills_its_lines_as_one_shape() {
+    let bytes = cgm(
+        &[],
+        &[extent()],
+        &[
+            solid(),
+            el(0, 8, &[]),
+            el(4, 1, &be(&[0, 0, 100, 0])),
+            el(4, 15, &be(&[100, 50, 0, -1, 0, 1, 50])),
+            el(4, 1, &be(&[100, 100, 0, 100])),
+            el(0, 9, &[]),
+        ],
+    );
+    let items = read(&bytes).picture.items;
+    assert_eq!(items.len(), 1);
+    let Item::Path { segs, fill: Some(_), stroke: None, .. } = &items[0] else { panic!("one filled shape") };
+    assert_eq!(segs.iter().filter(|s| matches!(s, craft_metafile::Seg::Move(..))).count(), 1);
+    assert!(near(bounds(&items[0]), Rect::from_points(pt(0.0, 0.0), pt(150.0, 100.0)), 0.05));
+}
+
+#[test]
+fn text_is_set_at_its_character_height_in_the_listed_font() {
+    let bytes = cgm(
+        &[el(1, 13, &[s("Times-Roman"), s("Helvetica-BoldOblique")].concat())],
+        &[extent()],
+        &[
+            el(5, 10, &be(&[2])),
+            el(5, 15, &be(&[70])),
+            // Not final: the rest of the string follows in APPEND TEXT.
+            el(4, 4, &[be(&[100, 200, 0]), s("Hel")].concat()),
+            el(4, 6, &[be(&[1]), s("lo")].concat()),
+            // Cap-aligned text: its baseline is a character height below the point.
+            el(5, 18, &be(&[0, 2, 0, 0, 0, 0])),
+            el(4, 4, &[be(&[100, 100, 1]), s("Cap")].concat()),
+        ],
+    );
+    let c = read(&bytes);
+    assert_eq!(c.notes, Default::default());
+    let [Item::Text(a), Item::Text(b)] = &c.picture.items[..] else { panic!("two strings: {:?}", c.picture.items) };
+    assert_eq!(a.text, "Hello");
+    assert_eq!((a.font.family.as_str(), a.font.weight, a.font.italic), ("Helvetica", 700, true));
+    // 70 units are 40.32 pt of cap height, 0.7 of the type size.
+    assert!((f64::from(a.font.height) + 57.6).abs() < 1e-3, "{}", a.font.height);
+    let at = pt(100.0, 200.0);
+    assert!((a.transform[4] - at.x).abs() < 1e-6 && (a.transform[5] - at.y).abs() < 1e-6, "{:?}", a.transform);
+    assert_eq!(b.v_align, VAlign::Baseline);
+    assert!((b.transform[5] - (pt(100.0, 100.0).y + 40.32)).abs() < 1e-6, "{:?}", b.transform);
+}
+
+#[test]
+fn text_cut_at_the_character_limit_is_noted() {
+    for append in [false, true] {
+        for extra in [0, 1] {
+            let text = "a".repeat(if append { 16_383 } else { 16_384 + extra });
+            // Both the string and the long-form TEXT element span two partitions.
+            let string = [
+                vec![255],
+                (0x8000u16 | 8192).to_be_bytes().to_vec(),
+                text.as_bytes()[..8192].to_vec(),
+                ((text.len() - 8192) as u16).to_be_bytes().to_vec(),
+                text.as_bytes()[8192..].to_vec(),
+            ]
+            .concat();
+            let data = [be(&[100, 200, if append { 0 } else { 1 }]), string].concat();
+            let mut element = ((4u16 << 12) | (4 << 5) | 31).to_be_bytes().to_vec();
+            element.extend((0x8000u16 | 8192).to_be_bytes());
+            element.extend_from_slice(&data[..8192]);
+            element.extend(((data.len() - 8192) as u16).to_be_bytes());
+            element.extend_from_slice(&data[8192..]);
+            if data.len() % 2 == 1 {
+                element.push(0);
+            }
+            let mut body = vec![element];
+            if append {
+                body.push(el(4, 6, &[be(&[1]), s(if extra == 0 { "b" } else { "bc" })].concat()));
+            }
+            let c = read(&cgm(&[], &[extent()], &body));
+            assert_eq!(c.notes.text_cut, extra > 0, "append={append}, extra={extra}");
+            assert!(!c.picture.truncated);
+            let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+            let expected = if append { format!("{}b", "a".repeat(16_383)) } else { "a".repeat(16_384) };
+            assert_eq!(t.text, expected);
+        }
+    }
+}
+
+#[test]
+fn text_the_reader_sets_differently_is_noted() {
+    let bytes = cgm(
+        &[],
+        &[extent()],
+        &[
+            el(5, 13, &[0, 0, 0x80, 0]),
+            el(4, 5, &[be(&[300, 70, 100, 50, 1]), s("Box")].concat()),
+            el(5, 17, &be(&[2])),
+            el(4, 4, &[be(&[0, 0, 1]), s("up")].concat()),
+        ],
+    );
+    let n = read(&bytes).notes;
+    assert!(n.restricted_text && n.character_spacing && n.text_path, "{n:?}");
+}
+
+#[test]
+fn appended_text_after_a_text_attribute_change_is_noted() {
+    let body = |color: [u8; 3]| {
+        cgm(
+            &[],
+            &[extent(), direct()],
+            &[
+                el(5, 14, &[255, 0, 0]),
+                el(4, 4, &[be(&[100, 200, 0]), s("Hel")].concat()),
+                el(5, 14, &color),
+                el(4, 6, &[be(&[1]), s("lo")].concat()),
+            ],
+        )
+    };
+    let c = read(&body([0, 0, 255]));
+    assert!(c.notes.append_attributes, "{:?}", c.notes);
+    let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+    assert_eq!(t.text, "Hello");
+    // The same color again is no change.
+    assert!(!read(&body([255, 0, 0])).notes.append_attributes);
+}
+
+#[test]
+fn text_in_a_utf8_character_set_is_decoded_as_utf8() {
+    // CHARACTER SET LIST: Latin-1's G-set, then UTF-8 as a complete code.
+    let list = el(1, 14, &[be(&[0]), s("B"), be(&[4]), s("/I"), be(&[4]), s("/L")].concat());
+    let text = |index: i16, bytes: &[u8]| {
+        let string = [vec![bytes.len() as u8], bytes.to_vec()].concat();
+        let c = read(&cgm(std::slice::from_ref(&list), &[extent()], &[el(5, 19, &be(&[index])), el(4, 4, &[be(&[100, 200, 1]), string].concat())]));
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
+        t.text.clone()
+    };
+    assert_eq!(text(2, "é".as_bytes()), "é");
+    assert_eq!(text(1, &[0xE9]), "é");
+    // UTF-16, big-endian; a last odd byte is no character of its own.
+    assert_eq!(text(3, &[0x00, 0xE9, 0x4E]), "é\u{FFFD}");
+}
+
+#[test]
+fn alpha_color_models_read_four_components() {
+    // COLOUR MODEL 6 is RGB-alpha: a transparent red cell, then an opaque blue one.
+    let data = [be(&[0, 0, 200, 100, 200, 0, 2, 1, 8, 1]), vec![255, 0, 0, 0, 0, 0, 255, 255]].concat();
+    let c = read(&cgm(&[el(1, 19, &be(&[6]))], &[extent(), direct()], &[el(4, 9, &data)]));
+    let [Item::Bitmap { rgba, .. }] = &c.picture.items[..] else { panic!("one bitmap: {:?}", c.picture.items) };
+    assert_eq!(rgba, &[255, 0, 0, 0, 0, 0, 255, 255]);
+    assert!(!c.notes.cie_colors && c.notes.alpha_opaque, "{:?}", c.notes);
+    // A direct line color takes four components too, and the line after it is still read.
+    let c = read(&cgm(&[el(1, 19, &be(&[8]))], &[extent(), direct()], &[el(5, 4, &[0, 255, 0, 255]), el(4, 1, &be(&[0, 0, 100, 100]))]));
+    let [Item::Path { stroke: Some((color, _)), .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    assert_eq!(*color, [0, 255, 0, 255]);
+}
+
+#[test]
+fn cell_arrays_become_bitmaps_packed_or_run_length() {
+    // 2 × 2 cells over (0, 0) to (200, 100), the first row along the bottom: red, green, then
+    // blue, white.
+    let corners = be(&[0, 0, 200, 100, 200, 0]);
+    let packed = [corners.clone(), be(&[2, 2, 8, 1]), vec![255, 0, 0, 0, 255, 0], vec![0, 0, 255, 255, 255, 255]].concat();
+    let run = |color: [u8; 3]| [be(&[1]), color.to_vec()].concat();
+    let runs = [corners.clone(), be(&[2, 2, 8, 0]), run([255, 0, 0]), run([0, 255, 0]), run([0, 0, 255]), run([255, 255, 255])].concat();
+    for data in [packed, runs] {
+        let items = read(&cgm(&[], &[extent(), direct()], &[el(4, 9, &data)])).picture.items;
+        let [Item::Bitmap { width: 2, height: 2, rgba, transform, .. }] = &items[..] else { panic!("one bitmap: {items:?}") };
+        assert_eq!(&rgba[..8], &[255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]);
+        // The unit square's top-left corner (the first cell) is P, at the bottom of the picture.
+        let p = pt(0.0, 0.0);
+        assert!((transform[4] - p.x).abs() < 1e-6 && (transform[5] - p.y).abs() < 1e-6 && transform[3] < 0.0, "{transform:?}");
+    }
+    // 4-bit indexed cells through the default color table, each row padded to a word.
+    let indexed = [corners, be(&[2, 2, 4, 1]), vec![0x23, 0, 0x41, 0]].concat();
+    let items = read(&cgm(&[], &[extent()], &[el(4, 9, &indexed)])).picture.items;
+    let [Item::Bitmap { rgba, .. }] = &items[..] else { panic!("one bitmap") };
+    assert_eq!(rgba, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255]);
+    // Cells that run past the data are left out and counted, and so is an array of more than
+    // 2^24 cells, before its cells are read.
+    let short = [be(&[0, 0, 200, 100, 200, 0, 2, 2, 8, 1]), vec![255, 0, 0]].concat();
+    let p = read(&cgm(&[], &[extent(), direct()], &[el(4, 9, &short)])).picture;
+    assert!(p.items.is_empty() && p.dropped_images == 1);
+    let huge = [be(&[0, 0, 200, 100, 200, 0, 4097, 4096, 8, 0]), be(&[4097]), vec![255, 0, 0]].concat();
+    let p = read(&cgm(&[], &[extent(), direct()], &[el(4, 9, &huge)])).picture;
+    assert!(p.items.is_empty() && p.dropped_images == 1);
+}
+
+#[test]
+fn primitives_cut_short_are_left_out_and_counted() {
+    // A rectangle with one corner, an arc closed without its close type, a polyline of one point
+    // and polylines that end partway through their second or third point. Polygon sets end
+    // partway through a point or before its edge flag.
+    let c = read(&cgm(
+        &[],
+        &[extent()],
+        &[
+            solid(),
+            el(4, 11, &be(&[0, 0])),
+            el(4, 16, &be(&[100, 400, 1, 0, 0, 1, 50])),
+            el(4, 1, &be(&[5, 5])),
+            el(4, 1, &be(&[0, 0, 10])),
+            el(4, 1, &be(&[0, 0, 10, 10, 20])),
+            el(4, 8, &be(&[0, 0, 1, 10, 0, 1, 10, 10, 3, 20])),
+            el(4, 8, &be(&[0, 0, 1, 10, 0, 1, 10, 10, 3, 20, 20])),
+            el(4, 11, &be(&[0, 0, 10, 10])),
+        ],
+    ));
+    assert_eq!(c.picture.items.len(), 1);
+    assert_eq!(c.notes.damaged_elements, 7);
+    assert!(!c.picture.truncated);
+}
+
+#[test]
+fn paths_whose_real_coordinates_overflow_are_counted_once_per_element() {
+    let real = |v: &[f64]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>();
+    let fixed = |v: f64| ((v * 65536.0) as i32).to_be_bytes().to_vec();
+    let real_extent = el(2, 6, &[fixed(0.0), fixed(0.0), fixed(576.0), fixed(288.0)].concat());
+    // These coordinates are finite in f64, but the mapped points do not fit in f32.
+    let large = 1e40;
+    let line = el(4, 1, &real(&[large, 0.0, large, 10.0]));
+    let set = [real(&[large, 0.0]), be(&[1]), real(&[large, 10.0]), be(&[1]), real(&[large, 20.0]), be(&[3])].concat();
+    let cases = [
+        (vec![line.clone()], 1),
+        (vec![el(4, 7, &real(&[large, 0.0, large, 10.0, large, 20.0]))], 1),
+        (vec![el(4, 8, &set)], 1),
+        // Two rejected markers still count once, and a valid marker in the same element survives.
+        (vec![el(4, 3, &real(&[large, 0.0, large, 10.0, 10.0, 10.0]))], 2),
+        (vec![el(4, 12, &real(&[large, 0.0, 10.0]))], 1),
+        (vec![el(4, 15, &real(&[large, 0.0, 1.0, 0.0, 0.0, 1.0, 10.0]))], 1),
+        (vec![el(4, 16, &[real(&[large, 0.0, 1.0, 0.0, 0.0, 1.0, 10.0]), be(&[0])].concat())], 1),
+        (vec![el(4, 17, &real(&[large, 0.0, 0.0, 10.0, 10.0, 0.0]))], 1),
+        (vec![el(4, 26, &[be(&[2]), real(&[large, 0.0, large, 10.0, large, 20.0, large, 30.0])].concat())], 1),
+        (vec![el(0, 8, &[]), line, el(0, 9, &[])], 1),
+    ];
+    for (primitives, kept) in cases {
+        let mut body = vec![solid(), el(5, 30, &be(&[1])), el(3, 2, &be(&[0, 12, 52]))];
+        body.extend(primitives);
+        // Valid empty paths are harmless, and a subsequent valid shape still draws.
+        body.extend([el(4, 8, &[]), el(0, 8, &[]), el(0, 9, &[]), el(4, 11, &real(&[0.0, 0.0, 10.0, 10.0]))]);
+        let c = read(&cgm(&[el(1, 3, &be(&[1]))], std::slice::from_ref(&real_extent), &body));
+        assert_eq!(c.notes.damaged_elements, 1, "{body:?}");
+        assert_eq!(c.picture.items.len(), kept, "{body:?}");
+        assert!(!c.picture.truncated);
+    }
+}
+
+/// One POLYMARKER of `n` plus markers (four segments each), written in partitions.
+fn plus_markers(n: usize) -> Vec<Vec<u8>> {
+    let points = be(&[100, 100]).repeat(n);
+    let mut body = Vec::new();
+    for (i, part) in points.chunks(32_766).enumerate() {
+        if i == 0 {
+            body.extend(((4u16 << 12) | (3 << 5) | 31).to_be_bytes());
+        }
+        let more = if (i + 1) * 32_766 < points.len() { 0x8000u16 } else { 0 };
+        body.extend((more | part.len() as u16).to_be_bytes());
+        body.extend(part);
+    }
+    vec![el(5, 6, &be(&[2])), body]
+}
+
+#[test]
+fn a_picture_past_its_item_limit_stops_there() {
+    // More markers than a picture keeps items, then a primitive the reader doesn't play: past
+    // the limit it is not reached. Plus markers stay well inside the segment limit.
+    let c = read(&cgm(&[], &[extent()], &[plus_markers((1 << 20) + 1), vec![el(4, 24, &be(&[0, 0]))]].concat()));
+    assert!(c.picture.truncated);
+    assert_eq!(c.picture.items.len(), 1 << 20);
+    assert_eq!(c.picture.skipped_records, 0);
+}
+
+#[test]
+fn a_cell_array_at_the_item_limit_is_counted_as_dropped() {
+    let cells = el(4, 9, &[be(&[0, 0, 10, 10, 10, 0, 1, 1, 8, 1]), vec![1, 0]].concat());
+    {
+        // Its cells are cut short: at the limit the array is dropped without being decoded.
+        let short = el(4, 9, &be(&[0, 0, 10, 10, 10, 0, 1, 1, 8, 1]));
+        let full = read(&cgm(&[], &[extent()], &[plus_markers(1 << 20), vec![short]].concat()));
+        assert_eq!(full.picture.truncation_reason, Some(craft_metafile::TruncationReason::OpcodeLimitExceeded));
+        assert_eq!((full.picture.items.len(), full.picture.dropped_images), (1 << 20, 1));
+    }
+    let room = read(&cgm(&[], &[extent()], &[plus_markers((1 << 20) - 1), vec![cells]].concat()));
+    assert!(!room.picture.truncated);
+    assert_eq!(room.picture.dropped_images, 0);
+    assert!(matches!(room.picture.items.last(), Some(Item::Bitmap { .. })));
+}
+
+#[test]
+fn text_continued_after_a_clip_change_keeps_the_clip_it_began_under() {
+    let body = [el(4, 4, &[be(&[100, 100, 0]), s("Hel")].concat()), el(3, 5, &be(&[0, 0, 500, 250])), el(4, 6, &[be(&[1]), s("lo")].concat())];
+    let items = read(&cgm(&[], &[extent()], &body)).picture.items;
+    let [Item::Text(t)] = &items[..] else { panic!("one text: {items:?}") };
+    assert_eq!(t.text, "Hello");
+    assert_eq!(t.region, Some(vec![[0.0, 0.0, 576.0, 288.0]]), "the extent");
+}
+
+#[test]
+fn markers_are_drawn_at_their_points() {
+    let items = read(&cgm(&[], &[extent()], &[el(5, 6, &be(&[4])), el(4, 3, &be(&[100, 100, 900, 400]))])).picture.items;
+    assert_eq!(items.len(), 2);
+    // A nominal marker is 1/100 of the longer side across: 5.76 pt.
+    let b = bounds(&items[1]);
+    assert!((b.center() - pt(900.0, 400.0)).hypot() < 1e-3 && (b.width() - 5.76).abs() < 1e-2, "{b:?}");
+}
+
+#[test]
+fn the_clip_rectangle_clips_what_follows_while_clipping_is_on() {
+    let region = |item: &Item| match item {
+        Item::Path { region, .. } => region.clone(),
+        _ => None,
+    };
+    let body = [solid(), el(4, 11, &be(&[0, 0, 10, 10])), el(3, 5, &be(&[0, 0, 500, 250])), el(4, 11, &be(&[0, 0, 10, 10]))];
+    let items = read(&cgm(&[], &[extent()], &body)).picture.items;
+    assert_eq!(region(&items[0]), Some(vec![[0.0, 0.0, 576.0, 288.0]]), "the extent");
+    assert_eq!(region(&items[1]), Some(vec![[0.0, 144.0, 288.0, 288.0]]));
+    let off = read(&cgm(&[], &[extent()], &[solid(), el(3, 6, &be(&[0])), el(4, 11, &be(&[0, 0, 10, 10]))])).picture.items;
+    assert_eq!(region(&off[0]), None);
+    // A clip rectangle reaching past the extent is cut to it, and one outside it hides everything.
+    let past = [solid(), el(3, 5, &be(&[500, 0, 1500, 500])), el(4, 11, &be(&[0, 0, 10, 10]))];
+    assert_eq!(region(&read(&cgm(&[], &[extent()], &past)).picture.items[0]), Some(vec![[288.0, 0.0, 576.0, 288.0]]));
+    let outside = [solid(), el(3, 5, &be(&[1100, 0, 1500, 500])), el(4, 11, &be(&[0, 0, 10, 10]))];
+    assert_eq!(region(&read(&cgm(&[], &[extent()], &outside)).picture.items[0]), Some(Vec::new()));
+}
+
+#[test]
+fn transparency_leaves_the_background_drawn() {
+    let background = el(2, 7, &[255, 0, 0]);
+    let c = read(&cgm(&[], &[extent(), direct(), background, el(3, 4, &be(&[1]))], &[solid(), el(4, 11, &be(&[0, 0, 10, 10]))]));
+    let Item::Path { fill, .. } = &c.picture.items[0] else { panic!("the background") };
+    assert_eq!(*fill, Some([255, 0, 0, 255]));
+    assert_eq!(c.picture.items.len(), 2);
+}
+
+#[test]
+fn a_font_list_keeps_its_first_256_names() {
+    let names: Vec<u8> = (0..300).flat_map(|i| s(&format!("F{i}"))).collect();
+    let text = |font: i16| [el(5, 10, &be(&[font])), el(4, 4, &[be(&[100, 100, 1]), s("x")].concat())];
+    let bytes = cgm(&[el(1, 13, &names)], &[extent()], &[text(256), text(257)].concat());
+    let c = read(&bytes);
+    assert!(c.notes.fonts_cut);
+    let [Item::Text(a), Item::Text(b)] = &c.picture.items[..] else { panic!("two texts: {:?}", c.picture.items) };
+    assert_eq!(a.font.family, "F255");
+    assert_ne!(b.font.family, "F256");
+}
+
+#[test]
+fn clip_coordinates_beyond_f32_keep_clipping_the_picture() {
+    let real = |v: &[f64]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>();
+    let bytes = cgm(
+        &[el(1, 3, &be(&[1]))],
+        &[el(3, 2, &be(&[0, 12, 52])), el(2, 6, &real(&[0.0, 0.0, 1000.0, 500.0]))],
+        &[
+            solid(),
+            el(3, 5, &real(&[-2e40, -2e40, -1e40, -1e40])),
+            el(4, 11, &real(&[0.0, 0.0, 100.0, 100.0])),
+            el(3, 5, &real(&[-1e40, -1e40, 1e40, 1e40])),
+            el(4, 11, &real(&[0.0, 0.0, 100.0, 100.0])),
+        ],
+    );
+    let c = read(&bytes);
+    assert_eq!(c.picture.items.len(), 2);
+    let frame = Rect::new(0.0, 0.0, f64::from(c.picture.width), f64::from(c.picture.height));
+    for (i, item) in c.picture.items.iter().enumerate() {
+        let Item::Path { region: Some(region), .. } = item else { panic!("a clipped path: {item:?}") };
+        if i == 0 {
+            assert!(region.is_empty(), "a clip outside the frame hides everything: {region:?}");
+            continue;
+        }
+        let [r] = &region[..] else { panic!("one clip rectangle: {region:?}") };
+        assert!(r.iter().all(|v| v.is_finite()));
+        let clip = Rect::new(f64::from(r[0]), f64::from(r[1]), f64::from(r[2]), f64::from(r[3]));
+        assert!(clip.x0 <= frame.x0 && clip.y0 <= frame.y0 && clip.x1 >= frame.x1 && clip.y1 >= frame.y1, "{clip:?}");
+    }
+}
+
+#[test]
+fn precisions_real_coordinates_partitions_and_default_replacements() {
+    // Real VDC (fixed point 16.16), a line width set in the metafile's defaults, and a polyline
+    // in two partitions.
+    let fixed = |v: f64| ((v * 65536.0) as i32).to_be_bytes().to_vec();
+    let mdr = el(1, 12, &[el(2, 3, &be(&[0])), el(5, 3, &fixed(100.0))].concat());
+    let real_extent = el(2, 6, &[fixed(0.0), fixed(0.0), fixed(1000.0), fixed(500.0)].concat());
+    let points: Vec<u8> = [0.0, 0.0, 500.0, 0.0, 500.0, 250.0, 1000.0, 500.0].iter().flat_map(|v| fixed(*v)).collect();
+    let mut body = vec![];
+    body.extend(((4u16 << 12) | (1 << 5) | 31).to_be_bytes());
+    body.extend((0x8000u16 | 16).to_be_bytes());
+    body.extend(&points[..16]);
+    body.extend(16u16.to_be_bytes());
+    body.extend(&points[16..]);
+    let items = read(&cgm(&[el(1, 3, &be(&[1])), mdr], &[real_extent], &[body])).picture.items;
+    assert_eq!(items.len(), 1);
+    assert!(near(bounds(&items[0]), Rect::new(0.0, 0.0, 576.0, 288.0), 1e-3));
+    let Item::Path { stroke: Some((_, w)), .. } = &items[0] else { panic!("a stroke") };
+    assert!((w - 57.6).abs() < 1e-3, "{w}");
+}
+
+#[test]
+fn text_whose_font_height_overflows_is_left_out_and_counted() {
+    let fixed = |v: f64| ((v * 65536.0) as i32).to_be_bytes().to_vec();
+    let real_extent = el(2, 6, &[fixed(0.0), fixed(0.0), fixed(576.0), fixed(288.0)].concat());
+    let text = |value: &str| el(4, 4, &[0.0f64.to_be_bytes().to_vec(), 0.0f64.to_be_bytes().to_vec(), be(&[1]), s(value)].concat());
+    // The first height fits in f32, but its font size after cap-height conversion does not.
+    for height in [f64::from(f32::MAX) * 0.9, 1e300] {
+        let c = read(&cgm(
+            &[el(1, 3, &be(&[1]))],
+            std::slice::from_ref(&real_extent),
+            &[el(3, 2, &be(&[0, 12, 52])), el(5, 15, &height.to_be_bytes()), text("overflow"), el(5, 15, &12.0f64.to_be_bytes()), text("kept")],
+        ));
+        let [Item::Text(t)] = &c.picture.items[..] else { panic!("one text: {:?}", c.picture.items) };
+        assert_eq!(t.text, "kept");
+        assert!(t.font.height.is_finite() && t.transform.iter().all(|v| v.is_finite()));
+        assert_eq!(c.notes.damaged_elements, 1);
+        assert!(!c.picture.truncated);
+    }
+}
+
+#[test]
+fn files_that_are_not_binary_cgm_are_refused() {
+    assert_eq!(parse_cgm(b"", 576.0), Err(CgmError::NotCgm));
+    assert_eq!(parse_cgm(&[0; 64], 576.0), Err(CgmError::NotCgm));
+    assert!(!is_cgm(&[0; 64]));
+    assert_eq!(parse_cgm(b"BEGMF 'drawing';\nmfversion 1;\n", 576.0), Err(CgmError::NotBinary));
+    let mut b = el(0, 1, &s("empty"));
+    b.extend(el(1, 1, &be(&[1])));
+    b.extend(el(0, 2, &[]));
+    assert!(is_cgm(&b));
+    assert_eq!(parse_cgm(&b, 576.0), Err(CgmError::NoPicture));
+    // No-ops between BEGIN METAFILE and METAFILE VERSION are skipped; another element is not.
+    let with = |between: Vec<u8>| [el(0, 1, &s("x")), between, el(1, 1, &be(&[1]))].concat();
+    assert!(is_cgm(&with([el(0, 0, &[]), el(0, 0, &[0, 0])].concat())));
+    assert!(!is_cgm(&with(el(1, 2, &s("d")))));
+}
+
+#[test]
+fn a_picture_without_end_picture_is_cut_short() {
+    let mut b = el(0, 1, &s("test"));
+    b.extend(el(1, 1, &be(&[1])));
+    b.extend(el(0, 3, &s("p1")));
+    b.extend(extent());
+    b.extend(el(0, 4, &[]));
+    b.extend(solid());
+    b.extend(el(4, 11, &be(&[0, 0, 100, 100])));
+    b.extend(el(0, 2, &[]));
+    let p = read(&b).picture;
+    assert_eq!(p.items.len(), 1);
+    assert_eq!(p.truncation_reason, Some(craft_metafile::TruncationReason::PrematureEof));
+}
+
+#[test]
+fn a_picture_cut_short_keeps_what_came_before() {
+    let full = cgm(&[], &[extent()], &[solid(), el(4, 11, &be(&[0, 0, 100, 100])), el(4, 11, &be(&[200, 0, 300, 100]))]);
+    let p = read(&full[..full.len() - 10]).picture;
+    assert_eq!(p.items.len(), 1);
+    assert!(p.truncated);
+    assert!(!read(&full).picture.truncated);
+}
+
+#[test]
+fn only_the_first_picture_is_read_and_unread_primitives_are_counted() {
+    let mut b = cgm(&[], &[extent()], &[solid(), el(4, 11, &be(&[0, 0, 100, 100])), el(4, 24, &be(&[0, 0]))]);
+    b.truncate(b.len() - 2);
+    b.extend(el(0, 3, &s("p2")));
+    b.extend(el(0, 4, &[]));
+    b.extend(el(4, 11, &be(&[0, 0, 500, 500])));
+    b.extend(el(0, 5, &[]));
+    b.extend(el(0, 2, &[]));
+    let c = read(&b);
+    assert_eq!(c.picture.items.len(), 1);
+    assert_eq!(c.picture.skipped_records, 1);
+    assert!(c.notes.more_pictures);
+}
+
+#[test]
+fn damaged_files_never_panic() {
+    let sample = cgm(
+        &[el(1, 13, &s("Helvetica"))],
+        &[extent(), direct()],
+        &[
+            solid(),
+            el(4, 7, &be(&[0, 0, 100, 0, 50, 80])),
+            el(4, 12, &be(&[500, 250, 100])),
+            el(4, 18, &be(&[300, 400, 350, 400, 300, 420, 1, 0, 0, 1])),
+            el(4, 4, &[be(&[10, 10, 1]), s("abc")].concat()),
+            el(4, 9, &[be(&[0, 0, 200, 100, 200, 0, 2, 2, 8, 1]), vec![1; 12]].concat()),
+        ],
+    );
+    for cut in 0..sample.len() {
+        let _ = parse_cgm(&sample[..cut], 576.0);
+    }
+    for at in 0..sample.len() {
+        for v in [0x00, 0x7F, 0x80, 0xFF] {
+            let mut b = sample.clone();
+            b[at] = v;
+            let _ = parse_cgm(&b, 576.0);
+        }
+    }
+}
