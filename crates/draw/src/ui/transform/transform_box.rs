@@ -134,6 +134,40 @@ pub enum RotateZone {
     Handle,
 }
 
+/// How a [`TransformBox`] draws its frame and handles. Every look has the same parts and takes the same presses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BoxLook {
+    /// An image editor's box: square handles rimmed in `overlay.handle_stroke`, the frame in `overlay.line` over its
+    /// halo, and the rotate handle of [`RotateZone::Handle`] a knob on a stem.
+    #[default]
+    Standard,
+    /// A slide or page editor's selection: round handles rimmed in `line.mark`, a thin frame in `line.mark` with no
+    /// halo, and the rotate handle a circular arrow on a thin stem.
+    Document,
+    /// [`BoxLook::Document`] for a frame whose text is being edited: the frame in dashes.
+    DocumentEditing,
+}
+
+impl BoxLook {
+    /// The handle look of this box look, for the points a host draws beside the box in the same look (a line's ends,
+    /// a connector's sites, edit points): the document looks rim them as their frame, and fill them with it while the
+    /// box is disabled (a locked shape), so the lock shows on the handles and not only in the missing rotate handle.
+    pub fn handle_look(self, cx: &StyleCx<'_>) -> HandleLook {
+        let mut look = cx.handle();
+        if self != BoxLook::Standard {
+            look.stroke = document_ink(cx);
+            look.fill.off.disabled = document_ink(cx);
+        }
+        look
+    }
+}
+
+/// The frame, handle rims and rotate handle of the document looks.
+fn document_ink(cx: &StyleCx<'_>) -> StyleColor {
+    cx.color(cx.tokens.color.line.mark)
+}
+
 impl RotateZone {
     /// The zone within `points` screen points of the box's sides.
     pub const fn border(points: f32) -> Self {
@@ -315,8 +349,12 @@ pub struct TransformBoxStyle {
     #[style(metrics)]
     metrics: Metrics,
     handle: HandleLook,
+    /// The handle of the document looks ([`BoxLook::handle_look`]).
+    document_handle: HandleLook,
     line: StyleColor,
     halo: StyleColor,
+    /// The frame, the handle rims and the rotate handle of the document look.
+    neutral: StyleColor,
     /// The hit radius of a corner or side handle.
     handle_reach: f32,
     /// How far a side's band reaches outside the box.
@@ -472,6 +510,8 @@ pub struct TransformBox<'a> {
     /// Where a press outside rotates.
     #[prop]
     rotate_zone: RotateZone,
+    /// Opt-in screen-space bands: inward edge, outward edge, corner square and outer rotation reach.
+    control_bands: Option<[f32; 4]>,
     /// Whether a press inside moves the box. Off leaves it to the tool.
     #[prop]
     inside_moves: bool,
@@ -489,9 +529,14 @@ pub struct TransformBox<'a> {
     /// Ellipse tool's. It takes no press: a press there is the inside's, or the tool's.
     #[prop]
     centre_mark: bool,
-    /// Whether the corner and side handles are circles (a rounded document editor's look) instead of squares.
+    /// How the frame, the handles and the rotate handle are drawn.
     #[prop]
-    round_handles: bool,
+    look: BoxLook,
+    /// The side of the corner and side handles in points, for a host with a handle size preference; `None` uses the
+    /// theme's (`size.handle.md`), as does a side that is zero, negative or not finite. A handle's reach grows with a
+    /// larger side and stays at least the theme's.
+    #[prop(quantity = "points, from the host's handle size preference")]
+    handle_side: Option<f32>,
     /// Draws the box as a live line's controls (the Line tool's live line as the whole selection). Only the two ends
     /// take a press and the keys, each as the box handle it points to ([`LineLook`]), so an end drag scales the box as
     /// that handle does; while it is dragged, the box shows as it scales. No other part is declared.
@@ -532,12 +577,14 @@ impl<'a> TransformBox<'a> {
             rules: BoxRules::default(),
             reference_point: true,
             rotate_zone: RotateZone::Outside,
+            control_bands: None,
             inside_moves: true,
             mods: None,
             overflow: false,
             session_arrows: true,
             centre_mark: false,
-            round_handles: false,
+            look: BoxLook::Standard,
+            handle_side: None,
             line: None,
             reach: TransformReach::Box,
             color: None,
@@ -548,6 +595,23 @@ impl<'a> TransformBox<'a> {
             report: Report::default(),
         }
         .label(label)
+    }
+
+    /// Uses explicit screen-point bands for selection controls: edges extend `inside` inward and
+    /// `outside` outward, corners use a square of half-side `corner`, and rotation fills the ring
+    /// from `outside` to `rotate`. Resize wins their shared boundaries. The host decides where
+    /// these measured bands apply; omitted or invalid bands keep the normal box geometry.
+    /// This opt-in is for a rectangular box without a line or move-only reach, using `RotateZone::Band`.
+    // design: allow[props/point-size](the bands are measured screen distances the host supplies, not a size the box chooses)
+    pub fn control_bands(mut self, inside: f32, outside: f32, corner: f32, rotate: f32) -> Self {
+        self.control_bands =
+            ([inside, outside, corner, rotate].into_iter().all(|x| x.is_finite() && x >= 0.0) && corner <= outside && rotate > outside)
+                .then_some([inside, outside, corner, rotate]);
+        self
+    }
+
+    fn uses_control_bands(&self) -> bool {
+        self.control_bands.is_some() && self.rotate_zone == RotateZone::Band && self.line.is_none() && self.move_only().is_none()
     }
 
     /// A resize-only box for a text frame: free scaling with the aspect unlinked, sides of at least 4 units, no
@@ -580,9 +644,24 @@ impl<'a> TransformBox<'a> {
         self.color.map_or(StrokeColor::from(theme), StrokeColor::from)
     }
 
+    /// The host's handle side when it is a finite side above zero; `None` for none or any other value.
+    fn host_handle_side(&self) -> Option<f32> {
+        self.handle_side.filter(|side| side.is_finite() && *side > 0.0)
+    }
+
+    /// The side of a corner or side handle: the host's, else the theme's.
+    fn side_of_handles(&self, style: &TransformBoxStyle) -> f32 {
+        self.host_handle_side().unwrap_or(style.handle.side)
+    }
+
+    /// The hit radius of a corner or side handle: the theme's, or more for a host's larger handle.
+    fn reach_of_handles(&self, style: &TransformBoxStyle) -> f32 {
+        self.host_handle_side().map_or(style.handle_reach, |side| style.handle_reach.max(side * HANDLE_REACH_IN_HANDLES))
+    }
+
     /// Whether the middle of the box is a move part: the reference point is hidden, so it does not take that place.
     fn declares_centre(&self) -> bool {
-        self.takes_input() && self.move_only().is_none() && !self.reference_point && self.inside_moves && self.rules.allows(BoxPart::Inside)
+        self.move_only().is_none() && !self.reference_point && self.inside_moves && self.rules.allows(BoxPart::Inside)
     }
 
     /// The width of the strips outside the frame, when they are move parts.
@@ -603,6 +682,11 @@ impl<'a> TransformBox<'a> {
         if self.move_only().is_some() || !self.takes_input() {
             return Vec::new();
         }
+        self.handle_parts()
+    }
+
+    /// Semantic handles independent of input ownership, so a shown box can answer geometric queries.
+    fn handle_parts(&self) -> Vec<BoxPart> {
         if let Some(line) = &self.line {
             return line.end_parts().map(|(part, _)| part).filter(|&part| self.rules.allows(part)).collect();
         }
@@ -718,6 +802,9 @@ impl<'a> TransformBox<'a> {
             }
             (BoxDrag::Rotate, BoxPart::Outside) if !dragging && !self.rotate_zone.rotates_at(&screen.quad, pointer) => CursorIcon::Default.into(),
             (BoxDrag::Rotate, BoxPart::Outside) => {
+                if self.uses_control_bands() {
+                    return PaintedCursor::turn(band_turn_direction(&screen.quad.map(pos), pointer)).into();
+                }
                 if dragging || matches!(self.rotate_zone, RotateZone::Band | RotateZone::Border { .. }) || away <= style.rotate_reach {
                     turn()
                 } else {
@@ -827,7 +914,7 @@ impl<'a> TransformBox<'a> {
         let suspend = suspend_key(snap.as_ref());
         for (reference, part) in self.pointer_parts() {
             let Some(result) = cx.part_if_declared(reference) else { continue };
-            let (press, hover) = (result.press, result.hover_pos.filter(|_| result.hovered));
+            let (press, hover) = (result.press, cx.hover_pos(reference));
             let mods = self.mods.unwrap_or(press.mods);
             let acting = drag_mods(mods, suspend);
             if let Some(pos) = hover
@@ -1019,9 +1106,169 @@ impl<'a> TransformBox<'a> {
 }
 
 impl TransformBox<'_> {
-    /// The shape of a handle of `side` at `at`: a square, or a circle of that diameter with round handles.
+    /// Hit-tests the configured box in screen space, using the declared parts' priority and nearest-centre rule.
+    ///
+    /// A shown box answers without declaring parts or taking input. Rotation is `Outside`; a line's free ends
+    /// have no semantic box part. `within` is the canvas body's clip and `style` is its scoped style context.
+    pub fn hit_part(
+        &self,
+        state: &craft_behavior::geometry::quad::BoxState,
+        view: &craft_behavior::CanvasView,
+        within: egui::Rect,
+        at: egui::Pos2,
+        style: &craft_ui::style::StyleCx<'_>,
+    ) -> Option<craft_behavior::geometry::quad::BoxPart> {
+        if !within.contains(at) {
+            return None;
+        }
+        let look = transform_style(style);
+        let mut shapes = Vec::new();
+        self.screen_parts(state, view, within, &look, |reference, part, shape, priority| {
+            shapes.push(
+                craft_behavior::Shape::new(shape, Sense::DRAG | Sense::CLICK, part, Some(reference), priority, 0)
+                    .min_across(if self.uses_control_bands() { 0.0 } else { style.tokens.size.hit.target }),
+            );
+        });
+        craft_behavior::resolve(&shapes, at, craft_behavior::ResolveFor::Press).and_then(|winner| winner.owner)
+    }
+
+    /// Emits geometry in declaration order; input ownership is the caller's, not a property of a shape.
+    fn screen_parts(
+        &self,
+        state: &BoxState,
+        view: &CanvasView,
+        within: Rect,
+        style: &TransformBoxStyle,
+        mut declare: impl FnMut(PartRef, Option<BoxPart>, HitShape, HitPriority),
+    ) {
+        let screen = on_screen(view, state);
+        let quad = screen.quad.map(pos);
+        let handle = HitPriority::new(HitLevel::Handle, HANDLE_SUB);
+        if self.move_only().is_some() {
+            if let Some(points) = self.ring_reach() {
+                ring_shapes(&quad, points, |index, shape| {
+                    declare(MOVE_RING.at(index), Some(BoxPart::Inside), shape, HitPriority::new(HitLevel::Body, RING_SUB));
+                });
+            }
+            return;
+        }
+        if let Some(bands) = self.control_bands.filter(|_| self.uses_control_bands()) {
+            self.control_band_parts(&screen, style, bands, declare);
+            return;
+        }
+        for part in self.handle_parts() {
+            let (shape, priority) = match part {
+                BoxPart::Inside => (HitShape::Polygon(quad.to_vec()), HitPriority::new(HitLevel::Body, 0)),
+                BoxPart::Pivot => (HitShape::circle(pos(screen.pivot), style.hit), handle),
+                other => {
+                    let at = self.part_point(state, other).map_or(Pos2::ZERO, |at| view.to_screen(at));
+                    (HitShape::circle(at, self.reach_of_handles(style)), handle)
+                }
+            };
+            declare(BOX.at(part.index()), Some(part), shape, priority);
+        }
+        if let Some(line) = self.line {
+            for (end, at) in line.free_ends() {
+                declare(LINE_END.at(end.index()), None, HitShape::circle(view.to_screen(at), self.reach_of_handles(style)), handle);
+            }
+            return;
+        }
+        for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Edge(k))) {
+            let side = usize::from(k);
+            let band =
+                if self.rules.edge_band > 0.0 { edge_band(&quad, side, self.rules.edge_band) } else { side_band(&quad, side, style.side_band) };
+            declare(EDGE.at(u64::from(k)), Some(BoxPart::Edge(k)), band, HitPriority::new(HitLevel::Handle, EDGE_SUB));
+        }
+        for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Corner(k))) {
+            let corner = usize::from(k);
+            // Corner 2 owns side 2 at index 4 and side 1 at index 5; the same scheme wraps corner 0 onto side 3.
+            for (end, side) in [(0u64, corner), (1, (corner + 3) % 4)] {
+                if let Some(shape) = corner_reach(&quad, side, corner, style.side_band) {
+                    declare(CORNER_REACH.at(2 * u64::from(k) + end), Some(BoxPart::Corner(k)), shape, handle);
+                }
+            }
+        }
+        if self.declares_centre() {
+            let centre = quad.iter().fold(Vec2::ZERO, |sum, corner| sum + corner.to_vec2()) / 4.0;
+            declare(CENTRE.at(0), Some(BoxPart::Inside), HitShape::circle(centre.to_pos2(), style.hit), handle);
+        }
+        match self.rotate_zone {
+            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
+                for (corner, region) in outside_regions(&quad, within).into_iter().enumerate() {
+                    declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region), HitPriority::new(HitLevel::Background, 0));
+                }
+            }
+            RotateZone::Band if self.rules.allows(BoxPart::Outside) => {
+                for (corner, ring) in band_rings(&screen, style).into_iter().enumerate() {
+                    declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(ring), HitPriority::new(HitLevel::Body, 0));
+                }
+            }
+            RotateZone::Knob if self.has_knob() => {
+                let (knob, _) = knob_at(&quad, within, style);
+                declare(KNOB.at(0), Some(BoxPart::Outside), HitShape::circle(knob, style.handle_reach), handle);
+            }
+            RotateZone::Handle if self.rules.allows(BoxPart::Outside) => {
+                let (_, knob) = rotate_handle(&quad, style.rotate_stem);
+                declare(ROTATE_HANDLE.at(0), Some(BoxPart::Outside), HitShape::circle(knob, style.handle_reach), handle);
+            }
+            _ => {}
+        }
+    }
+
+    /// The opt-in bands use the same declarations for hover, hit queries and presses.
+    fn control_band_parts(
+        &self,
+        screen: &BoxState,
+        style: &TransformBoxStyle,
+        bands: [f32; 4],
+        mut declare: impl FnMut(PartRef, Option<BoxPart>, HitShape, HitPriority),
+    ) {
+        let quad = screen.quad.map(pos);
+        let [inside, outside, corner, rotate] = bands;
+        let handle = HitPriority::new(HitLevel::Handle, HANDLE_SUB);
+        for part in self.handle_parts() {
+            let shape = match part {
+                BoxPart::Inside => HitShape::Polygon(quad.to_vec()),
+                BoxPart::Pivot => HitShape::circle(pos(screen.pivot), style.hit),
+                BoxPart::Corner(k) => corner_square(&quad, usize::from(k), corner),
+                // Keep the BOX midpoint part for focus/roving navigation. Its pointer reach
+                // stays within the explicit band; EDGE still owns the rest of the side.
+                BoxPart::Edge(k) => control_edge_handle(&quad, usize::from(k), inside, outside, style.handle_reach),
+                _ => continue,
+            };
+            let priority = if part == BoxPart::Inside { HitPriority::new(HitLevel::Body, 0) } else { handle };
+            declare(BOX.at(part.index()), Some(part), shape, priority);
+        }
+        for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Edge(k))) {
+            declare(
+                EDGE.at(u64::from(k)),
+                Some(BoxPart::Edge(k)),
+                control_edge_band(&quad, usize::from(k), inside, outside),
+                HitPriority::new(HitLevel::Handle, EDGE_SUB),
+            );
+        }
+        if self.declares_centre() {
+            let centre = quad.iter().fold(Vec2::ZERO, |sum, corner| sum + corner.to_vec2()) / 4.0;
+            declare(CENTRE.at(0), Some(BoxPart::Inside), HitShape::circle(centre.to_pos2(), style.hit), handle);
+        }
+        if self.rules.allows(BoxPart::Outside) {
+            let inner = quad::outset(&quad, outside);
+            let outer = quad::outset(&quad, rotate);
+            for k in 0..4 {
+                let next = (k + 1) % 4;
+                declare(
+                    OUTSIDE.at(k as u64),
+                    Some(BoxPart::Outside),
+                    HitShape::Polygon(vec![inner[k], inner[next], outer[next], outer[k]]),
+                    HitPriority::new(HitLevel::Body, 0),
+                );
+            }
+        }
+    }
+
+    /// The shape of a handle of `side` at `at`: a square, or a circle of that diameter in the document look.
     fn handle_shape(&self, at: Pos2, side: f32) -> PaintShape {
-        if self.round_handles {
+        if self.look != BoxLook::Standard {
             PaintShape::Circle(at, side / 2.0)
         } else {
             PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO)
@@ -1032,7 +1279,8 @@ impl TransformBox<'_> {
     /// press; `enlarged` with the overflow plus.
     fn paint_handle(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, part: BoxPart, at: Pos2, enlarged: bool) {
         let look = &cx.style.handle;
-        let side = if enlarged { look.side * OVERFLOW_IN_HANDLES } else { look.side };
+        let side = self.side_of_handles(cx.style);
+        let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
         self.paint_handle_shape(draw, cx, self.handle_shape(at, side), self.rules.allows(part).then(|| BOX.at(part.index())));
         if enlarged {
             Handle::plus(draw, look, at, side);
@@ -1048,21 +1296,21 @@ impl TransformBox<'_> {
             paint_frame(draw, style, self.ink(style.line), corners);
             for k in 0..4 {
                 let middle = corners[k].lerp(corners[(k + 1) % 4], 0.5);
-                self.paint_handle_shape(draw, cx, self.handle_shape(middle, style.handle.side), None);
+                self.paint_handle_shape(draw, cx, self.handle_shape(middle, self.side_of_handles(style)), None);
             }
         }
         for (part, end) in line.end_parts() {
             self.paint_handle(draw, cx, part, view.to_screen(end), false);
         }
         for (end, at) in line.free_ends() {
-            self.paint_handle_shape(draw, cx, self.handle_shape(view.to_screen(at), style.handle.side), Some(LINE_END.at(end.index())));
+            self.paint_handle_shape(draw, cx, self.handle_shape(view.to_screen(at), self.side_of_handles(style)), Some(LINE_END.at(end.index())));
         }
         paint_widget(draw, view.to_screen(line.from.midpoint(line.to)), &style.widget, None);
     }
 
     /// A handle's `square` (a circle with round handles), filled as the state of `part` shows, or at rest without one.
     fn paint_handle_shape(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, square: PaintShape, part: Option<PartRef>) {
-        let look = &cx.style.handle;
+        let look = self.handle_look(cx.style);
         let fill = match part {
             Some(part) => cx.resolve_part(part, &look.fill),
             None => cx.resolve(&look.fill),
@@ -1071,20 +1319,63 @@ impl TransformBox<'_> {
         draw.stroke(&square, StrokeWidth::Thin, self.ink(look.stroke));
     }
 
+    /// The handle of this look.
+    fn handle_look<'s>(&self, style: &'s TransformBoxStyle) -> &'s HandleLook {
+        if self.look == BoxLook::Standard { &style.handle } else { &style.document_handle }
+    }
+
+    /// The frame of the box whose corners are `corners` on the screen, as the look draws it.
+    fn paint_box_frame(&self, draw: &Draw<'_>, style: &TransformBoxStyle, corners: [Pos2; 4]) {
+        match self.look {
+            BoxLook::Standard => paint_frame(draw, style, self.ink(style.line), corners),
+            BoxLook::Document => draw.stroke(&PaintShape::Polygon(corners.to_vec()), StrokeWidth::Thin, self.ink(style.neutral)),
+            BoxLook::DocumentEditing => {
+                let closed: Vec<Pos2> = corners.iter().chain(&corners[..1]).copied().collect();
+                draw.dashed(&closed, draw.dashes(), StrokeWidth::Thin, self.ink(style.neutral));
+            }
+        }
+    }
+
     /// The rotate handle of [`RotateZone::Handle`] on the box whose corners are `quad` on the screen: its stem from the
-    /// middle of side 0 over its halo, and the round knob at its end, filled as the handle's state shows.
+    /// middle of side 0 and the round knob at its end, filled as the handle's state shows. The standard look draws the
+    /// stem over its halo; the document look draws a thin stem and a circular arrow in the knob.
     fn paint_rotate_handle(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, quad: &[Pos2; 4]) {
         let style = cx.style;
         let (base, knob) = rotate_handle(quad, style.rotate_stem);
         let stem = PaintShape::Path(vec![base, knob]);
-        draw.stroke(&stem, StrokeWidth::Thick, style.halo);
-        draw.stroke(&stem, StrokeWidth::Medium, self.ink(style.line));
         let look = &style.handle;
-        let circle = PaintShape::Circle(knob, style.rotate_knob);
-        draw.fill(&circle, cx.resolve_part(ROTATE_HANDLE.at(0), &look.fill));
-        draw.stroke(&circle, StrokeWidth::Thin, self.ink(look.stroke));
+        let fill = cx.resolve_part(ROTATE_HANDLE.at(0), &look.fill);
+        if self.look == BoxLook::Standard {
+            draw.stroke(&stem, StrokeWidth::Thick, style.halo);
+            draw.stroke(&stem, StrokeWidth::Medium, self.ink(style.line));
+            let circle = PaintShape::Circle(knob, style.rotate_knob);
+            draw.fill(&circle, fill);
+            draw.stroke(&circle, StrokeWidth::Thin, self.ink(look.stroke));
+            return;
+        }
+        // The knob is a handle wide, so the arrow inside it reads; the stem stops at its edge.
+        let radius = look.side / 2.0;
+        let reach = (knob - base).length();
+        let foot = if reach > radius { base + (knob - base) * ((reach - radius) / reach) } else { base };
+        draw.stroke(&PaintShape::Path(vec![base, foot]), StrokeWidth::Thin, self.ink(style.neutral));
+        draw.fill(&PaintShape::Circle(knob, radius), fill);
+        let arc = radius * ROTATE_ARC_IN_KNOB;
+        let points = (0..=ROTATE_ARC_STEPS)
+            .map(|step| {
+                let angle = ROTATE_ARC_START + ROTATE_ARC_TURN * step as f32 / ROTATE_ARC_STEPS as f32;
+                knob + Vec2::angled(angle) * arc
+            })
+            .collect();
+        draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, self.ink(style.neutral));
     }
 }
+
+/// The circular arrow of the document look's rotate handle: an open arc, as a share of the knob's radius, from its
+/// start angle round the turn in radians, leaving a gap where the arrow's ends face each other.
+const ROTATE_ARC_IN_KNOB: f32 = 0.7;
+const ROTATE_ARC_START: f32 = -0.4;
+const ROTATE_ARC_TURN: f32 = 5.2;
+const ROTATE_ARC_STEPS: usize = 20;
 
 /// The rotate handle of the box whose corners are `quad` on the screen: the middle of side 0 (corners 0 to 1) and the
 /// knob's centre, `stem` out from it across the side, so the handle turns with the box.
@@ -1103,17 +1394,11 @@ fn paint_frame(draw: &Draw<'_>, style: &TransformBoxStyle, line: StrokeColor, co
 /// The move reach outside the box whose corners are `quad` on the screen: every point within `points` of its border,
 /// as a strip along each side and a round sector outside each corner (PhotoCraft's type move reach measures the
 /// distance to the nearest side, pc-prod-e76 type_transform.rs:156-196).
-fn declare_ring(cx: &mut PartsCx<'_, TransformBox<'_>>, quad: &[Pos2; 4], points: f32, context: Sense) {
+fn ring_shapes(quad: &[Pos2; 4], points: f32, mut declare: impl FnMut(u64, HitShape)) {
     let outward = outward_normals(quad);
-    let mut declare = |part: usize, shape: Vec<Pos2>| {
-        cx.part(MOVE_RING.at(part as u64), HitShape::Polygon(shape))
-            .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Inside) | context)
-            .priority(HitPriority::new(HitLevel::Body, RING_SUB))
-            .pointer_only(MOVE_BY_KEY);
-    };
     for side in 0..4usize {
         let (a, b, out) = (quad[side], quad[(side + 1) % 4], outward[side] * points);
-        declare(side, vec![a, b, b + out, a + out]);
+        declare(side as u64, HitShape::Polygon(vec![a, b, b + out, a + out]));
     }
     for corner in 0..4usize {
         let (from, to) = (outward[(corner + 3) % 4], outward[corner]);
@@ -1125,7 +1410,7 @@ fn declare_ring(cx: &mut PartsCx<'_, TransformBox<'_>>, quad: &[Pos2; 4], points
         }
         let centre = quad[corner];
         let arc = (0..=RING_ARC_STEPS).map(|step| centre + Vec2::angled(start + turn * step as f32 / RING_ARC_STEPS as f32) * points);
-        declare(4 + corner, std::iter::once(centre).chain(arc).collect());
+        declare((4 + corner) as u64, HitShape::Polygon(std::iter::once(centre).chain(arc).collect()));
     }
 }
 
@@ -1190,6 +1475,30 @@ struct CursorLook<'a> {
     style: &'a TransformBoxStyle,
 }
 
+fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
+    let overlay = &cx.tokens.color.overlay;
+    let (hit, handle) = (&cx.tokens.size.hit, &cx.tokens.size.handle);
+    TransformBoxStyle {
+        metrics: Metrics::new(),
+        handle: cx.handle(),
+        document_handle: BoxLook::Document.handle_look(cx),
+        line: cx.color(overlay.line),
+        halo: cx.color(overlay.halo),
+        neutral: document_ink(cx),
+        handle_reach: handle.md * HANDLE_REACH_IN_HANDLES,
+        side_band: handle.md * SIDE_BAND_IN_HANDLES,
+        hit: handle.md * HIT_IN_HANDLES,
+        rotate_reach: handle.md * ROTATE_REACH_IN_HANDLES,
+        band_inner: handle.md * BAND_INNER_IN_HANDLES,
+        band_outer: handle.md * BAND_OUTER_IN_HANDLES,
+        pivot_radius: cx.tokens.size.handle.sm / 2.0,
+        pivot_arm: hit.target,
+        rotate_stem: handle.md * STEM_IN_HANDLES,
+        rotate_knob: handle.sm / 2.0,
+        widget: CornerStyle::from_cx(cx),
+    }
+}
+
 impl Component for TransformBox<'_> {
     const ROLE: Role = Role::GROUP;
     const OVERLAYS: bool = false;
@@ -1198,25 +1507,7 @@ impl Component for TransformBox<'_> {
     type Output = TransformBoxOutput;
 
     fn style(cx: &StyleCx<'_>, _: TransformBoxStyleKey) -> TransformBoxStyle {
-        let overlay = &cx.tokens.color.overlay;
-        let (hit, handle) = (&cx.tokens.size.hit, &cx.tokens.size.handle);
-        TransformBoxStyle {
-            metrics: Metrics::new(),
-            handle: cx.handle(),
-            line: cx.color(overlay.line),
-            halo: cx.color(overlay.halo),
-            handle_reach: handle.md * HANDLE_REACH_IN_HANDLES,
-            side_band: handle.md * SIDE_BAND_IN_HANDLES,
-            hit: handle.md * HIT_IN_HANDLES,
-            rotate_reach: handle.md * ROTATE_REACH_IN_HANDLES,
-            band_inner: handle.md * BAND_INNER_IN_HANDLES,
-            band_outer: handle.md * BAND_OUTER_IN_HANDLES,
-            pivot_radius: cx.tokens.size.handle.sm / 2.0,
-            pivot_arm: hit.target,
-            rotate_stem: handle.md * STEM_IN_HANDLES,
-            rotate_knob: handle.sm / 2.0,
-            widget: CornerStyle::from_cx(cx),
-        }
+        transform_style(cx)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -1253,119 +1544,30 @@ impl Component for TransformBox<'_> {
             return;
         }
         let style = cx.style;
-        let screen = on_screen(&space.view, &state);
-        let quad: [Pos2; 4] = screen.quad.map(pos);
         let context = if self.own_context_menu { Sense::CONTEXT_CLICK } else { Sense::empty() };
-        if self.move_only().is_some() {
-            if let Some(points) = self.ring_reach() {
-                declare_ring(cx, &quad, points, context);
-            }
-            return;
-        }
         let mut any = false;
-        for part in self.keyboard_parts() {
-            let (shape, sense, priority, focus) = match part {
-                BoxPart::Inside => {
-                    let sense = Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS;
-                    (HitShape::Polygon(quad.to_vec()), sense, HitPriority::new(HitLevel::Body, 0), FocusShape::Rect)
-                }
-                BoxPart::Pivot => (
-                    HitShape::circle(pos(screen.pivot), style.hit),
-                    Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS,
-                    HitPriority::new(HitLevel::Handle, HANDLE_SUB),
-                    FocusShape::Circle,
-                ),
-                handle => {
-                    let at = self.part_point(&state, handle).map_or(Pos2::ZERO, |at| space.view.to_screen(at));
-                    (
-                        HitShape::circle(at, style.handle_reach),
-                        Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS,
-                        HitPriority::new(HitLevel::Handle, HANDLE_SUB),
-                        FocusShape::Circle,
-                    )
-                }
-            };
-            cx.part(BOX.at(part.index()), shape).sense(sense | slop_sense(part) | context).priority(priority).focus_shape(focus).focusable();
-            any = true;
-        }
-        if let Some(line) = self.line {
-            for (end, at) in line.free_ends() {
-                cx.part(LINE_END.at(end.index()), HitShape::circle(space.view.to_screen(at), style.handle_reach))
-                    .sense(Sense::DRAG | Sense::CLICK | context)
-                    .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                    .pointer_only(LINE_END_BY_KEY);
+        self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
+            let sense = Sense::DRAG | Sense::CLICK | context | part.map_or(Sense::empty(), slop_sense);
+            let builder = cx.part(reference, shape).sense(sense).priority(priority);
+            // Explicit measured bands must not grow into adjacent resize/rotate zones.
+            let builder = if self.uses_control_bands() { builder.exact_hit() } else { builder };
+            if reference.key == BOX {
+                let focus = if part == Some(BoxPart::Inside) { FocusShape::Rect } else { FocusShape::Circle };
+                builder.sense(sense | Sense::TAKE_FOCUS).focus_shape(focus).focusable();
+                any = true;
+            } else {
+                let by_key = match reference.key {
+                    EDGE => EDGE_BY_KEY,
+                    CORNER_REACH => CORNER_BY_KEY,
+                    CENTRE | MOVE_RING => MOVE_BY_KEY,
+                    LINE_END => LINE_END_BY_KEY,
+                    _ => ROTATE_BY_KEY,
+                };
+                builder.pointer_only(by_key);
             }
-            if any {
-                cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
-            }
-            return;
-        }
-        for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Edge(k))) {
-            let side = usize::from(k);
-            let band =
-                if self.rules.edge_band > 0.0 { edge_band(&quad, side, self.rules.edge_band) } else { side_band(&quad, side, style.side_band) };
-            cx.part(EDGE.at(u64::from(k)), band)
-                .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Edge(k)) | context)
-                .priority(HitPriority::new(HitLevel::Handle, EDGE_SUB))
-                .pointer_only(EDGE_BY_KEY);
-        }
-        for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Corner(k))) {
-            let corner = usize::from(k);
-            // The side that starts at the corner, then the one that ends there.
-            for (end, side) in [(0u64, corner), (1, (corner + 3) % 4)] {
-                let Some(reach) = corner_reach(&quad, side, corner, style.side_band) else { continue };
-                cx.part(CORNER_REACH.at(2 * u64::from(k) + end), reach)
-                    .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Corner(k)) | context)
-                    .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                    .pointer_only(CORNER_BY_KEY);
-            }
-        }
-        if self.declares_centre() {
-            let centre = quad.iter().fold(Vec2::ZERO, |sum, corner| sum + corner.to_vec2()) / 4.0;
-            cx.part(CENTRE.at(0), HitShape::circle(centre.to_pos2(), style.hit))
-                .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Inside) | context)
-                .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                .pointer_only(MOVE_BY_KEY);
-        }
+        });
         if any {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
-        }
-        match self.rotate_zone {
-            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
-                for (corner, region) in outside_regions(&quad, rect).into_iter().enumerate() {
-                    cx.part(OUTSIDE.at(corner as u64), HitShape::Polygon(region))
-                        .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Outside) | context)
-                        .priority(HitPriority::new(HitLevel::Background, 0))
-                        .pointer_only(ROTATE_BY_KEY);
-                }
-            }
-            RotateZone::Band if self.rules.allows(BoxPart::Outside) => {
-                for (corner, ring) in band_rings(&screen, style).into_iter().enumerate() {
-                    cx.part(OUTSIDE.at(corner as u64), HitShape::Polygon(ring))
-                        .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Outside) | context)
-                        .priority(HitPriority::new(HitLevel::Body, 0))
-                        .pointer_only(ROTATE_BY_KEY);
-                }
-            }
-            RotateZone::Outside | RotateZone::Border { .. } | RotateZone::Band => {}
-            // The knob alone turns the box; the rest of the outside is the tool's.
-            RotateZone::Knob => {
-                if self.has_knob() {
-                    let (knob, _) = knob_at(&quad, rect, style);
-                    cx.part(KNOB.at(0), HitShape::circle(knob, style.handle_reach))
-                        .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Outside) | context)
-                        .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                        .pointer_only(ROTATE_BY_KEY);
-                }
-            }
-            RotateZone::Handle if self.rules.allows(BoxPart::Outside) => {
-                let (_, knob) = rotate_handle(&quad, style.rotate_stem);
-                cx.part(ROTATE_HANDLE.at(0), HitShape::circle(knob, style.handle_reach))
-                    .sense(Sense::DRAG | Sense::CLICK | slop_sense(BoxPart::Outside) | context)
-                    .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                    .pointer_only(ROTATE_BY_KEY);
-            }
-            RotateZone::Handle => {}
         }
     }
 
@@ -1402,7 +1604,7 @@ impl Component for TransformBox<'_> {
         match self.line.filter(|_| !self.dragging) {
             Some(line) => self.paint_line(&draw, cx, &space.view, &line),
             None => {
-                paint_frame(&draw, style, self.ink(style.line), screen.quad.map(pos));
+                self.paint_box_frame(&draw, style, screen.quad.map(pos));
                 if self.rotate_zone == RotateZone::Handle && self.rules.allows(BoxPart::Outside) {
                     self.paint_rotate_handle(&draw, cx, &screen.quad.map(pos));
                 }
@@ -1486,6 +1688,302 @@ impl Outcome for TransformBoxOutput {
 
     fn response(&self) -> &Response {
         &self.edit.response
+    }
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod hit_trials {
+    use super::*;
+    use craft_behavior::geometry::quad::BoxHandles;
+    use craft_behavior::kurbo::Affine;
+    use craft_ui::canvas::Canvas;
+    use craft_ui::contract::{Show as _, ShowContainer as _};
+    use craft_ui::runtime::env::Env;
+    use craft_ui::testing::{Fixture, pointer, style, trial};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[trial]
+    fn explicit_control_bands_use_the_shared_hit_query_and_leave_default_boxes_alone() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let state = BoxState::from_rect(start);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let legacy = TransformBox::new("Legacy", Bind::given(state), start, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .reference_point(false)
+                    .inside_moves(false);
+                let measured = TransformBox::new("Measured", Bind::given(state), start, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .reference_point(false)
+                    .inside_moves(false)
+                    .control_bands(10.5, 10.5, 7.5, 23.5);
+                let hit = |control: &TransformBox<'_>, x, y| control.hit_part(&state, &view, within, egui::pos2(x, y), style);
+                for (x, y, edge) in [(150.0, 110.0, 0), (290.0, 130.0, 1), (250.0, 210.0, 2), (110.0, 190.0, 3)] {
+                    assert_eq!(hit(&measured, x, y), Some(BoxPart::Edge(edge)));
+                    assert_eq!(hit(&legacy, x, y), None, "the default inside stays the tool's");
+                }
+                // Exactly on a band's outer and inner lines, on every side: resize wins the shared line.
+                for (x, y, edge) in [
+                    (150.0, 89.5, 0),
+                    (150.0, 110.5, 0),
+                    (310.5, 160.0, 1),
+                    (289.5, 160.0, 1),
+                    (250.0, 230.5, 2),
+                    (250.0, 209.5, 2),
+                    (89.5, 160.0, 3),
+                    (110.5, 160.0, 3),
+                ] {
+                    assert_eq!(hit(&measured, x, y), Some(BoxPart::Edge(edge)), "the band line at ({x}, {y})");
+                }
+                for (k, corner) in [[100.0, 100.0], [300.0, 100.0], [300.0, 220.0], [100.0, 220.0]].into_iter().enumerate() {
+                    let dx = if corner[0] == 100.0 { -1.0 } else { 1.0 };
+                    let dy = if corner[1] == 100.0 { -1.0 } else { 1.0 };
+                    // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
+                    assert_eq!(hit(&measured, corner[0] + dx * 7.0, corner[1] + dy * 7.0), Some(BoxPart::Corner(k as u8)));
+                    for distance in [8.0, 10.0] {
+                        assert!(matches!(hit(&measured, corner[0] + dx * distance, corner[1] + dy * distance), Some(BoxPart::Edge(_))));
+                    }
+                    for distance in [11.0, 23.0] {
+                        assert_eq!(hit(&measured, corner[0] + dx * distance, corner[1] + dy * distance), Some(BoxPart::Outside));
+                    }
+                    // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
+                    assert_eq!(hit(&measured, corner[0] + dx * 24.0, corner[1] + dy * 24.0), None);
+                }
+                for (x, y, direction) in [(200.0, 80.0, Vec2::Y), (320.0, 160.0, -Vec2::X), (200.0, 240.0, -Vec2::Y), (80.0, 160.0, Vec2::X)] {
+                    assert_eq!(hit(&measured, x, y), Some(BoxPart::Outside));
+                    assert_eq!(hit(&legacy, x, y), None, "the default band stays corner-only");
+                    assert!((band_turn_direction(&state.quad.map(pos), egui::pos2(x, y)) - direction).length() < 1e-6);
+                }
+                let free = TransformBox::new("Free", Bind::given(state), start, 0.0).reference_point(false).inside_moves(false);
+                // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
+                assert_eq!(hit(&free, 200.0, 50.0), Some(BoxPart::Outside), "default Free Transform keeps its whole outside");
+                seen.set(true);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn measured_bands_keep_focusable_sides_without_enlarging_pointer_hits() {
+        let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+        let value = Rc::new(RefCell::new(BoxState::from_rect(start)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let (shown, named, choices) = (Rc::clone(&value), Rc::clone(&id), Rc::clone(&picked));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, start.center(), 1.0);
+            let _ = Canvas::new("Sides").view(view).show_at(ui, room, |ui, body| {
+                let mut value = shown.borrow_mut();
+                let state = *value;
+                let control = TransformBox::new("Measured sides", Bind::bound(&mut *value), start, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .rules(BoxRules::default().with_handles(BoxHandles::Sides))
+                    .reference_point(false)
+                    .inside_moves(false)
+                    .control_bands(1.0, 4.0, 1.0, 8.0);
+                let env = Env::of(ui);
+                style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                    // A legacy midpoint circle would reach these points; the measured midpoint
+                    // must not turn interior/tool space or rotation space into edge hits.
+                    if state == BoxState::from_rect(start) {
+                        for (inside, outside) in [
+                            (Point::new(200.0, 101.5), Point::new(200.0, 95.5)),
+                            (Point::new(298.5, 160.0), Point::new(304.5, 160.0)),
+                            (Point::new(200.0, 218.5), Point::new(200.0, 224.5)),
+                            (Point::new(101.5, 160.0), Point::new(95.5, 160.0)),
+                        ] {
+                            assert_eq!(control.hit_part(&state, &view, body.rect, view.to_screen(inside), style), None);
+                            assert_eq!(control.hit_part(&state, &view, body.rect, view.to_screen(outside), style), Some(BoxPart::Outside));
+                        }
+                    }
+                });
+                let output = control.show_at(ui, body.rect);
+                named.set(output.edit.response.id);
+                choices.borrow_mut().extend(output.picked);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        for k in [1, 3] {
+            assert!(fixture.part_rect(id.get(), BOX.at(BoxPart::Edge(k).index())).is_some(), "side {k} retains its BOX focus part");
+        }
+        for k in [0, 2] {
+            assert!(fixture.part_rect(id.get(), BOX.at(BoxPart::Edge(k).index())).is_none(), "Sides keeps top/bottom hidden");
+        }
+        // The canvas around the box is the Tab stop before it.
+        for _ in 0..3 {
+            if fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()) {
+                break;
+            }
+            fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        }
+        assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()), "Tab reaches the box");
+        for _ in 0..4 {
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+        }
+        for k in [1, 3] {
+            assert!(picked.borrow().contains(&BoxPart::Edge(k)), "roving navigation reaches side {k}: {:?}", picked.borrow());
+        }
+        assert!(picked.borrow().iter().all(|part| matches!(part, BoxPart::Edge(1 | 3))), "only the allowed sides take keyboard focus");
+        let before = *value.borrow();
+        let key = match picked.borrow().last() {
+            Some(BoxPart::Edge(0 | 2)) => egui::Key::ArrowUp,
+            _ => egui::Key::ArrowRight,
+        };
+        fixture.key(key, egui::Modifiers::NONE).settle();
+        assert_ne!(*value.borrow(), before, "the keyboard-picked side resizes");
+    }
+
+    #[trial]
+    fn measured_bands_keep_the_centre_and_clamp_short_box_inward_reach() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let small = DocRect::new(100.0, 100.0, 120.0, 120.0);
+                let state = BoxState::from_rect(small);
+                let control = TransformBox::new("Centre", Bind::given(state), small, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .reference_point(false)
+                    .control_bands(10.5, 10.5, 7.5, 23.5);
+                // design: allow[test/literal-size](screen-space probe points and offsets from a corner for the hit test, not sizes)
+                assert_eq!(control.hit_part(&state, &view, within, egui::pos2(110.0, 110.0), style), Some(BoxPart::Inside));
+
+                for (rect, at, rotation) in [
+                    (DocRect::new(100.0, 100.0, 300.0, 105.0), egui::pos2(200.0, 114.0), egui::pos2(200.0, 112.0)),
+                    (DocRect::new(100.0, 100.0, 105.0, 300.0), egui::pos2(114.0, 200.0), egui::pos2(112.0, 200.0)),
+                ] {
+                    let state = BoxState::from_rect(rect);
+                    let control = TransformBox::new("Short", Bind::given(state), rect, 0.0)
+                        .rotate_zone(RotateZone::Band)
+                        .reference_point(false)
+                        .inside_moves(false)
+                        .control_bands(20.0, 4.0, 3.0, 8.0);
+                    assert_eq!(control.hit_part(&state, &view, within, at, style), None, "inward bands cannot escape the far side");
+                    assert_eq!(control.hit_part(&state, &view, within, rotation, style), Some(BoxPart::Outside));
+                }
+                seen.set(true);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn screen_hit_queries_follow_declared_geometry_without_taking_a_shown_box_gesture() {
+        let start = DocRect::new(160.0, 120.0, 360.0, 260.0);
+        let line = LineLook::new(Point::new(160.0, 120.0), Point::new(360.0, 260.0));
+        for (zoom, small, turned, zone, rules, line) in [
+            (1.0, false, false, RotateZone::Handle, BoxRules::default(), None),
+            (2.0, true, true, RotateZone::Knob, BoxRules::default(), None),
+            (0.75, false, true, RotateZone::Band, BoxRules::default().with_handles(BoxHandles::Sides), None),
+            (1.0, false, false, RotateZone::Outside, BoxRules::default(), Some(line)),
+            (1.0, false, false, RotateZone::Outside, BoxRules::default(), Some(line.ends(LineEnds::Free))),
+            (1.0, false, false, RotateZone::Handle, BoxRules::default().with_allow(BoxAllow::new(false, false, false)), None),
+        ] {
+            let rect = if small { DocRect::new(250.0, 180.0, 260.0, 190.0) } else { start };
+            let mut state = BoxState::from_rect(rect);
+            if turned {
+                let centre = rect.center();
+                let turn = Affine::translate((centre.x, centre.y)) * Affine::rotate(0.4) * Affine::translate((-centre.x, -centre.y));
+                state = BoxState::new(state.quad.map(|point| turn * point), turn * state.pivot);
+            }
+            let value = Rc::new(RefCell::new(state));
+            let shown = Rc::new(Cell::new(false));
+            let seen = Rc::new(RefCell::new((egui::Id::NULL, None, None, 0usize, 0usize)));
+            let (kept, display, reported) = (Rc::clone(&value), Rc::clone(&shown), Rc::clone(&seen));
+            let mut fixture = Fixture::new(move |ui| {
+                let room = ui.available_rect_before_wrap();
+                let view = CanvasView::new(room, rect.center(), zoom);
+                let _ = Canvas::new("Document").view(view).show_at(ui, room, |ui, body| {
+                    let mut value = kept.borrow_mut();
+                    let snapshot = *value;
+                    let mut control = TransformBox::new("Transform", Bind::bound(&mut *value), start, 0.0)
+                        .rotate_zone(zone)
+                        .rules(rules)
+                        .reference_point(false)
+                        .inside_moves(false)
+                        .reach(if display.get() { TransformReach::Shown } else { TransformReach::Box });
+                    if let Some(line) = line {
+                        control = control.line(line);
+                    }
+                    let env = Env::of(ui);
+                    let query = craft_ui::runtime::pointer::frame(ui.ctx()).pos.and_then(|at| {
+                        style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                            control.hit_part(&snapshot, &view, body.rect, at, style)
+                        })
+                    });
+                    let output = control.show_at(ui, body.rect);
+                    let mut seen = reported.borrow_mut();
+                    seen.0 = output.edit.response.id;
+                    seen.1 = query;
+                    seen.2 = output.hovered;
+                    seen.3 += output.edit.events.len();
+                    seen.4 = ui.ctx().current_pass_index();
+                });
+                if ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("the transform query trial runs the frame twice");
+                }
+            });
+            fixture.room(egui::vec2(720.0, 540.0)).settle();
+            let id = seen.borrow().0;
+            let mut references: Vec<_> = if let Some(line) = line {
+                if line.ends == LineEnds::Free {
+                    vec![LINE_END.at(LineEnd::From.index()), LINE_END.at(LineEnd::To.index())]
+                } else {
+                    line.end_parts().map(|(part, _)| BOX.at(part.index())).collect()
+                }
+            } else {
+                (0..4u8)
+                    .flat_map(|k| [BoxPart::Corner(k), BoxPart::Edge(k)])
+                    .filter(|part| rules.allows(*part))
+                    .map(|part| BOX.at(part.index()))
+                    .collect()
+            };
+            if line.is_none() && rules.allows(BoxPart::Outside) {
+                references.push(match zone {
+                    RotateZone::Knob => KNOB.at(0),
+                    RotateZone::Handle => ROTATE_HANDLE.at(0),
+                    _ => OUTSIDE.at(0),
+                });
+            }
+            let mut last = None;
+            for reference in references {
+                let target = fixture.part_rect(id, reference).expect("configured geometry declares its part");
+                for at in [target.center(), target.min.lerp(target.center(), 0.75)] {
+                    fixture.frame(vec![pointer::moved(at)]).settle();
+                    let seen = seen.borrow();
+                    assert_eq!(seen.1, seen.2, "query and pointer resolve the same semantic part: {reference:?} at {at:?}");
+                    if reference.key == BOX || reference.key == KNOB || reference.key == ROTATE_HANDLE {
+                        assert!(seen.1.is_some(), "a semantic handle is queryable");
+                    }
+                    last = Some((at, seen.1, reference));
+                }
+            }
+            let (at, query, reference) = last.expect("the trial drove a handle");
+            fixture.frame(vec![pointer::moved(egui::pos2(-10.0, -10.0))]).settle();
+            assert_eq!(seen.borrow().1, None, "the query respects the canvas clip");
+            fixture.frame(vec![pointer::moved(at)]).settle();
+            shown.set(true);
+            fixture.settle();
+            assert_eq!(seen.borrow().1, query, "a shown box retains its geometric answer");
+            assert!(fixture.part_rect(id, reference).is_none(), "a shown box registers no hit part");
+            fixture.frame(vec![pointer::press(at)]);
+            fixture.frame(vec![pointer::moved(at + egui::vec2(20.0, 10.0))]);
+            fixture.frame(vec![pointer::release(at + egui::vec2(20.0, 10.0))]);
+            assert_eq!(*value.borrow(), state, "querying never takes the engine's gesture");
+            assert_eq!(seen.borrow().3, 0, "neither hover nor a shown-box drag emits an edit");
+        }
     }
 }
 
@@ -1649,6 +2147,68 @@ fn band_along(a: Pos2, b: Pos2, out: Vec2, width: f32) -> HitShape {
 
 /// How far inside the box a press still lies on a side's line, in screen points.
 const SIDE_LINE_INSIDE: f32 = 0.5;
+
+/// How far the measured resize shapes reach past their own lines, in screen points. Polygon hits are half-open (a
+/// point on a shape's bottom or right line falls outside it), so without this a point exactly on a band's line would
+/// go to the rotate ring or the inside on two sides and to the resize on the other two. Resize wins every shared line.
+const BAND_LINE: f32 = 1e-3;
+
+fn corner_square(quad: &[Pos2; 4], corner: usize, reach: f32) -> HitShape {
+    let reach = reach + BAND_LINE;
+    let at = quad[corner];
+    let a = (quad[(corner + 1) % 4] - at).normalized() * reach;
+    let b = (quad[(corner + 3) % 4] - at).normalized() * reach;
+    HitShape::Polygon(vec![at + a + b, at - a + b, at - a - b, at + a - b])
+}
+
+fn control_edge_band(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32) -> HitShape {
+    let (a, b) = (quad[side], quad[(side + 1) % 4]);
+    let Some(out) = outward(quad, side) else { return HitShape::segment(a, b) };
+    let outside = outside + BAND_LINE;
+    let along = (b - a).normalized() * outside;
+    // A short box must not let this side's inward band escape past its opposite side.
+    let inside = inside.min(control_interior(quad, side, out)) + BAND_LINE;
+    HitShape::Polygon(vec![a - along - out * inside, b + along - out * inside, b + along + out * outside, a - along + out * outside])
+}
+
+/// Available perpendicular depth, including rotated or reflected rectangular controls.
+fn control_interior(quad: &[Pos2; 4], side: usize, out: Vec2) -> f32 {
+    let a = quad[side];
+    let depth = |k: usize| -(quad[k % 4] - a).dot(out);
+    depth(side + 2).min(depth(side + 3)).max(0.0)
+}
+
+/// A focusable midpoint target with no pointer reach beyond the measured side band.
+fn control_edge_handle(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32, reach: f32) -> HitShape {
+    let (a, b) = (quad[side], quad[(side + 1) % 4]);
+    let radius = outward(quad, side).map_or(0.0, |out| reach.min(inside).min(outside).min(control_interior(quad, side, out)));
+    HitShape::circle(a.lerp(b, 0.5), radius)
+}
+
+/// Rotation faces the nearest side, or the bisector when the nearest point is a corner.
+fn band_turn_direction(quad: &[Pos2; 4], pointer: Pos2) -> Vec2 {
+    let mut best = (f32::INFINITY, Vec2::ZERO);
+    for side in 0..4 {
+        let (a, b) = (quad[side], quad[(side + 1) % 4]);
+        let along = b - a;
+        if along.length_sq() < 1e-6 {
+            continue;
+        }
+        let t = ((pointer - a).dot(along) / along.length_sq()).clamp(0.0, 1.0);
+        let distance = pointer.distance_sq(a + along * t);
+        if distance < best.0 {
+            let direction = if t > 0.0 && t < 1.0 {
+                -outward(quad, side).unwrap_or(Vec2::ZERO)
+            } else {
+                let corner = if t == 0.0 { side } else { (side + 1) % 4 };
+                let at = quad[corner];
+                ((quad[(corner + 1) % 4] - at).normalized() + (quad[(corner + 3) % 4] - at).normalized()).normalized()
+            };
+            best = (distance, direction);
+        }
+    }
+    best.1
+}
 
 /// `polygon` clipped to `rect` (Sutherland-Hodgman, one rect side at a time).
 fn clipped_to(polygon: &[Pos2], rect: Rect) -> Vec<Pos2> {

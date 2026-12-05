@@ -44,7 +44,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # `win32`: the window procedure of an app-drawn frame and layered-window opacity; craft-win32 holds the `unsafe` calls,
 # `raw-window-handle` is the root window's handle from eframe.
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["user", "gdi"] }
 craft-win32 = { workspace = true }
 raw-window-handle = "0.6"
 

@@ -21,7 +21,8 @@ reads = [
 craft-xml = { workspace = true }
 quick-xml = { version = "0.41", default-features = false }
 # Probing and bounding raster images embedded in a parsed tree (`tree`).
-craft-image-codecs = { workspace = true, optional = true }
+# SVG embeds only PNG, JPEG, GIF and WebP; don't re-enable every raster codec downstream.
+craft-image-codecs = { path = "../image-codecs", default-features = false, features = ["webp"], optional = true }
 # SVGZ (gzip), pure-Rust backend.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 kurbo = { workspace = true }

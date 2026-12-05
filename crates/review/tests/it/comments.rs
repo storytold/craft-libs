@@ -406,6 +406,152 @@ fn an_editor_the_app_opens_takes_the_focus_once() {
     assert_eq!(state.borrow().new_comment, "Elsewhere", "the add box keeps it");
 }
 
+/// While a message of the selected card is in its editor, a new comment not yet saved among them, the card offers no
+/// reply box; "Add a comment" stays. Saving or cancelling the edit brings the reply box back (storytold/pdfcraft#7761).
+#[trial]
+fn a_card_offers_no_reply_while_its_message_is_edited() {
+    let mut initial = CommentsPanelState::default();
+    initial.selected = Selection::single(ThreadId(1));
+    let state = Rc::new(RefCell::new(initial));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (shown_state, shown_edits) = (state.clone(), edits.clone());
+    let threads = vec![thread(1, 1, "Note 1.")];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown_state.borrow_mut();
+        let out = CommentsPanel::new("Comments", &threads, &mut state).show(ui);
+        shown_edits.borrow_mut().extend(out.edits);
+    });
+    fixture.in_room(Room::Panel).settle();
+    assert!(fixture.by_label("Add a reply").is_some(), "the selected card offers a reply");
+
+    // A new comment's note, opened by the app and not yet saved.
+    state.borrow_mut().edit(ThreadId(1), 0, String::new());
+    fixture.settle();
+    assert!(fixture.by_label("Add a reply").is_none(), "no reply while the comment is composed");
+    assert!(fixture.by_label("Add a comment").is_some(), "the add box stays");
+    fixture.type_text("Initial comment").settle();
+    assert!(fixture.by_label("Add a reply").is_none(), "typing alone does not end the edit");
+    let save = fixture.by_label("Save").expect("the editor's Save");
+    fixture.click(&save).settle();
+    assert!(
+        edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Edit { text, .. } if text == "Initial comment")),
+        "Save reports the comment: {:?}",
+        edits.borrow()
+    );
+    assert!(fixture.by_label("Add a reply").is_some(), "a saved comment offers a reply");
+
+    state.borrow_mut().edit(ThreadId(1), 0, "Note 1.");
+    fixture.settle();
+    assert!(fixture.by_label("Add a reply").is_none(), "no reply while the comment is edited");
+    let cancel = fixture.by_label("Cancel").expect("the editor's Cancel");
+    fixture.click(&cancel).settle();
+    assert!(fixture.by_label("Add a reply").is_some(), "a cancelled edit offers the reply again");
+}
+
+/// A reply deleted from its "..." menu while it is in the editor takes the editor with it: once the host drops the
+/// reply, the card offers the reply box again, with no reselection.
+#[trial]
+fn deleting_the_edited_reply_brings_the_reply_box_back() {
+    let mut item = thread(1, 1, "Note 1.");
+    item.messages.push(message("Bo", "Reply"));
+    let threads = Rc::new(RefCell::new(vec![item]));
+    let mut initial = CommentsPanelState::default();
+    initial.selected = Selection::single(ThreadId(1));
+    let state = Rc::new(RefCell::new(initial));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (shown_threads, shown_state, shown_edits) = (threads.clone(), state.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let threads = shown_threads.borrow();
+        let mut state = shown_state.borrow_mut();
+        let out = CommentsPanel::new("Comments", &threads, &mut state).show(ui);
+        shown_edits.borrow_mut().extend(out.edits);
+    });
+    fixture.in_room(Room::Panel).settle();
+    state.borrow_mut().edit(ThreadId(1), 1, "Reply");
+    fixture.settle();
+    assert!(fixture.by_label("Add a reply").is_none(), "no reply while the reply is edited");
+
+    // The reply's menu is the card's last "...".
+    let menus = fixture.by_role(Role::BUTTON);
+    let reply_menu = menus.into_iter().rfind(|target| fixture.tree().name_of(target.node) == Some("More")).expect("the reply's menu");
+    fixture.click(&reply_menu).settle();
+    let delete = fixture.by_label("Delete").expect("the reply's Delete");
+    fixture.click(&delete).settle();
+    assert!(
+        edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Delete { thread: ThreadId(1), index: 1, .. })),
+        "Delete reports the reply: {:?}",
+        edits.borrow()
+    );
+    // The host drops the reply; the selection does not change.
+    threads.borrow_mut()[0].messages.truncate(1);
+    fixture.settle();
+    assert_eq!(state.borrow().selected.lead, Some(ThreadId(1)), "the card stays the lead");
+    assert!(fixture.by_label("Add a reply").is_some(), "the card offers a reply once the edited reply is gone");
+}
+
+/// Deletes reply `deleted` of a selected thread with the replies `replies` while message `edited` is in the editor
+/// with a changed draft, then has the host drop the deleted reply without changing the selection. Gives the fixture
+/// and the edits the panel reported.
+fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: usize) -> (Fixture, Vec<CommentEdit>) {
+    let mut item = thread(1, 1, "Note 1.");
+    item.messages.extend(replies.iter().map(|text| message("Bo", text)));
+    let threads = Rc::new(RefCell::new(vec![item]));
+    let mut initial = CommentsPanelState::default();
+    initial.selected = Selection::single(ThreadId(1));
+    let state = Rc::new(RefCell::new(initial));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (shown_threads, shown_state, shown_edits) = (threads.clone(), state.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let threads = shown_threads.borrow();
+        let mut state = shown_state.borrow_mut();
+        let out = CommentsPanel::new("Comments", &threads, &mut state).show(ui);
+        shown_edits.borrow_mut().extend(out.edits);
+    });
+    fixture.in_room(Room::Panel).settle();
+    state.borrow_mut().edit(ThreadId(1), edited, "Stale draft");
+    fixture.settle();
+    assert!(fixture.by_label("Save").is_some(), "the reply is in the editor");
+
+    // The card's "..." buttons follow its messages: the comment's first, then each reply's.
+    let menus: Vec<_> = fixture.by_role(Role::BUTTON).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("More")).collect();
+    let menu = *menus.get(deleted).expect("the deleted reply's menu");
+    fixture.click(&menu).settle();
+    let delete = fixture.by_label("Delete").expect("the reply's Delete");
+    fixture.click(&delete).settle();
+    assert!(
+        edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Delete { thread: ThreadId(1), index, .. } if *index == deleted)),
+        "Delete reports the reply: {:?}",
+        edits.borrow()
+    );
+    threads.borrow_mut()[0].messages.remove(deleted);
+    fixture.settle();
+    assert_eq!(state.borrow().selected.lead, Some(ThreadId(1)), "the card stays the lead");
+    let edits = edits.borrow().clone();
+    (fixture, edits)
+}
+
+/// Deleting the edited reply while another reply follows it ends the edit: the stale draft does not take over the
+/// reply that moves into its place, and the card offers a reply again with no reselection.
+#[trial]
+fn deleting_the_edited_reply_leaves_the_next_reply_alone() {
+    let (fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply"], 1, 1);
+    assert!(fixture.by_label("Save").is_none(), "no editor is left on the card");
+    assert!(fixture.texts().iter().any(|run| run.text == "Second reply"), "the following reply shows its own text");
+    assert!(!fixture.texts().iter().any(|run| run.text.contains("Stale draft")), "the deleted reply's draft is gone");
+    assert!(fixture.by_label("Add a reply").is_some(), "the card offers a reply");
+    assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "nothing is saved over a reply: {edits:?}");
+}
+
+/// Deleting a reply before the edited one also ends the edit, whose index would otherwise name the reply after it.
+#[trial]
+fn deleting_an_earlier_reply_ends_the_edit() {
+    let (fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply", "Third reply"], 2, 1);
+    assert!(fixture.by_label("Save").is_none(), "no editor is left on the card");
+    assert!(fixture.texts().iter().any(|run| run.text == "Third reply"), "the reply after the edited one shows its own text");
+    assert!(fixture.by_label("Add a reply").is_some(), "the card offers a reply");
+    assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "nothing is saved over a reply: {edits:?}");
+}
+
 /// A value the rig and its trial share.
 type Shared<T> = Rc<RefCell<T>>;
 
@@ -519,6 +665,155 @@ fn an_empty_panel_says_what_to_do_next() {
     let fixture = panel_of(Vec::new(), CommentsPanelState::default());
     assert!(text_rect(&fixture, "No comments yet.").is_some(), "the empty line shows");
     assert!(fixture.texts().iter().any(|run| run.text.contains("type above")), "a hint says to pick a tool or type above");
+}
+
+/// The replies form hides full-panel editing controls on populated, read-only and empty paths, while its lead
+/// still resolves the thread. Slide headings must use the same caller-provided labels as page headings.
+#[trial]
+fn the_replies_form_resolves_from_the_lead_card_and_offers_no_add_box() {
+    use crate::ui::comments::{CommentsForm, CommentsWords};
+    use craft_behavior::MotionMode;
+    use craft_ui::runtime::env::Env;
+
+    let mut slide = thread(1, 1, "Discuss this slide");
+    slide.anchor = CommentAnchor::Slide { slide: 1, at: None };
+    slide.marked = true;
+    slide.messages.push(message("Bo", "A reply"));
+    let items = Rc::new(RefCell::new(vec![slide, thread(2, 2, "Discuss this page")]));
+    let mut opened = CommentsPanelState::default();
+    opened.selected = Selection::single(ThreadId(1));
+    let state = Rc::new(RefCell::new(opened));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let read_only = Rc::new(Cell::new(false));
+    let form = Rc::new(Cell::new(CommentsForm::Replies));
+    let labels = Rc::new(RefCell::new(None));
+    let (shown, draft, reported, locked, shape, words) =
+        (items.clone(), state.clone(), edits.clone(), read_only.clone(), form.clone(), labels.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        *words.borrow_mut() = Some(Env::of(ui).words::<CommentsWords>());
+        let out = CommentsPanel::new("Comments", &shown.borrow(), &mut draft.borrow_mut())
+            .header(CommentsHeader::Hosted)
+            .form(shape.get())
+            .read_only(locked.get())
+            .page_label(|page| format!("A-{page}"))
+            .show(ui);
+        reported.borrow_mut().extend(out.edits);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let words = labels.borrow().as_ref().expect("the panel's resolved words").clone();
+    let absent = |fixture: &Fixture| {
+        for word in [&words.add_comment, &words.more, &words.mark, &words.unmark, &words.save] {
+            assert!(fixture.by_label(word.as_str()).is_none(), "full-panel editing control is absent: {}", word.as_str());
+        }
+    };
+    absent(&fixture);
+    let slide_label = words.slide.fill(&[("label", "A-1")]);
+    let page_label = words.page.fill(&[("label", "A-2")]);
+    assert!(text_rect(&fixture, &slide_label).is_some(), "slide anchors use the slide heading and label callback");
+    assert!(text_rect(&fixture, &page_label).is_some(), "page anchors keep the page heading and label callback");
+    let resolve = fixture.by_label(words.resolve.as_str()).expect("Resolve on the lead card");
+    fixture.click(&resolve).settle();
+    let selected = state.borrow().selected.lead.expect("a selected thread");
+    assert!(
+        edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread, resolved: true, .. } if *thread == selected)),
+        "the lead card reports resolution"
+    );
+    let note = card(&fixture, "Discuss this slide").expect("the slide card").center();
+    fixture.click_at(note).click_at(note).settle();
+    assert!(state.borrow().editing.is_none(), "a double click leaves the reply form out of inline editing");
+    absent(&fixture);
+    // A host's outstanding edit request cannot expose the full editor through the replies form.
+    state.borrow_mut().edit(selected, 0, "Draft");
+    items.borrow_mut()[0].resolved = true;
+    fixture.settle();
+    assert!(fixture.by_label(words.reopen.as_str()).is_some(), "a resolved lead offers reopening");
+    absent(&fixture);
+    read_only.set(true);
+    fixture.settle();
+    for word in [&words.reply, &words.reply_button, &words.resolve, &words.reopen, &words.delete, &words.post] {
+        assert!(fixture.by_label(word.as_str()).is_none(), "read-only hides editing items: {}", word.as_str());
+    }
+    let marked_shapes = fixture.frame_shapes().len();
+    items.borrow_mut()[0].marked = false;
+    fixture.settle();
+    assert_eq!(fixture.frame_shapes().len(), marked_shapes, "the replies form paints no muted checkmark on a read-only card");
+    items.borrow_mut().clear();
+    read_only.set(false);
+    fixture.settle();
+    absent(&fixture);
+    assert!(text_rect(&fixture, words.empty.as_str()).is_some(), "the whole empty word is shown");
+    assert!(text_rect(&fixture, words.empty_hint.as_str()).is_none(), "the replies empty state has no hint");
+    assert!(fixture.texts().iter().all(|run| run.text == words.empty.as_str()), "the hosted empty notice has only its empty text");
+
+    let mut slide = thread(1, 1, "Discuss this slide");
+    slide.anchor = CommentAnchor::Slide { slide: 1, at: None };
+    items.borrow_mut().push(slide);
+    state.borrow_mut().editing = None;
+    form.set(CommentsForm::Full);
+    fixture.settle();
+    let full_label = words.page.fill(&[("label", "A-1")]);
+    assert!(text_rect(&fixture, &full_label).is_some(), "Full preserves page headings for slide anchors");
+    assert!(fixture.by_label(words.add_comment.as_str()).is_some(), "Full keeps its add box");
+}
+
+/// In the replies form a card that is not selected still acts on its own thread: its Resolve and Delete report that
+/// thread, and a reply typed in its box makes it the lead and posts to it, not to the card that was selected.
+#[trial]
+fn the_replies_form_acts_from_every_card() {
+    use crate::ui::comments::{CommentsForm, CommentsWords};
+    use craft_ui::primitives::SubmitKey;
+    use craft_ui::runtime::env::Env;
+
+    let threads = vec![thread(1, 1, "First note"), thread(2, 1, "Second note")];
+    let mut opened = CommentsPanelState::default();
+    opened.selected = Selection::single(ThreadId(1));
+    let state = Rc::new(RefCell::new(opened));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let labels = Rc::new(RefCell::new(None));
+    let (draft, reported, words) = (state.clone(), edits.clone(), labels.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        *words.borrow_mut() = Some(Env::of(ui).words::<CommentsWords>());
+        let out = CommentsPanel::new("Comments", &threads, &mut draft.borrow_mut())
+            .header(CommentsHeader::Hosted)
+            .form(CommentsForm::Replies)
+            .reply_submit(SubmitKey::Enter)
+            .show(ui);
+        reported.borrow_mut().extend(out.edits);
+    });
+    fixture.in_room(Room::Panel).settle();
+    let words = labels.borrow().as_ref().expect("the panel's resolved words").clone();
+    // The control named `name` inside the second card.
+    let in_second = |fixture: &Fixture, role: Role, name: &str| {
+        let second = card(fixture, "Second note").expect("the second card");
+        fixture
+            .by_role(role)
+            .into_iter()
+            .find(|target| second.contains_rect(target.rect) && fixture.tree().name_of(target.node).is_some_and(|label| label.starts_with(name)))
+    };
+    let resolve = in_second(&fixture, Role::BUTTON, words.resolve.as_str()).expect("Resolve on the unselected card");
+    fixture.click(&resolve).settle();
+    let delete = in_second(&fixture, Role::BUTTON, words.delete.as_str()).expect("Delete on the unselected card");
+    fixture.click(&delete).settle();
+    let field = in_second(&fixture, Role::TEXT_INPUT, words.reply.as_str()).expect("the unselected card's reply box");
+    fixture.click(&field).type_text("Agreed").key(Key::Enter, Modifiers::NONE).settle();
+    // Its page heading is a title alone: a click or Enter on it hides no card.
+    let page = words.page.fill(&[("label", "1")]);
+    let title = fixture
+        .by_role(Role::TREE_ITEM)
+        .into_iter()
+        .find(|row| fixture.tree().name_of(row.node).is_some_and(|name| name.starts_with(&page)))
+        .expect("the page heading");
+    fixture.click(&title).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(card(&fixture, "Second note").is_some(), "the replies form's heading does not fold its cards");
+    let edits = edits.borrow();
+    assert!(edits.iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread: ThreadId(2), resolved: true, .. })), "Resolve acts on its card");
+    assert!(edits.iter().any(|edit| matches!(edit, CommentEdit::Delete { thread: ThreadId(2), index: 0, .. })), "Delete acts on its card");
+    assert!(
+        edits.iter().any(|edit| matches!(edit, CommentEdit::Reply { thread: ThreadId(2), text, .. } if text == "Agreed")),
+        "the reply goes to the card it was typed in: {edits:?}"
+    );
+    assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Reply { thread: ThreadId(1), .. })), "the selected card gets no reply");
+    assert_eq!(state.borrow().selected.lead, Some(ThreadId(2)), "typing in a card's reply box makes it the lead");
 }
 
 /// The More menu names its sort rows with a "Sort by" heading.
