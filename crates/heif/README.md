@@ -27,6 +27,29 @@ let thumb = craft_heif::decode_thumbnail(&bytes, 256, &Default::default())?; // 
 let (exif, xmp) = craft_heif::read_metadata(&bytes)?;  // no picture decoded: for cataloguing
 ```
 
+`read_thumbnail` gives what `probe` and `decode_thumbnail` give without reading the whole file:
+the caller passes the file's length and a `read_at(offset, &mut buf)` reader, and only `ftyp`,
+`meta`, the grid descriptors the selection reads, the chosen thumbnail item and the photo's EXIF
+and XMP items are read (for the 320-pixel thumbnail of a Sony a7 V HIF, about 175 KB of a 10 MB file, most of it the EXIF and XMP). Both run on
+a buffer of the file's length holding only those ranges. Reads and bytes are bounded (64 reads,
+16 MiB); a file that needs more comes back as `Ranged::WholeFile`, to be read whole.
+
+```rust
+let r = craft_heif::read_thumbnail(len, 256, &Default::default(), &mut |off, buf| file.read_exact_at(buf, off))?;
+// r.thumbnail: Ranged::Read { info, thumbnail } or Ranged::WholeFile(why); r.bytes_read, r.reads
+```
+
+`read_probe` does the same for a catalogue's description of a file: what `probe` and `items::read`
+return, from `ftyp`, `meta`, the primary image's grid descriptors and the EXIF and XMP items alone.
+No coded picture is read, the thumbnail's included, so it reads less than `read_thumbnail`; the
+budgets are the same, and a file it can't describe from ranges (an EXIF or XMP item split into
+more than 16 pieces, among others) comes back as `Probed::WholeFile`.
+
+```rust
+let r = craft_heif::read_probe(len, &mut |off, buf| file.read_exact_at(buf, off))?;
+// r.probe: Probed::Read { info, metadata: (exif, xmp) } or Probed::WholeFile(why); r.bytes_read, r.reads
+```
+
 Chroma is upsampled like libheif by default.
 `craft_heif::Options { chroma: craft_heif::Chroma::Apple, ..Default::default() }` matches Apple's
 decoder (and so Photoshop on macOS) instead; the two differ only next to sharp colour edges, where
@@ -36,7 +59,7 @@ Errors are `Error::Unsupported` (image sequences, overlays, 4:2:2/4:4:4, …), `
 `Error::Malformed`. It never panics: every call into heic-rs runs under `catch_unwind`, and a panic
 inside it (PhotoCraft's fuzzing found two in 0.1.1) becomes `Error::Malformed`.
 
-Features: `decode` (default) is the decoder above. `metadata` adds `craft_heif::items`, which reads
+Features: `decode` (default) is the decoder above; it turns on `metadata`. `metadata` adds `craft_heif::items`, which reads
 the `Exif` and XMP items from the box structure alone (`pitm`, `iinf`, `iref`, `iloc`, `idat`),
 without heic-rs:
 
@@ -47,6 +70,9 @@ without heic-rs:
   can't be sure it saw them all: `Scan::complete` is false for an incomplete or damaged item
   catalog, and an item whose bytes can't be read comes back as `Unreadable`. An app that must
   prove a file has no location (before an export that removes it) refuses when unsure.
+- `items::metadata_ranges` names the file ranges `items::read` reads past `meta` (every EXIF and XMP
+  item it may try), so a reader that fetches ranges can read the metadata alone; `items::exif_ranges`
+  does so for EXIF only.
 - `items::exif_tiff` finds the TIFF stream in an `Exif` item, with or without a correct offset
   field or an `Exif\0\0` prefix.
 
