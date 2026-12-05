@@ -320,7 +320,7 @@ fn scroll_before(ctx: &Context, widget: Id) -> f32 {
 /// moves the offset repaints, so the next pass shows the text where the offset now puts it. While the text is taller
 /// than `view` the part is the wheel's scroll owner over `view`, with the room it has left either way; a wheel at an
 /// end passes on to the region around the field.
-fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: f32, reveal: bool) {
+fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: f32, reveal: bool, rtl: bool) {
     let ctx = ui.ctx();
     let max = (shown.content - view.height()).max(0.0);
     let mut next = ran;
@@ -337,6 +337,7 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
         repaint::request(ctx);
     }
     if max > 0.0 {
+        paint_bar(ui, view, next, view.height() + max, rtl);
         let rows = shown.galley.rows.len().max(1);
         let line = shown.galley.size().y / rows as f32;
         let gated = crate::runtime::env::Env::of(ui).wheel == crate::runtime::env::WheelScope::Gated;
@@ -350,6 +351,21 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
                 .room(craft_behavior::WheelRoom::new(egui::vec2(0.0, next), egui::vec2(0.0, max - next))),
         );
     }
+}
+
+/// The vertical scroll bar of a multi-line part whose text of `content` points is taller than `view`, scrolled by
+/// `offset`: the floating bar of a scroll part, along the end edge of the view. It shows the position; the wheel and the
+/// caret move the text.
+fn paint_bar(ui: &Ui, view: Rect, offset: f32, content: f32, rtl: bool) {
+    let look = crate::style::scroll_bar_look(&crate::runtime::env::Env::of(ui).tokens);
+    let track = if rtl {
+        Rect::from_min_max(view.min, Pos2::new(view.min.x + look.thickness, view.max.y))
+    } else {
+        Rect::from_min_max(Pos2::new(view.max.x - look.thickness, view.min.y), view.max)
+    };
+    let span = craft_behavior::ScrollSpan::new(0.0..f64::from(content), f64::from(offset)..f64::from(offset + view.height()));
+    let shapes = crate::primitives::ScrollBar::shapes(&look, track, craft_behavior::Axis::Y, rtl, &span, &Default::default());
+    ui.painter().extend(shapes);
 }
 
 /// Inserts `insert` over the selection `(a, b)` (characters) of `text`; returns the caret after it.
@@ -762,7 +778,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     if multiline {
         let moved = selection(ctx, widget).map(|(caret, _)| caret) != state.caret;
         let reveal = input.caret_placed || shown.changed || edited || moved;
-        scroll_after(input.ui, widget, input.rect, &shown, scroll, reveal);
+        scroll_after(input.ui, widget, input.rect, &shown, scroll, reveal, input.rtl);
     }
     // egui's own IME output is dropped: the engine writes the pass's.
     if let Some(caret) = shown.caret.filter(|_| shown.focused) {
