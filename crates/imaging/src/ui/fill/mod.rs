@@ -32,6 +32,8 @@ mod session;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 mod tool;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod view_bar_tests;
 mod words;
 
 pub use bar::{FillBar, FillBarOutput};
@@ -284,6 +286,8 @@ impl ContentAwareFillWorkspace {
                 brush_size: open.brush_size,
                 lasso: SelectionOperation::New,
                 grow_by: FillToolOptions::GROW_BY,
+                zoom_out: false,
+                scrubby_zoom: true,
             },
             session,
             reported: open.settings.clone(),
@@ -713,7 +717,10 @@ impl ContentAwareFillWorkspace {
         }
         let shown = match self.tool {
             FillTool::Hand => canvas.tool(&mut self.hand).show(ui),
-            FillTool::Zoom => canvas.tool(&mut self.zoom).show(ui),
+            FillTool::Zoom => {
+                self.options.steer(&mut self.zoom);
+                canvas.tool(&mut self.zoom).show(ui)
+            }
             FillTool::SamplingBrush | FillTool::Lasso => {
                 let mut tool = self.canvas.tool(self.tool, &mut self.options, &self.session, &self.limits, &self.cursor_options);
                 canvas.tool(&mut tool).show(ui)
