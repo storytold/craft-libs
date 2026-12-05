@@ -61,13 +61,16 @@ workspace = true
 # `main`).
 winprint = { git = "https://github.com/storytold/winprint.rs", rev = "8ae097ef941b432b0e7671b1ec3a506800e65e57", default-features = false }
 # GetDefaultPrinter (MIT).
-winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["winspool", "ole"] }
 # The job file's private folder.
 tempfile = "3"
 # Reading the PrintTicket and PrintCapabilities the driver hands back.
 roxmltree = "0.21"
 # Inflating the print-ready PDF's cross-reference and object streams (src/sheets.rs).
 miniz_oxide = "0.9"
+
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+tempfile = "3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser's print dialog (src/browser.rs): the PDF as an object URL in a hidden iframe

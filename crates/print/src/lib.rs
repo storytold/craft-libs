@@ -2,8 +2,8 @@
 //! queues, and the driverless destinations it can print to without one — and jobs are piped to
 //! `lp` with the job options (copies, collation, duplex, colour). On Windows the printers come
 //! from the spooler and jobs are drawn by the in-box `Windows.Data.Pdf` into the XPS print API
-//! with the options as a PrintTicket, all in this process (`windows.rs`): no PowerShell or other
-//! program is started, so printing works where scripts are locked down. Other platforms report
+//! with the options as a PrintTicket. These native APIs need no script runtime, so job submission
+//! works where scripts are locked down. Other platforms report
 //! that printing isn't available yet; the print-ready PDF can still be saved.
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -30,6 +30,37 @@ pub(crate) mod ticket;
 pub(crate) mod windows;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
+
+/// Read-only printer discovery and selected-printer metadata.
+pub mod query;
+#[cfg(windows)]
+mod windows_query;
+/// Dispatches Windows print helpers before normal application startup.
+#[cfg(windows)]
+pub use spool::isolated::helper_main;
+#[cfg(not(target_arch = "wasm32"))]
+mod command;
+#[cfg(not(target_arch = "wasm32"))]
+mod discovery;
+#[cfg(not(target_arch = "wasm32"))]
+pub use discovery::CapabilitiesSession;
+
+/// A selected-printer metadata reader. Return `None` when unavailable and stop promptly
+/// when cancellation is requested.
+pub type CapabilitiesSource = std::sync::Arc<dyn Fn(&str, &std::sync::atomic::AtomicBool) -> Option<query::Capabilities> + Send + Sync>;
+
+/// Open native driver settings and wait for the user to close them. Call off the UI thread,
+/// then invalidate that printer's answer in `CapabilitiesSession`. This interactive window has no query deadline.
+pub fn wait_printer_preferences(printer: &str) -> Result<(), Error> {
+    #[cfg(windows)]
+    {
+        windows_query::preferences(printer).map_err(|error| Error::Spool(error.to_string()))
+    }
+    #[cfg(not(windows))]
+    {
+        open_printer_preferences(printer)
+    }
+}
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
 /// Callers perform ICC conversion and compose page pixels/vector strokes. Other platforms
@@ -76,7 +107,8 @@ pub struct Printer {
     pub description: String,
     /// Whether this is the system default printer.
     pub default: bool,
-    /// Whether the Windows driver reports duplex support; None when unknown (CUPS).
+    /// Whether the Windows driver reports duplex support; None when unknown (CUPS, and
+    /// [`printer_queues`] on Windows, which doesn't read it: see [`two_sided`]).
     pub two_sided: Option<bool>,
 }
 
@@ -483,18 +515,8 @@ pub const HAS_PRINTER_PREFERENCES: bool = cfg!(windows);
 pub fn open_printer_preferences(printer: &str) -> Result<(), Error> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        // printui takes the name in quotes; Windows printer names can't contain one anyway.
-        if printer.is_empty() || printer.contains('"') {
-            return Err(Error::Spool("not a printer name".into()));
-        }
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        let rundll = std::path::Path::new(&root).join("System32").join("rundll32.exe");
-        std::process::Command::new(rundll)
-            .raw_arg("printui.dll,PrintUIEntry")
-            .raw_arg("/e")
-            .raw_arg("/n")
-            .raw_arg(format!("\"{printer}\""))
+        windows_query::preferences_command(printer)
+            .map_err(|error| Error::Spool(error.to_string()))?
             .spawn()
             .map(|_| ())
             .map_err(|e| Error::Spool(format!("the printer's preferences could not be opened: {e}")))
@@ -687,81 +709,13 @@ fn queue_defaults(command: &mut std::process::Command, limit: std::time::Duratio
     output_within(command, limit, &Clock::REAL).map(|out| parse_lpoptions(&String::from_utf8_lossy(&out))).unwrap_or_default()
 }
 
-/// The most of a command's output that is read: far more than any `lpstat` listing.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-const OUTPUT_CAP: u64 = 4 << 20;
+use command::Clock;
 
-/// The time [`output_within`] keeps a command's limit against (`now`), and how it waits before
-/// it checks on the command again (`pause`).
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-struct Clock<'a> {
-    now: &'a dyn Fn() -> std::time::Instant,
-    pause: &'a dyn Fn(),
-}
-
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-impl Clock<'static> {
-    /// The real clock, checking on the command every 10 ms.
-    const REAL: Clock<'static> = Clock { now: &std::time::Instant::now, pause: &|| std::thread::sleep(std::time::Duration::from_millis(10)) };
-}
-
-/// Run `command` and collect its standard output, giving it `limit` on `clock`: a command still
-/// running then is killed and reaped, and the error is `TimedOut`. Standard input and error are
-/// not connected. The exit status is not checked, as `Command::output` leaves it to the caller.
+/// Run a CUPS query on the shared bounded command runner. Exit status remains the caller's concern.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn output_within(command: &mut std::process::Command, limit: std::time::Duration, clock: &Clock<'_>) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    use std::process::Stdio;
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let stop = |child: &mut std::process::Child| {
-        let _ = child.kill();
-        let _ = child.wait();
-    };
-    let Some(mut stdout) = child.stdout.take() else {
-        stop(&mut child);
-        return Err(std::io::Error::other("the command's output could not be read"));
-    };
-    // Read on a thread of its own, so a full pipe never holds the command while the deadline is
-    // kept here. Past the cap the rest is drained and dropped, so the command still finishes.
-    // The output comes back over a channel rather than through `join`: a process the command
-    // started can keep the pipe open after the command itself has exited or been killed, and the
-    // wait for the output must end at the deadline too. Such a reader is left to finish on its
-    // own when that process closes the pipe.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let reader = std::thread::Builder::new().name("command output".into()).spawn(move || {
-        let mut out = Vec::new();
-        let read = (&mut stdout).take(OUTPUT_CAP).read_to_end(&mut out);
-        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-        let _ = tx.send(read.map(|_| out));
-    });
-    if let Err(e) = reader {
-        stop(&mut child);
-        return Err(e);
-    }
-    let timed_out = || std::io::Error::new(std::io::ErrorKind::TimedOut, format!("the command did not answer within {limit:?}"));
-    let deadline = (clock.now)() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                // A moment's grace, so output written just before an exit at the deadline counts.
-                let left = deadline.saturating_duration_since((clock.now)()).max(std::time::Duration::from_millis(100));
-                return match rx.recv_timeout(left) {
-                    Ok(read) => read,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(timed_out()),
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other("the command's output was lost")),
-                };
-            }
-            Ok(None) if (clock.now)() >= deadline => {
-                stop(&mut child);
-                return Err(timed_out());
-            }
-            Ok(None) => (clock.pause)(),
-            Err(e) => {
-                stop(&mut child);
-                return Err(e);
-            }
-        }
-    }
+    command::output_with_clock(command, &std::sync::atomic::AtomicBool::new(false), limit, clock).map(|output| output.stdout)
 }
 
 /// The printers the system knows, without asking their drivers anything: [`printers`] with
