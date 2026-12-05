@@ -182,12 +182,16 @@ fn surround_fields_both_stand_beside_the_square_in_a_strip() {
         SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 100.0]))).center(Bind::given(100.0)).lfe(Bind::given(-96.0)).show(ui);
         Button::new("Control").show(ui);
     });
-    fixture.room(egui::vec2(96.0, 300.0)).settle();
+    let room = 96.0;
+    fixture.room(egui::vec2(room, 300.0)).settle();
     let square = fixture.by_label("Surround").expect("the square").rect;
     let control = fixture.by_label("Control").expect("the button").rect.height();
+    // The square is at least a short plot, two control heights a side, as production's pad stood beside its fields.
+    assert!(square.width() >= 2.0 * control - 0.5, "the square keeps a short plot's side, two controls of {control}: {square:?}");
     for label in ["Center", "LFE"] {
         let field = fixture.by_label(label).expect("the field").rect;
         assert!(field.left() >= square.right(), "{label} stands beside the square: {field:?}, square {square:?}");
+        assert!(field.right() <= room + 0.5, "{label} keeps its room inside the strip's {room}: {field:?}");
         assert!(field.height() < control, "{label} stands a text line high, under a control's {control}: {field:?}");
     }
 }

@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::Mixed;
+use craft_theme::PlotHeight;
 use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
@@ -58,7 +59,9 @@ impl<'a> SurroundPanner<'a> {
                 .label(self.label.clone())
                 .ltr_axis()
                 .aspect(1.0)
-                // The square takes the width the fields leave, at most a plot's.
+                // The square takes the width the fields leave, at most a plot's and at least a short plot's, as
+                // production's pad stood beside its fields.
+                .least(PlotHeight::Short)
                 .sizing(Sizing::FillWidth)
                 .drag(PointDrag::Relative)
                 .mark(PointMark::Puck)
