@@ -327,6 +327,14 @@ src/stroke.rs. Its source files carry "Copyright <year> the Kurbo Authors" lines
 and its LICENSE-MIT reads "Copyright (c) 2018 Raph Levien". See vendor/kurbo/README.craft.md and
 vendor/kurbo/SOURCE.json for provenance and the local patches.
 
+skrifa
+
+skrifa 0.44.0 (https://crates.io/crates/skrifa/0.44.0, https://github.com/googlefonts/fontations),
+MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files and a local patch, to
+src/outline/autohint/metrics/blues.rs. Its LICENSE-MIT reads "Copyright (c) 2019 Fontations
+Developers". See vendor/skrifa/README.craft.md and vendor/skrifa/SOURCE.json for provenance and the
+local patch.
+
 Platform lifecycle source provenance
 
 The optional crates/platform services adapt the preserved local platform candidate
