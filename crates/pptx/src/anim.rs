@@ -485,6 +485,13 @@ pub fn animations_from_timing(xml: &[u8], lookup: &dyn Fn(u32) -> Option<ShapeId
     crate::read::animations_from_timing(xml, lookup, shapes)
 }
 
+/// The `p:timing` markup a `.pptx` slide would hold for `anims`, with `spid` giving the id each
+/// shape is written with; `None` when no animation is written. The other direction of
+/// [`animations_from_timing`], for formats whose timeline has the same tree.
+pub fn timing_markup(anims: &[Animation], shapes: &[crate::Shape], spid: &dyn Fn(ShapeId) -> Option<u32>) -> Option<String> {
+    crate::write::timing_markup(anims, shapes, spid)
+}
+
 pub fn animation_info(effect: &str, class: AnimClass) -> Option<&'static AnimationInfo> {
     ANIMATIONS.iter().find(|a| a.0 == effect && a.2 == class).or_else(|| ANIMATIONS.iter().find(|a| a.0 == effect))
 }

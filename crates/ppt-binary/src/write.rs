@@ -7,10 +7,11 @@
 
 mod draw;
 mod text;
+mod timeline;
 
 use std::collections::HashMap;
 
-use craft_pptx::{LayoutType, Master, PhType, Presentation, Rgba, SchemeSlot, Slide, TextBody};
+use craft_pptx::{LayoutType, Master, PhType, Presentation, Rgba, SchemeSlot, ShapeId, Slide, TextBody};
 
 use crate::doc::rt;
 use draw::{Drawing, Page, PageKind, Pictures};
@@ -402,12 +403,15 @@ impl Writer<'_> {
         if colors == color_scheme(m) {
             flags |= 0x2; // fMasterScheme
         }
+        let page_scheme = scheme.clone();
         let mut d = Drawing::new(self, Page { scheme, master: m, layout, owner: PageKind::Slide });
+        d.builds = crate::anim97::atoms(&s.animations).into_iter().collect();
         for sh in &s.shapes {
             d.shape(self, sh);
         }
         let outline = d.take_outline(&phs);
         let other = d.shape_count() > outline.len();
+        let (spids, built) = (std::mem::take(&mut d.spids), std::mem::take(&mut d.built));
         let drawing = d.finish(self, background);
         let mut kids = vec![slide_atom(geom, &phs, MASTER_ID_BASE + 1 + mi as u32, notes_id, flags)];
         if s.hidden || s.transition.is_some() {
@@ -427,9 +431,7 @@ impl Writer<'_> {
                 self.lose("transition lengths other than 0.25, 0.5 or 0.75 seconds (written at the nearest)");
             }
         }
-        if !s.animations.is_empty() {
-            self.lose("animations");
-        }
+        let timeline = self.timeline(s, &spids, &page_scheme, &built);
         kids.push(drawing);
         kids.push(atom(rt::COLOR_SCHEME, 1, &colors));
         let mut lost = vec![];
@@ -437,10 +439,63 @@ impl Writer<'_> {
         for l in lost {
             self.lose(l);
         }
-        if !comments.is_empty() {
-            kids.push(draw::binary_tag("___PPT10", &comments));
+        let ppt10 = [comments, timeline].concat();
+        if !ppt10.is_empty() {
+            kids.push(draw::binary_tag("___PPT10", &ppt10));
         }
         (container(rt::SLIDE, 0, &kids), outline, other)
+    }
+
+    /// The slide's animation records for its `___PPT10` tag: the build hash, the time node tree
+    /// and the build list, from the shape ids the drawing gave and the builds it wrote.
+    fn timeline(
+        &mut self,
+        s: &Slide,
+        spids: &HashMap<ShapeId, u32>,
+        scheme: &craft_pptx::ColorScheme,
+        built: &[(u32, [u8; crate::anim97::ATOM_LEN])],
+    ) -> Vec<Vec<u8>> {
+        if s.animations.is_empty() {
+            return vec![];
+        }
+        if s.animations.iter().any(|a| !spids.contains_key(&a.shape)) {
+            self.lose("animations of shapes the file leaves out");
+        }
+        if s.animations.iter().any(|a| a.sound.is_some()) {
+            self.lose("animation sounds");
+        }
+        let by_spid: HashMap<u32, ShapeId> = spids.iter().map(|(id, spid)| (*spid, *id)).collect();
+        let paragraphs = |spid: u32, st: usize, en: usize| {
+            let text = craft_pptx::find_shape(&s.shapes, *by_spid.get(&spid)?)?.text.as_ref()?;
+            // UTF-16 units, a paragraph end and a line break counting one.
+            let len = |p: &craft_pptx::Paragraph| -> usize {
+                p.runs
+                    .iter()
+                    .map(|r| if matches!(r.kind, craft_pptx::text::RunKind::Break) { 1 } else { r.text.encode_utf16().count() })
+                    .sum::<usize>()
+                    + 1
+            };
+            let start: usize = text.paragraphs.get(..st)?.iter().map(len).sum();
+            let end: usize = text.paragraphs.get(..=en)?.iter().map(len).sum();
+            Some((i32::try_from(start).ok()?, i32::try_from(end).ok()?))
+        };
+        let colour = |name: &str| SchemeSlot::from_xml(name).map(|slot| scheme.get(slot)).map(|c| [c.r, c.g, c.b]);
+        let slide = timeline::Slide { paragraphs: &paragraphs, scheme: &colour };
+        let records =
+            craft_pptx::anim::timing_markup(&s.animations, &s.shapes, &|id| spids.get(&id).copied()).and_then(|m| timeline::records(&m, &slide));
+        let Some(t) = records else {
+            self.lose("animations");
+            return vec![];
+        };
+        if t.unparagraphed {
+            self.lose("animations of paragraphs the text no longer has");
+        }
+        if t.untargeted {
+            self.lose("animations of parts of a shape other than its text");
+        }
+        let mut out = vec![atom(HASH_CODE, 0, &crate::anim97::hash(built).to_le_bytes()), t.tree];
+        out.extend(t.builds);
+        out
     }
 
     fn notes(&mut self, s: &Slide, slide_id: u32) -> Vec<u8> {
@@ -480,6 +535,8 @@ impl Writer<'_> {
 
 const TEXT_SI_EXCEPTION: u16 = 0x0FA9;
 const END_DOCUMENT: u16 = 0x03EA;
+/// [MS-PPT] `HashCode10Atom`.
+const HASH_CODE: u16 = 0x2B00;
 const FDGG: u16 = 0xF006;
 
 /// A page side as the document atom holds it: 1 to 56 inches, the usual one when it isn't a number.

@@ -848,11 +848,21 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
         timing::transition(&mut w, x, o, t);
     }
     if !s.animations.is_empty() {
-        timing::timing(&mut w, x, &s.animations, &s.shapes, &ids);
+        timing::timing(&mut w, &s.animations, &s.shapes, &|id| ids.get(id));
     }
     slide_ext_list(&mut w, s.raw_ext.as_deref(), comment_rel);
     w.close();
     w.into_bytes()
+}
+
+/// The `p:timing` markup for `anims`; see [`crate::anim::timing_markup`].
+pub(crate) fn timing_markup(anims: &[crate::Animation], shapes: &[crate::Shape], spid: &dyn Fn(crate::ShapeId) -> Option<u32>) -> Option<String> {
+    let mut w = Writer::new();
+    timing::timing(&mut w, anims, shapes, spid);
+    let xml = w.finish();
+    // The namespaces the slide part would declare.
+    let decl = format!(r#"<p:timing xmlns:p="{NS_P}" xmlns:a="{NS_A}""#);
+    xml.strip_prefix("<p:timing").map(|rest| decl + rest)
 }
 
 fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {

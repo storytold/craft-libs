@@ -9,8 +9,8 @@ use craft_pptx::placeholder::{Owner, parents};
 use craft_pptx::style::{Compound, Dash, GradientShape, LineCap, LineJoin, PictureMode};
 use craft_pptx::text::{Anchor as TextAnchor, LevelStyle, RunProps};
 use craft_pptx::{
-    Background, ColorBase, ColorRef, ColorScheme, Fill, Geom, Layout, Line, Master, MediaId, PhType, Presentation, SchemeSlot, Shape, ShapeKind,
-    TextBody, Xfrm,
+    Background, ColorBase, ColorRef, ColorScheme, Fill, Geom, Layout, Line, Master, MediaId, PhType, Presentation, SchemeSlot, Shape, ShapeId,
+    ShapeKind, TextBody, Xfrm,
 };
 
 use super::text::{self, TextCtx, ty};
@@ -174,6 +174,12 @@ pub(crate) struct Drawing<'p> {
     group_fill: Option<Fill>,
     /// How much the groups being written scale their children's sizes, across and down.
     scale: (f64, f64),
+    /// The id each shape was written with.
+    pub spids: HashMap<ShapeId, u32>,
+    /// The PowerPoint 97 build to write in a shape's client data.
+    pub builds: HashMap<ShapeId, [u8; crate::anim97::ATOM_LEN]>,
+    /// The builds written, by shape id, for the slide's animation hash.
+    pub built: Vec<(u32, [u8; crate::anim97::ATOM_LEN])>,
 }
 
 struct Outline {
@@ -237,6 +243,9 @@ impl<'p> Drawing<'p> {
             outline: Vec::new(),
             group_fill: None,
             scale: (1.0, 1.0),
+            spids: HashMap::new(),
+            builds: HashMap::new(),
+            built: Vec::new(),
         }
     }
 
@@ -407,6 +416,7 @@ impl<'p> Drawing<'p> {
                     return None;
                 }
                 let spid = self.spid(w);
+                self.spids.insert(sh.id, spid);
                 let mut flags = 0x201 | flips(&x);
                 if in_group {
                     flags |= 0x2;
@@ -494,6 +504,7 @@ impl<'p> Drawing<'p> {
         }
         let (shapes, heights) = crate::table::to_shapes(&t, &flat);
         let spid = self.spid(w);
+        self.spids.insert(sh.id, spid);
         let mut flags = 0x201;
         if in_group {
             flags |= 0x2;
@@ -617,6 +628,7 @@ impl<'p> Drawing<'p> {
             }
         };
         let spid = self.spid(w);
+        self.spids.insert(sh.id, spid);
         let mut flags = 0xA00 | flips(x);
         if in_group {
             flags |= 0x2;
@@ -685,6 +697,10 @@ impl<'p> Drawing<'p> {
         let mut kids = vec![fsp(shape_type, spid, flags), fopt(props), anchor(x, in_group)];
         // The client data's records, and the text box.
         let mut client = vec![];
+        if let Some(b) = self.builds.get(&sh.id) {
+            client.push(container(rt::ANIMATION_INFO, 0, &[atom_ver(1, rt::ANIMATION_INFO_ATOM, 0, b)]));
+            self.built.push((spid, *b));
+        }
         let mut textbox = None;
         let mut slot = i32::MAX;
         if let Some(ph) = ph {

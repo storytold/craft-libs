@@ -3,7 +3,6 @@
 use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
 use crate::{Shape, ShapeId, ShapeKind};
 
-use super::shapes::IdMap;
 use super::{Exp, Out};
 use craft_drawingml::write as dml;
 use craft_drawingml::xmlx::{A, TagExt};
@@ -311,7 +310,7 @@ fn fly_from(option: &str) -> (&'static str, &'static str) {
     (x, y)
 }
 
-fn behaviors(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff) {
+fn behaviors(w: &mut Writer, ids: &mut Ids, e: &Eff) {
     let a = e.a;
     let dur = a.duration_ms.clamp(1, 3_600_000);
     match a.class {
@@ -465,10 +464,9 @@ fn behaviors(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff) {
             w.close();
         }
     }
-    let _ = x;
 }
 
-fn effect_par(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff, first_in_click: bool) {
+fn effect_par(w: &mut Writer, ids: &mut Ids, e: &Eff, first_in_click: bool) {
     let a = e.a;
     let node = match e.start {
         AnimStart::OnClick => "clickEffect",
@@ -511,7 +509,7 @@ fn effect_par(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff, first_in_clic
     w.tag("p:cond").attr("delay", a.delay_ms.min(3_600_000)).empty();
     w.close();
     w.open("p:childTnLst", &[]);
-    behaviors(w, x, ids, e);
+    behaviors(w, ids, e);
     w.close();
     w.close();
     w.close();
@@ -547,7 +545,7 @@ fn group<'a>(effects: Vec<Eff<'a>>) -> Groups<'a> {
     clicks
 }
 
-fn click_pars(w: &mut Writer, x: &mut Exp, ids: &mut Ids, clicks: &Groups, interactive: bool) {
+fn click_pars(w: &mut Writer, ids: &mut Ids, clicks: &Groups, interactive: bool) {
     for (ci, (auto, afters)) in clicks.iter().enumerate() {
         w.open("p:par", &[]);
         w.tag("p:cTn").attr("id", ids.next()).attr("fill", "hold").open();
@@ -573,7 +571,7 @@ fn click_pars(w: &mut Writer, x: &mut Exp, ids: &mut Ids, clicks: &Groups, inter
             w.close();
             w.open("p:childTnLst", &[]);
             for (i, e) in g.iter().enumerate() {
-                effect_par(w, x, ids, e, i == 0);
+                effect_par(w, ids, e, i == 0);
             }
             w.close();
             w.close();
@@ -601,8 +599,8 @@ fn shape_index<'a>(shapes: &'a [Shape], depth: usize, out: &mut std::collections
     }
 }
 
-/// Write `p:timing` for a slide's animations.
-pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape], idmap: &IdMap) {
+/// Write `p:timing` for a slide's animations, with `spid_of` the shape id each shape is written with.
+pub fn timing(w: &mut Writer, anims: &[Animation], shapes: &[Shape], spid_of: &dyn Fn(ShapeId) -> Option<u32>) {
     let mut grp_count: std::collections::HashMap<u32, u32> = Default::default();
     let mut main: Vec<Eff> = vec![];
     let mut triggered: Vec<(u32, Vec<Eff>)> = vec![];
@@ -621,7 +619,7 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
             }
             break;
         }
-        let Some(spid) = idmap.get(a.shape) else {
+        let Some(spid) = spid_of(a.shape) else {
             log::warn!("pptx: animation on missing shape {} skipped", a.shape);
             continue;
         };
@@ -687,7 +685,7 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
         if text_sp && !joins {
             bld.push((spid, grp, by_para || para_effect));
         }
-        match a.trigger.and_then(|t| idmap.get(t)) {
+        match a.trigger.and_then(spid_of) {
             Some(t) => match triggered.iter_mut().find(|(s, _)| *s == t) {
                 Some((_, v)) => v.extend(effs),
                 None => triggered.push((t, effs)),
@@ -709,7 +707,7 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
         w.tag("p:seq").attr("concurrent", 1).attr("nextAc", "seek").open();
         w.tag("p:cTn").attr("id", ids.next()).attr("dur", "indefinite").attr("nodeType", "mainSeq").open();
         w.open("p:childTnLst", &[]);
-        click_pars(w, x, &mut ids, &clicks, false);
+        click_pars(w, &mut ids, &clicks, false);
         w.close();
         w.close();
         w.open("p:prevCondLst", &[]);
@@ -756,7 +754,7 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
         w.tag("p:rtn").attr("val", "all").empty();
         w.close();
         w.open("p:childTnLst", &[]);
-        click_pars(w, x, &mut ids, &clicks, true);
+        click_pars(w, &mut ids, &clicks, true);
         w.close();
         w.close();
         w.open("p:nextCondLst", &[]);

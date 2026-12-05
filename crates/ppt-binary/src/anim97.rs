@@ -144,3 +144,94 @@ pub(crate) fn split_levels(a: &Animation, depth: u8, text: &craft_pptx::text::Te
     }
     Some(out)
 }
+
+// The write side.
+
+/// An `AnimationInfoAtom`'s body length.
+pub(crate) const ATOM_LEN: usize = 28;
+
+/// [MS-PPT] `HashCode10Atom`'s table: 256 by 256 words from its generator.
+fn hash_table() -> &'static [[u32; 256]; 256] {
+    static TABLE: std::sync::OnceLock<Box<[[u32; 256]; 256]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = Box::new([[0u32; 256]; 256]);
+        let next = |r: u32| (r.wrapping_mul(0x343FD).wrapping_add(0x0026_9EC3) >> 16) & 0x7FFF;
+        let mut seed = 1u32;
+        for row in t.iter_mut() {
+            for cell in row.iter_mut() {
+                let r1 = next(seed);
+                let r2 = next(r1);
+                let r3 = next(r2);
+                let r4 = next(r3);
+                seed = r4;
+                *cell = (r4 % 256) << 24 | (r3 % 256) << 16 | (r2 % 256) << 8 | (r1 % 256);
+            }
+        }
+        t
+    })
+}
+
+/// The slide's `HashCode10Atom` value over its built shapes' ids and `AnimationInfoAtom` bodies,
+/// which tells PowerPoint 2002 the builds still match its timeline. Files PowerPoint wrote hash
+/// only the shapes that have the atom, with its two unused bytes as zeros.
+pub(crate) fn hash(shapes: &[(u32, [u8; ATOM_LEN])]) -> u32 {
+    let t = hash_table();
+    let mut h = 0u32;
+    for (id, atom) in shapes {
+        for (i, b) in atom.iter().enumerate() {
+            let row = (u64::from(*id) * (i as u64 + 1) % 256) as usize;
+            h ^= t[row][usize::from(*b)];
+        }
+    }
+    h
+}
+
+/// The effect type and direction that read as `effect` and `option`, else Appear's.
+fn effect_code(effect: &str, option: &str) -> (u8, u8) {
+    (1..=27u8).flat_map(|ty| (0..=27u8).map(move |dir| (ty, dir))).find(|&(ty, dir)| self::effect(ty, dir) == (effect, option)).unwrap_or((0, 0))
+}
+
+/// The `AnimationInfoAtom` bodies for a slide's animations: the first entrance effect of each
+/// shape in the main sequence, in their order, as its nearest PowerPoint 97 build.
+pub(crate) fn atoms(anims: &[Animation]) -> Vec<(ShapeId, [u8; ATOM_LEN])> {
+    let mut out: Vec<(ShapeId, [u8; ATOM_LEN])> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for a in anims.iter().filter(|a| a.trigger.is_none()) {
+        // A shape's later effects, and one whose first effect isn't an entrance, have no build.
+        if !seen.insert(a.shape) || a.class != AnimClass::Entrance {
+            continue;
+        }
+        let Ok(order) = i16::try_from(out.len() + 1) else { break };
+        let mut b = [0u8; ATOM_LEN];
+        b[..4].copy_from_slice(&[0, 0, 0, 7]);
+        let automatic = a.start != AnimStart::OnClick;
+        if automatic {
+            b[4] = AUTOMATIC as u8;
+            b[12..16].copy_from_slice(&(a.delay_ms.min(MAX_DELAY_MS as u32) as i32).to_le_bytes());
+        }
+        b[16..18].copy_from_slice(&order.to_le_bytes());
+        b[18..20].copy_from_slice(&1u16.to_le_bytes());
+        let by_paragraph = a.text_build == TextBuild::ByParagraph || a.paragraph.is_some();
+        b[20] = if by_paragraph { *BY_LEVEL.start() } else { ONE_BUILD };
+        (b[21], b[22]) = effect_code(&a.effect, &a.option);
+        b[23] = match a.after.as_deref() {
+            Some("hide") => 3,
+            Some("hideOnNextClick") => 2,
+            Some(hex) => match u32::from_str_radix(hex, 16) {
+                Ok(v) if hex.len() == 6 => {
+                    b[..4].copy_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8, 0xFE]);
+                    1
+                }
+                _ => 0,
+            },
+            None => 0,
+        };
+        b[24] = match a.text_build {
+            TextBuild::ByWord => 1,
+            TextBuild::ByLetter => 2,
+            _ => 0,
+        };
+        out.push((a.shape, b));
+    }
+    out
+}

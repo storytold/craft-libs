@@ -1303,3 +1303,145 @@ fn cell_rectangles_on_top_of_each_other_stay_a_group() {
     let t = crate::table::from_shapes(&[under, right[0].clone(), tall, right[1].clone()], None).expect("a table");
     assert!(t.n_rows() == 2 && t.rows[1].cells[0].v_merge, "{:?}", t.rows);
 }
+
+/// An animation of `shape` from the model's preset list.
+fn anim(shape: u32, class: craft_pptx::AnimClass, effect: &str, option: &str, start: craft_pptx::AnimStart) -> craft_pptx::Animation {
+    let info = craft_pptx::anim::animation_info(effect, class).unwrap();
+    craft_pptx::Animation {
+        shape: ShapeId(shape),
+        class,
+        effect: effect.into(),
+        option: option.into(),
+        start,
+        duration_ms: info.4,
+        preset_id: Some(info.3),
+        ..Default::default()
+    }
+}
+
+/// A slide's animations as (shape name, class, effect, option, start, delay, duration, trigger
+/// name, paragraph, text build), for comparing across files whose shape ids differ.
+fn anim_summary(s: &Slide) -> Vec<String> {
+    let name = |id: ShapeId| craft_pptx::find_shape(&s.shapes, id).map(|sh| sh.name.clone()).unwrap_or_default();
+    s.animations
+        .iter()
+        .map(|a| {
+            format!(
+                "{} {:?} {} {} {:?} {} {} {:?} {:?} {:?}",
+                name(a.shape),
+                a.class,
+                a.effect,
+                a.option,
+                a.start,
+                a.delay_ms,
+                a.duration_ms,
+                a.trigger.map(name),
+                a.paragraph,
+                a.text_build
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn animations_are_written_as_a_timeline_that_reads_back() {
+    use craft_pptx::anim::TextBuild;
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let mut wipe = anim(1002, C::Entrance, "wipe", "l", St::AfterPrevious);
+    (wipe.delay_ms, wipe.text_build) = (250, TextBuild::ByParagraph);
+    let mut colour = anim(1003, C::Emphasis, "fontColor", "", St::OnClick);
+    colour.color = Some(ColorRef::rgb(Rgba::rgb(200, 20, 20)));
+    let mut triggered = anim(1003, C::Entrance, "fade", "", St::OnClick);
+    triggered.trigger = Some(ShapeId(1004));
+    s.animations = vec![
+        anim(1001, C::Entrance, "fly", "l", St::OnClick),
+        wipe,
+        anim(1003, C::Emphasis, "spin", "clockwise", St::WithPrevious),
+        colour,
+        anim(1004, C::Exit, "fade", "", St::OnClick),
+        anim(1006, C::Path, "lines", "down", St::OnClick),
+        triggered,
+    ];
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
+    let back = read(&bytes);
+    // What a .pptx round trip keeps, the .ppt one keeps too.
+    let via_pptx = craft_pptx::import(&craft_pptx::export(&p, &AppDefaults).unwrap(), &AppDefaults).unwrap();
+    assert_eq!(anim_summary(&back.slides[0]), anim_summary(&via_pptx.slides[0]));
+}
+
+/// The PowerPoint 97 builds written beside the timeline: each shape's first entrance, in order,
+/// reads back as the same effect, start and text build.
+#[test]
+fn first_entrances_are_also_written_as_powerpoint_97_builds() {
+    use craft_pptx::anim::TextBuild;
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut wipe = anim(2, C::Entrance, "wipe", "t", St::AfterPrevious);
+    (wipe.delay_ms, wipe.text_build) = (750, TextBuild::ByParagraph);
+    let mut dissolve = anim(4, C::Entrance, "dissolve", "", St::OnClick);
+    dissolve.after = Some("hide".into());
+    let anims = [
+        anim(1, C::Entrance, "fly", "rb", St::OnClick),
+        wipe,
+        anim(1, C::Entrance, "fade", "", St::OnClick),
+        anim(3, C::Emphasis, "spin", "clockwise", St::OnClick),
+        anim(3, C::Entrance, "fade", "", St::OnClick),
+        dissolve,
+    ];
+    let atoms = crate::anim97::atoms(&anims);
+    let scheme = [Rgba::rgb(0, 0, 0); 8];
+    let back: Vec<(i16, craft_pptx::Animation)> =
+        atoms.iter().map(|(id, b)| crate::anim97::read(b, *id, &scheme, None).map(|(o, a, _)| (o, a)).expect("a build")).collect();
+    // Shape 1's second entrance and shape 3, which first moves, have no build of their own.
+    let firsts = [&anims[0], &anims[1], &anims[5]];
+    assert_eq!(back.len(), firsts.len());
+    assert!(back.windows(2).all(|w| w[0].0 < w[1].0), "builds keep their order");
+    for ((_, b), a) in back.iter().zip(firsts) {
+        assert_eq!(
+            (b.shape, &b.effect, &b.option, b.start, b.delay_ms, b.text_build, &b.after),
+            (a.shape, &a.effect, &a.option, a.start, a.delay_ms, a.text_build, &a.after)
+        );
+    }
+}
+
+/// The slide's hash of its PowerPoint 97 builds, which tells a reader the timeline still
+/// matches them, is the hash of the builds the file holds.
+#[test]
+fn the_timeline_hash_matches_the_builds_written() {
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    Arc::make_mut(&mut p.slides[0]).animations = vec![
+        anim(1003, C::Entrance, "fly", "l", St::OnClick),
+        anim(1002, C::Entrance, "wipe", "l", St::AfterPrevious),
+        anim(1004, C::Exit, "fade", "", St::OnClick),
+    ];
+    let stream = records(&crate::export(&p).unwrap());
+    let (mut spid, mut builds, mut hashes) = (0, vec![], vec![]);
+    each_record(&stream, &mut |r| match r.kind {
+        0xF00A => spid = r.u32(0).unwrap_or(0),
+        0x0FF1 => builds.push((spid, <[u8; crate::anim97::ATOM_LEN]>::try_from(r.data).unwrap())),
+        // The PowerPoint 2002 tag's data blob holds records of its own.
+        0x138B => each_record(r.data, &mut |t| hashes.extend((t.kind == 0x2B00).then(|| t.u32(0).unwrap()))),
+        _ => {}
+    });
+    assert_eq!(builds.len(), 2, "the two entrances have builds");
+    assert_eq!(hashes, [crate::anim97::hash(&builds)]);
+}
+
+/// An animation of a paragraph the text no longer has is named for what it is, not as a target
+/// the file can't hold.
+#[test]
+fn animations_of_paragraphs_edited_away_are_named() {
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let paragraphs = find(s, |sh| sh.id == ShapeId(1002)).text.as_ref().unwrap().paragraphs.len() as u32;
+    let gone = craft_pptx::Animation { paragraph: Some(paragraphs + 3), ..anim(1002, C::Entrance, "fade", "", St::OnClick) };
+    s.animations = vec![anim(1001, C::Entrance, "fly", "l", St::OnClick), gone];
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("paragraphs the text no longer has")), "{lost:?}");
+    assert!(!lost.iter().any(|l| l.contains("parts of a shape")), "{lost:?}");
+    assert!(read(&bytes).slides[0].animations.iter().any(|a| a.effect == "fly"), "the rest is kept");
+}
