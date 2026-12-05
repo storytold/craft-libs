@@ -94,6 +94,8 @@ pub(crate) struct Shared {
     close_requests: Vec<Id>,
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
+    /// When the placement store was last written ([`flush_store`]).
+    #[cfg(not(target_arch = "wasm32"))]
     last_flush: f64,
     /// The placement store's write in flight, if any ([`flush_store`]).
     #[cfg(not(target_arch = "wasm32"))]
