@@ -211,6 +211,12 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   every frame's position, delay, disposal and transparent colour, the loop count and the first
   frame's colour table, without decompressing pixels. Tells an animation from a still and whether
   a file can hold the picture it declares before a decoder runs.
+- [`craft-gis`](crates/gis/src/lib.rs): GIS vector readers, from CADCraft: ESRI Shapefile geometry
+  (`.shp`, 2D, Z and M shapes; clockwise rings as outer rings with the holes they hold) joined to
+  its dBASE attribute table (`.dbf`) and `.prj`, and GeoJSON (RFC 7946, with the 2008 `crs`
+  member), to features with text attributes and whether the file says they are longitude/latitude.
+  Limits bound the decoded features and coordinates; callers cap the input size. Projection
+  and placing the features in a document stay in each app.
 - [`craft-gpu-yuv`](crates/gpu-yuv/README.md): the `craft.yuv` GPU provider. It converts RGBA to
   NV12, P010 and I420, scaled to the output size, in BT.601, BT.709 and BT.2020 at limited or full
   range, through the `craft-gpu` job registry on the null context or on a device. Each output texel

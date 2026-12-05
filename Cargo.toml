@@ -135,6 +135,7 @@ craft-gainmap = { path = "crates/gainmap" }
 craft-flow = { path = "crates/flow" }
 craft-gcode = { path = "crates/gcode" }
 craft-gif = { path = "crates/gif" }
+craft-gis = { path = "crates/gis" }
 craft-hdr = { path = "crates/hdr" }
 craft-mesh = { path = "crates/mesh" }
 craft-mesh-ops = { path = "crates/mesh-ops" }
@@ -361,4 +362,9 @@ opt-level = 3
 # The object-stream parser follows nesting 384 levels deep: unoptimised, its frames overflow the
 # 2 MiB stack of a test thread. The apps this reader came from build their crates at this level.
 [profile.dev.package.craft-affinity]
+opt-level = 1
+
+# Assigning shapefile holes to the rings around them over tens of thousands of rings: its test
+# has a time bound. CADCraft, which this reader came from, builds its crates at this level.
+[profile.dev.package.craft-gis]
 opt-level = 1

@@ -159,6 +159,8 @@ pub use craft_gcode as gcode;
 pub use craft_geom as geom;
 #[cfg(feature = "gif")]
 pub use craft_gif as gif;
+#[cfg(feature = "gis")]
+pub use craft_gis as gis;
 #[cfg(feature = "gpu")]
 pub use craft_gpu as gpu;
 #[cfg(feature = "gpu-device")]
