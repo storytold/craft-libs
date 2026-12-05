@@ -2071,6 +2071,56 @@ fn a_touch_contacts_press_stays_down_while_the_platform_reports_the_mouse_button
     assert_eq!(releases.get(), 5);
 }
 
+/// A contact that starts before an app-modal layer opens in another window, and is canceled while the modal blocks
+/// this one, no longer holds the press: the modal drops the touch events, but the cancel still ends the contact. A
+/// canceled contact, with or without the modal, ends its press without activating what it pressed.
+#[trial]
+fn a_contact_canceled_under_a_modal_in_another_window_lets_its_press_go() {
+    for modal in [false, true] {
+        a_canceled_contact_lets_its_press_go(modal);
+    }
+}
+
+fn a_canceled_contact_lets_its_press_go(modal: bool) {
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+    let primary = egui::PointerButton::Primary;
+    let down = Cell::new(false);
+    let seen = RefCell::new(Seen::default());
+    let frame = |events: Vec<Event>, open: bool| {
+        windows.frame(events, vec![], |ui| {
+            ui.ctx().input(|input| down.set(input.pointer.button_down(primary)));
+            Probe::new(&seen).size(Vec2::splat(120.0)).sense(Sense::CLICK).show(ui);
+            if open && modal {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
+                });
+            }
+        });
+    };
+    let touch =
+        |phase: egui::TouchPhase, pos: Pos2| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos, force: Some(0.5) };
+    let pressed = |pos: Pos2| Event::PointerButton { pos, button: primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let at = Pos2::new(20.0, 20.0);
+    frame(vec![moved(at)], false);
+    frame(vec![], false);
+    frame(vec![touch(egui::TouchPhase::Start, at), moved(at), pressed(at)], false);
+    assert!(down.get(), "modal {modal}: the contact's press is down");
+    for _ in 0..3 {
+        frame(vec![moved(at)], true);
+    }
+    assert!(down.get(), "modal {modal}: the press stays down while the contact is down");
+    frame(vec![touch(egui::TouchPhase::Cancel, at), Event::PointerGone], true);
+    frame(vec![moved(Pos2::new(30.0, 20.0))], true);
+    frame(vec![moved(Pos2::new(40.0, 20.0))], true);
+    assert!(!down.get(), "modal {modal}: the canceled contact no longer holds the press");
+    assert_eq!(seen.borrow().activations, 0, "modal {modal}: the canceled contact does not activate what it pressed");
+}
+
 /// A palette window hides while the root window shows an app-modal layer, returns in the frames after it closes, and
 /// one that opens meanwhile opens hidden.
 #[trial]
