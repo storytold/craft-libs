@@ -3723,6 +3723,7 @@ dependencies = [
  "usvg 0.47.0",
  "wasm-bindgen",
  "wasm-bindgen-test",
+ "write-fonts 0.48.1",
  "zeroize",
 ]
 
