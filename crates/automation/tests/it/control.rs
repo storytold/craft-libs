@@ -97,6 +97,27 @@ fn input_requests_are_taken_before_the_frame_only_from_the_front() {
     assert!(channel.next_request().is_none(), "every request ran once");
 }
 
+/// An abandoned request of another method at the front does not stop the early requests: it is replied with
+/// `expired_error` and skipped, and the live input request behind it is taken before the frame.
+#[trial]
+fn an_abandoned_request_of_another_method_does_not_stop_the_early_requests() {
+    use craft_automation::synthetic::is_input_method;
+
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let (abandoned, abandoned_reply) = ControlRequest::new("ui.inspect", json!({}));
+    let _ = abandoned.dispatch.give_up();
+    let (turn, _turn_reply) = ControlRequest::new("ui.wheel", json!({"dy": 1}));
+    for request in [abandoned, turn] {
+        tx.send(request).expect("sent");
+    }
+
+    let taken = channel.next_request_if(is_input_method).expect("the live turn behind the abandoned request is taken");
+    assert_eq!(taken.method, "ui.wheel");
+    assert_eq!(abandoned_reply.try_recv().expect("a reply")["error"], json!(expired_error()));
+    assert!(channel.next_request().is_none(), "the abandoned request does not run");
+}
+
 /// A request that arrives after the app took its requests for a frame asks for the next frame, also when the frame
 /// runs twice: the transport's own wake, sent before the frame, is spent on its first pass.
 #[trial]
