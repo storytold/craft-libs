@@ -378,3 +378,29 @@ fn an_unavailable_interpolation_lists_disabled_and_cannot_be_picked() {
     fixture.click(&nearest).settle();
     assert_eq!(picked.borrow().last(), Some(&Interpolation::NearestNeighbor), "an available row still picks");
 }
+
+/// A held interpolation the host makes unavailable still reads as the select's value while closed, so assistive
+/// technology hears the choice the face shows; only picking it is blocked.
+#[trial]
+fn an_unavailable_held_interpolation_still_reads_as_the_value() {
+    use craft_draw::ui::transform::Interpolation;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut held = Interpolation::Bicubic;
+    let mut fixture = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .bar()
+            .interpolation(Bind::bound(&mut held))
+            .unavailable_interpolations(&[Interpolation::Bicubic])
+            .show(ui);
+    });
+    fixture.room(egui::vec2(1600.0, 80.0)).settle();
+    let select = fixture
+        .by_role(Role::COMBO_BOX)
+        .into_iter()
+        .find(|target| name(fixture.tree(), target.node) == Some("Interpolation"))
+        .expect("the bar shows the Interpolation select");
+    assert_eq!(fixture.tree().value_of(select.node), Some("Bicubic"), "the closed select reads the held choice");
+}

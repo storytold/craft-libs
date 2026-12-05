@@ -417,15 +417,17 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The picked entry's place among the entries that can be picked, shown as its label, so AccessKit steps and sets it.
-    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face.
+    /// A held entry that cannot be picked (a disabled one) has no place among them but still reads as its label. A value
+    /// that names no entry reads as its unlisted label or placeholder, as shown on the face.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let stops = step_stops(self.entries);
         let range = 0.0..=stops.len().saturating_sub(1) as f64;
         let held = self.position(cx.value());
         let unlisted = self.unlisted_face().0.filter(|_| held.is_none() && cx.value().is_some());
-        let numeric = match held.and_then(|held| stops.iter().position(|&stop| stop == held)) {
-            Some(at) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
-            None => match unlisted {
+        let numeric = match (held, held.and_then(|held| stops.iter().position(|&stop| stop == held))) {
+            (_, Some(at)) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
+            (Some(held), None) => Numeric::empty(range).text(cx.env.resolve(self.entries[held].label()).as_str()),
+            (None, None) => match unlisted {
                 Some(text) => Numeric::empty(range).text(cx.env.resolve(text).as_str()),
                 None => Numeric::empty(range),
             },
