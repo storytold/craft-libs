@@ -450,7 +450,7 @@ fn assert_marker_contrast(theme: &str, style: &LevelMeterStyle) {
     let ratio = |ink: Color32, fill: Color32| contrast_ratio(Rgba(ink.to_srgba_unmultiplied()), Rgba(fill.to_srgba_unmultiplied()));
     for (name, zone) in [("low", style.low), ("mid", style.mid), ("high", style.high)] {
         for (state, fill) in [("lit", zone.lit), ("unlit", zone.unlit)] {
-            for (marker, stroke) in [("RMS", style.rms), ("hold", style.hold)] {
+            for (marker, stroke) in [("RMS", style.rms), ("hold", style.hold), ("divider", style.divider)] {
                 assert!(stroke.width > 0.0, "{theme}: {marker} is hidden");
                 let contrast = if style.marker_outline == Color32::TRANSPARENT {
                     ratio(stroke.color, fill)
@@ -512,7 +512,8 @@ fn default_rms_and_held_peak_marks_have_distinct_cross_axis_extents() {
         };
         let mut rect = Rect::NOTHING;
         let shapes = frames.frame_shapes(|ui| {
-            rect = LevelMeter::new("Level", size).orientation(orientation).rms_db(-30.0).hold_db(-6.0).show(ui).rect;
+            // Both marks sit away from the zone dividers at -18 and -6 dB, so each path found is the mark's own.
+            rect = LevelMeter::new("Level", size).orientation(orientation).rms_db(-30.0).hold_db(-10.0).show(ui).rect;
         });
         let extent = |db| {
             let expected = mark(&MeterScale::default(), rect, orientation, db).unwrap()[0];
@@ -532,8 +533,78 @@ fn default_rms_and_held_peak_marks_have_distinct_cross_axis_extents() {
                 })
                 .expect("the default marker paints")
         };
-        let (rms, held) = (extent(-30.0), extent(-6.0));
+        let (rms, held) = (extent(-30.0), extent(-10.0));
         assert!(rms > 0.0 && rms < held, "{orientation:?}: RMS {rms}, held peak {held}");
+    }
+}
+
+#[trial]
+fn default_meters_paint_a_divider_at_each_zone_boundary() {
+    use craft_ui::meter::dividers;
+    use craft_ui::testing::Frames;
+
+    for orientation in [MeterOrientation::Horizontal, MeterOrientation::Vertical] {
+        let mut frames = Frames::new();
+        let size = match orientation {
+            MeterOrientation::Horizontal => vec2(120.0, 20.0),
+            MeterOrientation::Vertical => vec2(20.0, 120.0),
+            _ => unreachable!(),
+        };
+        let mut rect = Rect::NOTHING;
+        // The held peak sits on the -6 dB divider.
+        let shapes = frames.frame_shapes(|ui| {
+            rect = LevelMeter::new("Level", size).orientation(orientation).level_db(-30.0).hold_db(-6.0).show(ui).rect;
+        });
+        let paths = |db: f32| {
+            let across = mark(&MeterScale::default(), rect, orientation, db).unwrap();
+            let extents: Vec<f32> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Path(path) if !path.closed && path.points.len() == 2 => {
+                        let [a, b] = [path.points[0], path.points[1]];
+                        let on = match orientation {
+                            MeterOrientation::Horizontal => (a.x - across[0].x).abs() < 1.0,
+                            MeterOrientation::Vertical => (a.y - across[0].y).abs() < 1.0,
+                            _ => unreachable!(),
+                        };
+                        on.then(|| a.distance(b) / across[0].distance(across[1]))
+                    }
+                    _ => None,
+                })
+                .collect();
+            extents
+        };
+        assert!(paths(-18.0).iter().any(|&extent| extent > 0.0 && extent <= 0.5), "{orientation:?}: no divider tick at -18 dB");
+        let at_hold = paths(-6.0);
+        assert!(at_hold.iter().any(|&extent| extent > 0.0 && extent <= 0.5), "{orientation:?}: no divider tick at -6 dB: {at_hold:?}");
+        assert!(at_hold.iter().any(|&extent| extent > 0.9), "{orientation:?}: the held peak on the divider still crosses the bar");
+    }
+
+    let hidden = style();
+    assert!(dividers(&hidden, Rect::from_min_size(Pos2::ZERO, vec2(120.0, 20.0)), MeterOrientation::Horizontal, 1.0).is_empty());
+}
+
+#[trial]
+fn short_meters_leave_out_dividers_that_would_cover_a_zone() {
+    use craft_ui::meter::dividers;
+
+    let style = style().divider(Stroke::new(1.0, Color32::WHITE));
+    for orientation in [MeterOrientation::Horizontal, MeterOrientation::Vertical] {
+        for (length, count) in [(0.5, 0), (2.0, 0), (8.0, 0), (60.0, 2)] {
+            let size = match orientation {
+                MeterOrientation::Horizontal => vec2(length, 10.0),
+                MeterOrientation::Vertical => vec2(10.0, length),
+                _ => unreachable!(),
+            };
+            let found = dividers(&style, Rect::from_min_size(pos2(20.0, 20.0), size), orientation, 1.0);
+            assert_eq!(found.len(), count, "{orientation:?}, length {length}");
+        }
+    }
+    // Boundaries on the floor, the ceiling or each other have a zone of no length beside them.
+    for (mid, high) in [(-60.0, -6.0), (-18.0, 0.0), (-12.0, -12.0)] {
+        let style = style.boundaries(mid, high);
+        let found = dividers(&style, Rect::from_min_size(Pos2::ZERO, vec2(120.0, 10.0)), MeterOrientation::Horizontal, 1.0);
+        assert_eq!(found.len(), 1 - usize::from(mid == high), "{mid}, {high}");
     }
 }
 

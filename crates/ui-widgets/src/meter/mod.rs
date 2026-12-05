@@ -1,5 +1,5 @@
-//! An audio level meter: a bar on a decibel scale with zone colors, an optional RMS mark and an
-//! optional peak-hold mark.
+//! An audio level meter: a bar on a decibel scale with zone colors and a divider tick at each zone
+//! boundary, an optional RMS mark and an optional peak-hold mark.
 //!
 //! The meter does not measure audio. The caller passes levels in dB relative to full scale (0 dB
 //! is full scale), for example from its own peak and RMS detectors, and keeps a [`PeakHold`] per
@@ -172,8 +172,11 @@ pub struct LevelMeterStyle {
     pub rms: Stroke,
     /// The line across the bar at the held peak; `Stroke::NONE` hides it.
     pub hold: Stroke,
-    /// The outline color of RMS and held-peak markers; transparent hides the outline.
+    /// The outline color of RMS and held-peak markers and zone dividers; transparent hides the outline.
     pub marker_outline: Color32,
+    /// The tick across a third of the bar where the `mid` and `high` zones start, so the zones differ by more than color;
+    /// `Stroke::NONE` hides it. A divider is left out where a zone next to it is shorter than twice its width.
+    pub divider: Stroke,
 }
 
 impl LevelMeterStyle {
@@ -190,6 +193,7 @@ impl LevelMeterStyle {
             rms: Stroke::NONE,
             hold: Stroke::NONE,
             marker_outline: Color32::TRANSPARENT,
+            divider: Stroke::NONE,
         }
     }
 
@@ -223,6 +227,12 @@ impl LevelMeterStyle {
     /// The held-peak marker stroke.
     pub fn hold(mut self, stroke: Stroke) -> Self {
         self.hold = stroke;
+        self
+    }
+
+    /// The zone divider stroke.
+    pub fn divider(mut self, stroke: Stroke) -> Self {
+        self.divider = stroke;
         self
     }
 }
@@ -311,7 +321,8 @@ impl Component for LevelMeter {
             zone(colors.status.bad.fg, colors.status.bad.bg),
         )
         .rms(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()))
-        .hold(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()));
+        .hold(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()))
+        .divider(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()));
         style.marker_outline = cx.color(colors.surface.background).egui();
         style
     }
@@ -348,6 +359,19 @@ impl Component for LevelMeter {
             if color != Color32::TRANSPARENT {
                 draw.data_fill(&PaintShape::Rect(part, CornerRadius::ZERO), DataColor::new(color));
             }
+        }
+        let divider = cx.style.divider;
+        for line in dividers(cx.style, rect, self.orientation, cx.ctx.pixels_per_point()) {
+            draw.clipped(rect, |draw| {
+                if cx.style.marker_outline != Color32::TRANSPARENT {
+                    draw.stroke(
+                        &PaintShape::Path(line.to_vec()),
+                        DataWidth::points(divider.width + 2.0 / cx.ctx.pixels_per_point()),
+                        DataColor::new(cx.style.marker_outline),
+                    );
+                }
+                draw.stroke(&PaintShape::Path(line.to_vec()), DataWidth::points(divider.width), DataColor::new(divider.color));
+            });
         }
         for (db, stroke, middle) in [(self.hold_db, cx.style.hold, false), (self.rms_db, cx.style.rms, true)] {
             if let Some(db) = db
@@ -418,6 +442,51 @@ pub fn segments(style: &LevelMeterStyle, rect: Rect, orientation: MeterOrientati
         }
         if hi > top {
             out.push((span(rect, orientation, top, hi), zone.unlit));
+        }
+    }
+    out
+}
+
+/// The share of the bar's cross axis a zone divider covers, from the top (horizontal) or left (vertical) edge. The held
+/// peak crosses the whole bar and the RMS mark its middle half, so a mark on a divider still shows.
+const DIVIDER_EXTENT: f32 = 1.0 / 3.0;
+
+/// The ticks where the `mid` and `high` zones start, from the bar's top (horizontal) or left (vertical) edge across a
+/// third of it. A divider is left out when the style hides it, when
+/// it falls on the floor, the ceiling or the other divider, and when a zone next to it is shorter along the bar than
+/// twice the divider's drawn width (stroke and outline), so a short bar keeps its level visible.
+#[doc(hidden)]
+pub fn dividers(style: &LevelMeterStyle, rect: Rect, orientation: MeterOrientation, pixels_per_point: f32) -> Vec<[egui::Pos2; 2]> {
+    let stroke = style.divider;
+    if !stroke.width.is_finite()
+        || stroke.width <= 0.0
+        || stroke.color == Color32::TRANSPARENT
+        || !pixels_per_point.is_finite()
+        || pixels_per_point <= 0.0
+    {
+        return Vec::new();
+    }
+    let outline = if style.marker_outline == Color32::TRANSPARENT { 0.0 } else { 2.0 / pixels_per_point };
+    let drawn = stroke.width + outline;
+    let length = match orientation {
+        MeterOrientation::Horizontal => rect.width(),
+        MeterOrientation::Vertical => rect.height(),
+    };
+    let scale = style.scale;
+    let high = scale.position(style.high_from_db);
+    let mid = scale.position(style.mid_from_db).min(high);
+    let edges = [0.0, mid, high, 1.0];
+    let mut out = Vec::with_capacity(2);
+    for at in 1..=2 {
+        let (below, here, above) = (edges[at - 1], edges[at], edges[at + 1]);
+        let room = (here - below).min(above - here) * length;
+        if room > 0.0 && room >= 2.0 * drawn {
+            let line = span(rect, orientation, here, here);
+            let [start, end] = match orientation {
+                MeterOrientation::Horizontal => [line.center_top(), line.center_bottom()],
+                MeterOrientation::Vertical => [line.left_center(), line.right_center()],
+            };
+            out.push([start, start.lerp(end, DIVIDER_EXTENT)]);
         }
     }
     out
