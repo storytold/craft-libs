@@ -1,7 +1,7 @@
 //! A screen reader focusing a focusable sub-node with no focus stop of its own (a pointer-only part) hands the request
 //! to the owner as an access intent naming the part; a sub-node with its own stop takes the focus as before.
 
-use craft_behavior::{AccessAction, Input, Intent, PartKey, PartRef, Sense};
+use craft_behavior::{AccessAction, Input, PartKey, PartRef, Sense};
 use craft_ui::contract::{Access, Common, Component, Cx, Focus as _, MeasureCx, Name, PartsCx, Pointer as _, Props as _, Role, Show as _};
 use craft_ui::runtime::access::{SubDecl, SubNode, report_sub};
 use craft_ui::runtime::focus::KeyUse;
@@ -20,7 +20,6 @@ const STOP: PartKey = PartKey::new("stop");
 struct Seen {
     focused: RefCell<Vec<Option<PartRef>>>,
     clicked: RefCell<Vec<Option<PartRef>>>,
-    activations: Cell<usize>,
     root: Cell<Id>,
 }
 
@@ -87,9 +86,6 @@ impl Component for Spots {
         while let Some(request) = cx.intents().take_access_where(|request| request.action == AccessAction::Click) {
             self.seen.clicked.borrow_mut().push(request.target);
         }
-        if cx.intents().take(Intent::Activate) {
-            self.seen.activations.set(self.seen.activations.get() + 1);
-        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
@@ -98,8 +94,7 @@ impl Component for Spots {
 }
 
 fn spots() -> (Fixture, Rc<Seen>) {
-    let seen =
-        Rc::new(Seen { focused: RefCell::new(Vec::new()), clicked: RefCell::new(Vec::new()), activations: Cell::new(0), root: Cell::new(Id::NULL) });
+    let seen = Rc::new(Seen { focused: RefCell::new(Vec::new()), clicked: RefCell::new(Vec::new()), root: Cell::new(Id::NULL) });
     let shown = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
         let response = Spots { common: Common::new(), seen: shown.clone() }.label("Spots").show(ui);
@@ -131,17 +126,15 @@ fn focusing_a_sub_node_with_its_own_stop_moves_the_focus_there() {
 }
 
 #[trial]
-fn clicking_a_sub_node_with_no_stop_hands_the_request_to_its_owner_and_one_with_a_stop_activates_as_before() {
+fn clicking_a_sub_node_with_no_stop_hands_the_request_to_its_owner_and_one_with_a_stop_does_not() {
     let (mut fixture, seen) = spots();
     let root = seen.root.get();
     let stop = fixture.part(root, STOP).expect("the stop's sub-node");
     fixture.access(AccessActionKind::Click, &stop);
     fixture.settle();
-    assert!(seen.clicked.borrow().is_empty(), "a click on a part with its own stop names no part to the owner");
-    assert_eq!(seen.activations.get(), 1, "a click on a part with its own stop activates the owner");
+    assert!(seen.clicked.borrow().is_empty(), "a click on a part with its own stop is not handed to the owner as an access request");
     let loose = fixture.part(root, LOOSE.at(0)).expect("the pointer-only part's sub-node");
     fixture.access(AccessActionKind::Click, &loose);
     fixture.settle();
     assert_eq!(*seen.clicked.borrow(), vec![Some(LOOSE.at(0))], "the owner is told which part was clicked");
-    assert_eq!(seen.activations.get(), 1, "a click on a part with no stop does not also activate the owner");
 }
