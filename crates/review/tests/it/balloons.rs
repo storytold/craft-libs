@@ -269,6 +269,26 @@ fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
     );
 }
 
+#[trial]
+fn a_host_can_require_reopening_a_balloon_before_replying() {
+    let mut closed = thread(1, "Resolved");
+    closed.resolved = true;
+    let threads = [(closed, 100.0), (thread(2, "Open"), 300.0)];
+    let pages = [page()];
+    let mut state = selecting(1);
+    let mut fixture = Fixture::new(move |ui| {
+        let items: Vec<_> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state).reply_to_resolved(false).show(ui);
+    });
+    fixture.room(room()).settle();
+    let words = CommentsWords::default();
+    assert!(fixture.by_label(words.reply_button.as_str()).is_none());
+    assert!(fixture.by_label(words.reply.as_str()).is_none());
+    assert!(fixture.by_label(words.post.as_str()).is_none());
+    assert!(fixture.by_label(words.reopen.as_str()).is_some());
+    assert!(fixture.by_label(words.delete.as_str()).is_some());
+}
+
 /// Long bodies are cut to ten rows by the text layout (`Wrap::Clamp`), selected or not, so the next card stays in view; a locked card's text stays in its
 /// card; under right-to-left a card's text starts at its right edge.
 #[trial]
