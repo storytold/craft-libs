@@ -3,10 +3,12 @@
 //! a command or app shortcut it leaves runs and closes it.
 
 use craft_host::{AppInfo, Host};
+use craft_theme::TypeRole;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::close_popups;
 use craft_ui::contract::{Bind, CommandSet, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
+use craft_ui::list::ListRow;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::focus::key_release;
@@ -191,6 +193,25 @@ fn a_heading_in_the_list_takes_no_pick_and_the_keys_and_type_ahead_pass_over_it(
     fixture.settle();
     assert!(!list_open(&mut fixture), "a heading's caption is no type-ahead match");
     assert_eq!(value(&mut fixture), 1, "and the value stays");
+}
+
+/// A group's heading in the open list is a caption over its options, as a menu heads its groups: its row lays its
+/// text out in the caption role, where the options keep the body role.
+#[trial]
+fn a_heading_in_the_open_list_is_set_as_a_caption_over_its_options() {
+    let mut fixture = Fixture::story(&Story::new("select_grouped", grouped));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "the list opens");
+    let roles: Vec<TypeRole> = fixture
+        .styles_of(std::any::type_name::<ListRow<'static>>())
+        .iter()
+        .filter_map(|style| style.looks.texts.first().map(|text| text.role))
+        .collect();
+    assert!(roles.contains(&TypeRole::Caption), "a heading row takes the caption role: {roles:?}");
+    assert!(roles.iter().any(|role| *role != TypeRole::Caption), "the options keep their own role: {roles:?}");
 }
 
 /// The select in an app that reads its own shortcuts from egui's input before the select runs, as PhotoCraft does: the

@@ -22,8 +22,8 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         EntryRows { entries, labels, marked: chosen != ChosenOption::Accent }
     }
 
-    /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, a caption
-    /// for a heading, a separator row for a separator, the host's picture as the thumbnail at its aspect and its dress
+    /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, a muted
+    /// caption for a heading (as a menu heads its groups), a separator row for a separator, the host's picture as the thumbnail at its aspect and its dress
     /// over the rest.
     pub(super) fn row<'r>(
         &self,
@@ -38,7 +38,7 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         let entries: &'e [Entry<T>] = self.entries;
         let entry = &entries[at];
         let Some(value) = entry.value() else {
-            return if entry.is_heading() { ListRow::new(self.labels[at].clone()).heading() } else { ListRow::separator() };
+            return if entry.is_heading() { ListRow::new(self.labels[at].clone()).caption_head() } else { ListRow::separator() };
         };
         let row = ListRow::new(self.labels[at].clone()).option().enabled(entry.is_enabled());
         let row = if self.marked { row.check(chosen == Some(at)) } else { row };
