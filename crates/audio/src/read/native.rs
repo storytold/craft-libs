@@ -13,6 +13,8 @@ use super::aiff;
 use super::id3v2_len;
 use super::source::{Src, io_error};
 use super::wav::{self, WavParse};
+#[cfg(feature = "adpcm")]
+use crate::adpcm::ima;
 use crate::track::{TrackDecoder, adts_format_of, adts_frame_count, adts_stream_header};
 use crate::{AudioBuffer, AudioError, AudioInfo, CodecId, CodecParams, Container, PcmFormat, Result, aac, ac3, mpa};
 use craft_media::{isobmff, matroska, ogg};
@@ -78,6 +80,8 @@ enum Packets<'a> {
     Raw { frames: Vec<(u64, u32, u32)>, src: Src<'a>, next: usize },
     /// Interleaved PCM in `start..start + frames * frame_bytes` (WAV, AIFF).
     Pcm { src: Src<'a>, start: u64, frames: u64, frame_bytes: u64, next_frame: u64 },
+    /// Independently decodable ADPCM blocks in `start..start + len` (IMA WAV).
+    Blocks { src: Src<'a>, start: u64, len: u64, block_align: u64, frames_per_block: u64, next_block: usize },
 }
 
 impl Packets<'_> {
@@ -113,6 +117,16 @@ impl Packets<'_> {
                 *next_frame += n;
                 // A truncated file holds fewer bytes than its header says: decode what is there.
                 Some(src.read_upto(at, usize::try_from(n * *frame_bytes).unwrap_or(0)).map(whole))
+            }
+            Packets::Blocks { src, start, len, block_align, next_block, .. } => {
+                let done = (*next_block as u64).saturating_mul(*block_align);
+                if done >= *len {
+                    return None;
+                }
+                let n = usize::try_from((*len - done).min(*block_align)).unwrap_or(0);
+                *next_block += 1;
+                // A truncated file holds fewer bytes than its header says: decode what is there.
+                Some(src.read_upto(*start + done, n).map(whole))
             }
             Packets::Mkv { demux, track, rate, pending, .. } => match pending.take() {
                 Some(p) => Some(Ok(p)),
@@ -176,6 +190,14 @@ impl Packets<'_> {
             Packets::Pcm { frames, next_frame, .. } => {
                 *next_frame = frame.min(*frames);
                 Ok(*next_frame)
+            }
+            Packets::Blocks { len, block_align, frames_per_block, next_block, .. } => {
+                let align = (*block_align).max(1);
+                let blocks = *len / align + u64::from(*len % align != 0);
+                let per = (*frames_per_block).max(1);
+                let i = (frame / per).min(blocks.saturating_sub(1));
+                *next_block = usize::try_from(i).unwrap_or(usize::MAX);
+                Ok(i.saturating_mul(per))
             }
             Packets::Mkv { demux, track, rate, first_ns, frames, pending, src } => {
                 let ns = i64::try_from(rescale(frame, u64::from(*rate), 1_000_000_000)).unwrap_or(i64::MAX).saturating_add(*first_ns);
@@ -341,10 +363,102 @@ fn ogg_error(e: ogg::Error) -> AudioError {
     }
 }
 
+/// The decoder behind a native track: usually a codec's stateful [`TrackDecoder`], but an IMA
+/// WAV block decoder has no state and needs only the file's block layout.
+enum NativeDecoder {
+    Track(TrackDecoder),
+    #[cfg(feature = "adpcm")]
+    ImaWav(ImaWavDecoder),
+}
+
+impl NativeDecoder {
+    fn decode(&mut self, packet: &[u8]) -> Result<AudioBuffer> {
+        match self {
+            NativeDecoder::Track(dec) => dec.decode(packet),
+            #[cfg(feature = "adpcm")]
+            NativeDecoder::ImaWav(dec) => dec.decode(packet),
+        }
+    }
+
+    fn conceal(&mut self, packet: Option<&[u8]>) -> Result<AudioBuffer> {
+        match self {
+            NativeDecoder::Track(dec) => dec.conceal(packet),
+            #[cfg(feature = "adpcm")]
+            NativeDecoder::ImaWav(dec) => dec.conceal(packet),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            NativeDecoder::Track(dec) => dec.reset(),
+            #[cfg(feature = "adpcm")]
+            NativeDecoder::ImaWav(dec) => dec.reset(),
+        }
+    }
+
+    fn preroll(&self) -> usize {
+        match self {
+            NativeDecoder::Track(dec) => dec.preroll(),
+            #[cfg(feature = "adpcm")]
+            NativeDecoder::ImaWav(_) => 0,
+        }
+    }
+
+    fn frames_per_packet(&self) -> Option<usize> {
+        match self {
+            NativeDecoder::Track(dec) => dec.frames_per_packet(),
+            #[cfg(feature = "adpcm")]
+            NativeDecoder::ImaWav(dec) => ima::samples_per_block(dec.block_align, dec.channels),
+        }
+    }
+}
+
+/// IMA ADPCM in WAV blocks. Each block begins with independent predictors, so packets decode
+/// independently and a seek can start exactly at a block boundary.
+#[cfg(feature = "adpcm")]
+struct ImaWavDecoder {
+    channels: usize,
+    block_align: usize,
+    sample_rate: u32,
+    last_frames: usize,
+}
+
+#[cfg(feature = "adpcm")]
+impl ImaWavDecoder {
+    fn new(info: &AudioInfo, block_align: usize) -> ImaWavDecoder {
+        ImaWavDecoder { channels: usize::from(info.channels), block_align, sample_rate: info.sample_rate, last_frames: 0 }
+    }
+
+    fn decode(&mut self, packet: &[u8]) -> Result<AudioBuffer> {
+        let samples = ima::decode(packet, self.channels, self.block_align).map_err(|e| AudioError::Malformed(e.to_string()))?;
+        let frames = samples.len() / self.channels;
+        let mut channels = crate::pcm::planar(self.channels, frames)?;
+        for frame in samples.chunks_exact(self.channels) {
+            for (dst, &sample) in channels.iter_mut().zip(frame) {
+                dst.push(f32::from(sample) / 32768.0);
+            }
+        }
+        if frames > 0 {
+            self.last_frames = frames;
+        }
+        Ok(AudioBuffer { sample_rate: self.sample_rate, channels })
+    }
+
+    fn conceal(&mut self, packet: Option<&[u8]>) -> Result<AudioBuffer> {
+        let frames =
+            packet.map(|p| wav::ima_wav_packet_frames(p.len(), self.block_align, self.channels)).filter(|&n| n > 0).unwrap_or(self.last_frames);
+        Ok(AudioBuffer { sample_rate: self.sample_rate, channels: crate::pcm::silence(self.channels, frames)? })
+    }
+
+    fn reset(&mut self) {
+        self.last_frames = 0;
+    }
+}
+
 /// A track the native path decodes: its packets, its decoder and its container timing.
 pub(crate) struct Native<'a> {
     packets: Packets<'a>,
-    dec: TrackDecoder,
+    dec: NativeDecoder,
     info: AudioInfo,
     /// Whether `info.frames` came from the container (else it is 0 until decoded).
     frames_known: bool,
@@ -527,6 +641,17 @@ fn after_id3(src: &Src<'_>) -> u64 {
     at
 }
 
+fn native_with_decoder<'a>(
+    packets: Packets<'a>,
+    dec: NativeDecoder,
+    info: AudioInfo,
+    frames_known: bool,
+    skip: u64,
+    limit: Option<u64>,
+) -> Native<'a> {
+    Native { packets, info, frames_known, dec, skip, limit, pos: 0, from: skip, errors: 0, decoded: false, seeked: false, unsupported: None }
+}
+
 /// A native track from its parts; `None` when [`TrackDecoder`] does not decode the codec (it is
 /// then left to symphonia).
 fn native<'a>(
@@ -539,30 +664,21 @@ fn native<'a>(
     frames: Option<u64>,
 ) -> Option<Native<'a>> {
     let lookahead: Vec<&[u8]> = lookahead.iter().map(Vec::as_slice).collect();
-    let dec = TrackDecoder::new(params, &lookahead).ok()?;
-    let mut info = AudioInfo::new(container, dec.codec(), dec.sample_format(), dec.sample_rate(), dec.layout(), frames.unwrap_or(0));
-    if dec.channels() == 0 || dec.sample_rate() == 0 {
+    let track_dec = TrackDecoder::new(params, &lookahead).ok()?;
+    let mut info =
+        AudioInfo::new(container, track_dec.codec(), track_dec.sample_format(), track_dec.sample_rate(), track_dec.layout(), frames.unwrap_or(0));
+    if track_dec.channels() == 0 || track_dec.sample_rate() == 0 {
         info.frames = 0;
     }
-    Some(Native {
-        packets,
-        info,
-        frames_known: frames.is_some() && dec.channels() > 0 && dec.sample_rate() > 0,
-        dec,
-        skip,
-        limit,
-        pos: 0,
-        from: skip,
-        errors: 0,
-        decoded: false,
-        seeked: false,
-        unsupported: None,
-    })
+    let frames_known = frames.is_some() && track_dec.channels() > 0 && track_dec.sample_rate() > 0;
+    Some(native_with_decoder(packets, NativeDecoder::Track(track_dec), info, frames_known, skip, limit))
 }
 
 fn open_wav<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
     let layout = match wav::parse(src) {
         Ok(WavParse::Native(l)) => l,
+        #[cfg(feature = "adpcm")]
+        Ok(WavParse::ImaAdpcm(l)) => return open_ima_wav(src, l),
         Ok(WavParse::Foreign { .. }) => return None,
         Err(e) => return Some(Err(e)),
     };
@@ -571,6 +687,25 @@ fn open_wav<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
         n.info.bwf = layout.info.bwf;
     }
     n
+}
+
+/// An IMA ADPCM WAV, block by block. `fact` (already in `layout.info.frames`) is the
+/// presentation length and trims the padding of the final coded block.
+#[cfg(feature = "adpcm")]
+fn open_ima_wav<'a>(src: &Src<'a>, layout: wav::WavAdpcmLayout) -> Option<Result<Native<'a>>> {
+    let channels = usize::from(layout.info.channels);
+    let per = ima::samples_per_block(layout.block_align, channels)?;
+    let packets = Packets::Blocks {
+        src: src.clone(),
+        start: layout.data_start,
+        len: layout.data_len,
+        block_align: layout.block_align as u64,
+        frames_per_block: per as u64,
+        next_block: 0,
+    };
+    let dec = NativeDecoder::ImaWav(ImaWavDecoder::new(&layout.info, layout.block_align));
+    let frames = layout.info.frames;
+    Some(Ok(native_with_decoder(packets, dec, layout.info, true, 0, Some(frames))))
 }
 
 fn open_aiff<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
