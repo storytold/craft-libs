@@ -261,6 +261,64 @@ fn a_reorder_of_nested_folders_bounds_descendant_row_visits() {
     assert_eq!(changes[1], PresetChange::Reordered(target));
 }
 
+/// Moving deep presets and unrelated folders checks selected ancestors once per path and preserves key order.
+#[trial]
+fn a_reorder_of_deep_presets_bounds_selected_ancestor_lookups() {
+    use craft_ui::patterns::presets::take_reorder_lookups;
+    const FOLDERS: usize = 256;
+    const PRESETS: usize = 256;
+    let mut groups = Vec::new();
+    for n in (0..FOLDERS).rev() {
+        let items: Vec<_> = if n == FOLDERS - 1 {
+            (1..=PRESETS).map(|id| serde_json::json!({ "id": id, "name": format!("P{id}"), "value": 0 })).collect()
+        } else {
+            Vec::new()
+        };
+        groups = vec![serde_json::json!({ "name": format!("Folder{n}"), "items": items, "groups": groups })];
+        if n == FOLDERS - 1 {
+            groups.push(serde_json::json!({ "name": "Sibling", "items": [], "groups": [] }));
+        }
+    }
+    groups.insert(0, serde_json::json!({ "name": "Target", "items": [], "groups": [] }));
+    groups.push(serde_json::json!({ "name": "Shallow", "items": [], "groups": [] }));
+    let saved = serde_json::json!({
+        "root": { "name": "", "items": [], "groups": groups },
+        "nesting": FOLDERS,
+        "next_id": PRESETS + 1
+    });
+    let mut lib: PresetLibrary<u32> = serde_json::from_value(saved).unwrap();
+    let root = GroupPath::root();
+    let target = root.child("Target");
+    let source = (0..FOLDERS).fold(root.clone(), |path, n| path.child(format!("Folder{n}")));
+    let sibling = source.parent().unwrap().child("Sibling");
+    let shallow = root.child("Shallow");
+    let moved: Vec<PresetId> = (1..=PRESETS).rev().map(|id| PresetId::new(id as u64)).collect();
+    let mut keys: Vec<Key> = moved.iter().map(|id| PresetKey::item(*id)).collect();
+    keys.extend([PresetKey::Group(sibling.clone()), PresetKey::Group(shallow.clone())]);
+    // Preset source paths and selected folder paths bound the total ancestor walk length.
+    let moved_path_names = PRESETS * source.depth() + sibling.depth() + shallow.depth();
+    let rows = lib.rows().len();
+    take_reorder_lookups();
+    let changes = lib.reorder_into(&keys, &target, usize::MAX).unwrap();
+    let lookups = take_reorder_lookups();
+    assert!(lookups <= 16 * (rows + moved_path_names), "{lookups} row visits and key comparisons for {} keys in {rows} rows", keys.len());
+    assert_eq!(item_ids(&lib, &target), moved);
+    assert!(item_ids(&lib, &source).is_empty());
+    assert!(lib.group(&sibling).is_none());
+    assert!(lib.group(&shallow).is_none());
+    assert_eq!(lib.rows().len(), rows);
+    assert_eq!(lib.group(&root).unwrap().groups.iter().map(|group| group.name.as_str()).collect::<Vec<_>>(), ["Target", "Folder0"]);
+    assert_eq!(lib.group(&target).unwrap().groups.iter().map(|group| group.name.as_str()).collect::<Vec<_>>(), ["Sibling", "Shallow"]);
+    assert_eq!(changes.len(), moved.len() + 3);
+    for (change, id) in changes.iter().zip(&moved) {
+        assert!(matches!(change, PresetChange::Moved { id: moved_id, to, .. } if moved_id == id && *to == target), "{change:?}");
+    }
+    for (change, from) in changes.iter().skip(moved.len()).zip([&sibling, &shallow]) {
+        assert!(matches!(change, PresetChange::GroupMoved { from: old, to, .. } if old == from && *to == target.child(from.name())), "{change:?}");
+    }
+    assert_eq!(changes.last(), Some(&PresetChange::Reordered(target)));
+}
+
 /// Moving one preset from each sibling folder keeps source lookups proportional to the rows.
 #[trial]
 fn a_reorder_from_many_folders_bounds_source_lookups() {

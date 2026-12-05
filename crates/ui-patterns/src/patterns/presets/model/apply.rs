@@ -42,7 +42,7 @@ pub(super) fn looked_up(_: usize) {}
 
 /// Returns and resets this thread's count of row visits and key comparisons in reorders and shared lookups.
 /// Counts instrumented row scans, equality checks in the sets of moved keys, and preset and folder visits while
-/// finding, checking and removing moved rows, adjusting the destination slot, and resolving groups.
+/// finding, checking and removing moved rows, adjusting the destination slot, resolving groups, and ancestor trie steps.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub fn take_reorder_lookups() -> usize {
@@ -164,11 +164,12 @@ struct NamedGroup<'a, T> {
 /// Requested folder names, sharing common prefixes through numbered nodes.
 struct NamePaths<'p> {
     nodes: Vec<HashMap<Compared<&'p str>, usize>>,
+    selected: Vec<bool>,
 }
 
 impl<'p> NamePaths<'p> {
     fn new() -> Self {
-        Self { nodes: vec![HashMap::new()] }
+        Self { nodes: vec![HashMap::new()], selected: vec![false] }
     }
 
     fn insert(&mut self, names: &'p [String]) {
@@ -178,6 +179,7 @@ impl<'p> NamePaths<'p> {
             let child = *self.nodes[node].entry(Compared(name.as_str())).or_insert(next);
             if child == next {
                 self.nodes.push(HashMap::new());
+                self.selected.push(false);
             }
             node = child;
         }
@@ -185,6 +187,23 @@ impl<'p> NamePaths<'p> {
 
     fn get(&self, names: &[String]) -> Option<usize> {
         names.iter().try_fold(0, |node, name| self.nodes[node].get(&Compared(name.as_str())).copied())
+    }
+
+    /// Walks exact names once, checking selected ancestors and optionally the path itself.
+    fn has_selected_ancestor(&self, names: &[String], include_self: bool) -> bool {
+        let end = names.len().saturating_sub(usize::from(!include_self));
+        let mut node = 0;
+        for name in &names[..end] {
+            looked_up(1);
+            let Some(&child) = self.nodes[node].get(&Compared(name.as_str())) else {
+                return false;
+            };
+            node = child;
+            if self.selected[node] {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -380,16 +399,16 @@ impl<T> PresetLibrary<T> {
         for key in items {
             if let PresetKey::Group(path) = key {
                 looked_up(1);
-                needed.get(path.names()).and_then(|node| groups_by_path.get(&node)).filter(|_| path.depth() > 0).ok_or(PresetError::NoGroup)?;
+                let node = needed.get(path.names()).ok_or(PresetError::NoGroup)?;
+                groups_by_path.get(&node).filter(|_| path.depth() > 0).ok_or(PresetError::NoGroup)?;
                 if named_paths.insert(Compared(path)) {
                     group_paths.push(path);
+                    needed.selected[node] = true;
                 }
             }
         }
         // A path is inside a moved group when one of its shorter prefixes is a moved group's path.
-        let moved_names: HashSet<Compared<&[String]>> = group_paths.iter().map(|g| Compared(g.names())).collect();
-        let top_paths: Vec<&GroupPath> =
-            group_paths.iter().copied().filter(|g| !(1..g.depth()).any(|n| moved_names.contains(&Compared(&g.names()[..n])))).collect();
+        let top_paths: Vec<&GroupPath> = group_paths.iter().copied().filter(|g| !needed.has_selected_ancestor(g.names(), false)).collect();
         let wanted: HashSet<Compared<PresetId>> = items
             .iter()
             .filter_map(|key| match key {
@@ -405,7 +424,7 @@ impl<T> PresetLibrary<T> {
             if let PresetKey::Item(id) = key {
                 let from = &homes_of.get(id).ok_or(PresetError::NoPreset)?.path;
                 // A preset goes with its group when the group or one of the groups holding it is moved.
-                let goes_with_group = (1..=from.depth()).any(|n| moved_names.contains(&Compared(&from.names()[..n])));
+                let goes_with_group = needed.has_selected_ancestor(from.names(), true);
                 if !goes_with_group && taken_ids.insert(Compared(*id)) {
                     preset_ids.push(*id);
                 }
