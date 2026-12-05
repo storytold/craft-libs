@@ -21,7 +21,7 @@ use super::SamplerReadout;
 pub(crate) mod stories;
 
 /// What a missing value shows.
-const DASH: &str = "–";
+const DASH: &str = "â€“";
 
 /// A block's two halves, equal in width.
 const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
@@ -51,9 +51,13 @@ craft_ui::words! {
         /// A protractor's second arm.
         length2: "info.length2" = "L2";
         /// A move's horizontal offset.
-        delta_x: "info.deltaX" = "ΔX";
+        delta_x: "info.deltaX" = "Î”X";
         /// A move's vertical offset.
-        delta_y: "info.deltaY" = "ΔY";
+        delta_y: "info.deltaY" = "Î”Y";
+        /// The group of a drag's start point, read by assistive technology.
+        drag_start: "info.dragStart" = "Drag start";
+        /// Said when a drag's start point appears or moves.
+        drag_start_at: template "info.dragStartAt" = "Drag start: X {x}, Y {y}";
         /// The document size template.
         document: template "info.document" = "Doc: {width} x {height}";
         /// The document memory sizes template, flattened first and with layers second.
@@ -119,6 +123,12 @@ pub enum InfoMeasure {
         /// The distance moved.
         length: Label,
     },
+    /// The point a drag started at, shown in place of the CMYK readout while the drag lasts.
+    #[non_exhaustive]
+    DragStart {
+        /// The start point's X and Y.
+        at: [Label; 2],
+    },
 }
 
 impl InfoMeasure {
@@ -135,6 +145,11 @@ impl InfoMeasure {
     /// A move's offsets, angle and distance.
     pub fn move_drag(delta: [impl Into<Label>; 2], angle: impl Into<Label>, length: impl Into<Label>) -> Self {
         InfoMeasure::Move { delta: delta.map(Into::into), angle: angle.into(), length: length.into() }
+    }
+
+    /// A drag's start point.
+    pub fn drag_start(at: [impl Into<Label>; 2]) -> Self {
+        InfoMeasure::DragStart { at: at.map(Into::into) }
     }
 }
 
@@ -231,7 +246,8 @@ impl InfoDocumentSizes {
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
 /// (in percent), the Ruler tool's measure (the angle A beside the length L, or a protractor's arms L1 and L2 stacked
 /// beside it), X/Y beside W/H, the document's dimensions or memory sizes, then a position block and a colour block per
-/// sampler; a dash for a missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// sampler; a dash for a missing value. A move's offsets or a drag's start point take the CMYK half's place, and the RGB
+/// half keeps its names without values; a new drag start is announced politely; `document: None` shows "No document" as a centred notice in place of the blocks.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -258,7 +274,12 @@ fn percent(value: Option<u8>) -> Option<Label> {
 /// A half of a block: its readouts as the fields of one form group, so the names carry their colons and share a
 /// column and the values line up.
 fn half(ui: &mut Ui, cells: &[Cell]) {
-    let _ = FieldGroup::new(Label::from("")).gap(Gap::Tight).show(ui, |ui, _| {
+    named_half(ui, Label::from(""), cells);
+}
+
+/// A half of a block whose group is named `group` for assistive technology.
+fn named_half(ui: &mut Ui, group: Label, cells: &[Cell]) {
+    let _ = FieldGroup::new(group).gap(Gap::Tight).show(ui, |ui, _| {
         for (name, value) in cells {
             let value = value.clone().unwrap_or_else(|| Label::from(DASH));
             let _ = Field::new(name.clone()).value(value.as_str()).show(ui, |ui, _| {
@@ -286,6 +307,39 @@ fn move_block(ui: &mut Ui, left: &[Cell], offsets: &[Cell], measure: &[Cell]) {
             }
         });
     });
+}
+
+/// The colour block during a drag that reports its start: RGB labels alone, and the start point beside its icon.
+fn drag_start_block(ui: &mut Ui, left: &[Cell], group: Label, start: &[Cell]) {
+    let labels: Vec<_> = left.iter().map(|(name, _)| (name.clone(), Some(Label::Empty))).collect();
+    let _ = Grid::new(&HALVES).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+        half(ui, &labels);
+        let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            Icon::new(IconId::new("target").into()).show(ui);
+            named_half(ui, group.clone(), start);
+        });
+    });
+}
+
+/// Announces a drag's start point once, politely, when it appears or moves; forgets it when the drag ends, so the next
+/// drag from the same point is announced again. A measuring run neither announces nor remembers.
+fn announce_drag_start(ui: &Ui, said: Option<String>) {
+    use craft_ui::contract::{Politeness, announce};
+    use craft_ui::runtime::measure;
+    use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
+
+    let ctx = ui.ctx();
+    if measure::active(ctx) {
+        return;
+    }
+    let key = SaveKey::named("color_ui.info.drag_start");
+    if run_value::<Option<String>>(ctx, &key) == said {
+        return;
+    }
+    if let Some(text) = &said {
+        announce(ctx, text.clone(), Politeness::Polite);
+    }
+    set_run_value(ctx, &key, said);
 }
 
 /// A block: two equal halves, which stay beside each other in a narrow panel.
@@ -361,10 +415,20 @@ impl<'a> InfoPanel<'a> {
                 let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
                 let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
                 let colors: Block = [rgb, cmyk];
+                let drag_start = match &readings.measure {
+                    Some(InfoMeasure::DragStart { at }) => Some(at),
+                    _ => None,
+                };
+                announce_drag_start(ui, drag_start.map(|at| words.drag_start_at.fill(&[("x", at[0].as_str()), ("y", at[1].as_str())])));
                 let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
                     let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
                     let measure = [(name(&words.angle), Some(angle.clone())), (name(&words.length), Some(length.clone()))];
                     move_block(ui, &colors[0], &offsets, &measure);
+                    Divider::horizontal().show(ui);
+                    Vec::new()
+                } else if let Some(at) = drag_start {
+                    let start = [(name(&words.x), Some(at[0].clone())), (name(&words.pos_y), Some(at[1].clone()))];
+                    drag_start_block(ui, &colors[0], words.drag_start.clone(), &start);
                     Divider::horizontal().show(ui);
                     Vec::new()
                 } else {
@@ -380,7 +444,7 @@ impl<'a> InfoPanel<'a> {
                             vec![(name(&words.length1), Some(first.clone())), (name(&words.length2), Some(second.clone()))],
                         ]);
                     }
-                    Some(InfoMeasure::Move { .. }) | None => {}
+                    Some(InfoMeasure::Move { .. } | InfoMeasure::DragStart { .. }) | None => {}
                 }
                 let (position, extent) = (readings.position.as_ref(), readings.extent.as_ref());
                 let axes = [(name(&words.x), name(&words.w)), (name(&words.pos_y), name(&words.h))];

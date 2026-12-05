@@ -1988,6 +1988,49 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     }
 }
 
+/// While a drag reports its start, the start point takes the CMYK half's place inside a group named for it, the RGB
+/// names stay without values, and the start is announced once; a new start shows and is announced again, and when the
+/// drag ends the colour values come back.
+#[trial]
+fn the_info_panel_shows_a_drags_start_in_place_of_cmyk_and_announces_it_once() {
+    use craft_color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings};
+
+    let measure = Rc::new(RefCell::new(Some(InfoMeasure::drag_start(["20", "21"]))));
+    let held = Rc::clone(&measure);
+    let mut fixture = Fixture::new(move |ui| {
+        let color = InfoColor::from_parts([10, 200, 30], [1, 22, 33, 44]);
+        let readings = InfoReadings::new().color(Some(color)).measure(held.borrow().clone()).document(Some([640, 480]));
+        let _ = InfoPanel::new("Info", &readings).show(ui);
+    });
+    let announced = |fixture: &Fixture| craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    let painted = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    fixture.room(COLOR_ROOM).settle();
+
+    let group = fixture.by_label("Drag start").expect("the start point is a group named for it").rect;
+    for value in ["20", "21"] {
+        assert!(group.contains_rect(run(&fixture, value)), "the start's {value} shows inside its group {group:?}");
+    }
+    assert!(run(&fixture, "R").right() < group.left(), "the start sits right of the RGB names");
+    assert!(["10", "200", "30", "1%", "44%"].iter().all(|value| !painted(&fixture, value)), "no colour values show during the drag");
+    assert!(!painted(&fixture, "C") && !painted(&fixture, "C:"), "the CMYK names give way to the start");
+    let said = announced(&fixture);
+    assert!(said.len() == 1 && said[0].contains("20") && said[0].contains("21"), "the start is announced once: {said:?}");
+    fixture.idle(3);
+    assert!(announced(&fixture).is_empty(), "an unchanged start is not announced again");
+
+    *measure.borrow_mut() = Some(InfoMeasure::drag_start(["35", "12"]));
+    fixture.settle();
+    assert!(painted(&fixture, "35") && painted(&fixture, "12") && !painted(&fixture, "21"), "the readout follows a new start");
+    let said = announced(&fixture);
+    assert!(said.len() == 1 && said[0].contains("35"), "a new start is announced: {said:?}");
+
+    *measure.borrow_mut() = None;
+    fixture.settle();
+    assert!(fixture.by_label("Drag start").is_none(), "the start's group goes with the drag");
+    assert!(painted(&fixture, "10") && painted(&fixture, "1%"), "the colour values come back after the drag");
+    assert!(announced(&fixture).is_empty(), "the drag's end says nothing");
+}
+
 /// A click on a harmony wheel's marker reports that marker, as the disc under it does.
 #[trial]
 fn a_click_on_a_harmony_wheel_marker_reports_it() {
