@@ -294,8 +294,8 @@ impl AgentLink {
         let (token, checked) = match self.checked_token.clone() {
             Some(token) => (token, None),
             None => {
-                let token = fresh_token(&token_file)?;
-                (token, token_stamp(&token_file))
+                let (token, stamp) = stamped(&token_file, || fresh_token(&token_file));
+                (token?, stamp)
             }
         };
         self.checked_token = Some(token.clone());
@@ -330,14 +330,15 @@ impl AgentLink {
             Ok(Some(_)) => Ok(()),
             Ok(None) => {
                 let token_file = running.dir.join(TOKEN_FILE);
-                let stamp = token_stamp(&token_file);
-                let verdict = match (&stamp, &self.token_verified) {
+                let found = token_stamp(&token_file);
+                let verdict = match (&found, &self.token_verified) {
                     (Some(found), Some(checked)) if found == checked => Ok(()),
                     _ => {
                         self.token_checks += 1;
-                        let verdict = check_token(&token_file, &running.token);
+                        let (verdict, stamp) = stamped(&token_file, || check_token(&token_file, &running.token));
                         // Only a file that passed is remembered: one refused is checked again, so fixing it is seen.
-                        self.token_verified = stamp.filter(|_| verdict.is_ok());
+                        // Recovery creates no file, so a stamp with nothing found before the check is not kept.
+                        self.token_verified = stamp.filter(|_| verdict.is_ok() && found.is_some());
                         verdict
                     }
                 };
@@ -418,6 +419,20 @@ fn token_stamp(path: &Path) -> Option<TokenStamp> {
     Some(TokenStamp { len: meta.len(), modified: meta.modified().ok(), permissions, bytes })
 }
 
+/// Runs `check` on the token file at `path` and returns its result with the file's stamp. The
+/// stamp is `None` when the file changed while the check ran (a mode widened from `0600` to
+/// `0644`, new contents), and on Unix when the stamp's mode is open to group or others, so the
+/// next recovery checks the file again. A file that `check` itself created has no stamp before the
+/// check, and its stamp is the one read after it.
+fn stamped<T>(path: &Path, check: impl FnOnce() -> T) -> (T, Option<TokenStamp>) {
+    let before = token_stamp(path);
+    let result = check();
+    let after = token_stamp(path).filter(|after| before.as_ref().is_none_or(|before| before == after));
+    #[cfg(unix)]
+    let after = after.filter(|after| after.permissions & 0o077 == 0);
+    (result, after)
+}
+
 /// Reads and checks `token_file` as a client reads it (a regular file of at most 4 KiB holding a
 /// valid token, open to its owner only) and compares the token with `expected`.
 fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
@@ -445,4 +460,43 @@ fn fresh_token(token_file: &Path) -> Result<String, LinkProblem> {
     log::warn!("{problem}; writing a new token file");
     std::fs::remove_file(token_file).map_err(|e| LinkProblem::TokenFile(format!("{}: {e}", token_file.display())))?;
     read()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    use super::*;
+
+    fn token_file() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::Builder::new().prefix("craft-agents-stamp-").tempdir().expect("a temp dir");
+        let path = dir.path().join(TOKEN_FILE);
+        std::fs::write(&path, "first\n").expect("token file");
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("owner only");
+        (dir, path)
+    }
+
+    #[trial]
+    fn a_file_unchanged_by_the_check_keeps_its_stamp() {
+        let (_dir, path) = token_file();
+        let ((), stamp) = stamped(&path, || ());
+        assert_eq!(stamp.expect("a stamp").bytes, b"first\n");
+    }
+
+    #[trial]
+    fn a_file_rewritten_during_the_check_has_no_stamp() {
+        let (_dir, path) = token_file();
+        let ((), stamp) = stamped(&path, || std::fs::write(&path, "second\n").expect("rewrite"));
+        assert_eq!(stamp, None, "the state the check read is not the state stamped");
+    }
+
+    #[cfg(unix)]
+    #[trial]
+    fn a_mode_widened_during_the_check_has_no_stamp() {
+        let (_dir, path) = token_file();
+        let widen = || std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("chmod");
+        let ((), stamp) = stamped(&path, widen);
+        assert_eq!(stamp, None, "a 0644 file is never remembered as checked");
+    }
 }

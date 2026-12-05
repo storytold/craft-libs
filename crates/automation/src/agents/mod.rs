@@ -38,7 +38,7 @@
 pub use craft_control::agents::{AgentSettings, WhenAppClosed, agents_allowed, folder};
 
 #[cfg(all(feature = "agents", feature = "ui", not(target_arch = "wasm32")))]
-mod link;
+pub(crate) mod link;
 #[cfg(all(feature = "agents", not(target_arch = "wasm32")))]
 pub use craft_control::agents::{
     AgentSwitch, CONNECTION_FILE, ConnectFn, Connection, Consent, ConsentFn, HeadlessFn, HeadlessFolders, LAUNCH_POLL, LAUNCH_TIMEOUT, LaunchFn,
