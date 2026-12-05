@@ -856,6 +856,12 @@ impl Board {
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
         let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
+        // A component whose chain does not pass through a modal root sits in the window behind the modal layer.
+        let behind_modal = from.modal_open
+            && !modal
+            && live
+            && flags.enabled
+            && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)));
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
@@ -873,6 +879,7 @@ impl Board {
             kind: def.map_or(CommandKind::Command, |def| def.kind.clone()),
             edit: self.registry.edit_of(&command.id).is_some(),
             command: Arc::new(command.clone()),
+            behind_modal,
             instance,
         };
         (resolved, key)
@@ -1566,6 +1573,7 @@ fn resolve_in(
         if gate.is_some_and(|(_, allowed)| !allowed) {
             resolved.enabled = false;
             resolved.refused = true;
+            resolved.behind_modal = false;
         }
         let view = board.view_gens(pass::current_viewport(ctx));
         let key = ResolveKey {

@@ -304,7 +304,11 @@ struct Placed {
 #[derive(Clone)]
 struct ResolvedAction {
     label: Label,
+    /// The action runs when pressed.
     enabled: bool,
+    /// The action's face shows enabled: `enabled`, or behind a modal under a clear backdrop, where the window stays as
+    /// it is (`ResolvedCommand::shows_enabled`).
+    shown: bool,
     hint: Option<Arc<str>>,
 }
 
@@ -430,15 +434,16 @@ impl<'a> Notice<'a> {
             .iter()
             .map(|action| match &action.command {
                 Some(command) => {
-                    cx.resolve_command(command.clone()).map_or(ResolvedAction { label: Label::Empty, enabled: false, hint: None }, |resolved| {
+                    cx.resolve_command(command.clone()).map_or(ResolvedAction { label: Label::Empty, enabled: false, shown: false, hint: None }, |resolved| {
                         ResolvedAction {
                             label: Label::from(resolved.label.clone()),
                             enabled: action.enabled && resolved.enabled,
+                            shown: action.enabled && resolved.shows_enabled(cx.env.get::<crate::style::ModalBackdrop>()),
                             hint: resolved.hint.clone(),
                         }
                     })
                 }
-                None => ResolvedAction { label: action.label.clone(), enabled: action.enabled, hint: None },
+                None => ResolvedAction { label: action.label.clone(), enabled: action.enabled, shown: action.enabled, hint: None },
             })
             .collect()
     }
@@ -970,9 +975,9 @@ impl Component for Notice<'_> {
         for (at, action) in placed.labels.iter().enumerate() {
             let part = ACTION.at(at as u64);
             if self.links() {
-                ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.enabled));
+                ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.shown));
             } else {
-                ui.face(part, self.button(at, action.label.clone()).enabled(action.enabled));
+                ui.face(part, self.button(at, action.label.clone()).enabled(action.shown));
             }
         }
         if placed.dismiss.is_some() {

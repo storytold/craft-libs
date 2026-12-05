@@ -42,6 +42,9 @@ pub struct Seen {
     pub active: Option<PartRef>,
     /// How many times `update` ran.
     pub updates: u32,
+    /// The resolved enabled state of the last `update`: the look the component paints, which the access tree cannot
+    /// show for a component behind a modal layer.
+    pub enabled: bool,
 }
 
 /// Records what the pipeline gave the component in `update`.
@@ -50,6 +53,7 @@ fn record<C: Component>(seen: &RefCell<Seen>, takes_cancel: bool, cx: &mut Cx<'_
     seen.updates += 1;
     seen.rect = cx.rect;
     seen.id = Some(cx.id);
+    seen.enabled = cx.resolved.enabled;
     let phase = cx.press().phase;
     if phase.is_press() {
         seen.press.push(phase);
@@ -61,7 +65,7 @@ fn record<C: Component>(seen: &RefCell<Seen>, takes_cancel: bool, cx: &mut Cx<'_
 
 impl Default for Seen {
     fn default() -> Self {
-        Seen { rect: Rect::NOTHING, id: None, press: Vec::new(), activations: 0, cancels: 0, active: None, updates: 0 }
+        Seen { rect: Rect::NOTHING, id: None, press: Vec::new(), activations: 0, cancels: 0, active: None, updates: 0, enabled: false }
     }
 }
 

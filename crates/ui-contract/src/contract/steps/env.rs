@@ -44,8 +44,11 @@ pub(crate) fn env(
         (Label::Empty, Some(command)) => Label::Shared(command.label.clone()),
         (label, _) => label.resolved(&env.words),
     };
+    // Under a clear backdrop the window behind a modal shows as it is: a control the modal rule alone refuses there
+    // keeps its enabled look. The layer takes its presses, and its bound command still does not fire (`Resolved`).
+    let as_is = |command: &ResolvedCommand| !command.enabled && command.shows_enabled(env.get::<crate::style::ModalBackdrop>());
     EnvStep {
-        enabled: common.enabled.unwrap_or(true) && env.enabled && command.as_deref().is_none_or(command_enabled),
+        enabled: common.enabled.unwrap_or(true) && env.enabled && command.as_deref().is_none_or(|command| command_enabled(command) || as_is(command)),
         read_only: common.read_only == Some(true) || env.read_only,
         size: common.size.unwrap_or(env.size),
         glyphs: common.glyphs.unwrap_or(env.glyphs),
