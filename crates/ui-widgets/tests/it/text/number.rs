@@ -141,6 +141,46 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
 }
 
+/// A host that keeps an f32 fraction and binds it as a percent hands the field 50.99999904632568 for 51%. The arrows
+/// treat that as 51, so each one moves a whole step after the value goes back through f32.
+#[trial]
+fn arrows_step_a_percent_that_round_trips_through_f32() {
+    let fraction = std::rc::Rc::new(Cell::new(0.51_f32));
+    let host = std::rc::Rc::clone(&fraction);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut percent = Some(f64::from(host.get()) * 100.0);
+        NumberField::new("Opacity", Bind::bound(&mut percent)).range(0.0..=100.0).step(1.0).id_salt("opacity").show(ui);
+        if let Some(percent) = percent {
+            host.set((percent / 100.0) as f32);
+        }
+    });
+    fixture.settle();
+    let target = fixture.by_label("Opacity").expect("the percent field");
+    fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.52, "up from 51% goes to 52%");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.53, "up again goes to 53%");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.5, "down three times goes to 50%");
+    fraction.set(0.49);
+    fixture.settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fraction.get(), 0.48, "down from 49%, stored a hair above it, goes to 48%");
+}
+
+/// A large f64 value a quarter of a step off the grid still goes to the next multiple in the direction of the move.
+#[trial]
+fn arrows_step_a_large_value_off_the_grid_to_the_next_multiple() {
+    let mut rig = Rig::new(10_000_000.25, None);
+    rig.focus();
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(10_000_000.0), "down from a quarter past a multiple goes to that multiple");
+    let mut rig = Rig::new(9_999_999.75, None);
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(10_000_000.0), "up from a quarter below a multiple goes to that multiple");
+}
+
 /// A drag on a field that is not in edit scrubs it; once a click has put it in edit, a drag is the text's.
 #[trial]
 fn a_drag_scrubs_a_field_not_in_edit_and_is_the_text_s_in_edit() {

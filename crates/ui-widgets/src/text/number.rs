@@ -124,7 +124,8 @@ const BLANK: &str = "\u{2014}";
 
 /// The decimals a field writes when neither a codec nor a unit kind says.
 const DEFAULT_DECIMALS: usize = 3;
-/// How far a value may sit off a multiple of the step and still count as on it.
+/// How far a value may sit off a multiple of the step and still count as on it, in steps, at the least: the stepper
+/// also allows an f32 rounding of the value.
 const ON_GRID: f64 = 1e-9;
 
 /// Whether the value is a number that is not finite; the field shows the dash for it, as for a mixed value.

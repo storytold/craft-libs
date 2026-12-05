@@ -23,6 +23,11 @@ impl<'a> NumberStepper<'a> {
     }
 }
 
+/// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A
+/// value farther off is off the grid at any size, so an f64 value a quarter of a step off a large multiple still goes to
+/// the next multiple in the direction of the move.
+const F32_OFF_GRID: f64 = 0.01;
+
 /// The range and step values are held to.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Rule {
@@ -54,13 +59,16 @@ impl Rule {
     }
 
     /// The value `notches` steps of `scale` times the step from `from`: a value off the grid of that size first goes
-    /// to the next multiple in the direction of the move (by 1, 5.1 goes up to 6 and down to 5).
+    /// to the next multiple in the direction of the move (by 1, 5.1 goes up to 6 and down to 5). A value within an f32
+    /// rounding of a multiple, up to `F32_OFF_GRID` of a step, is on it: a host that keeps 0.51 in an f32 and shows it
+    /// as a percent passes 50.99999904632568, which steps from 51.
     pub(super) fn stepped(&self, from: f64, notches: i32, scale: f64) -> f64 {
         let size = self.step * scale;
         let at = from / size;
         let nearest = at.round();
         let n = f64::from(notches);
-        let multiple = if (at - nearest).abs() < ON_GRID {
+        let on_grid = (at.abs() * f64::from(f32::EPSILON)).clamp(ON_GRID, F32_OFF_GRID);
+        let multiple = if (at - nearest).abs() < on_grid {
             nearest + n
         } else if notches > 0 {
             at.ceil() + n - 1.0
