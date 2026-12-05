@@ -905,11 +905,12 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         picker.picked_style = style.map(str::to_owned);
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query
-        // the press held, over the family the field already shows, goes back to the field's text.
+        // the press held ends, so the field shows the picked family's name.
         if cx.value().map(String::as_str) != Some(family) {
             cx.propose(family.to_owned());
             cx.commit();
-        } else if drafting {
+        }
+        if drafting {
             cx.set_draft(None);
         }
         popup.close(cx);
