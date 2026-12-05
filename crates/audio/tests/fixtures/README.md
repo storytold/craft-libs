@@ -25,3 +25,12 @@ Made here with ffmpeg 9.0.2 (`-bitexact -map_metadata -1` added to `$F`):
 `silence.mp1` has no ffmpeg encoder. It is four hand-built MPEG-1 Layer I frames (mono, 32 kHz,
 32 kbit/s, 48 bytes each: header `FF FF 18 C0`, all subband allocations zero), which decode to
 silence.
+
+`speech-guitar.flac` is the reference clip for the FLAC encoder's size checks
+(`src/write/flac/encoder.rs`): two seconds of speech over a plucked guitar, 44.1 kHz 16-bit
+stereo. No recording or third-party audio went into it: `speech-guitar.py` synthesises it (a
+formant voice, a Karplus-Strong guitar, a small reverberator and a faint noise floor, from a fixed
+seed), and the reference `flac` tool (1.5.0) compressed it:
+
+    python3 speech-guitar.py 16 speech-guitar.wav
+    flac -8 --no-padding --no-seektable -f -o speech-guitar.flac speech-guitar.wav
