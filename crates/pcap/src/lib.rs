@@ -1208,12 +1208,30 @@ fn http_method(method: &str) -> bool {
 }
 
 /// Remove `user:password@` from an absolute request target.
+///
+/// Only an absolute-form target (`scheme "://" authority ...`, RFC 9112 3.2.1)
+/// has an authority component that can carry userinfo. Origin-form, authority-form
+/// and asterisk-form targets must be reported byte-for-byte, even if a `"://"`
+/// happens to appear in a path or query.
 pub fn strip_userinfo(target: &str) -> String {
-    if let Some((scheme, rest)) = target.split_once("://") {
-        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        if let Some(at) = rest.get(..auth_end).and_then(|a| a.rfind('@')) {
-            return format!("{scheme}://{}", rest.get(at + 1..).unwrap_or(""));
-        }
+    // Only treat a `"://"` as a scheme separator when it follows a valid scheme
+    // at the very beginning of the target. A valid scheme starts with an ASCII
+    // letter and contains only scheme characters, so an origin-form target such
+    // as `/redir?url=http://user:pw@example.com/x` is never mistaken for one.
+    let scheme_end = match target.find("://") {
+        Some(pos) if pos > 0 => pos,
+        _ => return target.to_string(),
+    };
+    let scheme = target.get(..scheme_end).unwrap_or("");
+    if !scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+    {
+        return target.to_string();
+    }
+    let rest = target.get(scheme_end + 3..).unwrap_or("");
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if let Some(at) = rest.get(..auth_end).and_then(|a| a.rfind('@')) {
+        return format!("{scheme}://{}", rest.get(at + 1..).unwrap_or(""));
     }
     target.to_string()
 }
