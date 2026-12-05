@@ -128,11 +128,18 @@ pub struct Row {
     common: Common,
     seen: Option<&'static Cell<Rect>>,
     scroll_owner: Option<&'static Cell<Option<Id>>>,
+    text: Option<&'static str>,
 }
 
 impl Row {
     pub fn new() -> Self {
-        Row { common: Common::new(), seen: None, scroll_owner: None }
+        Row { common: Common::new(), seen: None, scroll_owner: None, text: None }
+    }
+
+    /// The row paints `text`.
+    pub fn text(mut self, text: &'static str) -> Self {
+        self.text = Some(text);
+        self
     }
 
     pub fn record_scroll_owner(mut self, owner: &'static Cell<Option<Id>>) -> Self {
@@ -156,6 +163,12 @@ impl Component for Row {
         }
         if let Some(owner) = self.scroll_owner {
             owner.set(craft_ui::testing::layout::scroll_owner(&cx.env));
+        }
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(text) = self.text {
+            ui.draw().text(cx.content_rect, &craft_ui::primitives::TextRun::new(text));
         }
     }
 
@@ -208,6 +221,12 @@ impl<'a> List<'a> {
 
     pub fn reorder(mut self) -> Self {
         self.items = self.items.reorder(craft_ui::contract::ReorderRule::new());
+        self
+    }
+
+    /// What a row drag shows while it runs.
+    pub fn drag_preview(mut self, preview: craft_ui::contract::RowPreview) -> Self {
+        self.items = self.items.drag_preview(preview);
         self
     }
 
