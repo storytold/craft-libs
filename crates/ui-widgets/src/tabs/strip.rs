@@ -586,7 +586,7 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     report: Arc<Mutex<Report>>,
     /// Each tab's key and name, as the source listed them this pass.
     texts: RefCell<Vec<(K, String)>>,
-    /// The listed keys that cannot take the lead this pass: disabled tabs, section headers, and section stops.
+    /// The listed keys that cannot take the lead this pass: disabled tabs and section headers.
     no_lead: RefCell<Vec<K>>,
     more: Option<Rect>,
     picked: Option<K>,
@@ -710,7 +710,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     }
 
     /// When the host shows another tab or the overflow menu picks the shown tab, the keyboard moves to that tab once the
-    /// source lists it as an enabled tab rather than a section header or section stop: Space or Enter on the strip then
+    /// source lists it as an enabled tab rather than a section header: Space or Enter on the strip then
     /// keeps that tab shown, and the accessibility focus is on it. A shown key that cannot take the lead is followed again
     /// when it can take the lead. The arrows still move the keyboard alone.
     fn follow_shown(&mut self, cx: &mut Cx<'_, Self>) {
@@ -1101,7 +1101,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         *self.texts.borrow_mut() = (0..count)
             .map(|at| {
                 let key = source.key(at);
-                if !source.enabled(at) || source.is_section(at) || source.section_stop(at) {
+                if !source.enabled(at) || source.is_section(at) {
                     no_lead.push(key.clone());
                 }
                 (key, source.text(at).map(|text| text.into_owned()).unwrap_or_default())
