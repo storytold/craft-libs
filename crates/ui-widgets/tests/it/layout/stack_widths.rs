@@ -178,6 +178,7 @@ fn a_stack_with_a_width_role_shown_at_a_wide_rect_puts_its_footer_below_its_wrap
 fn a_filled_stack_in_a_stack_that_scrolls_along_x_is_as_tall_as_its_row() {
     let (stack, first, last) = wrapping_in_filled(true);
     let dump = format!("stack {stack:?}, first {first:?}, last {last:?}");
+    assert!((last.top() - first.top()).abs() < 0.5, "the row stays on one line: {dump}");
     assert!(last.bottom() <= stack.bottom() + 0.5, "the stack holds the last line: {dump}");
     assert!(stack.bottom() - last.bottom() < 2.0 * first.height(), "the stack is no taller than the lines its row takes: {dump}");
 }
