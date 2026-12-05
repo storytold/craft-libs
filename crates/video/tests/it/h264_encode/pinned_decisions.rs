@@ -57,14 +57,15 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// direct predictions. The Quality case has changed again with B_8x8 macroblocks, and all but the Speed one with the
 /// default adaptive quantisation strength going from 0.6 to 0.15, and the High ones again with rate-distortion decisions
 /// weighing bits at 0.7 of the lambda, and again with the inter transform size chosen by rate-distortion cost; the
-/// Quality one again with P partitions chosen by rate-distortion cost.
+/// Quality one again with P partitions chosen by rate-distortion cost, and the one-pass VBR and CBR ones with one-pass
+/// rate control spending ahead what the frames in its lookahead are expected to leave unspent.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
         ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x5d5d_db12_293e_d22fu64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x014e_e89f_e805_b576),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xb65b_eb13_90bc_38f0),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x7e91_26a3_8591_55de),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x65e7_805f_6d3c_b263),
     ];
     let got: Vec<u64> = cases.iter().map(|(_, c, _)| slices_hash(c.clone(), 20)).collect();
     for ((name, _, _), got) in cases.iter().zip(&got) {
@@ -82,14 +83,15 @@ fn coded_slices_are_pinned() {
 /// the Balanced and Quality ones again, B_8x8 macroblocks the Quality one again, and the default adaptive quantisation
 /// strength going from 0.6 to 0.15 all but the Speed one, and rate-distortion decisions weighing bits at 0.7 of the
 /// lambda and the inter transform size chosen by rate-distortion cost the High ones again, and P partitions chosen by
-/// rate-distortion cost the Quality one again.
+/// rate-distortion cost the Quality one again, and one-pass rate control spending ahead what the frames in its
+/// lookahead are expected to leave unspent the VBR and CBR ones again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
         ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x8280_674e_5059_3ed2u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xd345_5dba_9823_25f2),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xdd52_8046_4078_63c3),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x371f_6e91_f10e_01ac),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xc947_0160_c2b4_ba8b),
     ];
     let got: Vec<u64> = cases
         .iter()

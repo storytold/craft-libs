@@ -556,6 +556,10 @@ struct Core<P> {
     /// last reference frame planned (display number and low-resolution picture), and the display number of the last
     /// frame decided to be an IDR.
     la_open: usize,
+    /// The summed [`ratecontrol::rate_term`]s of the complexities against the frame before (`Complexity::inter`), and
+    /// the count, of every frame that entered the lookahead: one-pass rate control compares the frames in it with the
+    /// frames before them.
+    seen_terms: (f64, f64),
     la_last_ref: Option<RefOf>,
     decided_idr: u64,
     /// Strength of the macroblock tree's quantiser offsets (0 = off).
@@ -873,6 +877,7 @@ impl<P: Pixel> Core<P> {
             lookahead: VecDeque::new(),
             la_depth,
             la_open: 0,
+            seen_terms: (0.0, 0.0),
             la_last_ref: None,
             decided_idr: 0,
             tree_strength,
@@ -1072,6 +1077,8 @@ impl<P: Pixel> Core<P> {
     /// [`Self::process`] codes by). With the macroblock tree on, the frames of a completed group are analysed for
     /// how their blocks are predicted.
     fn plan_ahead(&mut self, mut input: Input<P>) {
+        self.seen_terms.0 += ratecontrol::rate_term(input.cplx.inter as f64);
+        self.seen_terms.1 += 1.0;
         if input.idr {
             self.close_group();
             input.kind = Some(SliceType::I);
@@ -1559,6 +1566,8 @@ impl<P: Pixel> Core<P> {
             SliceType::I => input.cplx.intra,
             _ => inter,
         } as f64;
+        let ahead = self.lookahead.iter().fold((0.0, 0.0), |(s, n), i| (s + ratecontrol::rate_term(i.cplx.inter as f64), n + 1.0));
+        self.rc.set_lookahead((self.seen_terms.0 - ahead.0, self.seen_terms.1 - ahead.1), ahead);
         let qpf = self.rc.frame_qp(st, input.bref, input.cplx.intra as f64, inter as f64, self.coded_count as usize + queued, input.boost);
         // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
         let qpy = qpf.round().clamp(f64::from(-self.depth.qp_offset), 51.0) as i32;

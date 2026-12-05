@@ -61,7 +61,19 @@ const ABR_B_FACTOR: f64 = 1.1;
 
 /// A B-frame whose inter complexity is below this share of its intra complexity nearly repeats one of its references.
 const NEAR_REPEAT: f64 = 0.1;
+
 const FIRST_PASS_STEP: f64 = 2.0;
+
+/// How many times what the frames in the lookahead are expected to leave unspent one-pass rate control spends ahead of
+/// them (see [`RateControl::set_lookahead`]). On 1080p (busy, then calm) at 8 Mbit/s, 1 measured 0.26 dB and 0.6 VMAF
+/// more than none, 2 a further 0.13 dB, but at 25 Mbit/s 0.35 VMAF less than none (1: 0.12 less), and with pictures
+/// shown twice 0.1 dB less: the calm frames at the end of a clip pay back what was spent ahead of them.
+const LOOKAHEAD_CREDIT: f64 = 1.0;
+
+/// The term a frame's size follows at a given rate factor: its complexity to the power [`QCOMP`].
+pub fn rate_term(cplx: f64) -> f64 {
+    cplx.max(1.0).powf(QCOMP)
+}
 
 /// The rate model's coefficients (bits ≈ coef · cplx / qscale) per frame type before a frame of the type is coded,
 /// and the proportions kept between them while a type is unobserved. Measured on natural 1080p footage and
@@ -317,6 +329,9 @@ pub struct RateControl {
     bref_peq: Option<f64>,
     /// The qscale of each frame type relative to a P frame's.
     tf: TypeFactors,
+    /// 1-pass ABR: how many frames' budgets may be spent ahead of an even spread for what the frames in the lookahead
+    /// are expected to leave unspent (negative: to take beyond their budgets); see [`Self::set_lookahead`].
+    credit: f64,
 }
 
 impl RateControl {
@@ -355,6 +370,7 @@ impl RateControl {
             refs_n: 0,
             bref_peq: None,
             tf,
+            credit: 0.0,
         }
     }
 
@@ -488,7 +504,9 @@ impl RateControl {
                 // budgets and the inter frames after it pay that back over its GOP (at most a second), and a P frame
                 // takes more than the B-frames coded after it. Against an even spread, the I frame's share read as
                 // overspending and starved the frames right after it, and the P frame's did the same to its B-frames.
-                let expected = bpf * (self.frames as f64 + self.lead(t));
+                // A first pass codes segments at one quantiser and measures what the content costs: it takes no credit.
+                let credit = if self.first_pass { 0.0 } else { self.credit };
+                let expected = bpf * (self.frames as f64 + self.lead(t) + credit);
                 let overflow = (1.0 + (self.total_bits - expected) / abr_buffer).clamp(0.5, 2.0);
                 rf *= overflow;
                 if !self.first_pass {
@@ -556,6 +574,25 @@ impl RateControl {
         }
         self.last_q = qp;
         qp
+    }
+
+    /// Before a one-pass frame is planned: the summed [`rate_term`]s and the count of the frames before the lookahead
+    /// (`past`: coded or being coded) and of the frames in it (`ahead`), each by its complexity against the frame shown
+    /// before it.
+    ///
+    /// At the rate factor the frames so far were coded at, a frame's size follows its term, so the frames in the
+    /// lookahead are expected to leave unspent `1 - ahead mean / past mean` of their budgets. [`LOOKAHEAD_CREDIT`] times
+    /// that is spent ahead of them (or, when they are busier, kept back for them): a clip that turns from busy to
+    /// calm codes the end of its busy part finer, instead of the calm part, where the bits buy less, at a quantiser
+    /// far below.
+    pub fn set_lookahead(&mut self, past: (f64, f64), ahead: (f64, f64)) {
+        let min_past = (self.fps * 0.5).max(4.0);
+        self.credit = if ahead.1 >= 1.0 && past.1 >= min_past && past.0 > 0.0 && ahead.0 > 0.0 {
+            let ratio = (ahead.0 / ahead.1) / (past.0 / past.1);
+            LOOKAHEAD_CREDIT * ahead.1 * (1.0 - ratio).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
     }
 
     /// Update after coding a frame with actual `bits`; `boost` as in [`Self::frame_qp`].
@@ -643,6 +680,40 @@ impl RateControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The QP a one-pass VBR plans for a P frame after a second of like I, P and B frames coded at their budgets, with
+    /// the lookahead's frames `ahead` times as complex (against the frame before them) as those.
+    fn p_qp_with_lookahead(ahead: f64) -> f64 {
+        let fps = 24.0;
+        let mut rc = RateControl::new(RcKind::Abr { kbps: 8_000 }, fps, Some(11_000), Some(22_000), 24, 2, TypeFactors::new(true));
+        let budget = 8_000_000.0 / fps;
+        let past_term = rate_term(1e6);
+        for n in 0..24usize {
+            let t = match n % 3 {
+                _ if n == 0 => SliceType::I,
+                1 => SliceType::P,
+                _ => SliceType::B,
+            };
+            rc.set_lookahead((past_term * n as f64, n as f64), (past_term * 24.0, 24.0));
+            let qp = rc.frame_qp(t, false, 2e6, 1e6, n, 1.0);
+            let bits = match t {
+                SliceType::I => 4.0 * budget,
+                SliceType::P => 1.5 * budget,
+                SliceType::B => 0.6 * budget,
+            };
+            rc.update(t, false, qp, 1e6, bits as u64, 1.0);
+        }
+        rc.set_lookahead((past_term * 24.0, 24.0), (rate_term(1e6 * ahead) * 24.0, 24.0));
+        rc.frame_qp(SliceType::P, false, 2e6, 1e6, 24, 1.0)
+    }
+
+    /// One pass codes a frame finer when calmer frames are coming (the bits they leave are spent ahead of them) and
+    /// coarser when busier ones are, than when the frames ahead are like the frames before.
+    #[test]
+    fn one_pass_spends_ahead_of_calm_frames_and_saves_for_busy_ones() {
+        let (calm, like, busy) = (p_qp_with_lookahead(0.3), p_qp_with_lookahead(1.0), p_qp_with_lookahead(3.0));
+        assert!(calm < like - 0.5 && busy > like + 0.5, "QP {calm:.2} with calm frames ahead, {like:.2} with like ones, {busy:.2} with busy ones");
+    }
 
     #[test]
     fn two_pass_plan_caches_inclusive_suffixes() {
