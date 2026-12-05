@@ -697,8 +697,14 @@ impl Component for PaintChip<'_> {
         }
         let popup = cx.popup("picker");
         let open = popup.is_open(cx);
-        if !open || activation.is_some() {
-            cx.memory::<LastPickerColor>().0 = None;
+        let solid = match cx.value() {
+            Some(Paint::Solid(color)) => Some(*color),
+            _ => None,
+        };
+        let last = &mut cx.memory::<LastPickerColor>().0;
+        // A paint of another colour ends the saved value, so it does not come back when that colour does.
+        if !open || activation.is_some() || last.is_some_and(|last| Some(last.color) != solid) {
+            *last = None;
         }
         if activation.is_some() {
             if open {

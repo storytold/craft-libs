@@ -67,9 +67,16 @@ fn a_solid_paint_drag_survives_srgb_host_echoes() {
     let color = Rc::new(Cell::new(Srgba::BLACK));
     let updates = Rc::new(Cell::new(0));
     let (host, seen) = (Rc::clone(&color), Rc::clone(&updates));
+    let (committed, canceled) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (commit_seen, cancel_seen) = (Rc::clone(&committed), Rc::clone(&canceled));
     let mut fixture = Fixture::new(move |ui| {
         let out = PaintChip::new("Fill", Bind::given(Paint::Solid(host.get())), Srgba::BLACK).show(ui);
         for event in &out.edit.events {
+            match event {
+                EditEvent::Commit { .. } => commit_seen.set(true),
+                EditEvent::Cancel { reason, .. } => cancel_seen.set(Some(*reason)),
+                _ => {}
+            }
             if let Some(Paint::Solid(next)) = event.landed()
                 && *next != host.get()
             {
@@ -89,6 +96,8 @@ fn a_solid_paint_drag_survives_srgb_host_echoes() {
     fixture.drag_at_pausing(start, area.size() * 0.6, |_| {
         assert!(updates.get() > 1, "the host received multiple colour changes before release");
     });
+    assert_eq!(canceled.get(), None, "the drag is not canceled");
+    assert!(committed.get(), "the drag reaches its commit");
 }
 
 /// Three swatch chips a tight gap apart fit across a one-column tool rail's cell, `size.rail.button` less a tight gap.
