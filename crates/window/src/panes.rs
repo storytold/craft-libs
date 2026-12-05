@@ -88,6 +88,14 @@ struct Shared {
     keyboard: Owner,
     /// The first and last widget of the window's own Tab order at its last pass.
     window_tab: Option<(Id, Id)>,
+    /// The window's focused widget at its last pass.
+    window_focus: Option<Id>,
+    /// A focus change for the window, applied in its next pass: its memory belongs to another viewport here.
+    pending_focus: Option<Id>,
+    /// Whether the window's focus is to be surrendered in its next pass.
+    pending_surrender: bool,
+    /// The viewport whose panes these are.
+    viewport: ViewportId,
     /// The nodes egui would focus, in the merged tree of the last pass.
     focusable: HashSet<NodeId>,
 }
@@ -105,8 +113,8 @@ struct PaneOutput {
 }
 
 impl Slot {
-    fn to_pane(&self, window: &Context, pos: Pos2) -> Pos2 {
-        let window_ppp = window.native_pixels_per_point().unwrap_or(1.0) * window.zoom_factor();
+    fn to_pane(&self, window: &Context, pos: Pos2, native: f32) -> Pos2 {
+        let window_ppp = native * window.zoom_factor();
         Pos2::ZERO + (pos - self.origin) * window_ppp / self.ppp
     }
 
@@ -118,10 +126,10 @@ impl Slot {
 
 impl Shared {
     /// Who takes the pointer at `pos` (window points): the topmost pane that wants it, else the window.
-    fn under(&self, window: &Context, pos: Pos2) -> Owner {
+    fn under(&self, window: &Context, pos: Pos2, native: f32) -> Owner {
         (0..self.slots.len())
             .rev()
-            .find(|&i| self.slots[i].alive && self.slots[i].wants(self.slots[i].to_pane(window, pos)))
+            .find(|&i| self.slots[i].alive && self.slots[i].wants(self.slots[i].to_pane(window, pos, native)))
             .map_or(Owner::Window, Owner::Pane)
     }
 
@@ -155,9 +163,19 @@ impl Shared {
 
     /// Gives keyboard focus to `to`, on the first or last widget of its Tab order.
     fn move_focus(&mut self, window: &Context, to: Owner, first: bool) {
-        surrender(&self.ctx(window, self.keyboard));
+        // The window's memory is not current while another viewport's input is handled: ask for the change there.
+        if self.keyboard == Owner::Window {
+            self.pending_surrender = true;
+        } else {
+            surrender(&self.ctx(window, self.keyboard));
+        }
         if let Some((a, b)) = self.tab_ends(to) {
-            self.ctx(window, to).memory_mut(|m| m.request_focus(if first { a } else { b }));
+            let focus = if first { a } else { b };
+            if to == Owner::Window {
+                self.pending_focus = Some(focus);
+            } else {
+                self.ctx(window, to).memory_mut(|m| m.request_focus(focus));
+            }
         }
         self.keyboard = to;
     }
@@ -165,7 +183,11 @@ impl Shared {
     /// Where a Tab press goes: `None` when it moves focus to another context.
     fn tab(&mut self, window: &Context, back: bool) -> Option<Owner> {
         let here = self.keyboard;
-        let focused = self.ctx(window, here).memory(|m| m.focused());
+        let focused = if here == Owner::Window && self.viewport != ViewportId::ROOT {
+            self.window_focus
+        } else {
+            self.ctx(window, here).memory(|m| m.focused())
+        };
         let at_end = match self.tab_ends(here) {
             None => true,
             Some((first, last)) => focused.is_some() && focused == Some(if back { first } else { last }),
@@ -298,6 +320,21 @@ impl Pane {
         if self.ctx.zoom_factor() != zoom {
             self.ctx.options_mut(|o| o.zoom_factor = zoom);
         }
+        let (surrender_window, focus_window) = {
+            let mut shared = lock(&self.shared);
+            shared.viewport = window.viewport_id();
+            (std::mem::take(&mut shared.pending_surrender), shared.pending_focus.take())
+        };
+        if surrender_window || focus_window.is_some() {
+            window.memory_mut(|m| {
+                if surrender_window && let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+                if let Some(id) = focus_window {
+                    m.request_focus(id);
+                }
+            });
+        }
         let out = self.ctx.run_ui(raw, |ui| add_contents(ui));
         let tab = self.ctx.memory(|m| tab_ends(m.focus_candidates()));
         let mut shared = lock(&self.shared);
@@ -425,15 +462,35 @@ impl egui::plugin::Plugin for Plugin {
         "craft-window panes"
     }
 
+    /// The window's focus, read in the child viewport's own pass: by the output hook egui has left it and
+    /// restored the parent's memory.
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx();
+        let viewport = ctx.viewport_id();
+        if viewport == ViewportId::ROOT {
+            return;
+        }
+        let Some(shared) = shared_of(ctx, viewport) else { return };
+        let mut shared = lock(&shared);
+        shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
+        shared.window_focus = ctx.memory(|m| m.focused());
+    }
+
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         self.passes.push(input.viewport_id);
         let Some(shared) = shared_of(ctx, input.viewport_id) else { return };
         let mut shared = lock(&shared);
+        // The viewport's own scale: a child viewport may sit on a monitor of another scale than its parent.
+        let native = input
+            .viewports
+            .get(&input.viewport_id)
+            .and_then(|v| v.native_pixels_per_point)
+            .unwrap_or_else(|| ctx.native_pixels_per_point().unwrap_or(1.0));
         let mut window_events = Vec::with_capacity(input.events.len());
         for event in input.events.drain(..) {
             let to = match &event {
                 Event::PointerMoved(pos) => {
-                    let to = shared.capture.unwrap_or_else(|| shared.under(ctx, *pos));
+                    let to = shared.capture.unwrap_or_else(|| shared.under(ctx, *pos, native));
                     let from = shared.hover;
                     if to != from {
                         shared.send(from, Event::PointerGone, &mut window_events);
@@ -443,7 +500,7 @@ impl egui::plugin::Plugin for Plugin {
                 }
                 Event::PointerButton { pos, pressed, .. } => {
                     // A press goes where it is; a release, to where the press went.
-                    let here = shared.under(ctx, *pos);
+                    let here = shared.under(ctx, *pos, native);
                     let to = if *pressed { here } else { shared.capture.unwrap_or(here) };
                     if *pressed {
                         if shared.capture.is_none() && shared.keyboard != to {
@@ -478,7 +535,7 @@ impl egui::plugin::Plugin for Plugin {
                             // and needs a position there to scroll.
                             let at = match here {
                                 Owner::Window => *pos,
-                                Owner::Pane(i) => shared.slots[i].to_pane(ctx, *pos),
+                                Owner::Pane(i) => shared.slots[i].to_pane(ctx, *pos, native),
                             };
                             shared.send(here, Event::PointerMoved(at), &mut window_events);
                         }
@@ -558,12 +615,12 @@ impl egui::plugin::Plugin for Plugin {
             };
             let event = match (to, event) {
                 (Owner::Window, event) => event,
-                (Owner::Pane(i), Event::PointerMoved(pos)) => Event::PointerMoved(shared.slots[i].to_pane(ctx, pos)),
+                (Owner::Pane(i), Event::PointerMoved(pos)) => Event::PointerMoved(shared.slots[i].to_pane(ctx, pos, native)),
                 (Owner::Pane(i), Event::PointerButton { pos, button, pressed, modifiers }) => {
-                    Event::PointerButton { pos: shared.slots[i].to_pane(ctx, pos), button, pressed, modifiers }
+                    Event::PointerButton { pos: shared.slots[i].to_pane(ctx, pos, native), button, pressed, modifiers }
                 }
                 (Owner::Pane(i), Event::MouseWheel { unit, delta, phase, source, modifiers }) => {
-                    let window_ppp = ctx.native_pixels_per_point().unwrap_or(1.0) * ctx.zoom_factor();
+                    let window_ppp = native * ctx.zoom_factor();
                     let delta = if unit == egui::MouseWheelUnit::Point { delta * window_ppp / shared.slots[i].ppp } else { delta };
                     Event::MouseWheel { unit, delta, phase, source, modifiers }
                 }
@@ -721,16 +778,20 @@ fn remap_relations(node: &mut accesskit::Node, map: impl Fn(NodeId) -> NodeId) {
 mod tests {
     use super::*;
     use egui::Vec2;
+    use std::iter::once;
 
     /// A window 800 × 600 pixels at `zoom`, with a "Title" pane at zoom 1 over its top 40 pixels, a "Status" pane
     /// at zoom 1 over its bottom 30 pixels, and a "Page" button of its own between them.
     struct Window {
         ctx: Context,
-        title: Pane,
-        status: Pane,
+        /// The panes of each viewport, made in its own pass as an app makes them.
+        panes: HashMap<ViewportId, (Pane, Pane)>,
         clicked: Vec<&'static str>,
         /// Whether a press on "Title" starts a window drag.
         drag: bool,
+        /// The viewport whose pass runs, and the monitor scale it sits on.
+        viewport: ViewportId,
+        native: f32,
     }
 
     impl Window {
@@ -741,17 +802,44 @@ mod tests {
             let title = Pane::new(&ctx, "title", Place::Before);
             title.set_label("Title bar");
             let status = Pane::new(&ctx, "status", Place::After);
-            Self { ctx, title, status, clicked: Vec::new(), drag: false }
+            Self {
+                ctx,
+                panes: HashMap::from([(ViewportId::ROOT, (title, status))]),
+                clicked: Vec::new(),
+                drag: false,
+                viewport: ViewportId::ROOT,
+                native: 1.0,
+            }
+        }
+
+        fn title(&self) -> &Pane {
+            &self.panes[&ViewportId::ROOT].0
+        }
+
+        fn status(&self) -> &Pane {
+            &self.panes[&ViewportId::ROOT].1
         }
 
         fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.frame_in(events, self.viewport, self.native)
+        }
+
+        fn frame_in(&mut self, events: Vec<Event>, viewport: ViewportId, native: f32) -> FullOutput {
+            let viewports = once((viewport, egui::ViewportInfo { native_pixels_per_point: Some(native), ..Default::default() })).collect();
             let raw = RawInput {
+                viewport_id: viewport,
+                viewports,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0) / self.ctx.zoom_factor())),
                 events,
                 ..Default::default()
             };
-            let (title, status, clicked, drag) = (&self.title, &self.status, &mut self.clicked, self.drag);
+            let (panes, clicked, drag) = (&mut self.panes, &mut self.clicked, self.drag);
             let mut out = self.ctx.run_ui(raw, |ui| {
+                let (title, status) = panes.entry(viewport).or_insert_with(|| {
+                    let title = Pane::new(ui.ctx(), "title", Place::Before);
+                    title.set_label("Title bar");
+                    (title, Pane::new(ui.ctx(), "status", Place::After))
+                });
                 let ppp = ui.ctx().pixels_per_point();
                 let top = ui.max_rect().min;
                 title.show(ui.ctx(), 1.0, top, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 40.0)), |ui| {
@@ -815,6 +903,10 @@ mod tests {
 
         fn click(&mut self, label: &str) {
             let at = self.find(label).center();
+            self.click_at(at);
+        }
+
+        fn click_at(&mut self, at: Pos2) {
             let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
             self.frame(vec![Event::PointerMoved(at)]);
             self.frame(vec![press(true)]);
@@ -825,7 +917,7 @@ mod tests {
         /// The size in pixels of what the panes draw.
         fn pane_pixels(&mut self) -> Vec2 {
             let out = self.frame(Vec::new());
-            let shared = lock(&self.title.shared);
+            let shared = lock(&self.title().shared);
             let mapped: Vec<TextureId> = shared.slots.iter().flat_map(|s| s.textures.values().copied()).collect();
             drop(shared);
             let mut bounds = Rect::NOTHING;
@@ -860,6 +952,52 @@ mod tests {
             assert_eq!(w.clicked, ["Title", "Page", "Status"], "each click lands in its own context at zoom {zoom}");
         }
         assert!(sizes.iter().all(|s| (*s - sizes[0]).length() < 0.5 && s.y > 500.0), "the panes draw at the same pixel size: {sizes:?}");
+    }
+
+    #[test]
+    fn a_child_viewport_at_another_scale_takes_its_own_pointer_events() {
+        let mut w = Window::new(1.0);
+        // The parent window sits on a 2× monitor; its child viewport opened on a 1× one.
+        w.native = 2.0;
+        for _ in 0..3 {
+            w.frame(Vec::new());
+        }
+        w.native = 1.0;
+        w.viewport = ViewportId::from_hash_of("child");
+        let at = egui::pos2(20.0, 10.0);
+        let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        w.frame(vec![Event::PointerMoved(at)]);
+        w.frame(vec![press(true)]);
+        w.frame(vec![press(false)]);
+        w.frame(Vec::new());
+        assert_eq!(w.clicked, ["Title"], "the child viewport's scale maps the pointer onto its pane");
+    }
+
+    #[test]
+    fn tab_stays_in_a_child_viewport() {
+        let mut w = Window::new(1.0);
+        w.viewport = ViewportId::from_hash_of("child");
+        for _ in 0..3 {
+            w.frame(Vec::new());
+        }
+        let tab = |shift| Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: if shift { Modifiers::SHIFT } else { Modifiers::NONE },
+        };
+        let focused = |w: &mut Window| {
+            let out = w.frame(Vec::new());
+            let tree = out.platform_output.accesskit_update.expect("accesskit is on");
+            tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label().map(str::to_owned))
+        };
+        w.frame(vec![tab(false)]);
+        assert_eq!(focused(&mut w).as_deref(), Some("Page"), "Tab reaches the child viewport's page");
+        w.frame(vec![tab(true)]);
+        assert_eq!(focused(&mut w).as_deref(), Some("Title"), "Shift+Tab goes on to the child's title");
+        w.frame(vec![tab(false)]);
+        assert_eq!(focused(&mut w).as_deref(), Some("Page"), "the wrap from the child's title stays in the child viewport's memory");
     }
 
     #[test]
@@ -948,7 +1086,7 @@ mod tests {
             let tree = w.frame(Vec::new()).platform_output.accesskit_update.expect("accesskit is on");
             tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, _)| *id).expect("labelled node")
         };
-        let keyboard = |w: &Window| lock(&w.title.shared).keyboard;
+        let keyboard = |w: &Window| lock(&w.title().shared).keyboard;
         let page = node(&mut w, "Page");
         w.frame(vec![focus(page)]);
         assert_eq!(keyboard(&w), Owner::Window, "a focus on the page's button gives the window the keyboard");
@@ -968,10 +1106,10 @@ mod tests {
         let mut w = Window::new(1.0);
         w.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
         w.frame(Vec::new());
-        assert!(w.title.context().input(|i| i.modifiers.shift), "Shift reaches the title pane");
+        assert!(w.title().context().input(|i| i.modifiers.shift), "Shift reaches the title pane");
         w.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
         w.frame(Vec::new());
-        assert!(!w.title.context().input(|i| i.modifiers.shift), "and so does its release");
+        assert!(!w.title().context().input(|i| i.modifiers.shift), "and so does its release");
     }
 
     #[test]
@@ -985,7 +1123,7 @@ mod tests {
         w.drag = false;
         w.frame(Vec::new());
         w.frame(Vec::new());
-        assert!(!w.title.context().input(|i| i.pointer.any_down()), "the title pane's button is up after the drag");
+        assert!(!w.title().context().input(|i| i.pointer.any_down()), "the title pane's button is up after the drag");
         assert!(w.clicked.is_empty(), "and the drag isn't a click: {:?}", w.clicked);
     }
 
@@ -995,7 +1133,7 @@ mod tests {
         let at = w.find("Page").center();
         w.frame(vec![Event::PointerMoved(at)]);
         w.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
-        for pane in [&w.title, &w.status] {
+        for pane in [w.title(), w.status()] {
             assert!(pane.context().input(|i| i.pointer.any_click()), "a press on the page closes a pane's click-outside popup");
         }
         w.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
@@ -1003,14 +1141,14 @@ mod tests {
         w.frame(vec![Event::PointerMoved(at)]);
         w.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
         assert!(w.ctx.input(|i| i.pointer.any_click()), "a press on the title closes the page's click-outside popup");
-        assert!(!w.title.context().input(|i| i.pointer.any_click()), "the title gets only its own press");
+        assert!(!w.title().context().input(|i| i.pointer.any_click()), "the title gets only its own press");
     }
 
     #[test]
     fn keys_go_to_the_window_after_a_press_on_a_pane_with_nothing_focused() {
         let mut w = Window::new(1.0);
         w.click("Title");
-        assert_eq!(lock(&w.title.shared).keyboard, Owner::Pane(0));
+        assert_eq!(lock(&w.title().shared).keyboard, Owner::Pane(0));
         let key = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
         w.frame(vec![key(true)]);
         assert!(w.ctx.input(|i| i.key_pressed(Key::Escape)), "Escape reaches the window");
