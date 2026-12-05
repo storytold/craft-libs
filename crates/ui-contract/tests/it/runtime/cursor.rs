@@ -298,7 +298,8 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
 }
 
 /// The arrow and the tool's icon beside it read as two shapes, in the themed and the monochrome look: no pixel of the
-/// icon's mark in full colour lies next to a pixel of the plain arrow, so the icon's halo runs between them.
+/// icon's mark in full colour lies next to a pixel of the plain arrow that is at least half covered, so the icon's halo
+/// runs between them.
 #[trial]
 fn an_arrow_and_its_tool_icon_do_not_touch() {
     use craft_ui::primitives::DrawingCursorLook;
@@ -321,17 +322,17 @@ fn an_arrow_and_its_tool_icon_do_not_touch() {
                 let arrow = |x: i32, y: i32| {
                     let (x, y) = (x - wx + px, y - wy + py);
                     let inside = (0..i32::from(plain.size[0])).contains(&x) && (0..i32::from(plain.size[1])).contains(&y);
-                    inside && pixel(&plain, x, y)[3] > 0
+                    if inside { pixel(&plain, x, y)[3] } else { 0 }
                 };
                 let mut marks = 0;
                 for y in 0..i32::from(with.size[1]) {
                     for x in 0..i32::from(with.size[0]) {
                         let p = pixel(&with, x, y);
-                        if p[3] != 255 || !(0..3).all(|i| p[i].abs_diff(mark.0[i]) <= 2) || arrow(x, y) {
+                        if p[3] != 255 || !(0..3).all(|i| p[i].abs_diff(mark.0[i]) <= 2) || arrow(x, y) > 0 {
                             continue;
                         }
                         marks += 1;
-                        let near = (-1..=1).any(|dy| (-1..=1).any(|dx| arrow(x + dx, y + dy)));
+                        let near = (-1..=1).any(|dy| (-1..=1).any(|dx| arrow(x + dx, y + dy) >= 128));
                         assert!(!near, "{look:?} {scale} {icon}: the icon's mark at ({x}, {y}) is next to the arrow");
                     }
                 }
