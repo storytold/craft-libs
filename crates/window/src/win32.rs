@@ -121,7 +121,8 @@ pub(crate) fn keep_borderless(hwnd: Hwnd, fullscreen: bool) -> bool {
 }
 
 /// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. When the recalculation
-/// fails, it restores the old style so that the next pass tries again. Returns whether the window had them.
+/// fails, it restores the old style so that the next pass tries again. Returns whether it left the window changed: it
+/// does not when the window had no caption, or when the recalculation failed and the style went back.
 fn strip_caption(window: &w::HWND) -> bool {
     let style = window.style();
     if crate::borderless::without_caption(style.raw()).is_none() {
@@ -140,7 +141,7 @@ fn strip_caption(window: &w::HWND) -> bool {
         // The caption goes back on, so the next pass finds it and makes the style change and the recalculation again.
         window.set_style(style);
     }
-    true
+    recalculated
 }
 
 /// Moves a maximized window whose rect runs under a taskbar on any edge back inside the work area plus its frame, and

@@ -14,7 +14,6 @@
 //! [`clamped_rect`] moves such a rect back inside the work area plus its own frame on every edge. An auto-hidden
 //! taskbar reserves no work area; [`short_of_autohide_taskbars`] stops the window one pixel short of each edge that
 //! has one, so the taskbar still shows when the pointer reaches it (storytold/photocraft#6878).
-#![cfg_attr(not(windows), allow(dead_code))]
 
 /// `WS_BORDER`.
 const WS_BORDER: u32 = 0x0080_0000;
