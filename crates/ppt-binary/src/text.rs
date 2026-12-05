@@ -63,6 +63,8 @@ pub struct Pf {
     pub indent: Option<u16>,
     pub default_tab: Option<u16>,
     pub tabs: Option<Vec<(i16, u16)>>,
+    /// `textDirection`: right to left.
+    pub rtl: Option<bool>,
 }
 
 impl Pf {
@@ -87,7 +89,8 @@ impl Pf {
             left_margin,
             indent,
             default_tab,
-            tabs
+            tabs,
+            rtl
         );
     }
 }
@@ -180,7 +183,7 @@ pub fn read_pf(c: &mut Cursor) -> Option<Pf> {
         c.u16()?; // wrapFlags
     }
     if bit(m, 21) {
-        c.u16()?; // textDirection
+        pf.rtl = Some(c.u16()? == 1);
     }
     Some(pf)
 }

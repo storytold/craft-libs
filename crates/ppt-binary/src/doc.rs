@@ -386,8 +386,8 @@ pub fn binary_tag_data<'a>(tags: &Rec<'a>, name: &str) -> Option<&'a [u8]> {
 /// The PowerPoint 2000 paragraph formatting of the slides' outline text ([MS-PPT] §2.4.22.10,
 /// the document's `___PPT9` tag): by slide id and text type, one `StyleTextProp9Atom` for each of
 /// the slide's outline blocks of that type, in order.
-pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> {
-    let mut out: HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> = HashMap::new();
+pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<std::rc::Rc<[crate::text::Pf9]>>> {
+    let mut out: HashMap<(u32, u32), Vec<std::rc::Rc<[crate::text::Pf9]>>> = HashMap::new();
     let Some(data) = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS)).and_then(|t| ppt9_data(&t)) else { return out };
     for props in Records::new(data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
         let mut header = None;
@@ -397,7 +397,7 @@ pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::t
             } else if r.kind == rt::STYLE_TEXT_PROP9
                 && let Some(key) = header.take()
             {
-                out.entry(key).or_default().push(crate::text::read_style9(r.data));
+                out.entry(key).or_default().push(crate::text::read_style9(r.data).into());
             }
         }
     }

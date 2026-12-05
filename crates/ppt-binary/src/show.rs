@@ -108,30 +108,37 @@ pub fn write(p: &Presentation, slide_id: &dyn Fn(SlideId) -> Option<u32>, lose: 
             flags |= bit;
         }
     }
-    let (mut from, mut to) = (0i16, 0i16);
-    if let Some((a, b)) = s.range {
-        match (i16::try_from(a), i16::try_from(b)) {
-            (Ok(a), Ok(b)) if a > 0 && b >= a => {
-                (from, to) = (a, b);
-                flags |= USE_RANGE;
-            }
-            _ => lose("a slide show range past slide 32767 (the whole show is written)"),
-        }
-    }
     let shows: Vec<&CustomShow> = p.custom_shows.iter().take(MAX_SHOWS).collect();
+    if p.custom_shows.len() > MAX_SHOWS {
+        lose("custom shows past 1000");
+    }
+    // A chosen custom show comes before a range, as in .pptx.
     let mut name = [0u8; 64];
-    if flags & USE_RANGE == 0
-        && let Some(n) = &s.custom_show
-        && shows.iter().any(|c| &c.name == n)
+    if let Some(n) = &s.custom_show
+        && p.custom_shows.iter().any(|c| &c.name == n)
     {
         let units: Vec<u16> = n.encode_utf16().collect();
-        if units.len() > 31 {
+        if !shows.iter().any(|c| &c.name == n) {
+            lose("a custom show past 1000 as the slide show (the whole show is written)");
+        } else if units.len() > 31 {
             lose("a custom show past 31 characters as the slide show (the whole show is written)");
         } else {
             for (k, u) in units.iter().enumerate() {
                 name[k * 2..k * 2 + 2].copy_from_slice(&u.to_le_bytes());
             }
             flags |= USE_NAMED_SHOW;
+        }
+    }
+    let (mut from, mut to) = (0i16, 0i16);
+    if let Some((a, b)) = s.range
+        && flags & USE_NAMED_SHOW == 0
+    {
+        match (i16::try_from(a), i16::try_from(b)) {
+            (Ok(a), Ok(b)) if a > 0 && b >= a => {
+                (from, to) = (a, b);
+                flags |= USE_RANGE;
+            }
+            _ => lose("a slide show range past slide 32767 (the whole show is written)"),
         }
     }
     let mut b = vec![s.pen_color.r, s.pen_color.g, s.pen_color.b, 0xFE];
@@ -148,7 +155,13 @@ pub fn write(p: &Presentation, slide_id: &dyn Fn(SlideId) -> Option<u32>, lose: 
             .iter()
             .map(|c| {
                 let name: Vec<u8> = c.name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-                let ids: Vec<u8> = c.slides.iter().filter_map(|id| slide_id(*id)).flat_map(u32::to_le_bytes).collect();
+                let mut ids: Vec<u8> = vec![];
+                for id in &c.slides {
+                    match slide_id(*id) {
+                        Some(n) => ids.extend_from_slice(&n.to_le_bytes()),
+                        None => lose("custom show slides that are not in the presentation"),
+                    }
+                }
                 container(NAMED_SHOW, 0, &[atom(rt::CSTRING, 0, &name), atom(NAMED_SHOW_SLIDES, 0, &ids)])
             })
             .collect();

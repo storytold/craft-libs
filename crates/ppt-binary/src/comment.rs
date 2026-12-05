@@ -80,18 +80,24 @@ fn date_struct(iso: &str) -> [u8; 16] {
 /// `lose` names what the format can't hold.
 pub fn write(comments: &[Comment], lose: &mut dyn FnMut(&'static str)) -> Vec<Vec<u8>> {
     use crate::write::{atom, container};
+    // Every reply level, each comment before its replies, up to the limit.
     let mut flat: Vec<&Comment> = vec![];
-    for c in comments.iter().take(MAX_COMMENTS) {
+    let mut stack: Vec<&Comment> = comments.iter().rev().collect();
+    while let Some(c) = stack.pop() {
+        if flat.len() == MAX_COMMENTS {
+            lose("comments past 10000 on a slide");
+            break;
+        }
         flat.push(c);
         if !c.replies.is_empty() {
             lose("comment replies (written as comments of their own)");
         }
-        flat.extend(c.replies.iter().take(MAX_COMMENTS));
+        stack.extend(c.replies.iter().rev());
     }
     // Each author's comments numbered from 1, as their labels show.
     let mut counts: std::collections::HashMap<&str, i32> = std::collections::HashMap::new();
     let mut out = vec![];
-    for c in flat.into_iter().take(MAX_COMMENTS) {
+    for c in flat {
         if c.resolved {
             lose("the resolved state of comments");
         }

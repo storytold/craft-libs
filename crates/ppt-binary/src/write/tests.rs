@@ -492,13 +492,17 @@ fn slide_comments_read_back_and_what_the_file_cannot_hold_is_named() {
         ..Default::default()
     };
     let mut first = comment("Ann", "Check this\nand that");
-    first.replies.push(comment("Bob", "Done"));
-    s.comments = vec![first.clone()];
+    let mut reply = comment("Bob", "Done");
+    reply.replies.push(comment("Cy", "Thanks"));
+    first.replies.push(reply);
+    s.comments = vec![first.clone(), comment("Dee", "Later")];
     let (bytes, lost) = crate::export_report(&p).unwrap();
     assert!(lost.iter().any(|l| l.contains("replies")), "{lost:?}");
     let back = read(&bytes);
     let got = &back.slides[0].comments;
-    assert_eq!(got.len(), 2);
+    // A reply to a reply comes right after the reply it answers.
+    let texts: Vec<&str> = got.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts[1..], ["Done", "Thanks", "Later"]);
     let (a, b) = (&got[0], &got[1]);
     assert_eq!((a.author.as_str(), a.initials.as_str(), a.text.as_str(), a.date.as_str()), ("Ann", "A", first.text.as_str(), first.date.as_str()));
     assert!((a.x - first.x).abs() < 0.2 && (a.y - first.y).abs() < 0.2);
@@ -570,6 +574,13 @@ fn slide_show_settings_and_custom_shows_read_back() {
     assert_eq!(back.custom_shows[0].slides, [back.slides[1].id]);
     p.show = craft_pptx::ShowSettings { range: Some((2, 2)), show_type: "browsed".into(), ..Default::default() };
     assert_eq!(read(&crate::export(&p).unwrap()).show, p.show);
+    // A chosen custom show wins over a range, and a missing member is named.
+    p.show.custom_show = Some("Short".into());
+    p.custom_shows[0].slides.push(craft_pptx::SlideId(9999));
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    let show = read(&bytes).show;
+    assert_eq!((show.custom_show.as_deref(), show.range), (Some("Short"), None));
+    assert!(lost.iter().any(|l| l.contains("not in the presentation")), "{lost:?}");
 }
 
 #[test]
@@ -673,10 +684,41 @@ fn a_notes_page_too_tall_for_the_file_keeps_its_shapes_on_the_page() {
     let user = file.read_path_capped("Current User", bytes.len() as u64).unwrap();
     let stream = records(&bytes);
     let d = crate::doc::read(&user, &stream).unwrap();
-    let height = d.document_atom().unwrap().notes_h;
-    let page = crate::draw::drawing(&d.notes[0].rec);
-    assert!(!page.shapes.is_empty());
-    assert!(page.shapes.iter().filter_map(|s| s.anchor).all(|a| a.bottom <= f64::from(height)), "{height}");
+    let atom = d.document_atom().unwrap();
+    let (width, height) = (f64::from(atom.notes_w), f64::from(atom.notes_h));
+    for page in [&d.notes[0].rec, d.notes_master.as_ref().unwrap()] {
+        let page = crate::draw::drawing(page);
+        // The slide image and the notes body, each placed and on the page.
+        let placed: Vec<_> = page.shapes.iter().filter(|s| s.placeholder.is_some()).map(|s| s.anchor.expect("an anchor")).collect();
+        assert_eq!(placed.len(), 2);
+        assert!(placed.iter().all(|a| a.bottom <= height && a.right <= width), "{placed:?} {width} {height}");
+    }
+}
+
+#[test]
+fn notes_take_their_places_and_style_from_the_notes_master_only() {
+    let mut p = deck();
+    // The slide master's body is wider than a notes page.
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text("Speaker text");
+    let back = read(&crate::export(&p).unwrap());
+    let body = |m: &craft_pptx::Master| m.shapes.iter().find(|s| s.ph_type() == Some(PhType::Body)).and_then(|s| s.xfrm).unwrap();
+    let b = body(back.notes_master.as_deref().unwrap());
+    assert!(b.x + b.w <= back.notes_size.width + 0.5, "{b:?}");
+    // A notes master with a 24-point notes style and a tall page written shorter.
+    let mut nm = (*p.masters[0]).clone();
+    nm.layouts.clear();
+    let mut body_ph = shape(2001, [50.0, 5000.0, 400.0, 1000.0]);
+    body_ph.ph = Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() });
+    nm.shapes = vec![body_ph];
+    nm.body_style.levels =
+        vec![Some(LevelStyle { run: craft_pptx::text::RunProps { size: Some(24.0), ..Default::default() }, ..Default::default() })];
+    p.notes_master = Some(Arc::new(nm));
+    p.notes_size.height = 120.0 * 72.0;
+    let back = read(&crate::export(&p).unwrap());
+    let b = body(back.notes_master.as_deref().unwrap());
+    assert!(b.y + b.h <= back.notes_size.height + 0.5, "{b:?} {:?}", back.notes_size);
+    let size = back.slides[0].notes.paragraphs[0].runs[0].props.size;
+    assert_eq!(size, Some(24.0));
 }
 
 #[test]
@@ -687,4 +729,137 @@ fn presentation_settings_the_file_does_not_take_are_named() {
     p.sections = vec![craft_pptx::Section { name: "Intro".into(), ..Default::default() }];
     let (_, lost) = crate::export_report(&p).unwrap();
     assert!(lost.iter().any(|l| l.contains("sections")), "{lost:?}");
+}
+
+#[test]
+fn a_bitmap_with_a_gap_before_its_pixels_reads_back_tightly_packed() {
+    // A 1x1 24-bit BMP whose pixels start 4 bytes after its 40-byte header.
+    let bmp = |gap: usize| {
+        let mut b = b"BM".to_vec();
+        b.extend_from_slice(&((54 + gap + 4) as u32).to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&((54 + gap) as u32).to_le_bytes());
+        b.extend_from_slice(&40u32.to_le_bytes());
+        b.extend_from_slice(&1i32.to_le_bytes());
+        b.extend_from_slice(&1i32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&24u16.to_le_bytes());
+        b.extend_from_slice(&[0; 24]);
+        b.extend(std::iter::repeat_n(0xAA, gap));
+        b.extend_from_slice(&[1, 2, 3, 0]);
+        b
+    };
+    let mut p = deck();
+    let media = p.add_media("image2.bmp", "image/bmp", bmp(4)).unwrap();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let mut pic = shape(1040, [60.0, 300.0, 50.0, 50.0]);
+    pic.kind = ShapeKind::Picture { fill: craft_pptx::style::PictureFill { media, ..Default::default() } };
+    s.shapes.push(pic);
+    let back = read(&crate::export(&p).unwrap());
+    let pic = find(&back.slides[0], |sh| sh.name == "Shape 1040");
+    let ShapeKind::Picture { fill } = &pic.kind else { panic!("not a picture") };
+    assert_eq!(back.media(fill.media).unwrap().data.as_slice(), bmp(0).as_slice());
+}
+
+#[test]
+fn theme_background_styles_and_group_fills_are_written_as_their_fills() {
+    let mut p = deck();
+    let c = |r, g, b| ColorRef::rgb(Rgba::rgb(r, g, b));
+    let stop = |pos: f64, color: ColorRef| craft_pptx::style::GradientStop { pos, color };
+    let m = Arc::make_mut(&mut p.masters[0]);
+    m.theme.format.bg_fills[2] = Fill::Gradient(craft_pptx::style::Gradient {
+        stops: vec![stop(0.0, c(255, 0, 0)), stop(1.0, c(0, 0, 255))],
+        shape: Some(craft_pptx::style::GradientShape::Linear { angle: 90.0, scaled: false }),
+        flip: None,
+        rotate_with_shape: Some(true),
+        tile: [0.0; 4],
+    });
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.background = Some(craft_pptx::Background::Ref { idx: 1003, color: c(0, 0, 0) });
+    let group = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1005)).unwrap();
+    group.fill = Some(Fill::solid(c(0, 160, 80)));
+    let ShapeKind::Group { children, .. } = &mut group.kind else { panic!("not a group") };
+    children[0].fill = Some(Fill::Group);
+    let back = read(&crate::export(&p).unwrap());
+    let s = &back.slides[0];
+    assert!(matches!(&s.background, Some(craft_pptx::Background::Fill { fill: Fill::Gradient(_) })), "{:?}", s.background);
+    let ShapeKind::Group { children, .. } = &find(s, |sh| sh.name == "Shape 1005").kind else { panic!("not a group") };
+    assert_eq!(children[0].fill, Some(Fill::solid(c(0, 160, 80))));
+}
+
+#[test]
+fn text_direction_and_paragraph_direction_read_back() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let tb = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+    let t = tb.text.as_mut().unwrap();
+    t.body.vert = Some(craft_pptx::text::TextDir::Vertical270);
+    t.paragraphs[0].props.rtl = Some(true);
+    let back = read(&crate::export(&p).unwrap());
+    let t = find(&back.slides[0], |sh| sh.name == "Shape 1002").text.as_ref().unwrap();
+    assert_eq!(t.body.vert, Some(craft_pptx::text::TextDir::Vertical270));
+    assert_eq!(t.paragraphs[0].props.rtl, Some(true));
+}
+
+#[test]
+fn text_formatting_the_file_cannot_hold_is_named() {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let tb = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+    let run = &mut tb.text.as_mut().unwrap().paragraphs[0].runs[0].props;
+    run.strike = Some(craft_pptx::text::Strike::Single);
+    run.font = Some("A font name that runs well past thirty-one characters".into());
+    let (_, lost) = crate::export_report(&p).unwrap();
+    for want in ["strikethrough", "font names past 31"] {
+        assert!(lost.iter().any(|l| l.contains(want)), "{want}: {lost:?}");
+    }
+}
+
+#[test]
+fn placeholders_listed_out_of_order_keep_their_layout_places() {
+    let mut p = deck();
+    let two = Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|l| l.kind == craft_pptx::LayoutType::TwoContent).unwrap();
+    for (idx, x) in [(1, 40.0), (2, 380.0)] {
+        let mut place = shape(1060 + idx, [x, 130.0, 300.0, 300.0]);
+        place.ph = Some(Placeholder { kind: PhType::Obj, idx, ..Default::default() });
+        two.shapes.push(place);
+    }
+    let two = &*two;
+    let (layout, places): (_, Vec<Placeholder>) =
+        (two.id, two.shapes.iter().filter_map(|s| s.ph.clone()).filter(|ph| matches!(ph.kind, PhType::Body | PhType::Obj)).collect());
+    assert_eq!(places.len(), 2);
+    let mut slide = (*p.slides[0]).clone();
+    slide.layout = layout;
+    slide.shapes.retain(|sh| sh.ph_type() == Some(PhType::Title));
+    // The right-hand placeholder first.
+    for (i, ph) in places.iter().enumerate().rev() {
+        let mut sh = shape(1050 + i as u32, [0.0, 0.0, 0.0, 0.0]);
+        sh.xfrm = None;
+        sh.ph = Some(ph.clone());
+        sh.text = Some(TextBody::from_text(&format!("place {i}")));
+        slide.shapes.push(sh);
+    }
+    p.slides = vec![Arc::new(slide)];
+    let back = read(&crate::export(&p).unwrap());
+    let s = &back.slides[0];
+    for (i, place) in places.iter().enumerate() {
+        let sh = s.shapes.iter().find(|sh| sh.text.as_ref().is_some_and(|t| t.text() == format!("place {i}"))).unwrap();
+        // Its index is its layout place's, and it sits there.
+        assert_eq!(sh.ph.as_ref().unwrap().idx, place.idx);
+        assert!((sh.xfrm.unwrap().x - [40.0, 380.0][i]).abs() < 1.0, "place {i}: {:?}", sh.xfrm);
+    }
+}
+
+#[test]
+fn presets_with_two_shape_types_are_written_as_the_one_they_name() {
+    use super::draw::preset_type;
+    assert_eq!(preset_type("star16"), Some(59));
+    assert_eq!(preset_type("wedgeRoundRectCallout"), Some(62));
+    // Every name written reads back as itself.
+    for t in 0..=202u16 {
+        if let Some(name) = crate::geom::preset_name(t) {
+            let back = preset_type(name).and_then(crate::geom::preset_name);
+            assert_eq!(back, Some(name), "{t}");
+        }
+    }
 }

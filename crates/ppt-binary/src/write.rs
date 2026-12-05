@@ -70,8 +70,15 @@ pub(crate) struct Writer<'a> {
     shapes_saved: u32,
     /// The next free shape id cluster (1,024 ids each).
     next_cluster: u32,
-    /// (drawing id, cluster, last shape id in it) of each cluster used, for the drawing group.
-    clusters: Vec<(u32, u32, u32)>,
+    /// Each cluster used, for the drawing group.
+    clusters: Vec<Cluster>,
+}
+
+/// A shape id cluster: the drawing that took it, its number and the last shape id used in it.
+struct Cluster {
+    drawing: u32,
+    index: u32,
+    last_spid: u32,
 }
 
 impl Writer<'_> {
@@ -97,7 +104,7 @@ impl Writer<'_> {
         let last = d.clusters.len().saturating_sub(1);
         for (i, c) in d.clusters.iter().enumerate() {
             let used = if i == last { d.next_spid.saturating_sub(1) } else { c * 1024 + 1023 };
-            self.clusters.push((d.id, *c, used));
+            self.clusters.push(Cluster { drawing: d.id, index: *c, last_spid: used });
         }
         self.shapes_saved += d.count;
     }
@@ -286,12 +293,16 @@ impl Writer<'_> {
                 default_style,
             ],
         );
-        let mut dgg =
-            le32(&[self.clusters.iter().map(|c| c.2).max().unwrap_or(1024) + 1, self.clusters.len() as u32 + 1, self.shapes_saved, self.drawings]);
+        let mut dgg = le32(&[
+            self.clusters.iter().map(|c| c.last_spid).max().unwrap_or(1024) + 1,
+            self.clusters.len() as u32 + 1,
+            self.shapes_saved,
+            self.drawings,
+        ]);
         // One entry per cluster, in cluster order: the drawing that owns it and its next free id.
-        self.clusters.sort_unstable_by_key(|c| c.1);
-        for (id, cluster, last) in &self.clusters {
-            dgg.extend_from_slice(&le32(&[*id, last - cluster * 1024 + 1]));
+        self.clusters.sort_unstable_by_key(|c| c.index);
+        for c in &self.clusters {
+            dgg.extend_from_slice(&le32(&[c.drawing, c.last_spid - c.index * 1024 + 1]));
         }
         let mut dgg_kids = vec![atom(FDGG, 0, &dgg)];
         if let Some(b) = self.pictures.bstore() {

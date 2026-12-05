@@ -60,7 +60,7 @@ struct Scope<'s, 'a> {
     /// The slide list's outline text, for placeholders that point at it.
     outline: &'s [crate::record::Records<'a>],
     /// Each outline block's numbering (`StyleTextProp9Atom` entries), by outline index.
-    numbering: &'s [Option<Vec<text::Pf9>>],
+    numbering: &'s [Option<std::rc::Rc<[text::Pf9]>>],
     /// The outline blocks a shape has taken already. Each block is one shape's text: a second
     /// shape pointing at it keeps its own, so a big block can't be copied into every shape.
     used_outline: RefCell<HashSet<usize>>,
@@ -82,7 +82,7 @@ struct Ctx<'a> {
     /// picture inherited by many slides is added once.
     inline_media: HashMap<usize, Option<MediaId>>,
     /// The slides' outline numbering, by slide id and text type ([`doc::outline_numbering`]).
-    numbering: HashMap<(u32, u32), Vec<Vec<text::Pf9>>>,
+    numbering: HashMap<(u32, u32), Vec<std::rc::Rc<[text::Pf9]>>>,
     defaults: Props<'a>,
     /// Master shapes by master slide id and shape id, for slide shapes that inherit from one
     /// (`hspMaster`). Keyed by master too, so a shape id repeated in another master can't replace
@@ -93,6 +93,8 @@ struct Ctx<'a> {
     /// Notes pages converted already. Distinct slides can share a slide id, and so a notes page:
     /// it goes to the first of them only, so its text isn't copied into every one.
     used_notes: HashSet<usize>,
+    /// The notes master's text styles, which notes text follows.
+    notes_styles: Option<std::rc::Rc<StyleSheet>>,
     /// Paragraphs and runs made so far, against [`text::MAX_TEXT_ITEMS`].
     text_items: std::cell::Cell<usize>,
 }
@@ -121,6 +123,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
         master_props: HashMap::new(),
         app,
         used_notes: HashSet::new(),
+        notes_styles: None,
         text_items: std::cell::Cell::new(0),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -353,6 +356,7 @@ impl<'a> Ctx<'a> {
             }
         }
         self.p.notes_master = Some(Arc::new(master));
+        self.notes_styles = Some(std::rc::Rc::new(styles));
     }
 
     /// A title master: a layout of its main master holding its background and shapes.
@@ -467,7 +471,8 @@ impl<'a> Ctx<'a> {
         let drawing = draw::drawing(&s.rec);
         // The n-th outline block of a text type takes the n-th numbering entry for that type.
         let mut seen: HashMap<u32, usize> = HashMap::new();
-        let numbering: Vec<Option<Vec<text::Pf9>>> = s
+        // Shared, not copied: slides can share a slide id and so a numbering list.
+        let numbering: Vec<Option<std::rc::Rc<[text::Pf9]>>> = s
             .outline
             .iter()
             .map(|block| {
@@ -501,7 +506,10 @@ impl<'a> Ctx<'a> {
             .get(&s.slide_id)
             .filter(|&&i| self.used_notes.insert(i))
             .and_then(|&i| d.notes.get(i))
-            .map(|n| self.notes(n, &styles, scheme))
+            .map(|n| {
+                let own = self.notes_styles.clone();
+                self.notes(n, own.as_deref().unwrap_or(&styles), scheme)
+            })
             .unwrap_or_default();
         Some(Slide {
             id,
@@ -584,7 +592,7 @@ impl<'a> Ctx<'a> {
     /// The text of a notes page's notes placeholder.
     fn notes(&mut self, n: &Listed<'a>, styles: &StyleSheet, scheme: Scheme) -> TextBody {
         let drawing = draw::drawing(&n.rec);
-        // Notes masters aren't imported, so there are no master shapes to inherit from.
+        // Notes text follows the notes master's styles; its shapes aren't inherited from.
         let scope =
             Scope { scheme, styles, outline: &n.outline, numbering: &[], used_outline: Default::default(), master: false, masters: [None; 2] };
         for raw in &drawing.shapes {
@@ -774,21 +782,23 @@ impl<'a> Ctx<'a> {
                 // with the opacity between the fill's and the back colour's.
                 let opacity = |id| props.fixed(id).map_or(1.0, |a| a.clamp(0.0, 1.0));
                 let (a0, a1) = (opacity(prop::FILL_OPACITY), opacity(prop::FILL_BACK_OPACITY));
-                let shades: Vec<(ColorRef, f64)> = props.complex(prop::FILL_SHADE_COLORS).map_or_else(Vec::new, |b| {
-                    let all = b.get(6..).unwrap_or_default().as_chunks::<8>().0;
-                    let n = all.len();
-                    // Past the cap, an even sample that keeps both ends.
-                    (0..n.min(MAX_SHADES))
-                        .filter_map(|k| all.get(if n <= MAX_SHADES { k } else { k * (n - 1) / (MAX_SHADES - 1) }))
-                        .map(|e| {
-                            let c = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
-                            let t = (f64::from(i32::from_le_bytes([e[4], e[5], e[6], e[7]])) / 65536.0).clamp(0.0, 1.0);
-                            let color = ColorRef::rgb(self.color(c, props, scope, 0));
-                            let a = a0 + (a1 - a0) * t;
-                            (if a < 1.0 { color.with(ColorTransform::Alpha((a * 100_000.0) as i32)) } else { color }, t)
-                        })
-                        .collect()
-                });
+                // Only the declared 8-byte elements of the array.
+                let shades: Vec<(ColorRef, f64)> =
+                    props.array(prop::FILL_SHADE_COLORS).filter(|(size, _)| *size == 8).map_or_else(Vec::new, |(_, b)| {
+                        let all = b.as_chunks::<8>().0;
+                        let n = all.len();
+                        // Past the cap, an even sample that keeps both ends.
+                        (0..n.min(MAX_SHADES))
+                            .filter_map(|k| all.get(if n <= MAX_SHADES { k } else { k * (n - 1) / (MAX_SHADES - 1) }))
+                            .map(|e| {
+                                let c = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                                let t = (f64::from(i32::from_le_bytes([e[4], e[5], e[6], e[7]])) / 65536.0).clamp(0.0, 1.0);
+                                let color = ColorRef::rgb(self.color(c, props, scope, 0));
+                                let a = a0 + (a1 - a0) * t;
+                                (if a < 1.0 { color.with(ColorTransform::Alpha((a * 100_000.0) as i32)) } else { color }, t)
+                            })
+                            .collect()
+                    });
                 let stops = if shades.len() >= 2 { shade_stops(focus, &shades) } else { gradient_stops(focus, &fg, &bg) };
                 let shape = if matches!(t, 5 | 6) {
                     // Position 0 is the centre (the focus rectangle), 1 the shape's edge.
@@ -928,6 +938,7 @@ impl<'a> Ctx<'a> {
             anchor_ctr: Some(matches!(props.get(prop::ANCHOR_TEXT), Some(3 | 4 | 5 | 8 | 9))),
             wrap: Some(props.get(prop::WRAP_TEXT) != Some(2)),
             autofit: Some(AutoFit::None),
+            vert: props.get(prop::TEXT_FLOW).and_then(crate::draw::text_dir),
             ..Default::default()
         };
         TextBody { body, paragraphs: self.paragraphs(block, scope), ..Default::default() }
@@ -950,19 +961,19 @@ impl<'a> Ctx<'a> {
         };
         let para_starts = starts(&mut block.para_runs.iter().map(|r| r.0));
         let char_starts = starts(&mut block.char_runs.iter().map(|r| r.0));
-        // [MS-PPT] StyleTextProp9Atom: entry k formats the k-th sequence of runs sharing a pp9rt
-        // (0 when unset), when k % 16 is that pp9rt.
+        // [MS-PPT] StyleTextProp9Atom: a run's pp9rt names its entry. Past 16 entries the k-th
+        // sequence of runs sharing a pp9rt takes entry k when k % 16 is that pp9rt.
         let mut k = 0usize;
-        let entry_of: Vec<Option<usize>> = block
+        let entry_of: Vec<(usize, usize)> = block
             .char_runs
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                let v = r.1.pp9rt.unwrap_or(0);
-                if i > 0 && block.char_runs[i - 1].1.pp9rt.unwrap_or(0) != v {
+                let v = usize::from(r.1.pp9rt.unwrap_or(0));
+                if i > 0 && block.char_runs[i - 1].1.pp9rt.unwrap_or(0) != r.1.pp9rt.unwrap_or(0) {
                     k += 1;
                 }
-                (k % 16 == usize::from(v)).then_some(k)
+                (if k % 16 == v { k } else { v }, v)
             })
             .collect();
         // The starts never decrease (a running sum), so both lookups are binary searches. A scan per
@@ -1004,10 +1015,10 @@ impl<'a> Ctx<'a> {
                 && let Some((scheme, start_at)) = block
                     .outline_index
                     .and_then(|i| scope.numbering.get(i))
-                    .and_then(Option::as_ref)
-                    .or(block.numbering.as_ref())
-                    .zip(run_at(&char_starts, start).and_then(|r| entry_of.get(r).copied().flatten()))
-                    .and_then(|(entries, i)| entries.get(i))
+                    .and_then(|n| n.as_deref())
+                    .or(block.numbering.as_deref())
+                    .zip(run_at(&char_starts, start).and_then(|r| entry_of.get(r).copied()))
+                    .and_then(|(entries, (k, v))| entries.get(k).or(entries.get(v)))
                     .and_then(|e| e.auto_number)
             {
                 para.props.bullet =
@@ -1121,6 +1132,7 @@ impl<'a> Ctx<'a> {
                 None
             },
             default_tab: pf.default_tab.map(|t| f64::from(t) / MU),
+            rtl: pf.rtl,
             tabs: pf.tabs.as_ref().map(|t| {
                 t.iter()
                     .map(|(pos, kind)| TabStop {

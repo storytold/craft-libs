@@ -16,6 +16,8 @@ pub mod prop {
     pub const TEXT_BOTTOM: u16 = 0x0084;
     pub const WRAP_TEXT: u16 = 0x0085;
     pub const ANCHOR_TEXT: u16 = 0x0087;
+    /// `txflTextFlow` ([MS-ODRAW] MSOTXFL).
+    pub const TEXT_FLOW: u16 = 0x0088;
     pub const CROP_TOP: u16 = 0x0100;
     pub const CROP_BOTTOM: u16 = 0x0101;
     pub const CROP_LEFT: u16 = 0x0102;
@@ -363,6 +365,32 @@ pub fn default_props<'a>(dgg: Option<Rec<'a>>) -> Props<'a> {
         }
     }
     p
+}
+
+/// A text flow ([MS-ODRAW] MSOTXFL) as a text direction.
+pub(crate) fn text_dir(v: u32) -> Option<craft_pptx::text::TextDir> {
+    use craft_pptx::text::TextDir as D;
+    Some(match v {
+        0 | 4 => D::Horizontal,
+        1 => D::Vertical,
+        2 => D::Vertical270,
+        3 => D::Stacked,
+        5 => D::EaVertical,
+        _ => return None,
+    })
+}
+
+/// The text flow ([MS-ODRAW] MSOTXFL) of a text direction, when the format has one.
+pub(crate) fn text_flow(d: craft_pptx::text::TextDir) -> Option<u32> {
+    use craft_pptx::text::TextDir as D;
+    match d {
+        D::Horizontal => Some(0),
+        D::Vertical => Some(1),
+        D::Vertical270 => Some(2),
+        D::Stacked => Some(3),
+        D::EaVertical => Some(5),
+        D::MongolianVertical | D::StackedRtl => None,
+    }
 }
 
 #[cfg(test)]

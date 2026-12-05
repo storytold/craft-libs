@@ -7,7 +7,7 @@ use md4::Digest;
 
 use craft_pptx::placeholder::{Owner, parents};
 use craft_pptx::style::{Compound, Dash, GradientShape, LineCap, LineJoin, PictureMode};
-use craft_pptx::text::{Anchor as TextAnchor, LevelStyle, ParaProps, RunProps};
+use craft_pptx::text::{Anchor as TextAnchor, LevelStyle, RunProps};
 use craft_pptx::{
     Background, ColorBase, ColorRef, ColorScheme, Fill, Geom, Layout, Line, Master, MediaId, PhType, Presentation, SchemeSlot, Shape, ShapeKind,
     TextBody, Xfrm,
@@ -114,7 +114,14 @@ fn blip(data: &[u8]) -> Option<(u8, [u8; 16], Vec<u8>)> {
         return raster(17, 0xF029, 0x6E4, data);
     }
     if data.starts_with(b"BM") && data.len() > 14 {
-        return raster(7, 0xF01F, 0x7A8, &data[14..]);
+        // The blip holds the DIB with its pixels right after the colour table: drop any gap.
+        let want = crate::blip::pixel_offset(&data[14..])?;
+        let at = crate::record::u32_at(data, 10)? as usize;
+        return match at.cmp(&want) {
+            std::cmp::Ordering::Equal => raster(7, 0xF01F, 0x7A8, &data[14..]),
+            std::cmp::Ordering::Greater if at <= data.len() => raster(7, 0xF01F, 0x7A8, &[&data[14..want], &data[at..]].concat()),
+            _ => None,
+        };
     }
     let emf = data.len() >= 44 && data[..4] == [1, 0, 0, 0] && &data[40..44] == b" EMF";
     let wmf = data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) || data.starts_with(&[1, 0, 9, 0]) || data.starts_with(&[2, 0, 9, 0]);
@@ -163,10 +170,14 @@ pub(crate) struct Drawing<'p> {
     body_slots: i32,
     /// A slide's title and body text, for the slide list, their shapes pointing at it.
     outline: Vec<Outline>,
+    /// The fill of the group being written, for children that take their group's fill.
+    group_fill: Option<Fill>,
 }
 
 struct Outline {
     title: bool,
+    /// Its placeholder's position, which orders the blocks.
+    slot: i32,
     text_type: u32,
     /// The shape's place in `shapes`.
     at: usize,
@@ -213,7 +224,17 @@ impl<'p> Drawing<'p> {
         let id = w.next_drawing();
         let cluster = w.next_cluster();
         // The patriarch takes the first shape id.
-        Drawing { id, clusters: vec![cluster], next_spid: cluster * 1024 + 1, count: 1, page, shapes: Vec::new(), body_slots: 0, outline: Vec::new() }
+        Drawing {
+            id,
+            clusters: vec![cluster],
+            next_spid: cluster * 1024 + 1,
+            count: 1,
+            page,
+            shapes: Vec::new(),
+            body_slots: 0,
+            outline: Vec::new(),
+            group_fill: None,
+        }
     }
 
     /// The next shape id, in a new cluster when this one is full.
@@ -239,8 +260,14 @@ impl<'p> Drawing<'p> {
     /// A notes page (or, with no text, the notes master): the slide image and the notes body.
     pub fn notes_page(&mut self, w: &mut Writer, width: f64, height: f64, notes: Option<&TextBody>) {
         let master = notes.is_none();
-        // Where the notes master puts the slide image and the notes, else the usual places.
-        let at = |k: PhType| self.page.master.shapes.iter().find(|s| s.ph_type() == Some(k)).and_then(|s| s.xfrm);
+        // Only a real notes master places and styles the notes; a slide master's places don't fit.
+        let p = w.p;
+        let own = p.notes_master.as_deref();
+        let ph = |k: PhType| own.and_then(|m| m.shapes.iter().find(|s| s.ph_type() == Some(k)));
+        // Its places, scaled when the page is written at another size.
+        let (ow, oh) = (p.notes_size.width, p.notes_size.height);
+        let (sx, sy) = if ow.is_finite() && oh.is_finite() && ow > 0.0 && oh > 0.0 { (width / ow, height / oh) } else { (1.0, 1.0) };
+        let at = |k: PhType| ph(k).and_then(|s| s.xfrm).map(|x| Xfrm { x: x.x * sx, y: x.y * sy, w: x.w * sx, h: x.h * sy, ..x });
         let image = at(PhType::SlideImage).unwrap_or_else(|| Xfrm::new(width * 0.15, height * 0.08, width * 0.7, height * 0.37));
         let body = at(PhType::Body).unwrap_or_else(|| Xfrm::new(width * 0.1, height * 0.5, width * 0.8, height * 0.4));
         let spid = self.spid(w);
@@ -249,14 +276,29 @@ impl<'p> Drawing<'p> {
         kids.push(container(rt::CLIENT_DATA, 0, &[placeholder_atom(-1, if master { 0x05 } else { 0x0B })]));
         self.shapes.push(container(rt::SP_CONTAINER, 0, &kids));
         let spid = self.spid(w);
-        let mut kids = vec![fsp(RECT, spid, 0xA00), fopt(vec![Prop::new(prop::FILL_BOOLS, 0x0010_0000), Prop::new(prop::LINE_BOOLS, 0x0008_0000)])];
+        let body_ph = ph(PhType::Body);
+        // The notes master body's fill and line, else none.
+        let mut props = self.fill_props(w, body_ph.and_then(|s| s.fill.as_ref()), false);
+        props.extend(self.line_props(body_ph.and_then(|s| s.line.as_ref())));
+        let scheme = self.page.scheme.clone();
+        let mut kids = vec![fsp(RECT, spid, 0xA00), fopt(props)];
         kids.push(client_anchor(&body));
         kids.push(container(rt::CLIENT_DATA, 0, &[placeholder_atom(1, if master { 0x06 } else { 0x0C })]));
         let text = notes.cloned().unwrap_or_default();
-        let scheme = self.page.scheme.clone();
         let fonts = self.page.master.theme.fonts.clone();
         let mut cx = TextCtx { fonts: &mut w.fonts, scheme: &scheme, theme: &fonts, lost: vec![] };
-        let base = |_: u8| LevelStyle { run: RunProps { size: Some(12.0), ..Default::default() }, para: ParaProps::default() };
+        // The body placeholder's list style, then the notes master's notes style, then 12 points.
+        let base = |level: u8| {
+            let mut out = LevelStyle::default();
+            for l in [body_ph.and_then(|s| s.text.as_ref()).map(|t| &t.list_style), own.map(|m| &m.body_style)].into_iter().flatten() {
+                if let Some(l) = text::level_style(l, level) {
+                    out.para.inherit(&l.para);
+                    out.run.inherit(&l.run);
+                }
+            }
+            out.run.inherit(&RunProps { size: Some(12.0), ..Default::default() });
+            out
+        };
         let block = text::text_block(&text, ty::NOTES, &base, &mut cx);
         for l in std::mem::take(&mut cx.lost) {
             w.lose(l);
@@ -277,7 +319,9 @@ impl<'p> Drawing<'p> {
     /// fill the slots in order while each slot finds one of its kind, at most [`MAX_OUTLINE`];
     /// the other texts stay in their shapes.
     pub fn take_outline(&mut self, slots: &[u8]) -> Vec<OutlineBlock> {
-        let mut blocks: Vec<Option<Outline>> = std::mem::take(&mut self.outline).into_iter().map(Some).collect();
+        let mut outline = std::mem::take(&mut self.outline);
+        outline.sort_by_key(|o| o.slot);
+        let mut blocks: Vec<Option<Outline>> = outline.into_iter().map(Some).collect();
         let mut out = vec![];
         for (i, slot) in slots.iter().filter_map(|k| slot_takes_title(*k)).take(MAX_OUTLINE).enumerate() {
             let Some(Outline { at, mut block, style9, text_type, .. }) =
@@ -316,8 +360,17 @@ impl<'p> Drawing<'p> {
         let bg_spid = self.spid(w);
         let bg_props = match background {
             Some(Background::Fill { fill }) => self.fill_props(w, Some(fill), true),
-            Some(Background::Ref { color, .. }) => {
-                vec![Prop::new(prop::FILL_COLOR, colorref(color.resolve(&self.page.scheme, None))), Prop::new(prop::FILL_BOOLS, 0x0010_0010)]
+            Some(Background::Ref { idx, color }) => {
+                // The theme's background fill style (1001 on) or fill style, in the reference's colour.
+                let master = self.page.master;
+                let f = &master.theme.format;
+                let style = if *idx > 1000 { f.bg_fills.get(*idx as usize - 1001) } else { f.fills.get((*idx as usize).wrapping_sub(1)) };
+                match style.map(|s| with_ph(s, color)) {
+                    Some(fill) => self.fill_props(w, Some(&fill), true),
+                    None => {
+                        vec![Prop::new(prop::FILL_COLOR, colorref(color.resolve(&self.page.scheme, None))), Prop::new(prop::FILL_BOOLS, 0x0010_0010)]
+                    }
+                }
             }
             _ => vec![
                 Prop::new(prop::FILL_COLOR, colorref(self.page.scheme.get(craft_pptx::SchemeSlot::Lt1))),
@@ -368,14 +421,42 @@ impl<'p> Drawing<'p> {
                 }
                 head.push(anchor(&x, in_group));
                 let mut parts = vec![container(rt::SP_CONTAINER, 0, &head)];
+                let fill = match &sh.fill {
+                    Some(Fill::Group) => self.group_fill.clone(),
+                    f => f.clone(),
+                };
+                let outer = std::mem::replace(&mut self.group_fill, fill);
                 for c in children {
                     if let Some(r) = self.record(w, c, Some(()), depth + 1) {
                         parts.push(r);
                     }
                 }
+                self.group_fill = outer;
                 Some(container(rt::SPGR_CONTAINER, 0, &parts))
             }
             _ => self.leaf(w, sh, &x, in_group),
+        }
+    }
+
+    /// A placeholder's `PlaceholderAtom.position`: 0 for a title, -1 for a footer, else its layout
+    /// place among the layout's body places, whatever order the slide lists its shapes in.
+    fn ph_position(&mut self, kind: PhType, lp: Option<&Shape>) -> i32 {
+        match kind {
+            PhType::Title | PhType::CtrTitle => 0,
+            PhType::Date | PhType::Footer | PhType::SlideNum | PhType::Header => -1,
+            _ => {
+                self.body_slots += 1;
+                let body = |s: &&Shape| {
+                    s.ph.as_ref().is_some_and(|p| {
+                        !matches!(p.kind, PhType::Title | PhType::CtrTitle | PhType::Date | PhType::Footer | PhType::SlideNum | PhType::Header)
+                    })
+                };
+                self.page
+                    .layout
+                    .zip(lp)
+                    .and_then(|(l, lp)| l.shapes.iter().filter(body).position(|s| std::ptr::eq(s, lp)))
+                    .map_or(self.body_slots, |i| i as i32 + 1)
+            }
         }
     }
 
@@ -488,6 +569,11 @@ impl<'p> Drawing<'p> {
                 with_ph(&f, &s.fill_ref.1)
             })
         });
+        // A group fill is the enclosing group's.
+        let fill = match fill {
+            Some(Fill::Group) => self.group_fill.clone(),
+            f => f,
+        };
         props.extend(self.fill_props(w, fill.as_ref(), false));
         let style_line = style.filter(|s| s.line_ref.0 > 0).map(|s| {
             let mut l = theme.lines.get(s.line_ref.0 as usize - 1).cloned().unwrap_or_else(|| Line::solid(ColorRef::scheme(SchemeSlot::PhClr), 0.75));
@@ -518,7 +604,7 @@ impl<'p> Drawing<'p> {
         let text = sh.text.as_ref().or(ph.map(|_| &empty));
         if let Some(t) = text {
             let (ib, mb) = (lp.and_then(|s| s.text.as_ref()), mp.and_then(|s| s.text.as_ref()));
-            body_props(&mut props, &t.body, ib.map(|t| &t.body), mb.map(|t| &t.body));
+            body_props(&mut props, &t.body, ib.map(|t| &t.body), mb.map(|t| &t.body), w);
         }
         name_props(&mut props, sh);
         if sh.hidden {
@@ -528,17 +614,12 @@ impl<'p> Drawing<'p> {
         // The client data's records, and the text box.
         let mut client = vec![];
         let mut textbox = None;
+        let mut slot = i32::MAX;
         if let Some(ph) = ph {
             let kind = if is_master { master_ph_kind(ph.kind) } else { slide_ph_kind(ph.kind) };
             if let Some(kind) = kind {
-                let position = match ph.kind {
-                    PhType::Title | PhType::CtrTitle => 0,
-                    PhType::Date | PhType::Footer | PhType::SlideNum | PhType::Header => -1,
-                    _ => {
-                        self.body_slots += 1;
-                        self.body_slots
-                    }
-                };
+                let position = self.ph_position(ph.kind, lp);
+                slot = position;
                 client.push(placeholder_atom(position, kind));
             }
         }
@@ -613,7 +694,7 @@ impl<'p> Drawing<'p> {
                 }
                 inline.push(container(rt::CLIENT_TEXTBOX, 0, &block));
                 let inline = container(rt::SP_CONTAINER, 0, &inline);
-                self.outline.push(Outline { title, text_type, at: self.shapes.len(), block: block.concat(), style9, inline });
+                self.outline.push(Outline { title, text_type, at: self.shapes.len(), block: block.concat(), style9, inline, slot });
                 textbox = Some(container(rt::CLIENT_TEXTBOX, 0, &[atom(rt::OUTLINE_TEXT_REF, 0, &0u32.to_le_bytes())]));
             } else {
                 client.extend(style9.map(|s| ppt9_tag(&[atom(rt::STYLE_TEXT_PROP9, 0, &s)])));
@@ -820,8 +901,9 @@ impl<'p> Drawing<'p> {
 }
 
 /// The OfficeArt shape type of a preset geometry.
-fn preset_type(name: &str) -> Option<u16> {
-    (0..=202u16).find(|&t| crate::geom::preset_name(t) == Some(name))
+pub(super) fn preset_type(name: &str) -> Option<u16> {
+    // Balloon (17) and Seal (18) read as their nearest presets but write as WedgeRRectCallout and Seal16.
+    (0..=202u16).filter(|t| !matches!(t, 17 | 18)).find(|&t| crate::geom::preset_name(t) == Some(name))
 }
 
 fn flips(x: &Xfrm) -> u32 {
@@ -952,6 +1034,7 @@ fn body_props(
     b: &craft_pptx::text::BodyProps,
     ib: Option<&craft_pptx::text::BodyProps>,
     mb: Option<&craft_pptx::text::BodyProps>,
+    w: &mut Writer,
 ) {
     let pick = |f: fn(&craft_pptx::text::BodyProps) -> Option<f64>| f(b).or(ib.and_then(f)).or(mb.and_then(f));
     for (id, v) in [
@@ -976,6 +1059,17 @@ fn body_props(
     } + if centred { 3 } else { 0 };
     if a != 0 {
         props.push(Prop::new(prop::ANCHOR_TEXT, a));
+    }
+    match b.vert.or(ib.and_then(|b| b.vert)).or(mb.and_then(|b| b.vert)) {
+        None | Some(craft_pptx::text::TextDir::Horizontal) => {}
+        Some(d) => match crate::draw::text_flow(d) {
+            Some(v) => props.push(Prop::new(prop::TEXT_FLOW, v)),
+            None => {
+                // Turned or stacked as the nearest flow the format has.
+                w.lose("Mongolian and right-to-left stacked text directions (written left to right)");
+                props.push(Prop::new(prop::TEXT_FLOW, if d == craft_pptx::text::TextDir::MongolianVertical { 1 } else { 3 }));
+            }
+        },
     }
 }
 
