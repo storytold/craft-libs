@@ -64,6 +64,9 @@ pub struct PreferencesState {
     pub scrolled_to: String,
     /// The message of a failed Apply, shown in the footer until the next edit or Apply.
     pub error: Option<String>,
+    /// The search text the suggestion list under the field was closed at (a pick, a press outside, focus leaving):
+    /// it opens again when the text changes. Only [`PreferencesLayout::Classic`] has the list.
+    pub suggestions_closed: Option<String>,
 }
 
 /// The preferences window: a search field over a page list and the shown page, with OK, Cancel and Apply under them.

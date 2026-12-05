@@ -8,23 +8,27 @@ use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
-use crate::contract::{Bind, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{
+    Bind, CollectionEvent, NoValue, Outcome, Pad, Pattern, Politeness, Props, Scroll, Show as _, ShowCollection as _, ShowContainer as _, announce,
+};
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout_components::{Row, Stack};
-use crate::list::{ListRow, RowInk};
+use crate::list::{List, ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
+use crate::popover::PopupList;
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
 use crate::text::TextField;
-use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed};
+use craft_behavior::{CancelRule, DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 /// How a [`PreferencesPage`] lays out the host's pages. Both keep the same search, rows, edits and Reset Section.
@@ -49,7 +53,8 @@ pub enum PreferencesLayout {
 ///
 /// - **Pages and search.** The page lists the host's pages that match the search (the empty ones dimmed) and shows
 ///   the picked one, or the first listed when the search hides it. Up, Down and Enter in the search field go to the
-///   page list. With [`PreferencesLayout::Cards`] every listed page shows as a card in one scrolling column instead,
+///   page list. With [`PreferencesLayout::Classic`] a suggestion list opens under the field while it holds text: Up
+///   and Down move its highlight, and Enter or a click on a setting shows that setting's page and keeps the text. With [`PreferencesLayout::Cards`] every listed page shows as a card in one scrolling column instead,
 ///   the search field shows how many settings match, and a picked page the column has not scrolled to is brought
 ///   into view once.
 /// - **Edits.** Each edit reaches [`PreferencesModel::set`] in the pass it lands in, and Reset Section reaches
@@ -131,13 +136,16 @@ impl<'a> PreferencesPage<'a> {
             if cx.appeared() {
                 work.search.clear();
                 work.error = None;
+                work.suggestions_closed = None;
             }
             let matcher = Matcher::new(&env.folder(), work.search.trim());
             let mut out = BodyOut::default();
             let listed: Vec<String>;
             let page = match layout {
                 PreferencesLayout::Paged | PreferencesLayout::Classic => {
-                    let snap = snapshot(&*host, &matcher, &work.selected);
+                    let collator = env.collator();
+                    let order = |a: &str, b: &str| collator.compare(a, b);
+                    let snap = snapshot(&*host, &matcher, &work.selected, (layout == PreferencesLayout::Classic).then_some(&order));
                     show_body(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout }, &mut out);
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
                     snap.shown.map(|page| page.id)
@@ -199,11 +207,14 @@ struct ShownPage {
     groups: Vec<ShownGroup>,
 }
 
-/// What the host's pages look like under the search: the pages to list and the page to show.
+/// What the host's pages look like under the search: the pages to list, the page to show and the settings the
+/// suggestion list offers.
 struct Snapshot {
     list: Vec<PageEntry>,
     shown: Option<ShownPage>,
     searching: bool,
+    /// The offered settings with their page titles; empty without a suggestion list.
+    suggestions: Vec<(search::Suggestion, Label)>,
 }
 
 /// What the host's pages look like under the search as cards: the cards to show, in order, and how many settings the
@@ -215,9 +226,13 @@ struct CardsSnapshot {
     matches: usize,
 }
 
+/// How the suggestion list sorts two labels: the scope's collation.
+type LabelOrder<'a> = &'a dyn Fn(&str, &str) -> std::cmp::Ordering;
+
 /// The listed pages of `host` under `matcher`, and the part of the selected page the search keeps (the first listed
-/// page when the search hides the selected one).
-fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected: &str) -> Snapshot {
+/// page when the search hides the selected one). With an `order`, the settings the suggestion list offers, sorted
+/// by it.
+fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected: &str, order: Option<LabelOrder<'_>>) -> Snapshot {
     let pages = host.pages();
     let listed = search::list_pages(&pages, matcher);
     let list = listed
@@ -225,7 +240,19 @@ fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected:
         .map(|l| PageEntry { id: pages[l.index].id.to_owned(), title: Label::from(pages[l.index].title.to_owned()), dimmed: l.dimmed })
         .collect();
     let shown = search::shown_position(&listed, &pages, selected).map(|at| shown_page(matcher, &listed[at], &pages[listed[at].index]));
-    Snapshot { list, shown, searching: !matcher.is_empty() }
+    let suggestions = order
+        .map(|order| {
+            search::suggestions(&pages, matcher, order)
+                .into_iter()
+                .map(|offered| {
+                    let title =
+                        pages.iter().find(|page| page.id == offered.page).map_or_else(Label::default, |page| Label::from(page.title.to_owned()));
+                    (offered, title)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Snapshot { list, shown, searching: !matcher.is_empty(), suggestions }
 }
 
 /// The cards of `host` under `matcher`: every listed page, each with the rows the search keeps.
@@ -306,10 +333,19 @@ fn show_body<H: PreferencesModel + ?Sized>(
 ) {
     let words = look.words;
     let list_id = ui.scope_id().with("pages");
-    TextField::search(words.search_label.clone(), Bind::bound(&mut state.search))
+    let classic = look.layout == PreferencesLayout::Classic;
+    // While the suggestion list is open its popup takes the field's list keys; otherwise the field drives the page list.
+    // While the suggestion list is open the field drives it, else the page list. The field keeps the key focus either way.
+    let suggestions_id = ui.scope_id().with("suggestions");
+    let driven = if classic && suggesting(state) { suggestions_id } else { list_id };
+    let field = TextField::search(words.search_label.clone(), Bind::bound(&mut state.search))
         .placeholder(words.search_placeholder.clone())
-        .drives(list_id)
-        .show(ui);
+        .drives(driven)
+        .show(ui)
+        .response;
+    if classic {
+        show_suggestions(ui, &field, suggestions_id, snap, state, words);
+    }
     let Some(page) = &snap.shown else {
         Notice::new(Tone::Info, words.no_matches.clone()).layout(NoticeLayout::Centred).show(ui);
         return;
@@ -330,6 +366,112 @@ fn show_body<H: PreferencesModel + ?Sized>(
     );
     if let Some(key) = picked {
         state.selected = key;
+    }
+}
+
+/// Whether the suggestion list under the search field is open: there is search text, and the list was not closed at
+/// this text.
+fn suggesting(state: &PreferencesState) -> bool {
+    !state.search.trim().is_empty() && state.suggestions_closed.as_deref() != Some(state.search.as_str())
+}
+
+/// A row of the suggestion list.
+enum Offer {
+    /// The first row: the typed text, to see every result.
+    SeeAll,
+    /// A setting, by its place in the snapshot's suggestions.
+    Setting(usize),
+    /// The only row when no setting matches.
+    NoResults,
+}
+
+/// The suggestion list's rows by their labels, keyed by position.
+struct Offers<'a>(&'a [Label]);
+
+impl DisplayOrder<usize> for Offers<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(self.0[at].as_str()))
+    }
+}
+
+impl ItemSource<usize> for Offers<'_> {}
+
+/// The suggestion list under the search field `field` while there is search text: the see-all row, highlighted when
+/// the list opens, then the offered settings, or a no-results row. The field keeps the key focus, so typing goes on
+/// there, and drives the list: Up and Down move the highlight, which is the list's selected option. Enter or a click on a setting closes
+/// the list and shows the setting's page with its page-list row selected, keeping the typed text, and announces the
+/// page. Enter on the see-all or the no-results row changes nothing. Escape stays the field's, and Tab or a press
+/// outside closes the list.
+fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Snapshot, state: &mut PreferencesState, words: &PreferencesWords) {
+    let mut open = suggesting(state);
+    if !open {
+        return;
+    }
+    let typed = state.search.trim().to_owned();
+    let mut offers = Vec::with_capacity(snap.suggestions.len() + 1);
+    let mut labels = Vec::with_capacity(snap.suggestions.len() + 1);
+    if snap.suggestions.is_empty() {
+        offers.push(Offer::NoResults);
+        labels.push(Label::from(words.no_results.fill(&[("text", &typed)])));
+    } else {
+        offers.push(Offer::SeeAll);
+        labels.push(Label::from(words.see_all.fill(&[("text", &typed)])));
+        for (at, (offered, _)) in snap.suggestions.iter().enumerate() {
+            offers.push(Offer::Setting(at));
+            labels.push(Label::from(offered.label.clone()));
+        }
+    }
+    let name = words.suggestions_label.clone();
+    // The highlighted row is the list's selected option: the see-all row when the list opens or the text changes.
+    let memory = list_id.with("highlight");
+    let mut highlight = ui.data(|data| data.get_temp::<(String, usize)>(memory)).filter(|(at, _)| *at == typed).map_or(0, |(_, row)| row);
+    let mut picked = None;
+    PopupList::new(name.clone(), Bind::bound(&mut open))
+        .opened_by(field)
+        .overlay(|mut overlay| {
+            // A row closes the list only when it picks a setting, and Escape goes on to the field.
+            overlay.dismiss.on_activate = false;
+            overlay.focus = overlay.focus.cancel(CancelRule::Ignore);
+            overlay
+        })
+        .show(ui, |ui, _| {
+            let mut stamp = DefaultHasher::new();
+            typed.hash(&mut stamp);
+            let shown = List::<usize>::options(name.clone())
+                .id(list_id)
+                .selection(Bind::given(Selection::single(highlight)))
+                .rows_stamp(stamp.finish())
+                .show_items(ui, &Offers(&labels), &mut |at, _| ListRow::new(labels[*at].clone()).option());
+            for event in shown.events {
+                match event {
+                    CollectionEvent::Activate(at) => picked = Some(at),
+                    CollectionEvent::LeadMoved { key, .. } => highlight = key,
+                    _ => {}
+                }
+            }
+        });
+    ui.data_mut(|data| data.insert_temp(memory, (typed.clone(), highlight)));
+    if let Some(Offer::Setting(at)) = picked.and_then(|at| offers.get(at))
+        && let Some((offered, page)) = snap.suggestions.get(*at)
+    {
+        state.selected.clone_from(&offered.page);
+        open = false;
+        announce(ui.ctx(), words.page_shown.fill(&[("setting", &offered.label), ("page", page.as_str())]), Politeness::Polite);
+    }
+    if !open {
+        state.suggestions_closed = Some(state.search.clone());
     }
 }
 

@@ -13,6 +13,10 @@ craft_ui::words! {
         match_one: template "preferences.matchOne" = "{n} match";
         match_other: template "preferences.matchOther" = "{n} matches";
         no_matches: "preferences.noMatches" = "No matching settings";
+        suggestions_label: "preferences.suggestionsLabel" = "Suggested settings";
+        see_all: template "preferences.seeAll" = "{text} - see all results";
+        no_results: template "preferences.noResults" = "No results found for \"{text}\"";
+        page_shown: template "preferences.pageShown" = "{setting}: {page} page";
         empty_page: "preferences.emptyPage" = "These settings aren't available yet.";
         apply: "preferences.apply" = "Apply";
         previous: "preferences.previous" = "Previous";

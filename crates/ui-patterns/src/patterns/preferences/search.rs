@@ -1,7 +1,7 @@
 //! The search rule, shared by the window, hosts and tests. Text is matched by the shared [`Matcher`], so case and
 //! accents are ignored in the scope's language.
 
-use craft_i18n::matcher::Matcher;
+use craft_i18n::matcher::{Matcher, Rank};
 
 use super::model::{PageSpec, RowSpec};
 
@@ -52,4 +52,41 @@ pub fn row_shown(matcher: &Matcher, listed: &Listed, row: &RowSpec<'_>) -> bool 
 /// the user's and is kept while the search hides it.
 pub fn shown_position(listed: &[Listed], pages: &[PageSpec<'_>], selected: &str) -> Option<usize> {
     listed.iter().position(|l| pages[l.index].id == selected).or(if listed.is_empty() { None } else { Some(0) })
+}
+
+/// The most setting rows the suggestion list under the search field offers.
+pub const SUGGESTIONS_MOST: usize = 7;
+
+/// A setting the suggestion list under the search field offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Suggestion {
+    /// The id of the page the setting is on.
+    pub page: String,
+    /// The setting's key.
+    pub key: String,
+    /// The setting's label.
+    pub label: String,
+}
+
+/// The settings the suggestion list offers for the matcher's query, at most [`SUGGESTIONS_MOST`]: the visible rows
+/// whose label matches. Labels that start with the query come first, sorted by `order`; the other matches follow in
+/// page order. An empty query offers none.
+pub fn suggestions(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &str) -> std::cmp::Ordering) -> Vec<Suggestion> {
+    if matcher.is_empty() {
+        return Vec::new();
+    }
+    let mut starts = Vec::new();
+    let mut inside = Vec::new();
+    for page in pages {
+        for row in page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible && !row.label.is_empty()) {
+            let Some(found) = matcher.score(row.label) else { continue };
+            let suggestion = Suggestion { page: page.id.to_owned(), key: row.key.to_owned(), label: row.label.to_owned() };
+            if matches!(found.rank, Rank::Whole | Rank::Prefix) { starts.push(suggestion) } else { inside.push(suggestion) }
+        }
+    }
+    starts.sort_by(|a, b| order(&a.label, &b.label));
+    starts.extend(inside);
+    starts.truncate(SUGGESTIONS_MOST);
+    starts
 }
