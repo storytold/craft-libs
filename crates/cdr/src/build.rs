@@ -93,8 +93,9 @@ struct Ctx<'a, 'b> {
 
 /// Text outlines by value: each outline a read compares gets the number of the first equal
 /// outline seen, found by comparing values once. Past [`MAX_OUTLINE_VALUES`] distinct values, a
-/// new outline takes a number of its own without comparing, and equal runs then join when their
-/// text is flushed. Every outline numbered is kept, so that its address is never taken by another.
+/// new outline takes a number of its own without comparing, and runs whose equal outlines come
+/// from different records then stay apart. Every outline numbered is kept, so that its address is
+/// never taken by another.
 #[derive(Default)]
 struct OutlineEq {
     numbers: HashMap<*const Outline, usize>,
@@ -1021,6 +1022,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         // The first character style resolved for each distinct look, in resolution order.
         let mut canonical: Vec<usize> = Vec::new();
         let mut runs: Vec<Run> = Vec::new();
+        let mut source: Option<Rc<Outline>> = None;
         let mut units: Vec<u16> = Vec::new();
         let mut last: Option<usize> = None;
         for &(at, unit) in &p.chars {
@@ -1060,7 +1062,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             if last != Some(at) && !low_of_pair {
                 let look = |i: Option<usize>| i.and_then(|i| looks.get(i)).and_then(|l| l.as_ref());
                 if !look(last).zip(look(Some(at))).is_some_and(|(a, b)| a.2 == b.2) {
-                    flush(&mut runs, &mut units, look(last).map(|l| &l.0), self.budget, self.warn);
+                    flush(&mut runs, &mut source, &mut units, look(last).map(|l| &l.0), self.budget, self.warn);
                 }
                 last = Some(at);
             }
@@ -1070,7 +1072,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 text::Unit::Wide(u) => units.push(u),
             }
         }
-        flush(&mut runs, &mut units, last.and_then(|l| looks.get(l)).and_then(|l| l.as_ref()).map(|l| &l.0), self.budget, self.warn);
+        let look = last.and_then(|l| looks.get(l)).and_then(|l| l.as_ref()).map(|l| &l.0);
+        flush(&mut runs, &mut source, &mut units, look, self.budget, self.warn);
         Paragraph { align, runs }
     }
 
@@ -1292,15 +1295,24 @@ impl<'a, 'b> Ctx<'a, 'b> {
 }
 
 /// Ends the run of `units` in the look `look`: it joins the last of `runs` when that one looks
-/// the same. A new run takes its dashes from `budget` before copying
-/// them; when refused, it takes a solid outline and gives the limit warning.
-fn flush(runs: &mut Vec<Run>, units: &mut Vec<u16>, look: Option<&Look>, budget: &mut Budget, warn: &mut Vec<Warning>) {
+/// the same and takes its outline from the same record as `look`. `source` holds the outline the
+/// last run was made from. A new run takes its dashes from `budget` before copying them; when
+/// refused, it takes a solid outline and gives the limit warning.
+fn flush(
+    runs: &mut Vec<Run>,
+    source: &mut Option<Rc<Outline>>,
+    units: &mut Vec<u16>,
+    look: Option<&Look>,
+    budget: &mut Budget,
+    warn: &mut Vec<Warning>,
+) {
     let Some(look) = look.filter(|_| !units.is_empty()) else { return };
     let chars = String::from_utf16_lossy(units);
     units.clear();
     match runs.last_mut() {
-        Some(last) if same_run_look(last, look) => last.text.push_str(&chars),
+        Some(last) if same_run_look(last, source.as_ref(), look) => last.text.push_str(&chars),
         _ => {
+            source.clone_from(&look.outline);
             let outline = look.outline.as_ref().map(|o| {
                 let allowed = budget.take_dashes(o.dashes.len());
                 if !allowed {
@@ -1336,14 +1348,20 @@ fn same_look(a: &Look, b: &Look, eq: &mut OutlineEq) -> bool {
         }
 }
 
-/// Whether an output run matches a resolved look, whatever its characters.
-fn same_run_look(a: &Run, b: &Look) -> bool {
+/// Whether an output run, made from the outline `source`, matches a resolved look, whatever its
+/// characters. Outlines match when they are the same record's, so that the check does not compare
+/// dashes.
+fn same_run_look(a: &Run, source: Option<&Rc<Outline>>, b: &Look) -> bool {
     a.font == b.font
         && a.size == b.size
         && a.weight == b.weight
         && a.italic == b.italic
         && a.fill == b.fill
-        && a.outline.as_ref() == b.outline.as_deref()
+        && match (source, &b.outline) {
+            (Some(s), Some(o)) => Rc::ptr_eq(s, o),
+            (None, None) => true,
+            _ => false,
+        }
 }
 
 #[cfg(test)]
@@ -1484,6 +1502,66 @@ mod tests {
         assert_eq!(OUTLINES_COMPARED.with(|count| count.get()), 1);
     }
 
+    /// Past the distinct outline values a read compares, ending a run does not compare dashes:
+    /// characters that alternate between two records of the same outline stay in runs of their
+    /// own record's.
+    #[test]
+    fn runs_past_the_outline_values_compared_join_by_record() {
+        use crate::model::{Cap, Join};
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let outline = |width: f64, dashes: usize| {
+            Rc::new(Outline {
+                width,
+                color: Color::Gray(0.0),
+                cap: Cap::Round,
+                join: Join::Bevel,
+                dashes: vec![1.0; dashes],
+                behind_fill: false,
+                scale_with: true,
+            })
+        };
+        for i in 0..MAX_OUTLINE_VALUES {
+            cx.outline_eq.number(&outline(i as f64 + 2.0, 0));
+        }
+        cx.outlines.insert(7, Some(outline(1.0, 1_000)));
+        cx.outlines.insert(8, Some(outline(1.0, 1_000)));
+        let styles = [7, 8].map(|id| text::CharStyle { outline: Some(id), ..text::CharStyle::default() });
+        let para = text::Para {
+            style: 0,
+            styles: vec![text::CharStyle::default(), styles[0], styles[1]],
+            chars: (0..4).flat_map(|_| [(1, text::Unit::Byte(b'a')), (2, text::Unit::Byte(b'b'))]).collect(),
+        };
+        let paragraph = cx.paragraph(&para, None, None);
+        let texts: Vec<&str> = paragraph.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "a", "b", "a", "b", "a", "b"]);
+    }
+
     /// The style table of a [`crate::synth::stlt_text`] without styles reads.
     #[test]
     fn an_empty_text_style_table_reads() {
@@ -1564,6 +1642,7 @@ mod tests {
         let mut budget = Budget::new(crate::Limits { dashes: 2, ..crate::Limits::default() });
         let mut warn = Vec::new();
         let mut runs = Vec::new();
+        let mut source = None;
         let mut look = Look {
             font: None,
             size: Some(10.0),
@@ -1581,17 +1660,17 @@ mod tests {
             })),
         };
         let mut units = vec![u16::from(b'a')];
-        flush(&mut runs, &mut units, Some(&look), &mut budget, &mut warn);
+        flush(&mut runs, &mut source, &mut units, Some(&look), &mut budget, &mut warn);
         assert!(units.is_empty());
         assert_eq!(budget.dashes_left(), 0);
         assert_eq!(runs[0].outline.as_ref(), look.outline.as_deref());
         units.push(u16::from(b'b'));
-        flush(&mut runs, &mut units, Some(&look), &mut budget, &mut warn);
+        flush(&mut runs, &mut source, &mut units, Some(&look), &mut budget, &mut warn);
         assert_eq!(runs[0].text, "ab");
         assert!(warn.is_empty());
         look.size = Some(20.0);
         units.push(u16::from(b'c'));
-        flush(&mut runs, &mut units, Some(&look), &mut budget, &mut warn);
+        flush(&mut runs, &mut source, &mut units, Some(&look), &mut budget, &mut warn);
         let mut solid = look.outline.as_deref().unwrap().clone();
         solid.dashes.clear();
         assert_eq!(runs[1].outline, Some(solid));
