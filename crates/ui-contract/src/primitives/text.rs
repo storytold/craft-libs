@@ -6,6 +6,7 @@ use crate::runtime::egui::text_layout;
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
+use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
 use egui::epaint::text::FontCacheRevision;
@@ -723,11 +724,13 @@ impl TextRun<'_> {
     }
 
     /// The run on one row, cut where its wrap says (the end for `Elide`) with one ellipsis, keeping the most characters
-    /// that fit `max_width`; whole when it fits.
+    /// that fit `max_width`; whole when it fits. A run wider than `max_width` by no more than the measuring tolerance
+    /// fits: the layout counts such widths as equal, so a room handed on from a kept measure of a text a hair narrower
+    /// (a status message whose count changed from 3 to 8) does not cut it.
     fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, max_width: f32) -> Cut {
         let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
         let whole = text_layout::layout(ctx, job);
-        if whole.size().x <= max_width {
+        if whole.size().x <= max_width + measure_tolerance(ctx.pixels_per_point()) {
             return (whole, flags);
         }
         // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
