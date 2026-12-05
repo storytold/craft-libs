@@ -5,10 +5,10 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
-use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, SmartGuides, SmartLine};
+use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
 use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Draw, StrokeWidth};
-use craft_ui::style::StyleColor;
+use craft_ui::style::{DataColor, StyleColor};
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -367,6 +367,106 @@ fn a_double_press_on_a_ruler_places_a_guide_at_once() {
     assert_eq!(guides.borrow().len(), 1, "a press and drag out of a strip adds exactly one guide: {:?}", guides.borrow());
 }
 
+/// The long level lines `shapes` paints: each one's screen row, width and colour.
+fn level_lines(shapes: &[egui::Shape]) -> Vec<(f32, f32, egui::Color32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points: [a, b], stroke } if (a.y - b.y).abs() < 0.5 && (a.x - b.x).abs() > 100.0 => {
+                Some((a.y, (a.x - b.x).abs(), stroke.color))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The lines among `lines` within a pixel of the screen row `y`.
+fn lines_at(lines: &[(f32, f32, egui::Color32)], y: f32) -> Vec<(f32, egui::Color32)> {
+    lines.iter().filter(|(row, ..)| (row - y).abs() <= 1.0).map(|&(_, width, color)| (width, color)).collect()
+}
+
+fn brightness(color: egui::Color32) -> u32 {
+    u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b())
+}
+
+// While a guide is dragged out of a ruler, the guide itself does not follow the pointer: a line darker than the guides
+// does, as wide as a guide. The released guide takes the guide colour and is not selected. Moving that guide leaves it
+// drawn at its old place until the release, with the dark line at the pointer.
+#[trial]
+fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
+    let selected: Shared<Vec<GuideKey>> = Rc::default();
+    let (shown, picked) = (Rc::clone(&guides), Rc::clone(&selected));
+    let snap = Snap::new(Arc::new(SnapTargets::new()), SnapOptions::default());
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let mut fixture = ToolFixture::with_rulers("Document", Recorder::default(), view_at(1.0), snap, zero, move |ui, cx| {
+        let mut list = shown.borrow_mut();
+        let current = picked.borrow().clone();
+        let built = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true).selected_guides(&current);
+        if let Some(select) = built.show_at(ui, cx.rect).select {
+            *picked.borrow_mut() = select.into_iter().collect();
+        }
+    });
+    fixture.fixture().room(Vec2::new(700.0, 500.0)).settle();
+    let rect = fixture.canvas().rect;
+    let (x, from, to) = (rect.center().x, rect.min.y + 4.0, rect.center().y);
+
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, from))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, from))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to - 20.0))]);
+    let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to))]));
+    fixture.fixture().frame(vec![pointer::release(pos2(x, to))]);
+    fixture.fixture().frame(Vec::new());
+    assert_eq!(guides.borrow().len(), 1, "the release adds the guide: {:?}", guides.borrow());
+    assert!(selected.borrow().is_empty(), "the new guide is not selected: {:?}", selected.borrow());
+    let placed = level_lines(&fixture.fixture().frame_shapes());
+    let Some(&(guide_width, guide_color)) = lines_at(&placed, to).first() else { panic!("the guide is drawn where it was released: {placed:?}") };
+    let live = lines_at(&dragging, to);
+    assert!(
+        matches!(live.as_slice(), [(width, color)] if brightness(*color) < brightness(guide_color) && *width >= guide_width - 1.0),
+        "during the drag one line follows the pointer, as wide as the guide and darker than its {guide_color:?}: {live:?}"
+    );
+
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, to))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to + 20.0))]);
+    let moving = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to + 40.0))]));
+    let (old, new) = (lines_at(&moving, to), lines_at(&moving, to + 40.0));
+    assert!(
+        matches!(old.as_slice(), [(_, color)] if brightness(*color) > brightness(live[0].1)),
+        "while moving, the guide stays drawn at its old place: {old:?}"
+    );
+    assert!(matches!(new.as_slice(), [(_, color)] if *color == live[0].1), "and the dark line is at the pointer: {new:?}");
+    fixture.fixture().frame(vec![pointer::release(pos2(x, to + 40.0))]);
+    fixture.fixture().frame(Vec::new());
+    let moved = level_lines(&fixture.fixture().frame_shapes());
+    assert!(lines_at(&moved, to).is_empty() && !lines_at(&moved, to + 40.0).is_empty(), "the release moves the guide: {moved:?}");
+}
+
+// A guide moved past its bounds onto the pasteboard keeps its edit at the bounds' edge, but the dark line stays at the
+// pointer, beyond that edge, as it does for a guide dragged out of a ruler.
+#[trial]
+fn a_guide_dragged_past_its_bounds_has_the_dark_line_at_the_pointer_beyond_the_edge() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::X, 200.0)]));
+    let mut fixture = ruled(1.0, &guides);
+    let (x, edge) = (450.0, BOUNDS.max_y() as f32);
+    let past = edge + 40.0;
+    assert!(fixture.canvas().rect.contains(pos2(x, past)), "the pointer stays on the pasteboard, inside the canvas");
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 300.0))]);
+    let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, past))]));
+    let kept = guides.borrow()[0].position;
+    assert!(kept <= f64::from(edge), "the edit keeps the guide inside the bounds: {kept}");
+    let Some(&(_, guide_color)) = lines_at(&dragging, 200.0).first() else { panic!("the guide stays at its old place: {dragging:?}") };
+    let dark: Vec<f32> = dragging.iter().filter(|(_, _, color)| brightness(*color) < brightness(guide_color)).map(|&(row, ..)| row).collect();
+    assert!(
+        matches!(dark.as_slice(), [row] if (row - past).abs() <= 1.0 && *row > edge),
+        "the dark line is at the pointer, past the edge at {edge}: {dragging:?}"
+    );
+    fixture.fixture().frame(vec![pointer::release(pos2(x, past))]);
+}
+
 // Delete on a focused guide removes it, and the focus the removal hands to the next guide selects nothing: no guide is
 // selected after a delete, as in Photoshop.
 #[trial]
@@ -470,4 +570,214 @@ fn a_smart_guide_extension_takes_the_themes_dash_pattern() {
     let (smart, theme) = (starts(100.0), starts(200.0));
     assert!(smart.len() > 2 && theme.len() > 2, "both lines are dashed: {smart:?} {theme:?}");
     assert!((pitch(&smart) - pitch(&theme)).abs() < 0.5, "the extension repeats as the theme's dashes: {smart:?} against {theme:?}");
+}
+
+// A selected guide is drawn in the theme's selected-guide colour, which stands apart from the guide colour and is not
+// the theme's accent; the guide beside it keeps the guide colour (photocraft#19592).
+#[trial]
+fn a_selected_guide_is_drawn_in_the_selected_guide_colour_not_the_accent() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::testing::style::tokens;
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0), guide(2, Axis::Y, 400.0)]));
+    let shown = Rc::clone(&guides);
+    let selected = [GuideKey::new(1)];
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let mut list = shown.borrow_mut();
+        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true).selected_guides(&selected).show_at(ui, cx.rect);
+    });
+    let shapes = fixture.fixture().frame_shapes();
+    let upright_at = |x: f32| -> Vec<egui::Color32> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points: [a, b], stroke } if (a.x - x).abs() < 1.5 && (b.x - x).abs() < 1.5 && (a.y - b.y).abs() > 50.0 => {
+                    Some(stroke.color)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let rgba = |color: craft_theme::Rgba| {
+        let [r, g, b, a] = color.0;
+        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+    };
+    for mode in [Mode::Dark, Mode::Light] {
+        let overlay = tokens(mode, Contrast::Standard).color;
+        let (chosen, line, accent) = (overlay.overlay.guide_selected, overlay.overlay.guide, overlay.accent.solid);
+        assert!(chosen != line && chosen != accent, "{mode:?}: the selected-guide colour is its own: {chosen:?} {line:?} {accent:?}");
+    }
+    let theme = tokens(Mode::Dark, Contrast::Standard).color;
+    let (selected_line, other_line) = (upright_at(200.0), upright_at(400.0));
+    assert_eq!(selected_line, vec![rgba(theme.overlay.guide_selected)], "the selected guide takes the selected-guide colour");
+    assert_eq!(other_line, vec![rgba(theme.overlay.guide)], "the other guide keeps the guide colour");
+}
+
+/// The colour [`Measured`] paints in, so its shapes are told from the fixture's.
+const MEASURED: egui::Color32 = egui::Color32::from_rgb(0x0b, 0xd4, 0x31);
+
+/// A tool that paints a dotted extension down x 300 from y 100 to 140, a level distance along y 200 from x 100 to 300
+/// and an upright one down x 400 from y 100 to 300.
+struct Measured;
+
+impl CanvasTool for Measured {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
+        let lines = [SmartLine::new(Point::new(300.0, 100.0), Point::new(300.0, 140.0)).dotted()];
+        let measures = [
+            Measure::new(Point::new(100.0, 200.0), Point::new(300.0, 200.0)).labelled("200 px"),
+            Measure::new(Point::new(400.0, 100.0), Point::new(400.0, 300.0)).labelled("200 px"),
+        ];
+        cx.paint_smart_guides(&SmartGuides::new(&lines, &measures).color(DataColor::new(MEASURED)));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+// A distance's label sits beside the line's middle, clear of an upright line, and centred on a level one with as many
+// pixels above it as below; a dotted extension is dots as long as the line is wide, with gaps as long.
+#[trial]
+fn a_distance_label_sits_beside_the_middle_and_a_dotted_extension_alternates_dots_and_gaps() {
+    for ppp in [1.0, 2.0] {
+        let mut fixture = ToolFixture::with_view("Document", Measured, view_at(1.0), |_, _| {});
+        fixture.fixture().pixels_per_point(ppp);
+        let shapes = fixture.fixture().frame_shapes();
+        // A label is a few rects that touch, one band across it and a shorter one above and below, so each corner is notched.
+        let parts: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == MEASURED => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        let mut labels: Vec<Rect> = Vec::new();
+        for part in parts {
+            match labels.iter_mut().find(|label| label.expand(0.01).intersects(part)) {
+                Some(label) => *label = label.union(part),
+                None => labels.push(part),
+            }
+        }
+        let [level, upright] = labels[..] else { panic!("two labels at {ppp}: {labels:?}") };
+        // A line through y (points) covers this physical pixel row or column; a line `ppp` pixels wide is centred on a
+        // pixel's middle when that is odd and on a pixel edge when even.
+        let pixel = |v: f32| (v * ppp).floor();
+        let px = |v: f32| v * ppp;
+        let centre = if ppp % 2.0 == 1.0 { pixel(200.0) + 0.5 } else { px(200.0).round() };
+        // Level line at y 200: the label is centred on the line, beside the middle (x 200), not over it.
+        assert_eq!(centre - px(level.top()), px(level.bottom()) - centre, "as much label above the line as below at {ppp}: {level:?}");
+        assert!(px(level.left()) > pixel(200.0) + 1.0, "the label starts right of the middle at {ppp}: {level:?}");
+        // Upright line at x 400: the label is clear of it, its middle row the line's middle (y 200).
+        assert!(px(upright.left()) > pixel(400.0) + 1.0, "the label leaves the upright line free at {ppp}: {upright:?}");
+        assert_eq!(centre - px(upright.top()), px(upright.bottom()) - centre, "centred on the middle at {ppp}: {upright:?}");
+        assert_eq!(px(level.left()) - pixel(200.0), px(upright.left()) - pixel(400.0), "one rule for both axes at {ppp}");
+        assert!(level.height() > level.width() / 4.0 && (level.min.x * ppp).fract() == 0.0, "a whole-pixel label at {ppp}: {level:?}");
+
+        // The dotted extension: dots down x 300 between y 100 and 140.
+        let mut dots: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|v| v.color == MEASURED) => {
+                    Some(mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        dots.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert!(dots.len() > 5, "the extension is dotted at {ppp}: {dots:?}");
+        assert!(dots.iter().all(|dot| (dot.height() - dot.width()).abs() < 1e-3 && dot.top() >= 100.0 && dot.bottom() <= 140.0), "{dots:?}");
+        for pair in dots.windows(2) {
+            assert!((pair[1].top() - pair[0].bottom() - pair[0].height()).abs() < 1e-3, "each gap is a dot long at {ppp}: {pair:?}");
+        }
+    }
+}
+
+/// A tool that paints, in [`MEASURED`], a level distance along y 200 from x 100 to 300 with an arrowhead at its end,
+/// an upright one down x 400 from y 100 to 300 with an arrowhead at its start, and a plain level one along y 260.
+struct EdgeMeasured;
+
+impl CanvasTool for EdgeMeasured {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
+        let measures = [
+            Measure::new(Point::new(100.0, 200.0), Point::new(300.0, 200.0)).with_end_arrowhead(),
+            Measure::new(Point::new(400.0, 100.0), Point::new(400.0, 300.0)).with_start_arrowhead(),
+            Measure::new(Point::new(100.0, 260.0), Point::new(300.0, 260.0)),
+        ];
+        cx.paint_smart_guides(&SmartGuides::new(&[], &measures).color(DataColor::new(MEASURED)));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+/// The slanted segments stroked in `color` among `shapes`.
+fn slanted_in(shape: &egui::Shape, color: egui::Color32, legs: &mut Vec<[Pos2; 2]>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| slanted_in(shape, color, legs)),
+        egui::Shape::LineSegment { points, stroke } if stroke.color == color && (points[1] - points[0]).abs().min_elem() > 0.5 => {
+            legs.push(*points);
+        }
+        _ => {}
+    }
+}
+
+// A distance marked to end in an arrowhead there (photocraft#19848, a distance to the canvas edge) gets an open head
+// at that end only: two legs from a tip on the end, one each side of the line, reaching back along it as far as across
+// it, the same size in points at every zoom and display scale. Unmarked ends and distances keep their caps.
+#[trial]
+fn a_marked_distance_end_gets_an_open_arrowhead_of_one_size_at_every_zoom() {
+    let mut reach = Vec::new();
+    for (zoom, ppp) in [(1.0, 1.0), (2.0, 1.0), (0.5, 2.0)] {
+        let mut fixture = ToolFixture::with_view("Document", EdgeMeasured, view_at(zoom), |_, _| {});
+        fixture.fixture().pixels_per_point(ppp);
+        let mut legs = Vec::new();
+        for shape in &fixture.fixture().frame_shapes() {
+            slanted_in(shape, MEASURED, &mut legs);
+        }
+        assert_eq!(legs.len(), 4, "two legs at each of the two marked ends, none elsewhere, at {zoom} {ppp}: {legs:?}");
+        // Each leg runs from a tip it shares with one other leg, at 45 degrees to the line.
+        let mut heads: Vec<(Pos2, Vec<Vec2>)> = Vec::new();
+        for leg in &legs {
+            let tip = [leg[0], leg[1]]
+                .into_iter()
+                .find(|p| legs.iter().filter(|other| other[0].distance(*p) < 0.01 || other[1].distance(*p) < 0.01).count() == 2)
+                .unwrap_or_else(|| panic!("each leg meets another at its tip at {zoom} {ppp}: {legs:?}"));
+            let back = if leg[0] == tip { leg[1] - tip } else { leg[0] - tip };
+            assert!((back.x.abs() - back.y.abs()).abs() < 0.05, "45 degrees to the line at {zoom} {ppp}: {back:?}");
+            reach.push(back.x.abs());
+            match heads.iter_mut().find(|(t, _)| t.distance(tip) < 0.01) {
+                Some((_, backs)) => backs.push(back),
+                None => heads.push((tip, vec![back])),
+            }
+        }
+        // The level head (left of the upright one) points right, at the distance's end: its legs open back to the
+        // left, one above the line and one below. The upright head points up, at the distance's start.
+        heads.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        let [(level_tip, level), (upright_tip, upright)] = &heads[..] else { panic!("one head per marked end at {zoom} {ppp}: {heads:?}") };
+        assert!(upright_tip.y < level_tip.y, "the upright head is at its top end: {heads:?}");
+        assert!(level.iter().all(|back| back.x < 0.0) && level[0].y * level[1].y < 0.0, "{level:?}");
+        assert!(upright.iter().all(|back| back.y > 0.0) && upright[0].x * upright[1].x < 0.0, "{upright:?}");
+    }
+    assert!(reach.iter().all(|r| *r > 2.0 && (r - reach[0]).abs() < 0.05), "one size in points at every zoom and scale: {reach:?}");
 }
