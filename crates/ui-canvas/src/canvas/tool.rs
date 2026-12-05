@@ -871,6 +871,15 @@ pub trait CanvasTool {
         button == PointerButton::Primary
     }
 
+    /// With a stand-in's key held ([`ToolHost::stand_in`](super::ToolHost::stand_in)) and no gesture running, whether
+    /// this tool, though it takes the primary press, lends hover, cursor and paint at `cx.pointer` to the stand-in:
+    /// where it would answer the press [`ToolAction::Ignored`], so the pointer shows what a press there does (the
+    /// Eyedropper takes a Command press on a colour sampler and leaves the rest to the Move stand-in). Asked only of a
+    /// tool that takes the press; one that does not lends always. Default: `false`.
+    fn lends(&self, _cx: &ToolContext<'_>) -> bool {
+        false
+    }
+
     /// Whether a drag into the band inside the canvas edge or past it asks the app to scroll the view (marquees,
     /// lassos, brushes, crop: yes; the Hand and Zoom tools: no). Default: `true`.
     fn autoscrolls(&self) -> bool {
@@ -968,6 +977,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (**self).takes(button, mods)
+    }
+
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        (**self).lends(cx)
     }
 
     fn autoscrolls(&self) -> bool {

@@ -52,7 +52,8 @@
 //! Stand-ins: [`ToolHost::stand_in`] gives the tool a press runs while Command or Alt is held and the selected tool
 //! does not take the press, or answers it [`ToolAction::Ignored`]. The order is the momentary tool, then the Command
 //! stand-in, then the Alt stand-in, then the selected tool, and the gesture keeps the tool it began with. While the key
-//! is held and no gesture runs, hover, cursor and paint are the stand-in's. [`ToolHost::cancel`], on a host built
+//! is held and no gesture runs, hover, cursor and paint are the stand-in's, unless the selected tool takes the press;
+//! one that takes it only in places lends the pointer elsewhere ([`CanvasTool::lends`]). [`ToolHost::cancel`], on a host built
 //! with the same stand-ins and momentary set, ends a gesture with the tool that holds it, so the app never decides
 //! which tool that is.
 //!
@@ -639,9 +640,16 @@ impl<'m> ToolHost<'m> {
                 None
             }
         };
-        let (view_only, takes_primary) = {
+        let (view_only, keeps_pointer) = {
             let active = run_as(momentary.as_deref_mut(), momentary_tool, &mut *tool);
-            (active.view_only(), active.takes(PointerButton::Primary, input.mods))
+            let takes = active.takes(PointerButton::Primary, input.mods);
+            // A tool that takes the press may still lend the pointer where it would leave the press to the stand-in.
+            let lends = takes && momentary_tool.is_none() && state.gesture.is_none() && {
+                let cx =
+                    ToolContext::new(rect, space).pointer(hover_pointer(&input, pass.press)).mods(input.mods).down(&down).caps_lock(caps).env(&env);
+                active.lends(&cx)
+            };
+            (active.view_only(), takes && !lends)
         };
         if view_only {
             sampler::pass_tool_gesture(&ctx, pass.id, CanvasGesture::PRIMARY);
@@ -649,8 +657,9 @@ impl<'m> ToolHost<'m> {
         // A momentary tool takes the next press anywhere on the canvas, over the session members on its body.
         pointer::withhold_members(&ctx, pass.id, momentary_tool.is_some());
         // With no gesture and no momentary tool, a held stand-in key makes the stand-in the tool of hover, cursor and
-        // paint while the selected tool does not take a primary press.
-        let lent = if state.gesture.is_none() && momentary_tool.is_none() && !takes_primary {
+        // paint while the selected tool does not take a primary press, or lends the pointer where it is
+        // (`CanvasTool::lends`).
+        let lent = if state.gesture.is_none() && momentary_tool.is_none() && !keeps_pointer {
             [StandInKey::Command, StandInKey::Alt].into_iter().find(|key| {
                 let set = match key {
                     StandInKey::Command => command_stand_in.is_some(),
