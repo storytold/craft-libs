@@ -408,7 +408,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let enabled = self.lead(laid).is_some_and(|resolved| resolved.enabled);
         let phase = cx.press().phase;
         let plain = cx.press().mods.is_none();
-        let eligible = self.double_click_opens && enabled;
+        // The flyout reaches every tool, so a slot opens on a double-click while any of its tools is enabled, also when
+        // the shown one is not; activation below still needs the shown tool enabled.
+        let any_enabled = laid.resolved.iter().flatten().any(|resolved| resolved.enabled);
+        let eligible = self.double_click_opens && any_enabled;
         let double_open = cx.memory::<DoubleOpen>().opens(phase, plain, eligible);
         let input = crate::runtime::pointer::press_state(&cx.ctx);
         let down = input.buttons.contains(craft_behavior::Buttons::PRIMARY);
