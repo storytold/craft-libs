@@ -83,4 +83,7 @@ fn the_lightness_slider_holds_its_whole_thumb() {
     let (slider, column) = ids.get().expect("the wheel shows its lightness slider");
     let thumb = fixture.part_rect(slider, craft_ui::value_drag::Slider::THUMB).expect("the slider's sensed thumb");
     assert!(column.expand(0.5).contains_rect(thumb), "the thumb {thumb:?} lies inside the slider's column {column:?}");
+    // The sensed thumb spans the column across the track and the knob along it; craft.pro's knob is round, as wide as
+    // it is long, so the column holds the whole knob only when it is at least as wide as the thumb is long.
+    assert!(thumb.width() + 0.5 >= thumb.height(), "the column {column:?} is as wide as the round knob {thumb:?} is long");
 }
