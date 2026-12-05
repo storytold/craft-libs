@@ -230,6 +230,8 @@ pub struct OverlayColors {
     pub marquee: Rgba,
     /// Ruler guides, unless the host gives a guide its own colour.
     pub guide: Rgba,
+    /// The line that follows the pointer while a ruler guide is dragged, whatever colour the guides have.
+    pub guide_drag: Rgba,
     /// Canvas grid.
     pub grid: Rgba,
     /// The light cells of the transparency checkerboard.
@@ -373,6 +375,7 @@ impl ColorTokens {
                 handle_stroke: c,
                 marquee: c,
                 guide: c,
+                guide_drag: c,
                 grid: c,
                 checker_light: c,
                 checker_dark: c,
@@ -601,6 +604,8 @@ color_tokens! {
     OverlayMarquee = "overlay.marquee" => overlay.marquee;
     /// `overlay.guide`
     OverlayGuide = "overlay.guide" => overlay.guide;
+    /// `overlay.guide_drag`
+    OverlayGuideDrag = "overlay.guide_drag" => overlay.guide_drag;
     /// `overlay.grid`
     OverlayGrid = "overlay.grid" => overlay.grid;
     /// `overlay.checker_light`
