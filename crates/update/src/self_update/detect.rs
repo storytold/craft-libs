@@ -290,12 +290,12 @@ pub(super) fn can_replace_share(app: &App, file: &Path) -> bool {
     share_folders(app, &share).iter().all(|folder| !refused(folder, Access::WRITE_OK | Access::EXEC_OK) && !sticky_folder_refuses(folder, replaced))
 }
 
-/// Whether `path` names one of the app's programs: `<id>`, or `<id>-<name>` with no extension,
-/// such as `<id>-cli`.
+/// Whether `path` names one of the app's programs: `<program>`, or `<program>-<name>` with no extension,
+/// such as `<program>-cli`.
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(super) fn is_app_program(app: &App, path: &Path) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    name == app.id || name.strip_prefix(app.id).is_some_and(|rest| rest.starts_with('-') && !rest.contains('.'))
+    name == app.program() || name.strip_prefix(app.program()).is_some_and(|rest| rest.starts_with('-') && !rest.contains('.'))
 }
 
 /// Whether `path` under `share` is one of the app's files: anything in `<id>` or `doc/<id>`, and
@@ -536,8 +536,8 @@ pub(super) fn exe_after_msi(app: &App, registered: bool, exe: &Path) -> PathBuf 
 
 /// How the running copy at `exe` was installed on Linux, or `None` when it isn't this app's to
 /// update: a Flatpak release bundle (per user or system-wide), an AppImage, the deb/rpm/Arch
-/// package at `/usr/bin/<id>`, or a standalone copy outside the package managers' folders
-/// ([`linux_location`]). A `/usr/bin/<id>` that none of those package databases claims is also
+/// package at `/usr/bin/<program>`, or a standalone copy outside the package managers' folders
+/// ([`linux_location`]). A `/usr/bin/<program>` that none of those package databases claims is also
 /// `None`: it sits in a system folder, so it isn't treated as a standalone copy.
 #[cfg(target_os = "linux")]
 pub(super) fn detect(app: &App, exe: &Path) -> Option<Install> {
@@ -570,7 +570,7 @@ pub(super) fn detect(app: &App, exe: &Path) -> Option<Install> {
     if crate::detect::linux::has_pacman_db() && process::capture("pacman", &["-Q", &app.bundle_id()], t).is_some() {
         return Some(Install::Package(PackageKind::ArchPkg, exe.to_path_buf()));
     }
-    // `/usr/bin/<id>` that no package database claims, e.g. copied there by hand or put there by a
+    // `/usr/bin/<program>` that no package database claims, e.g. copied there by hand or put there by a
     // package whose name isn't the app's id. Replacing it would write over a system folder without
     // a package to do it, so it doesn't update itself.
     log::info!("{}: {} belongs to no deb, rpm or Arch package, so it doesn't update itself", app.name, exe.display());
@@ -581,7 +581,7 @@ pub(super) fn detect(app: &App, exe: &Path) -> Option<Install> {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LinuxLocation {
-    /// `/usr/bin/<id>`, where the release's deb, rpm and Arch packages put it. Only this path is
+    /// `/usr/bin/<program>`, where the release's deb, rpm and Arch packages put it. Only this path is
     /// checked against the package databases: a copy elsewhere isn't the package's even when the
     /// package is installed too.
     PackagePath,
@@ -599,7 +599,7 @@ pub(super) enum LinuxLocation {
 /// Which [`LinuxLocation`] `exe` is in, from its path alone.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) fn linux_location(app: &App, exe: &Path) -> LinuxLocation {
-    if exe == Path::new("/usr/bin").join(app.id) {
+    if exe == Path::new("/usr/bin").join(app.program()) {
         LinuxLocation::PackagePath
     } else if (!exe.starts_with("/usr/local") && ["/usr", "/opt", "/bin", "/sbin", "/nix", "/snap", "/var/lib/snapd/snap", "/gnu"].iter().any(|dir| exe.starts_with(dir)))
         // Homebrew on Linux: /home/linuxbrew/.linuxbrew, or ~/.linuxbrew for one user

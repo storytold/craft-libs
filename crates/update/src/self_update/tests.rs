@@ -426,6 +426,16 @@ fn the_sticky_check_counts_only_the_apps_files() {
     assert!(!is_share_file(app, share, &share.join("pixmaps").join(format!("{}-old.png", app.id))));
 }
 
+/// An app whose program is named apart from its release assets counts its program's files.
+#[trial]
+fn the_sticky_check_counts_a_renamed_programs_files() {
+    let app = &crate::app::tests::RENAMED_PROGRAM;
+    let bin = Path::new("/p/bin");
+    assert!(is_app_program(app, &bin.join("acmecraft")));
+    assert!(is_app_program(app, &bin.join("acmecraft-cli")));
+    assert!(!is_app_program(app, &bin.join("acmecraft.log")));
+}
+
 /// A copy opened from a mounted disk image is on a read-only volume.
 #[cfg(target_os = "macos")]
 #[trial]
@@ -1148,6 +1158,14 @@ fn only_the_packages_own_path_is_a_package_and_system_folders_are_left_alone() {
     ] {
         assert_eq!(linux_location(app, Path::new(own)), LinuxLocation::Elsewhere, "{own}");
     }
+}
+
+/// A package installs an app's program under the program's name, not its release stem.
+#[trial]
+fn a_renamed_programs_package_path_is_its_program_name() {
+    let app = &crate::app::tests::RENAMED_PROGRAM;
+    assert_eq!(linux_location(app, Path::new("/usr/bin/acmecraft")), LinuxLocation::PackagePath);
+    assert_ne!(linux_location(app, Path::new("/usr/bin/acmechatcraft")), LinuxLocation::PackagePath);
 }
 
 /// storytold/craft-launcher#764: a self-update downloads only its own release's link. One into
