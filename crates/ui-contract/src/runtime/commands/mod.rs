@@ -870,7 +870,8 @@ pub fn shown_commands(ctx: &Context) -> Vec<Arc<CommandRef>> {
 /// was wholly in view and not under another window.
 pub fn shown(ctx: &Context, command: &CommandRef) -> Option<Shown> {
     let viewport = pass::current_viewport(ctx);
-    let scrim = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
+    let top_cover = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
+    let scrim = top_cover.as_slice();
     // The rects over a fact are read outside the facts' record, which `with_last_pass` holds.
     let showing: Vec<ShownFact> = Facts::<ShownFact>::with_last_pass(ctx, |facts| facts.iter().filter(|fact| fact.shows(command)).cloned().collect());
     showing.into_iter().find(|fact| !areas::rects_over(ctx, fact.layer, scrim).iter().any(|over| over.intersects(fact.rect))).map(|fact| Shown {
