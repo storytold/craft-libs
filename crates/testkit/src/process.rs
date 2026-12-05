@@ -15,7 +15,10 @@
 //! Windows the child and its descendants run in a Job Object: a failed run attempts to terminate
 //! the job, and every run closes it when `run` returns, which ends any process still in it. A successful run
 //! waits until both output pipes close and then for the direct child's exit status, not for every
-//! process in the job.
+//! process in the job. A process that escapes the job and holds an output pipe keeps that pipe's
+//! reader blocked until it exits, so on Windows at most 64 pipe readers may be alive in one
+//! process. A run that would pass that limit fails with [`RunError::Read`] without starting the
+//! program.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -138,6 +141,58 @@ const READER_STOP: Duration = Duration::from_millis(500);
 #[cfg(unix)]
 const READER_POLL_MS: i64 = 20;
 
+/// How many pipe readers may be alive in one process on Windows.
+#[cfg(windows)]
+const MAX_LIVE_READERS: usize = 64;
+
+/// The live pipe readers on Windows, including readers still blocked after a failed run.
+#[cfg(windows)]
+static LIVE_READERS: ReaderSlots = ReaderSlots::new();
+
+/// A count of live pipe readers. On Windows a process that escapes the job can keep a pipe open,
+/// and its reader stays blocked until that process exits.
+#[cfg(any(windows, test))]
+struct ReaderSlots {
+    live: std::sync::Mutex<usize>,
+}
+
+#[cfg(any(windows, test))]
+impl ReaderSlots {
+    const fn new() -> Self {
+        Self { live: std::sync::Mutex::new(0) }
+    }
+
+    /// Reserve the two readers of one run, or refuse when that would make more than `max` live.
+    fn reserve(&'static self, max: usize) -> io::Result<(ReaderSlot, ReaderSlot)> {
+        let mut live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if live.saturating_add(2) > max {
+            return Err(io::Error::other("too many pipe readers are still blocked on earlier runs"));
+        }
+        *live += 2;
+        Ok((ReaderSlot { pool: self }, ReaderSlot { pool: self }))
+    }
+}
+
+/// One reserved or live pipe reader, counted until it is dropped.
+#[cfg(any(windows, test))]
+struct ReaderSlot {
+    pool: &'static ReaderSlots,
+}
+
+#[cfg(any(windows, test))]
+impl Drop for ReaderSlot {
+    fn drop(&mut self) {
+        let mut live = self.pool.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *live -= 1;
+    }
+}
+
+/// The slot a reader holds while it runs: a counted [`ReaderSlot`] on Windows, nothing elsewhere.
+#[cfg(windows)]
+type Slot = ReaderSlot;
+#[cfg(not(windows))]
+type Slot = ();
+
 enum ReadFail {
     Limit,
     Io(io::Error),
@@ -168,6 +223,10 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     {
         return Err(RunError::InvalidTimeout(timeout));
     }
+    #[cfg(windows)]
+    let (stdout_slot, stderr_slot) = LIVE_READERS.reserve(MAX_LIVE_READERS).map_err(RunError::Read)?;
+    #[cfg(not(windows))]
+    let (stdout_slot, stderr_slot): (Slot, Slot) = ((), ());
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -192,10 +251,10 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     let readers = Readers { rx: &rx, stop: &stop };
     #[cfg(not(unix))]
     let readers = Readers { rx: &rx };
-    if let Err(source) = spawn_reader(stdout_pipe, Stream::Stdout, limits.max_output_bytes, tx.clone(), &stop) {
+    if let Err(source) = spawn_reader(stdout_slot, stdout_pipe, Stream::Stdout, limits.max_output_bytes, tx.clone(), &stop) {
         return abort(&mut child, &readers, 0, seen, RunError::Read(source));
     }
-    if let Err(source) = spawn_reader(stderr_pipe, Stream::Stderr, limits.max_output_bytes, tx, &stop) {
+    if let Err(source) = spawn_reader(stderr_slot, stderr_pipe, Stream::Stderr, limits.max_output_bytes, tx, &stop) {
         return abort(&mut child, &readers, 1, seen, RunError::Read(source));
     }
     let timeout = || RunError::Timeout(limits.timeout.unwrap_or_default());
@@ -273,9 +332,10 @@ struct Readers<'a> {
 /// Read one pipe on its own thread and send the result with its stream. On Unix the reader waits
 /// for data in short polls and stops, closing its end of the pipe, once `stop` is set. On Windows
 /// terminating the job ends the processes holding the pipe. If termination fails, a reader can
-/// remain blocked after the grace period.
-fn spawn_reader(pipe: Option<PipeOf>, stream: Stream, cap: usize, tx: Sender<StreamResult>, stop: &Arc<AtomicBool>) -> io::Result<()> {
+/// remain blocked after the grace period, and it holds `slot` until it ends.
+fn spawn_reader(slot: Slot, pipe: Option<PipeOf>, stream: Stream, cap: usize, tx: Sender<StreamResult>, stop: &Arc<AtomicBool>) -> io::Result<()> {
     let Some(pipe) = pipe else {
+        release(slot);
         let _ = tx.send((stream, Ok(Vec::new())));
         return Ok(());
     };
@@ -296,10 +356,14 @@ fn spawn_reader(pipe: Option<PipeOf>, stream: Stream, cap: usize, tx: Sender<Str
         // Close this end before reporting, so a runner that sees every reader stop knows the
         // pipe is released.
         drop(pipe);
+        release(slot);
         let _ = tx.send((stream, got));
     })?;
     Ok(())
 }
+
+/// Give up a reader's slot.
+fn release(_slot: Slot) {}
 
 /// A child output pipe of either stream.
 enum PipeOf {
@@ -513,6 +577,18 @@ mod tests {
     use super::*;
 
     const LIMITS: RunLimits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(60)) };
+
+    #[test]
+    fn reader_slots_stop_at_the_limit_and_come_back_when_dropped() {
+        static LIVE: ReaderSlots = ReaderSlots::new();
+        let first = LIVE.reserve(4).expect("the first run fits");
+        let _second = LIVE.reserve(4).expect("the second run fits");
+        assert!(LIVE.reserve(4).is_err(), "a run that would pass the limit must be refused");
+        drop(first.0);
+        assert!(LIVE.reserve(4).is_err(), "one free slot is not enough for a run");
+        drop(first.1);
+        assert!(LIVE.reserve(4).is_ok(), "dropped slots must be reusable");
+    }
 
     /// Run `script` with the platform's Unix shell.
     #[cfg(unix)]
