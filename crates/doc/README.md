@@ -74,7 +74,7 @@ let outline = craft_doc::outline(&bytes, &limits)?;
 
 ### Cooperative cancellation
 
-`info_with_cancel`, `renditions_with_cancel` and `outline_with_cancel` take the same bytes and
+`info_with_cancel`, `renditions_with_cancel`, `rendition_with_cancel` and `outline_with_cancel` take the same bytes and
 limits plus `&dyn Fn() -> bool`. The callback runs on the calling thread. Once it returns true,
 that call stops with `Error::Cancelled`, even if a later callback result would be false.
 
@@ -82,7 +82,12 @@ that call stops with `Error::Cancelled`, even if a later callback result would b
 use std::sync::atomic::{AtomicBool, Ordering};
 
 let stopped = AtomicBool::new(false);
-let renditions = craft_doc::renditions_with_cancel(&bytes, &limits, &|| stopped.load(Ordering::Relaxed))?;
+let pdf = craft_doc::rendition_with_cancel(
+    &bytes,
+    craft_doc::RenditionKind::Pdf,
+    &limits,
+    &|| stopped.load(Ordering::Relaxed),
+)?;
 ```
 
 Checks occur during format detection, JSON scans and parsing, gzip input and output, rendition

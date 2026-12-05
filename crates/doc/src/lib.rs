@@ -381,6 +381,13 @@ pub fn rendition(bytes: &[u8], kind: RenditionKind, limits: &Limits) -> Result<O
     Ok(read_renditions(bytes, Some(kind), &mut Budget::new(limits))?.pop())
 }
 
+/// [`rendition`] with cooperative cancellation, as [`info_with_cancel`].
+/// Only the requested rendition is extracted; unrequested payloads are not
+/// decoded or copied. The same container checks and resource limits apply.
+pub fn rendition_with_cancel(bytes: &[u8], kind: RenditionKind, limits: &Limits, cancelled: &dyn Fn() -> bool) -> Result<Option<Rendition>, Error> {
+    cancel::run(cancelled, |control| Ok(read_renditions(bytes, Some(kind), &mut Budget::controlled(limits, control))?.pop()))
+}
+
 /// The document's canvas, pages and layers (see [`Outline`]).
 pub fn outline(bytes: &[u8], limits: &Limits) -> Result<Outline, Error> {
     let mut budget = Budget::new(limits);
