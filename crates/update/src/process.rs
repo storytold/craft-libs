@@ -265,6 +265,28 @@ pub fn in_sandbox() -> bool {
     std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists()
 }
 
+/// The AppImage file `exe` runs from, or `None` when it runs from no image.
+///
+/// `APPIMAGE` alone doesn't say: every program an AppImage starts inherits it, so a copy started
+/// from another AppImage (a terminal, an editor) sees that program's file. Only `exe` inside the
+/// image's own mount (`APPDIR`) does.
+#[cfg(target_os = "linux")]
+pub(crate) fn own_appimage(exe: &Path) -> Option<PathBuf> {
+    let appimage = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty())?;
+    runs_from_image(exe, Path::new(&std::env::var_os("APPDIR")?)).then(|| PathBuf::from(appimage))
+}
+
+/// Whether `exe` is inside the image mounted at `appdir`. Anything unclear is not: the update then
+/// goes by what the copy really is, where the other answer would replace another program's file.
+#[cfg(target_os = "linux")]
+pub(crate) fn runs_from_image(exe: &Path, appdir: &Path) -> bool {
+    // Resolved, so a mount reached through a symlink (`$TMPDIR`) still matches.
+    let Ok(exe) = exe.canonicalize() else { return false };
+    let Ok(mount) = appdir.canonicalize() else { return false };
+    // No image mounts at the root, which every program is inside.
+    appdir.is_absolute() && mount.parent().is_some() && exe.starts_with(&mount)
+}
+
 /// A command to run `flatpak`, delegating to the host via `flatpak-spawn --host` if inside a sandbox.
 pub fn flatpak_command() -> Command {
     if in_sandbox() {

@@ -550,8 +550,8 @@ pub(super) fn detect(app: &App, exe: &Path) -> Option<Install> {
         let level = flatpak_level()?;
         return from_bundle(app, level).then_some(Install::Flatpak);
     }
-    if let Some(appimage) = std::env::var_os("APPIMAGE") {
-        return Some(Install::AppImage(PathBuf::from(appimage)));
+    if let Some(appimage) = process::own_appimage(exe) {
+        return Some(Install::AppImage(appimage));
     }
     match linux_location(app, exe) {
         LinuxLocation::PackagePath => {}
