@@ -261,7 +261,7 @@ fn entity_paths(kind: &crate::model::EntityKind, normal: crate::model::Point) ->
 const MAX_SPLINE_ELEMENTS: usize = 200_000;
 const SPLINE_TOLERANCE: f64 = 1e-6;
 const MAX_SPLINE_DEPTH: u32 = 12;
-const MAX_SPLINE_DEGREE: usize = 11;
+pub(crate) const MAX_SPLINE_DEGREE: usize = 11;
 const MIN_RELATIVE_WEIGHT: f64 = 1e-100;
 
 #[derive(Clone, Copy)]
@@ -320,8 +320,9 @@ fn nurbs(degree: usize, knots: &[f64], control: &[[f64; 3]], weights: Option<&[f
 }
 
 /// [`nurbs`] with how far each of its segments can stray from the curve, in segment order: 0
-/// for a span written exactly, the fitted cubic's error bound otherwise. Also used by
-/// [`crate::acis`].
+/// for a span written exactly, the fitted cubic's error bound otherwise. A span whose cubic
+/// can't be formed is drawn as a chord with the fitting tolerance as its entry: that is not a
+/// bound, nothing limits how far the chord strays. Also used by [`crate::acis`].
 pub(crate) fn nurbs_pieces(
     degree: usize,
     knots: &[f64],
@@ -452,6 +453,7 @@ fn fit_spline(path: &mut BezPath, bezier: &[Homogeneous], tolerance: f64, depth:
     let (p3, d3) = eval_spline_bezier(bezier, 1.0)?;
     let (c1, c2) = (p0 + d0 / 3.0, p3 - d3 / 3.0);
     if ![c1, c2].iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        // A chord: `tolerance` is not a bound on its distance from the curve.
         path.line_to(p3);
         errors.push(tolerance);
         return Some(());

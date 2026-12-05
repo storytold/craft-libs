@@ -10,6 +10,10 @@
 //! [`text_data`] reads a REGION's text data, [`binary_data`] the binary data of a drawing's
 //! regions by handle; [`from_text`] and [`from_binary`] turn either into an [`Outline`].
 //!
+//! Moved from VectorCraft (`crates/cad/src/import/acis.rs`, and `region_data` and `hex_bytes` in
+//! `crates/cad/src/import/reader.rs`), with its limits and tests; spline edges use the NURBS
+//! conversion of [`crate::paths`] instead of a second copy.
+//!
 //! The REGION groups are in the DXF Reference
 //! (<https://help.autodesk.com/view/OARX/2018/ENU/?guid=GUID-644BF0F0-FD79-4C5E-AD5A-0053FCC5A5A4>); which
 //! DXF versions hold text and which binary data is in <https://ezdxf.mozman.at/docs/acis.html>.
@@ -95,7 +99,7 @@ impl Rec {
     }
 }
 
-/// The records of one body, and how pointers find them.
+/// The records of the whole data (every body in it), and how pointers find them.
 struct Model {
     recs: Vec<Rec>,
     /// Record number by index, when the records carry their own.
@@ -145,8 +149,10 @@ fn spend(visits: &mut usize, n: usize) -> Option<()> {
     (*visits <= MAX_VISITS).then_some(())
 }
 
-/// A region's outline: its faces' loops, closed; `approximated` when an edge of a curve type
-/// this reader doesn't draw came in as a straight line; `broken` when a topology chain breaks
+/// A region's outline: its faces' loops, closed; `approximated` when an edge that has a curve
+/// came in as a straight line, because the curve is of a type this reader doesn't draw or one it
+/// could not read (a degenerate ellipse, malformed spline data, a spline degree or size past
+/// the converter's limits); `broken` when a topology chain breaks
 /// off or a loop's ring of coedges doesn't come back to its first; `ambiguous` when an edge's
 /// endpoint lies on separate parts of its curve.
 #[derive(Clone, Debug)]
@@ -309,9 +315,11 @@ fn sat_tok(w: &str) -> Tok {
             if let Some(p) = w.strip_prefix('$').and_then(|p| p.parse::<i64>().ok()) {
                 return Tok::Ptr(p);
             }
+            // A number that overflows stays a number (as binary data's can be), so the values
+            // after it keep their places; the readers leave out a record it spoils.
             match w.parse::<f64>() {
-                Ok(v) if v.is_finite() => Tok::Num(v),
-                _ => Tok::Word(w.to_string()),
+                Ok(v) => Tok::Num(v),
+                Err(_) => Tok::Word(w.to_string()),
             }
         }
     }
@@ -490,15 +498,13 @@ fn sab_model(b: &[u8]) -> Option<Model> {
                 cur.clear();
                 continue;
             }
-            0x13 | 0x14 => {
-                for _ in 0..3 {
-                    cur.push(Tok::Num(r.f64()?));
-                }
-                continue;
-            }
-            0x16 => {
-                for _ in 0..2 {
-                    cur.push(Tok::Num(r.f64()?));
+            0x13 | 0x14 | 0x16 => {
+                for _ in 0..(if tag == 0x16 { 2 } else { 3 }) {
+                    let v = r.f64()?;
+                    // Values before the first record are the header's.
+                    if kind.is_some() {
+                        cur.push(Tok::Num(v));
+                    }
                 }
                 continue;
             }
@@ -579,7 +585,8 @@ fn extent(bp: &BezPath) -> f64 {
 }
 
 /// Endpoints farther apart than a millionth of `size` (the extent of the geometry they belong
-/// to) plus the rounding at their coordinates allows.
+/// to) plus an absolute 1e-6 (which dominates for small geometry) plus the rounding at their
+/// coordinates allows.
 fn endpoints_apart(a: Point, b: Point, size: f64) -> bool {
     a.distance(b) > 1e-6 * (1.0 + size) + rounding(a).max(rounding(b))
 }
@@ -611,6 +618,7 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
     for body in m.recs.iter().filter(|r| r.is("body")) {
         spend(&mut visits, 1)?;
         let xf = if body.ptr(2) == -1 { Xf::IDENTITY } else { Xf::read(m.get_is(body.ptr(2), "transform")?)? };
+        let mut placed = Placed { xf, curves: HashMap::new() };
         for lump in m.chain(body.ptr(0), "lump", 0, &mut o.broken, &mut visits)? {
             for shell in m.chain(lump.ptr(1), "shell", 0, &mut o.broken, &mut visits)? {
                 for face in m.chain(shell.ptr(2), "face", 0, &mut o.broken, &mut visits)? {
@@ -618,7 +626,7 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
                         let ring = m.chain(lp.ptr(1), "coedge", 0, &mut o.broken, &mut visits)?;
                         let complete = ring.last().is_some_and(|c| c.ptr(0) == lp.ptr(1));
                         o.broken |= !complete;
-                        let bp = ring_path(m, &ring, complete, &xf, &mut o, max_elements)?;
+                        let bp = ring_path(m, &ring, complete, &mut placed, &mut o, &mut visits, max_elements)?;
                         if o.path.elements().len().saturating_add(bp.elements().len()) > max_elements {
                             return None;
                         }
@@ -632,16 +640,32 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
     ok.then_some(o)
 }
 
+/// A body's placement, and the spline curves of its edges converted so far by record: a curve
+/// shared by many coedges is converted once.
+struct Placed {
+    xf: Xf,
+    curves: HashMap<i64, Option<Converted>>,
+}
+
 /// One loop's ring of coedges as a closed subpath (empty when the ring has no edges). `None`
-/// when an edge can't be read or the path would pass `max_elements` with the outline so far.
-fn ring_path(m: &Model, ring: &[&Rec], complete: bool, xf: &Xf, o: &mut Outline, max_elements: usize) -> Option<BezPath> {
+/// when an edge can't be read, the path would pass `max_elements` with the outline so far, or
+/// the spline work passes [`MAX_VISITS`].
+fn ring_path(
+    m: &Model,
+    ring: &[&Rec],
+    complete: bool,
+    placed: &mut Placed,
+    o: &mut Outline,
+    visits: &mut usize,
+    max_elements: usize,
+) -> Option<BezPath> {
     let mut bp = BezPath::new();
     // Each join is checked at the size of the two edges that meet there, so the result does not
     // depend on which edge the ring starts at.
     let (mut first_size, mut last_size) = (0.0f64, 0.0f64);
     for (k, c) in ring.iter().enumerate() {
         let edge = m.get_is(c.ptr(3), "edge")?;
-        let (seg, ambiguous) = edge_path(m, edge, c.sense_after(3)?, xf, &mut o.approximated)?;
+        let (seg, ambiguous) = edge_path(m, edge, c.sense_after(3)?, placed, &mut o.approximated, visits)?;
         o.ambiguous |= ambiguous;
         let size = extent(&seg);
         if let (Some(end), Some(start)) = (bp.elements().last().and_then(|e| e.end_point()), seg.elements().first().and_then(|e| e.end_point())) {
@@ -684,8 +708,10 @@ fn vertex(m: &Model, p: i64) -> Option<P3> {
 }
 
 /// The edge as a coedge runs it (`reversed`: from its end vertex to its start), from the first
-/// point.
-fn edge_path(m: &Model, edge: &Rec, reversed: bool, xf: &Xf, approximated: &mut bool) -> Option<(BezPath, bool)> {
+/// point. A spline's conversion is charged to `visits` once, and its span count at each use,
+/// for the search along its segments that each use makes.
+fn edge_path(m: &Model, edge: &Rec, reversed: bool, placed: &mut Placed, approximated: &mut bool, visits: &mut usize) -> Option<(BezPath, bool)> {
+    let xf = &placed.xf;
     let (sv, ev) = (vertex(m, edge.ptr(0))?, vertex(m, edge.ptr(1))?);
     let closed = edge.ptr(0) == edge.ptr(1);
     let (from, to) = if reversed { (ev, sv) } else { (sv, ev) };
@@ -702,7 +728,18 @@ fn edge_path(m: &Model, edge: &Rec, reversed: bool, xf: &Xf, approximated: &mut 
             let bp = if c.is("ellipse-curve") {
                 ellipse(c, from, to, closed, back, xf).map(|bp| (bp, false))
             } else if c.is("intcurve-curve") {
-                spline(c, from, to, closed, back, xf)
+                let key = edge.ptr(3);
+                if !placed.curves.contains_key(&key) {
+                    let conv = convert(c, &placed.xf, visits)?;
+                    placed.curves.insert(key, conv);
+                }
+                match placed.curves.get(&key) {
+                    Some(Some(cv)) => {
+                        spend(visits, cv.segs.len())?;
+                        spline(cv, from, to, closed, back, &placed.xf)
+                    }
+                    _ => None,
+                }
             } else {
                 None
             };
@@ -725,6 +762,9 @@ fn edge_path(m: &Model, edge: &Rec, reversed: bool, xf: &Xf, approximated: &mut 
 fn ellipse(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Option<BezPath> {
     let n = c.nums();
     let (center, normal, major, ratio) = (p3(&n, 0)?, p3(&n, 3)?, p3(&n, 6)?, *n.get(9)?);
+    if n.iter().take(10).any(|v| !v.is_finite()) {
+        return None;
+    }
     let len = dot(normal, normal).sqrt();
     if !(len > 1e-12 && ratio > 0.0 && ratio.is_finite() && dot(major, major) > 1e-24) {
         return None;
@@ -779,21 +819,29 @@ fn bspline(toks: &[Tok]) -> Option<Spline> {
         _ => return None,
     };
     let num = |i: usize| if let Some(Tok::Num(v)) = toks.get(i) { Some(*v) } else { None };
-    let degree = num(at + 1).filter(|d| (1.0..=32.0).contains(d))? as usize;
+    // Degrees the converter doesn't take would only come in straight.
+    let degree = num(at + 1).filter(|d| (1.0..=crate::paths::MAX_SPLINE_DEGREE as f64).contains(d))? as usize;
     let count = num(at + 3).filter(|n| *n >= 1.0 && *n <= toks.len() as f64)? as usize;
-    let mut knots = vec![];
+    let mut distinct = vec![];
     let mut i = at + 4;
     for _ in 0..count {
         let (k, mult) = (num(i)?, num(i + 1)?);
         if !(mult >= 1.0 && mult <= (degree + 1) as f64) {
             return None;
         }
-        knots.extend(std::iter::repeat_n(k, mult as usize));
+        distinct.push((k, mult as usize));
         i += 2;
     }
     let stride = if rational { 4 } else { 3 };
     let values: Vec<f64> = toks[i.min(toks.len())..].iter().map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
     let available = values.len() / stride;
+    // The knots are expanded only when the control points present could go with them (a spline
+    // has `degree + 1` knots more than points, and the data may leave out the first and last).
+    let total: usize = distinct.iter().map(|(_, mult)| mult).sum();
+    if total > available + degree + 1 {
+        return None;
+    }
+    let mut knots: Vec<f64> = distinct.iter().flat_map(|(k, mult)| std::iter::repeat_n(*k, *mult)).collect();
     // The data leaves out the first and last knots; data that keeps them has two points fewer.
     let short = (knots.len() + 1).checked_sub(degree)?;
     let n = if available >= short {
@@ -834,16 +882,37 @@ fn cubic_crossing(cubic: kurbo::CubicBez) -> Option<(f64, f64)> {
     (0.0 <= s && s < t && t <= 1.0).then_some((s, t))
 }
 
-/// An `intcurve-curve` from `from` to `to` (the part of its spline between them), the whole
-/// ring when the edge starts and ends at one vertex; also whether trimming is ambiguous.
-fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Option<(BezPath, bool)> {
+/// An `intcurve-curve`'s spline as segments, with what finding places on it needs.
+struct Converted {
+    /// The whole curve.
+    full: BezPath,
+    segs: Vec<PathSeg>,
+    /// How far each segment can stray from the curve.
+    fit: Vec<f64>,
+    /// The curve's length up to each segment, and in all.
+    lengths: Vec<f64>,
+    total: f64,
+    size: f64,
+    /// The curve ends where it starts.
+    ring: bool,
+    /// The curve runs against its own sense record.
+    curve_back: bool,
+}
+
+/// The spline of an `intcurve-curve` converted, charging its control points to `visits`: `None`
+/// past [`MAX_VISITS`], `Some(None)` for a curve that can't be read.
+fn convert(c: &Rec, xf: &Xf, visits: &mut usize) -> Option<Option<Converted>> {
     // The curve's own sense comes before its data.
-    let open = c.toks.iter().position(|t| *t == Tok::Open)?;
+    let Some(open) = c.toks.iter().position(|t| *t == Tok::Open) else { return Some(None) };
     let curve_back = c.toks[..open].contains(&Tok::Sense(true));
-    let (degree, knots, pts, weights) = bspline(&c.toks[open..])?;
+    let Some((degree, knots, pts, weights)) = bspline(&c.toks[open..]) else { return Some(None) };
+    spend(visits, pts.len())?;
     let ctrl: Vec<P3> = pts.into_iter().map(|p| xf.point(p)).map(|p| [p[0], p[1], 0.0]).collect();
-    let (full, fit) = crate::paths::nurbs_pieces(degree, &knots, &ctrl, weights.as_deref(), &mut false)?;
-    let back = back != curve_back;
+    Some(converted(degree, &knots, &ctrl, weights.as_deref(), curve_back))
+}
+
+fn converted(degree: usize, knots: &[f64], ctrl: &[P3], weights: Option<&[f64]>, curve_back: bool) -> Option<Converted> {
+    let (full, fit) = crate::paths::nurbs_pieces(degree, knots, ctrl, weights, &mut false)?;
     let segs: Vec<PathSeg> = full.segments().collect();
     if fit.len() != segs.len() {
         return None;
@@ -856,6 +925,17 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         lengths.push(lengths.last()? + s.arclen(1e-9));
     }
     let total = *lengths.last()?;
+    Some(Converted { full, segs, fit, lengths, total, size, ring, curve_back })
+}
+
+/// A converted `intcurve-curve` from `from` to `to` (the part of its spline between them), the
+/// whole ring when the edge starts and ends at one vertex; also whether trimming is ambiguous.
+fn spline(cv: &Converted, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Option<(BezPath, bool)> {
+    let Converted { full, segs, fit, lengths, total, size, ring, curve_back } = cv;
+    let (total, size, ring) = (*total, *size, *ring);
+    let back = back != *curve_back;
+    // Two vertex records at one point of a ring curve are one vertex: the edge is the whole ring.
+    let closed = closed || (ring && !endpoints_apart(flat(xf.point(from)), flat(xf.point(to)), size));
     let at = |p: P3| {
         let p = flat(xf.point(p));
         let near: Vec<_> = segs.iter().enumerate().map(|(i, s)| (s.nearest(p, 1e-9), i)).collect();
@@ -931,7 +1011,7 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         if let [a, b] = locations.as_slice() {
             Some((a.0, b.0))
         } else {
-            ambiguous = true;
+            ambiguous = locations.len() > 2;
             None
         }
     } else {
@@ -955,11 +1035,11 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         }
     };
     let Some((ga, gb)) = bounds else {
-        return Some((if back { full.reverse_subpaths() } else { full }, ambiguous));
+        return Some((if back { full.reverse_subpaths() } else { full.clone() }, ambiguous));
     };
     let (lo, hi) = if back { (gb, ga) } else { (ga, gb) };
     let pieces =
-        if lo <= hi || !ring { piece(&segs, lo.min(hi), hi.max(lo)) } else { [piece(&segs, lo, segs.len() as f64), piece(&segs, 0.0, hi)].concat() };
+        if lo <= hi || !ring { piece(segs, lo.min(hi), hi.max(lo)) } else { [piece(segs, lo, segs.len() as f64), piece(segs, 0.0, hi)].concat() };
     let pieces: Vec<PathSeg> = if back { pieces.iter().rev().map(PathSeg::reverse).collect() } else { pieces };
     // One subpath: each piece goes on from where the last ended, across a seam whose two ends
     // differ by rounding.

@@ -249,6 +249,11 @@ fn text_data_reads_only_the_modeler_geometry_groups_and_stops_past_the_limit() {
     assert_eq!(text_data(&Document::read(&tags).entities[0]).as_deref(), Some(""));
     assert!(from_text(&"7".repeat(MAX_BYTES + 1), LIMIT).is_none());
     assert!(from_binary(&vec![0; MAX_BYTES + 1], LIMIT).is_none());
+    // The groups of one region that together pass the limit are not read.
+    let half = "7".repeat(MAX_BYTES / 2 + 1);
+    let big = [(0, "REGION".to_string()), (100, "AcDbModelerGeometry".to_string()), (1, half.clone()), (1, half)];
+    let tags = crate::parse(&drawing("AC1015", &big, &[])).unwrap();
+    assert!(text_data(&Document::read(&tags).entities[0]).is_none());
 }
 
 /// Binary data of the same records: tagged values, type names in parts.
@@ -796,14 +801,18 @@ fn shared_spline_loops_are_left_out_when_their_generated_outline_passes_the_elem
     assert!(outlines_with(&dxf, size - 1)[0].is_none());
     let mut recs: Vec<String> = one.lines().skip(3).take_while(|l| !l.starts_with("End-of")).map(str::to_string).collect();
     let faces = recs.len();
-    let count = LIMIT / (spans + 2) + 1;
+    // Ten uses of a loop of `size` elements pass a limit of five loops, though not that of the
+    // records visited.
+    let count = 10;
     recs[2] = format!("shell $-1 -1 $-1 $-1 $-1 ${faces} $-1 $1 #");
     for i in 0..count {
         let next = if i + 1 < count { format!("${}", faces + i + 1) } else { "$-1".into() };
         recs.push(format!("face $-1 -1 $-1 {next} $6 $2 $-1 $4 forward single #"));
     }
     let text = format!("{}\n{}\nEnd-of-ACIS-data\n", one.lines().take(3).collect::<Vec<_>>().join("\n"), recs.join("\n"));
-    assert!(text_outline(&text).is_none());
+    let dxf = drawing("AC1015", &region_text(&text, false), &[]);
+    assert!(outlines_with(&dxf, size * count)[0].is_some());
+    assert!(outlines_with(&dxf, size * 5)[0].is_none());
 }
 
 #[test]
@@ -819,4 +828,116 @@ fn cubic_crossings_have_two_distinct_parameters() {
 fn deciphering_maps_each_character_back_and_drops_the_caret_space() {
     // "Ab@_ 7#" ciphered: A→^ (and a space), b→=, @→_, _→@, 7→h, #→|.
     assert_eq!(decipher("^ =_@ h|"), "Ab@_ 7#");
+}
+
+/// A closed square spline's text (its seam at (0, 0)).
+const SQUARE_RING: &str =
+    "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 1 closed 5 0 2 1 1 2 1 3 1 4 2 0 0 0 100 0 0 100 100 0 0 100 0 0 0 0 } I I";
+
+#[test]
+fn a_spline_ring_edge_with_two_vertex_records_at_one_point_is_the_whole_ring() {
+    let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(SQUARE_RING.into()), flip: false, against: false };
+    let text = sat(&[vec![edge]], None);
+    let one = text_outline(&text).unwrap();
+    assert!(clean(&one), "{one:?}");
+    // The edge's end vertex is the next record: another one, at the same point.
+    assert!(text.contains("edge $-1 -1 $-1 $9 0 $9 1 "), "{text}");
+    let o = text_outline(&text.replace("edge $-1 -1 $-1 $9 0 $9 1 ", "edge $-1 -1 $-1 $9 0 $10 1 ")).unwrap();
+    assert!(clean(&o), "{o:?}");
+    check(&o, &[[50.0, 50.0], [5.0, 5.0]], &[[150.0, 50.0]]);
+}
+
+#[test]
+fn a_closed_edge_on_an_open_spline_is_ambiguous_only_with_more_than_two_matches() {
+    // A parabola from (0, 0) to (200, 0): the vertex is on it once, or off it.
+    let curve = "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 2 open 2 0 2 1 2 0 0 0 100 -100 0 200 0 0 0 } I I";
+    for a in [[0.0, 0.0], [0.0, 10.0]] {
+        let edge = E { a, b: a, curve: Curve::Raw(curve.into()), flip: false, against: false };
+        let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
+        assert!(!o.ambiguous && !o.approximated, "{a:?}: {o:?}");
+    }
+    // The parts of a spline that cross three times at the vertex stay ambiguous.
+    let curve = "intcurve-curve $-1 -1 $-1 forward { exactcur 0 nubs 1 open 5 0 2 1 1 2 1 3 1 4 2 -100 -100 0 100 100 0 -100 100 0 100 -100 0 -100 -100 0 } I I";
+    let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(curve.into()), flip: false, against: false };
+    assert!(text_outline(&sat(&[vec![edge]], None)).unwrap().ambiguous);
+}
+
+#[test]
+fn splines_the_converter_does_not_take_are_not_read_and_come_in_straight() {
+    let toks = |s: &str| s.split_whitespace().map(sat_tok).collect::<Vec<_>>();
+    // Degree 1 with 3 points reads; degrees past the converter's limit and multiplicities that
+    // no control points could go with do not.
+    assert!(bspline(&toks("nubs 1 open 2 0 2 1 2 0 0 0 1 1 0")).is_some());
+    let high = crate::paths::MAX_SPLINE_DEGREE + 1;
+    assert!(bspline(&toks(&format!("nubs {high} open 2 0 {} 1 {} 0 0 0 1 1 0", high + 1, high + 1))).is_none());
+    let many = "0 11 ".repeat(1000);
+    assert!(bspline(&toks(&format!("nubs 10 open 1000 {many} 0 0 0 1 1 0 2 2 0"))).is_none());
+    let mut edges = square(0.0, 100.0);
+    edges[0].curve =
+        Curve::Raw(format!("intcurve-curve $-1 -1 $-1 forward {{ exactcur 0 nubs {high} open 2 0 {} 1 {} 0 0 0 1 1 0 }} I I", high + 1, high + 1));
+    let o = text_outline(&sat(&[edges], None)).unwrap();
+    assert!(o.approximated, "{o:?}");
+}
+
+#[test]
+fn a_sat_number_that_overflows_leaves_its_ellipse_out_instead_of_shifting_its_values() {
+    // The center's z is not a number; read as a word, the values after it would move up.
+    let at = |z: &str| {
+        let curve = format!("ellipse-curve $-1 -1 $-1 50 50 {z} 0 0 1 20 0 0 1 I I");
+        let edge = E { a: [70.0, 50.0], b: [70.0, 50.0], curve: Curve::Raw(curve), flip: false, against: false };
+        text_outline(&sat(&[vec![edge]], None)).unwrap()
+    };
+    let o = at("0");
+    assert!(clean(&o), "{o:?}");
+    check(&o, &[[50.0, 50.0]], &[[100.0, 50.0]]);
+    assert!(at("1e400").approximated);
+}
+
+#[test]
+fn a_binary_vector_before_the_first_record_is_a_header_value() {
+    let text = sat(&[square(0.0, 10.0)], None);
+    let plain = sab(&text);
+    // Right after the magic, the four numbers, and the product and tolerance values.
+    let at = b"ACIS BinaryFile".len() + 16 + 2 + "Synthetic".len() + 9;
+    for tag in [0x13u8, 0x14, 0x16] {
+        let mut b = plain[..at].to_vec();
+        b.push(tag);
+        b.extend(std::iter::repeat_n(1.5f64.to_le_bytes(), if tag == 0x16 { 2 } else { 3 }).flatten());
+        b.extend(&plain[at..]);
+        let o = from_binary(&b, LIMIT).unwrap();
+        assert!(clean(&o), "{tag}: {o:?}");
+        check(&o, &[[5.0, 5.0]], &[[15.0, 5.0]]);
+    }
+}
+
+#[test]
+fn a_shared_spline_is_charged_for_its_spans_at_each_use() {
+    // An open zigzag of 200 spans; the edge runs its first span. Many faces share the loop:
+    // each use looks along all 200 spans for the edge's ends.
+    let spans = 200;
+    let mut curve = format!("intcurve-curve $-1 -1 $-1 forward {{ exactcur 0 nubs 1 open {} 0 2", spans + 1);
+    for i in 1..spans {
+        curve.push_str(&format!(" {i} 1"));
+    }
+    curve.push_str(&format!(" {spans} 2"));
+    for i in 0..=spans {
+        curve.push_str(&format!(" {i} {} 0", i % 2));
+    }
+    curve.push_str(" } I I");
+    let edge = E { a: [0.0, 0.0], b: [1.0, 1.0], curve: Curve::Raw(curve), flip: false, against: false };
+    let one = sat(&[vec![edge, line([1.0, 1.0], [0.0, 0.0])]], None);
+    let shared = |count: usize| {
+        let mut recs: Vec<String> = one.lines().skip(3).take_while(|l| !l.starts_with("End-of")).map(str::to_string).collect();
+        let faces = recs.len();
+        recs[2] = format!("shell $-1 -1 $-1 $-1 $-1 ${faces} $-1 $1 #");
+        for i in 0..count {
+            let next = if i + 1 < count { format!("${}", faces + i + 1) } else { "$-1".into() };
+            recs.push(format!("face $-1 -1 $-1 {next} $6 $2 $-1 $4 forward single #"));
+        }
+        format!("{}\n{}\nEnd-of-ACIS-data\n", one.lines().take(3).collect::<Vec<_>>().join("\n"), recs.join("\n"))
+    };
+    let o = text_outline(&shared(100)).unwrap();
+    assert!(clean(&o), "{o:?}");
+    // About 5,000 faces of a few records each are far from 1,000,000 records, but 200 spans each are not.
+    assert!(text_outline(&shared(MAX_VISITS / spans + 100)).is_none());
 }
