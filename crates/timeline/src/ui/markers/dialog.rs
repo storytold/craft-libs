@@ -402,20 +402,25 @@ impl StackDialog for MarkerDialog {
                     Field::new(words.author.clone()).show(ui, |ui, _| {
                         keyed(TextField::new(words.author.clone(), Bind::bound(&mut draft.author)).limit(None), fields.author.clone()).show(ui);
                     });
-                    // The Review's time row: the start, then the range check box and the duration it enables.
+                    // The Review's time row: the start, then the range check box and the duration it enables. In a
+                    // narrow form the range and duration wrap under the start, so Time stays beside its field as the
+                    // other labels do.
                     Field::new(words.time.clone()).show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             let time =
                                 keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
                             unparsed |= time.error.is_some();
-                            // Checking the range on a point marker makes it one frame long at the format's rate;
-                            // unchecking keeps the duration, so checking again gives it back.
-                            let range = keyed(Checkbox::new(Bind::bound(&mut draft.range)).label(words.range.clone()), fields.range.clone()).show(ui);
-                            if range.events.committed() == Some(&true) && draft.duration <= Tick::ZERO {
-                                draft.duration = format.rate.frame_duration();
-                            }
-                            let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).enabled(draft.range);
-                            unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
+                            Row::new().show(ui, |ui, _| {
+                                // Checking the range on a point marker makes it one frame long at the format's rate;
+                                // unchecking keeps the duration, so checking again gives it back.
+                                let range =
+                                    keyed(Checkbox::new(Bind::bound(&mut draft.range)).label(words.range.clone()), fields.range.clone()).show(ui);
+                                if range.events.committed() == Some(&true) && draft.duration <= Tick::ZERO {
+                                    draft.duration = format.rate.frame_duration();
+                                }
+                                let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).enabled(draft.range);
+                                unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
+                            });
                         });
                     });
                     Field::new(words.notes.clone()).show(ui, |ui, _| {
