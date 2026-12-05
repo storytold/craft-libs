@@ -48,6 +48,10 @@ impl std::error::Error for Error {}
 /// pointer moves. `on_closed` runs once, on the reader thread, when the X connection closes. Without
 /// an X server or XInput 2.1 this returns an error and starts nothing; a pen then keeps working as
 /// a mouse.
+///
+/// Call this once per process. Each call opens its own X connection and starts a thread of its own,
+/// and `Ok(())` carries no handle to stop or join that thread: it runs until the X connection closes.
+/// A second call starts a second thread and a second X connection that cannot be joined either.
 pub fn spawn(thread_name: &str, on_update: impl FnMut(Option<f32>) + Send + 'static, on_closed: impl FnOnce() + Send + 'static) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     {

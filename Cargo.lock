@@ -1927,6 +1927,7 @@ dependencies = [
  "craft-suite-account",
  "craft-svg",
  "craft-table",
+ "craft-tablet",
  "craft-tar",
  "craft-tcraft",
  "craft-text",
