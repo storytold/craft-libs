@@ -25,6 +25,8 @@ mod words;
 
 pub use alert::{Alert, AlertOutput, HostedAlert};
 pub use blocking::{BlockingOverlay, BlockingOverlayStyle};
+/// The answers and scopes of the unsaved-changes question, beside it so an app needs one import path.
+pub use craft_quit::{CloseAnswer, CloseScope};
 pub use frame::{DialogFrame, DialogFrameStyle, DialogOutput, FooterCx, FooterHooks, close_button, set_close_button};
 pub use held::{HeldAnswer, HeldOk, HoldsOk};
 #[doc(hidden)]
@@ -37,5 +39,5 @@ pub use prompts::{PromptAnswer, PromptChoice, PromptKind, StandardPrompt, Standa
 pub use recovery::{RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, RecoveryOutput};
 pub use serde_fields::{serde_fields, set_serde_field};
 pub use stack::{DialogId, DialogStack, dialog_id};
-pub use unsaved::{UnsavedAnswer, UnsavedChangesDialog, UnsavedChangesOutput};
+pub use unsaved::{HostedUnsavedChangesDialog, UnsavedAnswer, UnsavedChangesDialog, UnsavedChangesOutput};
 pub use words::DialogWords;
