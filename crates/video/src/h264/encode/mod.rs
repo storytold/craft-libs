@@ -6,7 +6,8 @@
 //!   16x16/16x8/8x16/8x8 partitions, P_Skip, B-frames with spatial direct/B_Skip, in-loop deblocking.
 //! - Interlaced frames coded as frame pictures or as field pairs, chosen per frame (field pictures refer to two
 //!   fields per list).
-//! - Rate control: constant QP, constant quality (CRF-like), 1-pass ABR with VBV, 2-pass VBR.
+//! - Rate control: constant QP, constant quality (CRF-like), 1-pass ABR with VBV, 2-pass VBR; a macroblock tree (a
+//!   lookahead of a GOP) lowers the quantiser of the blocks that later pictures take over.
 //! - Slice-parallel encoding with rayon (opt-in feature `threads`).
 //!
 //! ```no_run
@@ -48,7 +49,7 @@ pub use ratecontrol::{FrameStat, PassStats};
 
 use cabac::CostTable;
 use deblock::{BandPlane, DeblockParams, deblock_band};
-use lookahead::{Complexity, LowRes};
+use lookahead::{Complexity, LowRes, Motion, TreeFrame};
 use mbinfo::MbInfo;
 use nal::{NAL_AUD, NAL_IDR, NAL_PPS, NAL_SEI, NAL_SLICE, NAL_SPS, Pps, SliceHeader, SliceType, Sps, Vui};
 use picture::{CHROMA_PAD, Frame, LUMA_PAD, Plane, RefPic, build_hpel};
@@ -486,6 +487,17 @@ struct Input<P> {
     faq: [Vec<f32>; 2],
     /// [`lookahead::combed_blocks`] of an interlaced frame: combed blocks and all blocks.
     combed: (u64, u64),
+    /// Coded as an IDR picture (decided when the frame arrives).
+    idr: bool,
+    /// For the macroblock tree (empty or `None` without it): the intra cost of each low-resolution block, the type
+    /// the frame will be coded as once its group of frames is complete, how its blocks are predicted, and the frames
+    /// (display numbers) its lists refer to.
+    intra: Vec<u32>,
+    kind: Option<SliceType>,
+    motion: Option<Motion>,
+    tree_refs: [Option<u64>; 2],
+    /// How many times its size at the frame quantiser the macroblock tree's quantiser offsets make the frame (1 without).
+    boost: f64,
 }
 
 struct Pool {
@@ -519,6 +531,17 @@ struct Core<P> {
     rc: ratecontrol::RateControl,
     record_pass1: bool,
     pending: VecDeque<Input<P>>,
+    /// Frames analysed and given their type but not yet coded: the macroblock tree looks this far ahead.
+    lookahead: VecDeque<Input<P>>,
+    la_depth: usize,
+    /// Frames at the end of `lookahead` whose group (the B-frames and the P frame after them) is not yet complete, the
+    /// last reference frame planned (display number and low-resolution picture), and the display number of the last
+    /// frame decided to be an IDR.
+    la_open: usize,
+    la_last_ref: Option<RefOf>,
+    decided_idr: u64,
+    /// Strength of the macroblock tree's quantiser offsets (0 = off).
+    tree_strength: f32,
     prev_lowres: Option<Arc<LowRes>>,
     /// The half-resolution pictures of the last two reference frames in coding order (the later last): rate control
     /// measures a P or B-frame against the frames it is predicted from.
@@ -553,6 +576,16 @@ struct Core<P> {
     max_refs: usize,
     depth: Depth,
 }
+
+/// How strongly the macroblock tree lowers the quantiser of blocks that later pictures take over: the QP offset is
+/// this times log2 of how much information, its own and taken over, a block carries over its own.
+const TREE_STRENGTH: f32 = 2.0;
+
+/// The lowest offset the macroblock tree gives a block. On natural 1080p footage the offsets stay above it; on a still,
+/// noisy picture whose blocks every later picture takes over, they reached -9, coding the noise of the reference
+/// frames at many times the size the second pass's size model expected, and two passes undershot their target by up
+/// to 6%.
+const TREE_MIN_OFFSET: f32 = -6.0;
 
 const LOG2_MAX_FRAME_NUM: u32 = 8;
 const LOG2_MAX_POC_LSB: u32 = 8;
@@ -697,11 +730,17 @@ impl<P: Pixel> Core<P> {
                 scan8: &ZIGZAG8,
             },
         };
+        // The macroblock tree looks a GOP ahead (at most 48 frames, and about 64 million samples of pictures held),
+        // with the presets that take the time for it, whenever the quantiser may vary.
+        let tree = !cfg.intra_only && cfg.keyint > 1 && cfg.preset != Preset::Speed && !matches!(cfg.rate, RateControl::Qp(_));
+        let tree_strength = if tree { TREE_STRENGTH } else { 0.0 };
+        let held = ((1usize << 26) / (mbw * mbh * 256).max(1)).max(usize::from(cfg.bframes) + 1);
+        let la_depth = if tree_strength > 0.0 { (cfg.keyint as usize).clamp(usize::from(cfg.bframes) + 1, 48).min(held) } else { 0 };
         let rc_kind = match (&cfg.rate, &cfg.pass) {
             (RateControl::Qp(q), _) => RcKind::Qp((*q).min(51)),
             (RateControl::Crf(c), _) => RcKind::Crf(c.clamp(qp_min, 51.0)),
             (RateControl::Cbr { kbps: target_kbps } | RateControl::Vbr { target_kbps, .. }, Pass::Second(st)) => {
-                ratecontrol::RateControl::plan_two_pass(st, *target_kbps)
+                ratecontrol::RateControl::plan_two_pass(st, *target_kbps, ratecontrol::TypeFactors::new(tree_strength > 0.0))
             }
             (RateControl::Cbr { kbps: target_kbps } | RateControl::Vbr { target_kbps, .. }, _) => RcKind::Abr { kbps: *target_kbps },
         };
@@ -775,7 +814,8 @@ impl<P: Pixel> Core<P> {
             scan8: &FIELD_SCAN8,
             ..params.clone()
         });
-        let mut rc = ratecontrol::RateControl::new(rc_kind, fps, vbv.0, vbv.1, cfg.keyint, cfg.bframes);
+        let mut rc =
+            ratecontrol::RateControl::new(rc_kind, fps, vbv.0, vbv.1, cfg.keyint, cfg.bframes, ratecontrol::TypeFactors::new(tree_strength > 0.0));
         rc.qp_min = f64::from(qp_min);
         rc.first_pass = record_pass1;
         Ok(Core {
@@ -791,6 +831,12 @@ impl<P: Pixel> Core<P> {
             rc,
             record_pass1,
             pending: VecDeque::new(),
+            lookahead: VecDeque::new(),
+            la_depth,
+            la_open: 0,
+            la_last_ref: None,
+            decided_idr: 0,
+            tree_strength,
             prev_lowres: None,
             ref_lowres: Vec::new(),
             display_count: 0,
@@ -881,11 +927,13 @@ impl<P: Pixel> Core<P> {
         let fields = if self.fparams.is_some() { Some(self.split_fields(&src)) } else { None };
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let prev = self.prev_lowres.take();
+        let tree = self.tree_strength > 0.0;
         let analyse = || {
             let lowres = LowRes::new(&src, shift);
             let cplx = lookahead::complexity(&lowres, &prev.iter().map(|p| p.as_ref()).collect::<Vec<_>>());
             let combed = if fields.is_some() { lookahead::combed_blocks(&src, w, h, shift) } else { (0, 0) };
-            (lowres, cplx, combed)
+            let intra = if tree { lookahead::intra_costs(&lowres) } else { Vec::new() };
+            (lowres, cplx, combed, intra)
         };
         let aq_of = || -> (Vec<f32>, [Vec<f32>; 2]) {
             if !use_aq {
@@ -901,9 +949,9 @@ impl<P: Pixel> Core<P> {
         // the two analyses are independent: side by side, the pool's threads are not left idle
         // at the end of each
         #[cfg(feature = "threads")]
-        let ((lowres, cplx, combed), (aq, faq)) = self.pool.install(|| rayon::join(analyse, aq_of));
+        let ((lowres, cplx, combed, intra), (aq, faq)) = self.pool.install(|| rayon::join(analyse, aq_of));
         #[cfg(not(feature = "threads"))]
-        let ((lowres, cplx, combed), (aq, faq)) = (analyse(), aq_of());
+        let ((lowres, cplx, combed, intra), (aq, faq)) = (analyse(), aq_of());
         let lowres = Arc::new(lowres);
         self.prev_lowres = Some(Arc::clone(&lowres));
         let display = self.display_count;
@@ -912,22 +960,36 @@ impl<P: Pixel> Core<P> {
         if self.all_pts.len() < 2 {
             self.all_pts.push(pts);
         }
-        let input = Input { frame: src, fields, pts, display, lowres, cplx, aq, faq, combed };
-        let since = display - self.last_idr;
+        let since = display - self.decided_idr;
         let fps = self.cfg.fps_num as f64 / self.cfg.fps_den as f64;
         let min_gap = (fps / 2.0).max(1.0) as u64;
         let scenecut = self.cfg.scenecut && display > 0 && since >= min_gap && cplx.inter as f64 > 0.75 * cplx.intra as f64;
         let idr = display == 0 || since >= self.cfg.keyint as u64 || scenecut;
-        let mut out = Vec::new();
         if idr {
-            self.flush_minigop(&mut out);
-            self.last_idr = display;
-            let fields = self.field_coded([&input]);
-            self.encode_batch(vec![(input, SliceType::I, true)], fields, &mut out);
-        } else {
-            self.pending.push_back(input);
-            if self.pending.len() > self.cfg.bframes as usize {
-                self.flush_minigop(&mut out);
+            self.decided_idr = display;
+        }
+        let input = Input {
+            frame: src,
+            fields,
+            pts,
+            display,
+            lowres,
+            cplx,
+            aq,
+            faq,
+            combed,
+            idr,
+            intra,
+            kind: None,
+            motion: None,
+            tree_refs: [None; 2],
+            boost: 1.0,
+        };
+        self.plan_ahead(input);
+        let mut out = Vec::new();
+        while self.lookahead.len() > self.la_depth {
+            if let Some(i) = self.lookahead.pop_front() {
+                self.process(i, &mut out);
             }
         }
         Ok(self.release(out, false))
@@ -935,8 +997,153 @@ impl<P: Pixel> Core<P> {
 
     fn flush(&mut self) -> Vec<Packet> {
         let mut out = Vec::new();
+        self.close_group();
+        while let Some(i) = self.lookahead.pop_front() {
+            self.process(i, &mut out);
+        }
         self.flush_minigop(&mut out);
         self.release(out, true)
+    }
+
+    /// Code a frame that leaves the lookahead: an IDR frame at once (after the frames before it), any other frame
+    /// once its group (the B-frames and the P frame after them) is complete.
+    fn process(&mut self, mut input: Input<P>, out: &mut Vec<Packet>) {
+        if input.idr {
+            self.flush_minigop(out);
+            self.last_idr = input.display;
+            let fields = self.field_coded([&input]);
+            self.apply_tree(&mut [&mut input]);
+            self.encode_batch(vec![(input, SliceType::I, true)], fields, out);
+        } else {
+            self.pending.push_back(input);
+            if self.pending.len() > self.cfg.bframes as usize {
+                self.flush_minigop(out);
+            }
+        }
+    }
+
+    /// Queue an analysed frame in the lookahead and plan the coding of the frames before it as far as it decides
+    /// them: an IDR frame completes the group before it, and the group completes at `bframes` + 1 frames (the rules
+    /// [`Self::process`] codes by). With the macroblock tree on, the frames of a completed group are analysed for
+    /// how their blocks are predicted.
+    fn plan_ahead(&mut self, mut input: Input<P>) {
+        if input.idr {
+            self.close_group();
+            input.kind = Some(SliceType::I);
+            self.la_last_ref = Some((input.display, Arc::clone(&input.lowres)));
+            self.lookahead.push_back(input);
+        } else {
+            self.lookahead.push_back(input);
+            self.la_open += 1;
+            if self.la_open > self.cfg.bframes as usize {
+                self.close_group();
+            }
+        }
+    }
+
+    /// Complete the open group at the end of the lookahead: its last frame is a P frame, the others B-frames. With
+    /// the macroblock tree on, each is analysed against the frames it refers to.
+    fn close_group(&mut self) {
+        let n = std::mem::take(&mut self.la_open).min(self.lookahead.len());
+        if n == 0 {
+            return;
+        }
+        let start = self.lookahead.len() - n;
+        let last = n - 1;
+        let next = self.lookahead.back().map(|i| (i.display, Arc::clone(&i.lowres)));
+        let prev = self.la_last_ref.clone();
+        let tree = self.tree_strength > 0.0;
+        let pool = &self.pool;
+        for (k, i) in self.lookahead.range_mut(start..).enumerate() {
+            // a B-frame refers to the reference frames before and after it, a P frame to the one before it
+            let l1 = if k == last { None } else { next.clone() };
+            i.kind = Some(if k == last { SliceType::P } else { SliceType::B });
+            i.tree_refs = [prev.as_ref().map(|r| r.0), l1.as_ref().map(|r| r.0)];
+            if let (true, Some((_, l0))) = (tree, &prev) {
+                let l1 = l1.map(|r| r.1);
+                i.motion = Some(pool.install(|| lookahead::motion(&i.lowres, &i.intra, l0, l1.as_deref())));
+            }
+        }
+        self.la_last_ref = next;
+    }
+
+    /// The macroblock tree of the frames about to be coded (`batch`, in coding order: a reference frame first): the
+    /// quantiser offsets of the blocks later frames take information from, added to each frame's adaptive offsets,
+    /// and the frame's size [`Input::boost`].
+    fn apply_tree(&self, batch: &mut [&mut Input<P>]) {
+        if self.tree_strength <= 0.0 || batch.is_empty() {
+            return;
+        }
+        let offsets = {
+            let mut order: Vec<&Input<P>> = batch.iter().map(|i| &**i).collect();
+            let mut group: Vec<&Input<P>> = Vec::new();
+            // up to the next IDR frame: no frame from there on refers to the frames before it
+            for i in &self.lookahead {
+                match i.kind {
+                    None | Some(SliceType::I) => break,
+                    Some(SliceType::B) => group.push(i),
+                    Some(_) => {
+                        // coding order: the P frame, then the B-frames before it
+                        order.push(i);
+                        order.append(&mut group);
+                    }
+                }
+            }
+            let index = |d: u64| order.iter().position(|i| i.display == d);
+            let frames: Vec<TreeFrame> = order
+                .iter()
+                .map(|i| TreeFrame {
+                    intra: &i.intra,
+                    motion: i.motion.as_ref(),
+                    refs: [i.tree_refs[0].and_then(index), i.tree_refs[1].and_then(index)],
+                })
+                .collect();
+            let prop = lookahead::propagate(&frames, self.params.mbw);
+            let s = self.tree_strength;
+            (0..batch.len())
+                .map(|k| {
+                    let (Some(p), Some(i)) = (prop.get(k), order.get(k)) else { return None };
+                    if p.iter().all(|&v| v <= 0.0) {
+                        return None;
+                    }
+                    let off: Vec<f32> =
+                        i.intra.iter().zip(p).map(|(&c, &v)| (-s * ((c as f32 + v) / (c as f32).max(1.0)).log2()).max(TREE_MIN_OFFSET)).collect();
+                    // bits follow 2^(-QP / 6): the frame's size against the frame quantiser, weighted by its blocks' costs
+                    let cost = |b: usize| i.motion.as_ref().map_or(i.intra[b], |m| m.cost[b]) as f64;
+                    let (mut sum, mut weight) = (0.0, 0.0);
+                    for (b, &o) in off.iter().enumerate() {
+                        sum += cost(b) * (-f64::from(o) / 6.0).exp2();
+                        weight += cost(b);
+                    }
+                    Some((off, if weight > 0.0 { sum / weight } else { 1.0 }))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mbw = self.params.mbw;
+        for (i, o) in batch.iter_mut().zip(offsets) {
+            let Some((off, boost)) = o else { continue };
+            i.boost = boost;
+            if i.aq.len() != off.len() {
+                i.aq = vec![0.0; off.len()];
+            }
+            for (a, o) in i.aq.iter_mut().zip(&off) {
+                *a += o;
+            }
+            if i.fields.is_some() {
+                // a field's macroblock covers two of the frame's, one above the other
+                for faq in i.faq.iter_mut() {
+                    let n = off.len() / 2;
+                    if faq.len() != n {
+                        *faq = vec![0.0; n];
+                    }
+                    for (b, a) in faq.iter_mut().enumerate() {
+                        let (mx, my) = (b % mbw.max(1), b / mbw.max(1));
+                        let at = |y: usize| off.get(y * mbw + mx).copied().unwrap_or(0.0);
+                        *a += 0.5 * (at(2 * my) + at(2 * my + 1));
+                    }
+                }
+            }
+        }
     }
 
     /// With B-frames the decoding timestamps are the presentation times shifted by one frame interval
@@ -985,8 +1192,13 @@ impl<P: Pixel> Core<P> {
         // The B-frames take the structure of the P frame after them, so that their direct prediction finds its
         // co-located macroblocks in a picture of their own structure.
         let fields = self.field_coded(self.pending.iter());
-        let Some(p) = self.pending.pop_back() else { return };
-        let bs: Vec<(Input<P>, SliceType, bool)> = self.pending.drain(..).map(|b| (b, SliceType::B, false)).collect();
+        let Some(mut p) = self.pending.pop_back() else { return };
+        let mut bs: Vec<Input<P>> = self.pending.drain(..).collect();
+        {
+            let mut batch: Vec<&mut Input<P>> = std::iter::once(&mut p).chain(bs.iter_mut()).collect();
+            self.apply_tree(&mut batch);
+        }
+        let bs: Vec<(Input<P>, SliceType, bool)> = bs.into_iter().map(|b| (b, SliceType::B, false)).collect();
         self.encode_batch(vec![(p, SliceType::P, false)], fields, out);
         if !bs.is_empty() {
             // B-frames are non-reference pictures: encode them all concurrently.
@@ -1255,7 +1467,7 @@ impl<P: Pixel> Core<P> {
             SliceType::I => input.cplx.intra,
             _ => inter,
         } as f64;
-        let qpf = self.rc.frame_qp(st, input.cplx.intra as f64, inter as f64, self.coded_count as usize + queued);
+        let qpf = self.rc.frame_qp(st, input.cplx.intra as f64, inter as f64, self.coded_count as usize + queued, input.boost);
         // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
         let qpy = qpf.round().clamp(f64::from(-self.depth.qp_offset), 51.0) as i32;
         (qpf, qpy, cplx)
@@ -1331,7 +1543,7 @@ impl<P: Pixel> Core<P> {
             }
             self.ref_lowres.push(Arc::clone(&input.lowres));
         }
-        FrameJob { pts: input.pts, st, idr, qpf, qpy, cplx, reference, pair: self.ref_frames, poc, fields }
+        FrameJob { pts: input.pts, st, idr, qpf, qpy, cplx, reference, pair: self.ref_frames, poc, fields, boost: input.boost }
     }
 
     /// Give every reference frame the pictures the next frame refers to: the two fields of a frame coded as a
@@ -1696,7 +1908,7 @@ impl<P: Pixel> Core<P> {
             data.extend_from_slice(n);
         }
         let total_bits = data.len() as u64 * 8;
-        self.rc.update(fj.st, fj.qpf, fj.cplx, total_bits);
+        self.rc.update(fj.st, fj.qpf, fj.cplx, total_bits, fj.boost);
         if self.record_pass1 {
             self.rc.record_pass1(fj.st, fj.qpf, fj.cplx, total_bits);
         }
@@ -1761,6 +1973,9 @@ fn weave_rows<P: Pixel>(pl: &Plane<P>, w: usize, h: usize, parity: Option<u8>, o
     }
 }
 
+/// A frame a list refers to while the lookahead plans: its display number and half-resolution picture.
+type RefOf = (u64, Arc<LowRes>);
+
 /// One picture of a frame before it is planned: its source, AQ offsets, field parity and order count.
 struct PicPlan<P> {
     src: Frame<P>,
@@ -1786,6 +2001,8 @@ struct FrameJob {
     poc: i32,
     /// Coded as a field pair.
     fields: bool,
+    /// [`Input::boost`].
+    boost: f64,
 }
 
 /// A frame whose pictures are coded: their NAL units, whether they are references, and the reconstruction.
@@ -2201,6 +2418,78 @@ mod tests {
     fn rate_distortion_optimisation_lowers_the_coded_cost() {
         let (on, off) = (picture_cost(true), picture_cost(false));
         assert!(on < off * 0.98, "with {on:.0}, without {off:.0}");
+    }
+
+    /// Picture `t` of a clip whose left half is a still texture and whose right half is new noise in every picture (in
+    /// 2x2 squares, so that the lookahead's half-resolution pictures see it as much as the full ones).
+    fn half_still(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let noise = |i: usize| {
+            let mut v = (i as u32).wrapping_mul(0x9e37_79b1) ^ (t as u32).wrapping_mul(0x85eb_ca77);
+            v ^= v >> 15;
+            v = v.wrapping_mul(0x2c1b_3c6d);
+            v ^= v >> 12;
+            (v >> 24) as u8
+        };
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, yy) = (i % w, i / w);
+                if x < w / 2 { (128.0 + 50.0 * ((x as f64) / 3.0).sin() * ((yy as f64) / 5.0).cos()) as u8 } else { noise(x / 2 + yy / 2 * w) }
+            })
+            .collect();
+        (y, vec![128; w * h / 4], vec![128; w * h / 4])
+    }
+
+    /// Luma PSNR of the left and the right half of each reconstructed picture, in display order.
+    fn half_psnr(core: &mut Core<u8>, frames: &[(Vec<u8>, Vec<u8>, Vec<u8>)], w: usize, h: usize) -> Vec<(f64, f64)> {
+        let mut recon = core.take_recon();
+        recon.sort_by_key(|r| r.pts);
+        recon
+            .iter()
+            .map(|r| {
+                let src = &frames[r.pts as usize].0;
+                let half = |left: bool| {
+                    let mut sse = 0.0;
+                    for i in (0..w * h).filter(|i| (i % w < w / 2) == left) {
+                        sse += (f64::from(r.y[i]) - f64::from(src[i])).powi(2);
+                    }
+                    10.0 * (255.0f64.powi(2) * (w * h / 2) as f64 / sse.max(1.0)).log10()
+                };
+                (half(true), half(false))
+            })
+            .collect()
+    }
+
+    /// The macroblock tree codes the blocks that later pictures take over finer than those nobody takes from: on a clip
+    /// with a still half and a half of fresh noise, the still half of the I frame gains on the noise half.
+    #[test]
+    fn macroblock_tree_codes_what_later_pictures_take_finer() {
+        let (w, h) = (128usize, 64usize);
+        let frames: Vec<_> = (0..16).map(|t| half_still(w, h, t)).collect();
+        let run = |tree: bool| {
+            let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
+            cfg.rate = RateControl::Crf(30.0);
+            cfg.threads = 1;
+            cfg.scenecut = false;
+            cfg.aq_strength = 0.0;
+            let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+            if !tree {
+                core.tree_strength = 0.0;
+            }
+            core.set_recon_capture(true);
+            for (t, (y, u, v)) in frames.iter().enumerate() {
+                core.try_encode(Source::Eight(&YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 }), t as i64).unwrap();
+            }
+            core.flush();
+            half_psnr(&mut core, &frames, w, h)
+        };
+        let (with, without) = (run(true), run(false));
+        let gap = |p: &[(f64, f64)]| p[0].0 - p[0].1;
+        assert!(
+            gap(&with) > gap(&without) + 2.0,
+            "still half against noise half of the I frame: {:.1} dB with the tree, {:.1} dB without",
+            gap(&with),
+            gap(&without)
+        );
     }
 
     /// A recycled `MbInfo` buffer must come back as all-default entries, whatever the previous picture left in it.

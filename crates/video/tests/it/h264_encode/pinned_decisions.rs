@@ -51,14 +51,15 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// vectors) left out and FilmCraft's writer name in the SEI (whose size the bitrate modes count).
 /// The two bitrate cases have changed since, with the one-pass rate control's spread over the GOP (#5350), and the
 /// High cases with rate-distortion optimised quantisation and intra size decisions, and the High VBR case again with
-/// one-pass P and B-frames measured against their references.
+/// one-pass P and B-frames measured against their references. The Balanced and Quality cases have changed with the
+/// macroblock tree.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xa6e9_27a3_b5ca_3fc5u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xe282_2edb_49e7_0f88),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x9d3b_3a89_1c93_5849u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x5c6e_8b11_f279_9c38),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xe30b_a686_1859_cba6),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xb447_51a5_4bc3_e384),
     ];
     let got: Vec<u64> = cases.iter().map(|(_, c, _)| slices_hash(c.clone(), 20)).collect();
     for ((name, _, _), got) in cases.iter().zip(&got) {
@@ -71,14 +72,14 @@ fn coded_slices_are_pinned() {
 
 /// FilmCraft's configuration (its writer name, the 16x16 search without the extra starts). The High cases no longer give
 /// FilmCraft's own values (0x6223db8241eb7da1, 0x721d6e683f965bf1): rate-distortion optimised quantisation and intra
-/// size decisions changed them.
+/// size decisions changed them, and the macroblock tree the Balanced and Quality ones again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x6978_c45f_15fc_366au64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x53fb_6500_a519_2d5d),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xe15a_1794_c20f_876au64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x0e78_77b3_9a1a_ac27),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x267e_bfd0_47bf_c063),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xd28f_9b62_d405_dc59),
     ];
     let got: Vec<u64> = cases
         .iter()

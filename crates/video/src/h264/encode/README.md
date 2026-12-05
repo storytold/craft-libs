@@ -40,6 +40,8 @@ for p in enc.flush() { /* ... */ }
   `<= pts` and strictly increasing; with `bframes > 0` the presentation times must advance by a constant positive
   interval, otherwise `encode` returns `Error::BadTimestamp`), `keyframe` (IDR) and the frame type/QP. Annex-B packets carry an AUD,
   SPS/PPS on every IDR and an   identification SEI on the first picture. Configured HDR metadata is repeated on every IDR.
+  With the macroblock tree (below) `encode` returns a picture's packet only once it has looked a GOP ahead of it (at
+  most 48 pictures, fewer for very large pictures); `flush` returns the rest.
 - Two-pass: encode once with `cfg.pass = Pass::First`, take `enc.pass_stats()` (serialisable with
   `PassStats::to_text/from_text`), then encode again with `Pass::Second(stats)`.
 - `set_recon_capture(true)` + `take_recon()` expose the encoder's reconstructed pictures (used by the tests to
@@ -61,6 +63,7 @@ for p in enc.flush() { /* ... */ }
 | Loop filter | normative deblocking (bS 0–4 incl. bi-predicted rules, 8x8-transform edges, chroma QP mapping) in the reconstruction loop, of frames and of fields |
 | Mode decision | SATD + λ·bits for Speed/Balanced; Quality adds RD-lite (SSD + λ·CABAC-estimated bits) between the best intra/inter/skip candidates |
 | Rate control | `Qp`, `Crf` (constant quality with I/P/B offsets), 1-pass ABR with complexity model (P and B-frames measured against the frames they are predicted from) + VBV (`Cbr`, 1-pass `Vbr`), closed-loop 2-pass VBR (the first pass holds one quantiser per GOP; the second plans the reference frames from their first-pass complexity and the B-frames from their references, and fits how frame sizes follow the quantiser as it goes); variance adaptive quantisation (`aq_strength`), lookahead scene-cut IDR insertion |
+| Macroblock tree | Balanced/Quality with `Crf`, `Cbr` and `Vbr`: a lookahead of a GOP (at most 48 pictures) finds, on half-resolution pictures, how each frame's 16x16 blocks are best predicted (intra, or from the frames each list will refer to); from the last frame back to the frame being coded, every block passes on to the blocks its vector covers the share of its own information and of what it passes on that prediction saves (1 − inter cost / intra cost); a block's QP is lowered by 2 · log2((intra cost + passed on) / intra cost), at most 6. Rate control counts the size this adds to each frame, and gives I, P and B-frames one quantiser (the tree codes the references finer) |
 | Threading | slice-parallel encoding (MB-row slices, `disable_deblocking_filter_idc = 2` with >1 slice so each slice is also deblocked in parallel), parallel half-sample interpolation and lookahead |
 
 ## Verification
