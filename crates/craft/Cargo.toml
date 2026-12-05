@@ -241,6 +241,7 @@ craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
+craft-lcp = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -650,6 +651,8 @@ kra = ["dep:craft-kra"]
 latex = ["dep:craft-latex"]
 
 layers = ["dep:craft-layers"]
+
+lcp = ["dep:craft-lcp"]
 
 lottie = ["dep:craft-lottie"]
 
