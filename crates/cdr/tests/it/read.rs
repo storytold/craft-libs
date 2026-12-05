@@ -12,6 +12,7 @@ fn shapes(objects: &[Object]) -> Vec<&craft_cdr::model::Shape> {
     while let Some(o) = stack.pop() {
         match o {
             Object::Shape(s) => out.push(&**s),
+            Object::Image(_) => {}
             Object::Group { objects: kids, .. } => stack.extend(kids.iter().rev()),
             Object::Clip { container, objects } => {
                 out.push(&**container);
@@ -1567,6 +1568,7 @@ fn flags_hide_and_lock_layers_groups_and_objects() {
             .iter()
             .map(|o| match o {
                 Object::Shape(s) => s.flags,
+                Object::Image(i) => i.flags,
                 Object::Group { flags, .. } => *flags,
                 Object::Clip { container, .. } => container.flags,
             })
