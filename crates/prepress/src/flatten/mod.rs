@@ -23,12 +23,14 @@ pub use document::{
     flatten_document_with_limits_and_progress, flatten_document_with_progress,
 };
 pub use geom::FillRule;
+pub use overprint::PageOverprint;
 pub use raster::{FlattenPageError, FlattenPageOptions, FlattenPageReport, flatten_page, flatten_page_with_limits};
 
 mod compose;
 mod document;
 pub mod font;
 pub mod geom;
+mod overprint;
 pub mod pdf;
 pub mod raster;
 mod shade;
