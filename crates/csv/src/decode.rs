@@ -115,9 +115,25 @@ fn is_cp1256_arabic(b: u8) -> bool {
     )
 }
 
+/// Korean CP949 (EUC-KR/UHC, the default of Korean Windows and public-data CSVs) when every byte
+/// pair is valid CP949 and at least 90% of the non-ASCII characters are Hangul. Western and Arabic
+/// single-byte text almost always leaves an invalid pair or decodes to Hanja, so it falls through.
+fn decode_cp949(bytes: &[u8]) -> Option<String> {
+    let text = encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(bytes)?;
+    let (mut hangul, mut other) = (0usize, 0usize);
+    for c in text.chars().filter(|c| !c.is_ascii()) {
+        if matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}') {
+            hangul += 1;
+        } else {
+            other += 1;
+        }
+    }
+    (hangul >= 2 && hangul >= other * 9).then(|| text.into_owned())
+}
+
 /// Decodes the bytes of a text file with BOM-aware UTF-8 and UTF-16 handling. Without a BOM, valid UTF-8 is kept.
-/// Other bytes decode as Windows-1256 when they read as Arabic (see `Cp1256Evidence`), else as
-/// Windows-1252.
+/// Other bytes decode as Korean CP949 when they read as Hangul (see `decode_cp949`), as
+/// Windows-1256 when they read as Arabic (see `Cp1256Evidence`), else as Windows-1252.
 pub fn decode_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(rest).into_owned();
@@ -135,6 +151,9 @@ pub fn decode_text(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
         Err(_) => {
+            if let Some(korean) = decode_cp949(bytes) {
+                return korean;
+            }
             let use_windows_1256 = Cp1256Evidence::of(bytes).is_arabic();
             bytes
                 .iter()
@@ -173,6 +192,18 @@ mod tests {
         // Bytes that are no text at all still decode.
         assert_eq!(decode_text(&[0xFF; 1000]).chars().count(), 1000);
         assert_eq!(decode_text(&[0xFF, 0xFE, 0x00, 0xD8]), "\u{FFFD}", "a lone surrogate");
+    }
+
+    #[test]
+    fn korean_cp949_csv_reads_as_hangul() {
+        // "연번,시설명,구분\n1,갯골근린공원,체육광장\n" as saved by Korean Excel (CP949).
+        let cp949 = [
+            0xBF, 0xAC, 0xB9, 0xF8, b',', 0xBD, 0xC3, 0xBC, 0xB3, 0xB8, 0xED, b',', 0xB1, 0xB8, 0xBA, 0xD0, b'\n', b'1', b',', 0xB0, 0xB9,
+            0xB0, 0xF1, 0xB1, 0xD9, 0xB8, 0xB0, 0xB0, 0xF8, 0xBF, 0xF8, b',', 0xC3, 0xBC, 0xC0, 0xB0, 0xB1, 0xA4, 0xC0, 0xE5, b'\n',
+        ];
+        assert_eq!(decode_text(&cp949), "연번,시설명,구분\n1,갯골근린공원,체육광장\n");
+        // A single Hangul-looking pair in Western text is not enough evidence.
+        assert_eq!(decode_text(&[b'A', 0xC7, 0xC3, b'O']), "AÇÃO");
     }
 
     #[test]
