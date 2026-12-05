@@ -11,8 +11,11 @@ repository.workspace = true
 workspace = true
 
 [features]
+default = ["tiff"]
 # The EMF and WMF writers.
 write = []
+# TIFF images inside EMF+ records. A host that converts TIFF itself turns it off to leave the decoder out.
+tiff = ["image/tiff"]
 
 [dependencies]
 kurbo = { workspace = true }
@@ -20,4 +23,4 @@ thiserror = { workspace = true }
 # The Windows code pages of 8-bit text.
 encoding_rs = { workspace = true }
 # JPEG and PNG bitmaps (BI_JPEG, BI_PNG) and the image files EMF+ carries.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
