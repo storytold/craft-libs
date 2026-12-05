@@ -202,3 +202,23 @@ fn a_version_without_a_stamp_drops_the_earlier_digest() {
     replace(&path, "first");
     assert!(watch.check_disk(&1, &path, None).wait(), "the earlier bytes under a new stamp");
 }
+
+// A comparison compares with the digest of the version recorded when it started. A newer version
+// recorded while it runs, whose digest matches the file, does not make the file the same.
+#[cfg(unix)]
+#[test]
+fn a_comparison_keeps_the_digest_it_started_with() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "first");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    let started = watch.recorded_note(&1);
+    assert!(started.is_some());
+
+    replace(&path, "other");
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+    assert!(watch.same_bytes_as(&1, &path, None), "the newer version's digest");
+    assert!(!watch.same_bytes_as(&1, &path, started), "not the digest the comparison started with");
+}

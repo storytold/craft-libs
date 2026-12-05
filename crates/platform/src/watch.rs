@@ -317,7 +317,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         if own != path || now == *basis {
             return false;
         }
-        !(now.metadata_only_change(*basis) && same_bytes(&self.contents, key, path, now, saved, false))
+        !(now.metadata_only_change(*basis) && same_bytes(&self.contents, key, path, now, saved, None, false))
     }
 
     /// Starts comparing the file at `path` with the version `key` came from, as
@@ -333,15 +333,20 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         if own != path || now == *basis {
             return DiskCheck::answered(false);
         }
-        let comparable = match &saved {
-            Some(bytes) => u64::try_from(bytes.len()).is_ok_and(|len| len == now.len()),
-            None => self.contents.recorded_len(key, path) == Some(now.len()),
+        // Without `saved`, the comparison uses the digest of the version recorded now; a newer
+        // version recorded while it runs is not that digest.
+        let (comparable, note) = match &saved {
+            Some(bytes) => (u64::try_from(bytes.len()).is_ok_and(|len| len == now.len()), None),
+            None => match self.contents.recorded_version(key, path) {
+                Some((len, note)) => (len == now.len(), Some(note)),
+                None => (false, None),
+            },
         };
         if !comparable {
             return DiskCheck::answered(true);
         }
         let (contents, key, compared) = (Arc::clone(&self.contents), key.clone(), path.to_path_buf());
-        let compare = move || !same_bytes(&contents, &key, &compared, now, saved.as_deref().map(Vec::as_slice), true);
+        let compare = move || !same_bytes(&contents, &key, &compared, now, saved.as_deref().map(Vec::as_slice), note, true);
         if self.inline {
             return DiskCheck::answered(compare());
         }
@@ -399,7 +404,21 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     /// taken. Unix only, as are the tests that call it.
     #[cfg(all(test, unix))]
     pub(crate) fn wait_for_digest(&self, key: &K) -> bool {
-        self.basis.get(key).is_some_and(|(path, _)| self.contents.recorded(key, path, true).is_some())
+        self.basis.get(key).is_some_and(|(path, _)| self.contents.recorded(key, path, None, true).is_some())
+    }
+
+    /// Tests: the note of `key`'s recorded version, as [`check_disk`](Self::check_disk) takes it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn recorded_note(&self, key: &K) -> Option<u64> {
+        let (path, _) = self.basis.get(key)?;
+        self.contents.recorded_version(key, path).map(|(_, note)| note)
+    }
+
+    /// Tests: whether the file at `path` holds the bytes of `key`'s digest `note`, as a
+    /// comparison started by [`check_disk`](Self::check_disk) judges it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn same_bytes_as(&self, key: &K, path: &Path, note: Option<u64>) -> bool {
+        FileStamp::at(path).is_some_and(|now| same_bytes(&self.contents, key, path, now, None, note, true))
     }
 
     /// Records that the digest of `key`'s file at `path`, version `stamp`, is being taken, and
@@ -671,18 +690,19 @@ impl<K: Eq + Hash> Contents<K> {
         self.settled.notify_all();
     }
 
-    /// The length of the version recorded for `key`'s file at `path`, while its digest is
-    /// being taken or ready.
-    fn recorded_len(&self, key: &K, path: &Path) -> Option<u64> {
-        self.lock().get(key).filter(|slot| slot.path == path && slot.digest != Digest::Failed).map(|slot| slot.stamp.len())
+    /// The length and the note of the version recorded for `key`'s file at `path`, while its
+    /// digest is being taken or ready.
+    fn recorded_version(&self, key: &K, path: &Path) -> Option<(u64, u64)> {
+        self.lock().get(key).filter(|slot| slot.path == path && slot.digest != Digest::Failed).map(|slot| (slot.stamp.len(), slot.note))
     }
 
-    /// The digest recorded for `key`'s file at `path`. With `wait`, a digest still being taken is
-    /// waited for; without, it is `None`.
-    fn recorded(&self, key: &K, path: &Path, wait: bool) -> Option<[u8; 32]> {
+    /// The digest recorded for `key`'s file at `path`; with `note`, only the digest that
+    /// [`FileWatch::take_digest`] call started. With `wait`, a digest still being taken is waited
+    /// for; without, it is `None`.
+    fn recorded(&self, key: &K, path: &Path, note: Option<u64>, wait: bool) -> Option<[u8; 32]> {
         let mut slots = self.lock();
         loop {
-            match slots.get(key).filter(|slot| slot.path == path)?.digest {
+            match slots.get(key).filter(|slot| slot.path == path && note.is_none_or(|note| slot.note == note))?.digest {
                 Digest::Ready(digest) => return Some(digest),
                 Digest::Failed => return None,
                 Digest::Taking if !wait => return None,
@@ -708,12 +728,21 @@ impl<K: Eq + Hash> Drop for Settle<'_, K> {
 
 /// Whether the file at `path`, version `now`, holds the bytes `key`'s document came from:
 /// `saved` when the app holds them, else the bytes of the recorded digest (waited for with
-/// `wait`). A replacement while reading, a read failure or no digest is "no".
-fn same_bytes<K: Eq + Hash>(contents: &Contents<K>, key: &K, path: &Path, now: FileStamp, saved: Option<&[u8]>, wait: bool) -> bool {
+/// `wait`), only digest `note` when given. A replacement while reading, a read failure or no
+/// digest is "no".
+fn same_bytes<K: Eq + Hash>(
+    contents: &Contents<K>,
+    key: &K,
+    path: &Path,
+    now: FileStamp,
+    saved: Option<&[u8]>,
+    note: Option<u64>,
+    wait: bool,
+) -> bool {
     if let Some(bytes) = saved {
         return contents_match(path, now, bytes);
     }
-    contents.recorded(key, path, wait).is_some_and(|digest| digest_file(path, now) == Some(digest))
+    contents.recorded(key, path, note, wait).is_some_and(|digest| digest_file(path, now) == Some(digest))
 }
 
 /// The SHA-256 digest of the file at `path`, read while it keeps `stamp`; `None` when its stamp
@@ -737,6 +766,11 @@ fn digest_file(path: &Path, stamp: FileStamp) -> Option<[u8; 32]> {
         }
         hasher.update(buffer.get(..n)?);
         read = read.saturating_add(u64::try_from(n).ok()?);
+        // A file that grows while it is read is not the version; a writer that keeps appending
+        // does not hold the read.
+        if read > stamp.len() {
+            return None;
+        }
     }
     let unchanged = read == stamp.len() && file.metadata().is_ok_and(|m| FileStamp::of(&m) == stamp) && FileStamp::at(path) == Some(stamp);
     unchanged.then(|| hasher.finalize().into())
