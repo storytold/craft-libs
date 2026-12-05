@@ -262,6 +262,7 @@ fn a_corrupt_largest_frame_falls_back_to_a_smaller_valid_one() {
     let bytes = multi_container(1, &[(4, 4, (0, 0), broken), (2, 2, (0, 0), &good)]);
     let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(probe_size(&bytes).unwrap(), (2, 2), "probing falls through with decoding");
 }
 
 #[test]

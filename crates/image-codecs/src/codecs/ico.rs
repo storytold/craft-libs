@@ -1,6 +1,8 @@
 //! Windows icon and cursor containers: the `ICONDIR` and `ICONDIRENTRY` records that hold
 //! PNG or DIB frames, with a single-frame image as the primary/largest valid entry.
 
+use std::collections::HashSet;
+
 use crate::codecs::png;
 use crate::error::CodecError;
 use crate::fidelity::Plan;
@@ -14,6 +16,10 @@ const ICON_DIRECTORY_SIZE: usize = 6;
 const ICON_ENTRY_SIZE: usize = 16;
 const ICON_DATA_OFFSET: usize = ICON_DIRECTORY_SIZE + ICON_ENTRY_SIZE;
 const MAX_ICON_DIMENSIONS: u32 = 256;
+/// How many distinct frames a fallback may decode or probe. A well-formed icon has one frame
+/// per size; this still lets a corrupt larger frame fall through to any real smaller one while
+/// bounding the work a directory of aliases or overlaps can ask for.
+const MAX_FRAME_ATTEMPTS: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
 struct IconEntry {
@@ -109,23 +115,30 @@ fn largest_first(entries: &[IconEntry]) -> Vec<usize> {
     order
 }
 
-/// The primary image: the valid entry declaring the largest frame, read from its header.
-fn select_entry(format: Format, bytes: &[u8], entries: &[IconEntry], limits: &Limits) -> Result<IconEntry, CodecError> {
-    if entries.is_empty() {
-        return Err(CodecError::malformed(format, "the icon has no valid images"));
-    }
+/// The frames worth trying, largest first: distinct payload ranges whose header is readable and
+/// within the limits. Exact aliases are skipped and the list stops after [`MAX_FRAME_ATTEMPTS`],
+/// so a directory cannot ask for the same expensive decode over and over.
+fn candidates(format: Format, bytes: &[u8], entries: &[IconEntry], limits: &Limits) -> Result<Vec<IconEntry>, CodecError> {
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
     for index in largest_first(entries) {
         let entry = entries[index];
+        if !seen.insert((entry.offset, entry.size)) {
+            continue;
+        }
         let payload = entry_payload(format, bytes, &entry)?;
         match frame_dimensions(format, payload, limits) {
-            Ok(_) => return Ok(entry),
+            Ok(_) => result.push(entry),
             // A frame the caller's limits exclude is not a reason to read a smaller one: the
             // declared image is over budget, so refuse it.
             Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
-            Err(_) => {}
+            Err(_) => continue,
+        }
+        if result.len() == MAX_FRAME_ATTEMPTS {
+            break;
         }
     }
-    Err(CodecError::malformed(format, "no valid icon image"))
+    Ok(result)
 }
 
 fn decode_png(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, CodecError> {
@@ -299,8 +312,7 @@ fn decode_entry(format: Format, payload: &[u8], entry: &IconEntry, limits: &Limi
 /// largest frame that decodes. A malformed or unsupported frame falls through to the next size.
 pub(crate) fn decode(format: Format, bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let entries = entries(format, bytes)?;
-    for index in largest_first(&entries) {
-        let entry = entries[index];
+    for entry in candidates(format, bytes, &entries, limits)? {
         let payload = entry_payload(format, bytes, &entry)?;
         match decode_entry(format, payload, &entry, limits) {
             Ok(image) => return Ok(image),
@@ -313,11 +325,8 @@ pub(crate) fn decode(format: Format, bytes: &[u8], limits: &Limits) -> Result<Im
     Err(CodecError::malformed(format, "no valid icon image"))
 }
 
-/// The primary image's frame size, read without decoding pixels.
-pub(crate) fn probe(format: Format, bytes: &[u8], limits: &Limits) -> Result<FrameInfo, CodecError> {
-    let entries = entries(format, bytes)?;
-    let entry = select_entry(format, bytes, &entries, limits)?;
-    let payload = entry_payload(format, bytes, &entry)?;
+/// The frame size and EXIF of a frame, read from its header without decoding pixels.
+fn probe_entry(format: Format, payload: &[u8], limits: &Limits) -> Result<FrameInfo, CodecError> {
     if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
         let (width, height, exif) = png::probe(payload, limits)?;
         if width == 0 || height == 0 || width > MAX_ICON_DIMENSIONS || height > MAX_ICON_DIMENSIONS {
@@ -330,6 +339,21 @@ pub(crate) fn probe(format: Format, bytes: &[u8], limits: &Limits) -> Result<Fra
         let layout = dib_layout(format, payload, limits)?;
         Ok((layout.width, layout.height, None))
     }
+}
+
+/// The primary image's frame size, read without decoding pixels. Falls through to the next size
+/// when a frame's header or contents cannot be parsed, as [`decode`] does.
+pub(crate) fn probe(format: Format, bytes: &[u8], limits: &Limits) -> Result<FrameInfo, CodecError> {
+    let entries = entries(format, bytes)?;
+    for entry in candidates(format, bytes, &entries, limits)? {
+        let payload = entry_payload(format, bytes, &entry)?;
+        match probe_entry(format, payload, limits) {
+            Ok(info) => return Ok(info),
+            Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    Err(CodecError::malformed(format, "no valid icon image"))
 }
 
 /// Encode an RGBA8 image as one PNG-backed frame in a Windows icon or cursor.
