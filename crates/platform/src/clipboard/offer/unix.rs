@@ -90,6 +90,30 @@ pub(super) fn complete(len: usize, remaining: usize, cap: usize) -> bool {
     remaining == 0 && len <= cap
 }
 
+/// What one piece of an X11 transfer sent in pieces (INCR) does to the bytes read so far.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Piece {
+    /// The piece was added; the next one follows.
+    More,
+    /// An empty piece: the transfer is whole.
+    Done,
+    /// The piece, with the `remaining` bytes not yet read from it, would pass the cap.
+    TooLarge,
+}
+
+/// Adds `piece`, with `remaining` bytes of it left unread, to `out`, which may hold at most `cap`
+/// bytes in all.
+pub(super) fn add_piece(out: &mut Vec<u8>, piece: &[u8], remaining: usize, cap: usize) -> Piece {
+    if piece.is_empty() && remaining == 0 {
+        return Piece::Done;
+    }
+    if out.len().saturating_add(piece.len()).saturating_add(remaining) > cap {
+        return Piece::TooLarge;
+    }
+    out.extend_from_slice(piece);
+    Piece::More
+}
+
 /// The Wayland offer's MIME types, best first; `None` outside Wayland or without a data-control
 /// protocol, where X11 answers.
 fn wayland_types() -> Option<Vec<String>> {
@@ -279,7 +303,7 @@ mod x11 {
 
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, Window, WindowClass};
+    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, Property, Window, WindowClass};
     use x11rb::rust_connection::RustConnection;
     use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
@@ -287,8 +311,11 @@ mod x11 {
 
     /// How long a `TARGETS` request waits for the owner. The probe's worker waits, not the UI.
     const ANSWER_WAIT: Duration = Duration::from_millis(250);
-    /// How long a content read waits for the selection's owner, in all.
+    /// How long a content read waits for the selection's owner to answer, and for each piece of a
+    /// transfer sent in pieces.
     const READ_WAIT: Duration = Duration::from_secs(1);
+    /// How long a transfer sent in pieces may take in all.
+    const PIECES_WAIT: Duration = Duration::from_secs(30);
     /// Most targets looked at: a longer list is cut short, not refused.
     const MAX_TARGETS: u32 = super::MAX_TYPES as u32;
 
@@ -395,7 +422,8 @@ mod x11 {
                 0,
                 WindowClass::INPUT_ONLY,
                 COPY_FROM_PARENT,
-                &CreateWindowAux::new(),
+                // The owner's pieces of an INCR transfer are announced as property changes.
+                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
             )
             .ok()?;
             let (clipboard, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, b"CRAFT_CLIPBOARD_PASTE")?);
@@ -428,6 +456,46 @@ mod x11 {
             let units = u32::try_from(cap / 4 + 1).unwrap_or(u32::MAX);
             self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok()?.reply().ok()
         }
+
+        /// The pieces of an INCR transfer, at most `cap` bytes in all. Deleting the INCR property
+        /// ([`convert`](Self::convert) reads it with delete) asks the owner for the first piece, and
+        /// deleting each piece asks for the next; an empty piece ends the transfer. `Ok(None)` when
+        /// the owner stops sending.
+        fn pieces(&self, cap: usize, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+            let mut out = Vec::new();
+            let end = Instant::now() + PIECES_WAIT;
+            loop {
+                let wait = end.min(Instant::now() + READ_WAIT);
+                loop {
+                    if Instant::now() >= wait {
+                        log::debug!("the clipboard owner stopped sending its content in pieces");
+                        return Ok(None);
+                    }
+                    match self.conn.poll_for_event() {
+                        Ok(Some(Event::PropertyNotify(event)))
+                            if event.window == self.window && event.atom == self.property && event.state == Property::NEW_VALUE =>
+                        {
+                            break;
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                        Err(_) => return Ok(None),
+                    }
+                }
+                // In 32-bit units, one past what still fits, so a larger piece shows in `bytes_after`.
+                let units = u32::try_from(cap.saturating_sub(out.len()) / 4 + 1).unwrap_or(u32::MAX);
+                let Some(reply) =
+                    self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok().and_then(|cookie| cookie.reply().ok())
+                else {
+                    return Ok(None);
+                };
+                match super::add_piece(&mut out, &reply.value, usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
+                    super::Piece::More => {}
+                    super::Piece::Done => return Ok(Some(out)),
+                    super::Piece::TooLarge => return Err(ClipboardError::TooLarge { limit }),
+                }
+            }
+        }
     }
 
     impl Drop for Reader {
@@ -438,15 +506,14 @@ mod x11 {
     }
 
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
-    /// once arrive in pieces (INCR), which aren't read: nothing then.
+    /// once arrive in pieces (INCR), read as [`Reader::pieces`] says.
     pub(super) fn read(target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
         let cap = usize::try_from(limit).unwrap_or(usize::MAX);
         let Some(reader) = Reader::new() else { return Ok(None) };
         let (Some(target), Some(incr)) = (atom(&reader.conn, target.as_bytes()), atom(&reader.conn, b"INCR")) else { return Ok(None) };
         let Some(reply) = reader.convert(target, cap) else { return Ok(None) };
         if reply.type_ == incr {
-            log::debug!("the clipboard owner sends its content in pieces (INCR), which isn't read");
-            return Ok(None);
+            return reader.pieces(cap, limit);
         }
         if !super::complete(reply.value.len(), usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
             return Err(ClipboardError::TooLarge { limit });

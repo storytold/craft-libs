@@ -216,6 +216,23 @@ fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
     assert_eq!(offer[0], (PNG, b"given".to_vec()));
 }
 
+// An X11 transfer sent in pieces (INCR) is read until its empty piece, and a piece that would take
+// the bytes past the cap, counting what is left of it unread, ends the read as too large.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn pieces_add_up_to_the_cap() {
+    use super::unix::{Piece, add_piece};
+    let mut out = Vec::new();
+    assert_eq!(add_piece(&mut out, b"<svg>", 0, 11), Piece::More);
+    assert_eq!(add_piece(&mut out, b"</svg>", 0, 11), Piece::More);
+    assert_eq!(add_piece(&mut out, b"", 0, 11), Piece::Done);
+    assert_eq!(out, b"<svg></svg>");
+    assert_eq!(add_piece(&mut out, b"x", 0, 11), Piece::TooLarge);
+    let mut out = Vec::new();
+    assert_eq!(add_piece(&mut out, b"abcd", 1, 4), Piece::TooLarge);
+    assert!(out.is_empty());
+}
+
 // Lookups that share one list of the formats on offer ask the platform for it once, so a deferred
 // paste's checks ask an X11 owner for its targets once. A type the platform looks up by its own
 // format (PNG on Windows and macOS) takes that answer, even where the list names a bitmap
