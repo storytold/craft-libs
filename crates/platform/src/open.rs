@@ -10,7 +10,8 @@
 //! - [`OPEN_FAILED`] and the other [`PlatformText`]s: the open errors every app words the same way.
 //! - [`reveal`], [`open_external`]: show a file in the system file manager; open a file or URL
 //!   with the system's handler.
-//! - [`open_with`], [`is_application`]: open a file in a chosen application; whether a path is one.
+//! - [`open_url_with`], [`open_with`], [`is_application`]: open a URL in a chosen browser or a
+//!   file in a chosen application; whether a path is one.
 //!
 //! No egui: the app converts egui's dropped files into [`DroppedFile`]s itself.
 
@@ -21,6 +22,8 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 
 use craft_host::Wake;
 
@@ -429,6 +432,60 @@ pub fn open_external(target: &str) -> Result<(), String> {
     command.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Opens `url` in the browser at `browser` (an absolute path: a `.app` bundle on macOS, an executable elsewhere),
+/// never through a shell: on macOS `open -a browser url`, waiting at most 2 s for Launch Services to refuse;
+/// elsewhere `browser` runs with `url` as its only argument, without waiting. Inside a Flatpak sandbox the browser
+/// runs on the host through `flatpak-spawn --host`, since the sandbox may not see the host's paths; the helper gets
+/// the same brief wait, so a failure to reach the host is reported and a helper left running is reaped once it ends.
+///
+/// A relative `browser`, a URL a browser would read as an option, and (outside a sandbox) a path that is not an
+/// application ([`is_application`]) are `InvalidInput`. Outside a sandbox a missing `browser` is
+/// [`ErrorKind::NotFound`](std::io::ErrorKind::NotFound), so a caller can fall back to [`open_external`]. Inside a
+/// sandbox the host starts the browser itself, so the browser's path is not checked; a `flatpak-spawn` that exits in
+/// error within the wait is `ErrorKind::Other` with what it wrote to standard error.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_url_with(browser: &Path, url: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if !browser.is_absolute() {
+        return Err(Error::new(ErrorKind::InvalidInput, "the browser path must be absolute"));
+    }
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return Err(Error::new(ErrorKind::InvalidInput, "the URL can't be passed to a browser"));
+    }
+    if in_flatpak_sandbox() {
+        let mut command = host_command(browser, url);
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        return run_launcher(command, LAUNCH_WAIT);
+    }
+    std::fs::metadata(browser)?;
+    if !is_application(browser) {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("{} isn't an application URLs can be opened in", browser.display())));
+    }
+    launch(browser, Path::new(url))
+}
+
+/// Whether this process runs inside a Flatpak sandbox (`FLATPAK_ID` is set or `/.flatpak-info` exists). Flatpak is
+/// Linux only; the chosen browser then runs on the host, where its path is the one the user chose.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_flatpak_sandbox() -> bool {
+    cfg!(target_os = "linux") && (std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists())
+}
+
+/// The command that starts `browser` on the host through `flatpak-spawn`, changing to the browser's folder there: a
+/// sandbox folder the host can't see would fail the launch.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn host_command(browser: &Path, url: &str) -> Command {
+    let mut command = Command::new("flatpak-spawn");
+    command.arg("--host");
+    if let Some(dir) = browser.parent() {
+        let mut option = OsString::from("--directory=");
+        option.push(dir);
+        command.arg(option);
+    }
+    command.arg(browser).arg(url);
+    command
+}
+
 /// Opens `target` in the application at `app` (Edit Original's chosen application), never through a shell: on
 /// macOS `open -a app target`, waiting at most 2 s for Launch Services to refuse; elsewhere `app` runs with
 /// `target` as its only argument, without waiting. A path holding `"` is refused on Windows.
@@ -449,30 +506,51 @@ pub fn open_with(app: &Path, target: &Path) -> std::io::Result<()> {
     launch(app, target)
 }
 
-/// `open` returns once Launch Services has the request, so a short wait reports an app it can't open (a folder named
-/// `.app` that isn't a bundle). The wait is capped so a stalled `open` never holds the window: past it, the launch is
-/// left to run.
-#[cfg(target_os = "macos")]
-fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
-    use std::time::{Duration, Instant};
-    const WAIT: Duration = Duration::from_secs(2);
-    let mut child = Command::new("open").arg("-a").arg(app).arg(target).stderr(Stdio::piped()).spawn()?;
+/// How long a launcher (`open` on macOS, or `flatpak-spawn` in a sandbox) may take to report that it couldn't start
+/// the application. Past it the application is taken to be running ([`run_launcher`]).
+#[cfg(not(target_arch = "wasm32"))]
+const LAUNCH_WAIT: Duration = Duration::from_secs(2);
+
+/// Starts `command`, a launcher that hands the application to something this process can't wait for (macOS `open`, or
+/// `flatpak-spawn` in a sandbox; the caller sets its standard input and output), and waits at most `wait` for it to
+/// refuse: a nonzero exit is an error carrying what it wrote to standard error. A launcher still running after `wait`
+/// has started the application, so the launch is a success and the launcher is reaped off the caller's thread once it
+/// ends, leaving no zombie. Its standard error is read on a thread of its own, so a browser that keeps logging can't
+/// fill the pipe and stall the launcher; only its start is kept for the message ([`read_diagnostic`]). After a nonzero
+/// exit the message uses what was kept within [`DIAGNOSTIC_WAIT`]: a process the launcher handed the pipe to can hold
+/// it open, and the reader goes on draining it in the background.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Result<()> {
+    let mut child = command.stderr(Stdio::piped()).spawn()?;
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    // The reader drops `done` once it reaches the end of the pipe, so the caller can wait for that without joining it.
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    match child.stderr.take() {
+        Some(stderr) => {
+            let kept = Arc::clone(&kept);
+            std::thread::spawn(move || {
+                read_diagnostic(stderr, &kept);
+                drop(done);
+            });
+        }
+        None => drop(done),
+    }
     let started = Instant::now();
     loop {
         match child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
-                let mut why = String::new();
-                if let Some(mut err) = child.stderr.take() {
-                    // Best effort: without its message the exit status says why.
-                    let _ = std::io::Read::read_to_string(&mut err, &mut why);
-                }
+                // It exited, which normally closed its standard error. A process it handed the pipe to can keep the pipe
+                // open, so wait at most DIAGNOSTIC_WAIT and use what has been kept by then.
+                let _ = finished.recv_timeout(DIAGNOSTIC_WAIT);
+                let why = kept.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let why = String::from_utf8_lossy(&why);
                 let why = why.trim();
                 return Err(std::io::Error::other(if why.is_empty() { status.to_string() } else { why.to_owned() }));
             }
-            None if started.elapsed() < WAIT => std::thread::sleep(Duration::from_millis(20)),
+            None if started.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
             None => {
-                // Reaped off the UI thread once it ends.
+                // Reaped, with its standard error drained, off the caller's thread once it ends.
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -482,7 +560,48 @@ fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The editor itself runs, so waiting would last until it closes.
+/// Most of a launcher's standard error kept for its refusal message. A refusal is a line or two; a browser that keeps
+/// logging is not held in memory.
+#[cfg(not(target_arch = "wasm32"))]
+const DIAGNOSTIC_LIMIT: usize = 4096;
+
+/// How long, after a launcher exits in error, its message may wait for standard error to reach the end of the pipe.
+/// Normally the pipe has already closed. A process the launcher started can keep it open; past this wait the message
+/// is the part [`read_diagnostic`] has kept so far, decoded lossily (a character cut by the limit shows as U+FFFD).
+#[cfg(not(target_arch = "wasm32"))]
+const DIAGNOSTIC_WAIT: Duration = Duration::from_millis(500);
+
+/// Reads a launcher's standard error to its end, appending the first [`DIAGNOSTIC_LIMIT`] bytes to `kept` and discarding
+/// the rest. The pipe is drained until it closes, so the launcher never blocks on a full pipe, and the memory held stays
+/// bounded. `kept` is locked only while a chunk is appended, so the caller can read it at any time while this runs.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_diagnostic(mut stderr: impl std::io::Read, kept: &Mutex<Vec<u8>>) {
+    let mut chunk = [0u8; 1024];
+    loop {
+        match stderr.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => {
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                let room = DIAGNOSTIC_LIMIT.saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..n.min(room)]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+/// `open` returns once Launch Services has the request, so the brief wait in [`run_launcher`] reports an app it can't
+/// open (a folder named `.app` that isn't a bundle); past it, the launch is left to run.
+#[cfg(target_os = "macos")]
+fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
+    let mut command = Command::new("open");
+    command.arg("-a").arg(app).arg(target);
+    run_launcher(command, LAUNCH_WAIT)
+}
+
+/// The application itself runs, so a wait would last until it closes: unlike [`run_launcher`]'s launchers, there is
+/// no brief refusal to catch.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
 fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
     Command::new(app).arg(target).spawn().map(|_| ())
