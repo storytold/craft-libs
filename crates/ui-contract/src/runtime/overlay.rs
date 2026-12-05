@@ -941,6 +941,40 @@ fn families(entries: &[OpenEntry], raised: &IdMap<u64>) -> Vec<Vec<OpenEntry>> {
     groups.into_iter().map(|(_, members)| members).collect()
 }
 
+/// The screen rects a press may land in without closing the absorbing menu chain rooted at or above `top`: walk up
+/// `top`'s parent chain through absorbing menus and pass-through children (`!takes_keys() && !absorbs`, such as a
+/// menu's companion bar), stopping before any non-absorbing key-taking ancestor (a `DocumentWindow`, dialog, popover,
+/// or floating pane), then collect the rects, anchors, and peers of that root and its live interactable descendants.
+fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
+    let mut root = top;
+    let mut cursor = top;
+    while let Some(parent) = cursor.parent.and_then(|id| members.iter().find(|entry| entry.id == id)) {
+        if parent.exiting || (parent.takes_keys() && !parent.absorbs) {
+            break;
+        }
+        if parent.absorbs {
+            root = parent;
+        }
+        cursor = parent;
+    }
+    let mut included: SmallVec<[Id; 4]> = SmallVec::new();
+    included.push(root.id);
+    for member in members {
+        if !member.exiting
+            && member.rank != Rank::Tooltip
+            && member.parent.is_some_and(|parent| included.contains(&parent))
+            && !included.contains(&member.id)
+        {
+            included.push(member.id);
+        }
+    }
+    members
+        .iter()
+        .filter(|member| included.contains(&member.id))
+        .flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied()))
+        .collect()
+}
+
 /// The end hook: raises the families that appeared, also one that reopened during its own exit fade, those that were
 /// pressed and those that were asked to (`raise`), hands egui the order of every layer above the floating windows
 /// (which keep egui's own area order, where an asked raise moves them to the top), and records the open-modal fact.
@@ -1073,9 +1107,7 @@ pub(crate) fn end_pass(ctx: &Context) {
             .rev()
             .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)))
             .filter(|(top, _)| top.absorbs)
-            .map(|(_, members)| {
-                members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
-            });
+            .map(|(top, members)| absorb_zone(top, members));
         (order, lifted, floats, asked)
     });
     // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the
