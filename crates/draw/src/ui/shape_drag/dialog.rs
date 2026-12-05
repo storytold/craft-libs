@@ -408,7 +408,6 @@ impl CreateShapeDialog {
         !matches!(kind, ShapeKind::Line | ShapeKind::Custom)
     }
 
-    /// The values as the fields show them now.
     /// Preserve the old box placement for an unmeasured short Star drag. Other shape kinds are unchanged.
     pub fn preserve_star_box_placement(&mut self) {
         if self.options.kind == ShapeKind::Star {
@@ -416,6 +415,7 @@ impl CreateShapeDialog {
         }
     }
 
+    /// The values as the fields show them now.
     pub fn options(&self) -> &CreateShapeOptions {
         &self.options
     }
