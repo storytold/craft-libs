@@ -108,7 +108,31 @@ impl ContentLine {
                 let from = pos.saturating_add(1);
                 let value = if bytes.get(from) == Some(&b'"') {
                     let open = from.saturating_add(1);
-                    let close = stop(open, b"\"");
+                    // Find the closing quote, honouring backslash quoted-pairs
+                    // (RFC 5545: a backslash before a VCHAR or WSP keeps that
+                    // character from being read as a delimiter).
+                    let mut i = open;
+                    let mut close = None;
+                    while i < bytes.len() {
+                        match bytes[i] {
+                            b'\\' => {
+                                if i + 1 < bytes.len() {
+                                    let next = bytes[i + 1];
+                                    if next == b' ' || next == b'\t' || (0x21..=0x7e).contains(&next) {
+                                        i += 2;
+                                        continue;
+                                    }
+                                }
+                                i += 1;
+                            }
+                            b'"' => {
+                                close = Some(i);
+                                break;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    let close = close.unwrap_or(bytes.len());
                     // A quote that never closes: the line has no value.
                     bytes.get(close)?;
                     pos = stop(close, b",;:");
@@ -252,6 +276,14 @@ mod tests {
         assert_eq!(bare.param("EMPTY"), Some(""));
     }
 
+    #[test]
+    fn quoted_parameter_values_handle_backslash_escapes() {
+        let l = ContentLine::parse("ORG;CN=\"He said \\\"hi\\\"\":x").unwrap();
+        assert_eq!(l.param("CN"), Some("He said \\\"hi\\\""));
+        assert_eq!(l.value, "x");
+        // An escaped quote does not terminate the value early.
+        assert!(l.param("CN").unwrap().contains("\\\"hi\\\""));
+    }
     #[test]
     fn broken_lines_are_refused() {
         for bad in ["no colon here", ":value without a name", ";CN=x:y", "ATTENDEE;CN=\"never closed:mailto:a@example.org", "ATTENDEE;CN=x", "   "] {
