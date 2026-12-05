@@ -217,7 +217,25 @@ impl Reader {
         match self.st.dest {
             Dest::Body => {
                 if self.st.hidden {
-                    self.hidden_text_dropped();
+                    // Text inside a field (its instruction or a result) drops with the field:
+                    // the field tests pin that. Field membership is syntactic (`\field`'s
+                    // group), so `parse()` — which makes no field objects — drops it too.
+                    // Body text outside any field keeps instead: `\v` marks the run's
+                    // formatting, the document model carries it in `Fmt::extra`, and a save
+                    // writes it back as `w:vanish` (#7116).
+                    if self.st.field.is_some() {
+                        self.hidden_text_dropped();
+                        return;
+                    }
+                    let mut f = self.text_fmt();
+                    let extra = f.extra.get_or_insert_with(Default::default);
+                    if extra.hidden.is_none() {
+                        extra.hidden = Some(true);
+                    }
+                    // The kept text passes the marker replacement too: a marker character in
+                    // it would pair with a real note marker's other half.
+                    self.para.push_text(&s.replace([MARK_OPEN, MARK_CLOSE], "\u{FFFD}"), &f);
+                    self.para_has = true;
                     return;
                 }
                 if s.contains([MARK_OPEN, MARK_CLOSE]) {
