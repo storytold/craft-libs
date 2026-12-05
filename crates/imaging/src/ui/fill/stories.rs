@@ -166,6 +166,8 @@ fn bar(ui: &mut Ui, data: &mut StoryData, tool: FillTool) -> StoryOutput {
             brush_size: FillOpen::BRUSH_SIZE,
             lasso: craft_behavior::geometry::selection_op::SelectionOperation::New,
             grow_by: FillToolOptions::GROW_BY,
+            zoom_out: false,
+            scrubby_zoom: true,
         },
     );
     FillBar::new(tool, options).show(ui).into()
