@@ -162,6 +162,8 @@ impl OutlineWeight {
 pub enum PaintedCursor {
     /// A crosshair.
     Crosshair,
+    /// A crosshair turned 45°: the same arms and line as [`Crosshair`](PaintedCursor::Crosshair), on the diagonals.
+    DiagonalCrosshair,
     /// The precise painting crosshair: four short arms that leave an empty gap round a one-pixel dot on the hotspot.
     PreciseCrosshair,
     /// A circle of `radius` points: a round brush tip at this zoom.

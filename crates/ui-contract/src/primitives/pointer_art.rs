@@ -98,6 +98,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             themed_badge(&mut pen, themed, *badge);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
+        PaintedCursor::DiagonalCrosshair => diagonal_crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, if monochrome { pen.fill } else { ink }),
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
@@ -326,6 +327,12 @@ pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
         return;
     }
     pen.lines(width, color, &[Line::Segment(v([-arm, 0.0]), v([arm, 0.0])), Line::Segment(v([0.0, -arm]), v([0.0, arm]))]);
+}
+
+/// A crosshair turned 45°, with arms of `arm` points along the diagonals.
+fn diagonal_crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
+    let d = arm * std::f32::consts::FRAC_1_SQRT_2;
+    pen.lines(width, color, &[Line::Segment(v([-d, -d]), v([d, d])), Line::Segment(v([-d, d]), v([d, -d]))]);
 }
 
 /// The precise painting crosshair: a dot of `width` on the hotspot and four arms of `width` in `color` that stop short
