@@ -55,6 +55,10 @@ mod device {
             "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Square 8 0 R >> >> {annots} >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n{appearance}8 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 14 >> stream\n0 0 10 10 re f\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
             content.len()
         );
+        interpret_clips(&bytes)
+    }
+
+    fn interpret_clips(bytes: &str) -> ClipDevice {
         let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
         let page = &pdf.pages()[0];
         let cache = InterpreterCache::new();
@@ -76,6 +80,48 @@ mod device {
         assert_eq!(visible.paths, 1);
         let after_hidden = clips_of("q 0 0 10 10 re W n 20 0 10 10 re W n /Square Do Q /Square Do");
         assert_eq!(after_hidden.paths, visible.paths);
+    }
+
+    /// PdfCraft #8924: the Type0 substitute must draw each mapped caron as well as its base.
+    #[test]
+    fn unembedded_arial_cid_letters_draw_their_mapped_carons() {
+        let pairs = [(0x010C, 'C'), (0x010D, 'c'), (0x011B, 'e'), (0x0148, 'n'), (0x0159, 'r')];
+        let mut mappings = String::new();
+        let mut content = String::new();
+        for (i, (accented, plain)) in pairs.into_iter().enumerate() {
+            for (j, scalar) in [accented, u32::from(plain)].into_iter().enumerate() {
+                let code = 0x0200 + i * 2 + j;
+                mappings.push_str(&format!("<{code:04X}> <{scalar:04X}>\n"));
+                content.push_str(&format!("q BT 7 Tr /F1 12 Tf 4 4 Td <{code:04X}> Tj ET 0 0 40 20 re f Q\n"));
+            }
+        }
+        let cmap =
+            format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 10 beginbfchar\n{mappings}endbfchar endcmap");
+        let pdf = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length {} >> stream
+{content}endstream endobj
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >> endobj
+6 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >> endobj
+7 0 obj << /Length {} >> stream
+{cmap}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+            content.len(),
+            cmap.len()
+        );
+        let device = interpret_clips(&pdf);
+        assert_eq!(device.clips.len(), 2 * pairs.len());
+        for (letters, paths) in pairs.iter().zip(device.clips.as_chunks::<2>().0) {
+            let (accented, plain) = (&paths[0], &paths[1]);
+            assert!(!plain.is_empty());
+            assert!(accented.elements().starts_with(plain.elements()), "{letters:?}: keeps the base outline");
+            assert!(accented.elements().len() > plain.elements().len(), "{letters:?}: adds the caron");
+        }
     }
 
     /// A text object's glyph outlines are accumulated into a clip at `ET`. When no glyph is

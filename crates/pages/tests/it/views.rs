@@ -568,7 +568,11 @@ fn rig_config(
         let mut now = kept.borrow().clone();
         let offset = now.offset;
         let keep = held.borrow().clone();
-        let page_view = PageView::new("Pages", &source, &mut now, PAPER).options(LayoutOptions::ACROBAT).navigation(navigation).keep(&keep);
+        let page_view = PageView::new("Pages", &source, &mut now, PAPER)
+            .options(LayoutOptions::ACROBAT)
+            .navigation(navigation)
+            .keep(&keep)
+            .turn_per_line_event(true);
         let shown = if host_passthrough {
             let rect = egui::Rect::from_min_size(ui.max_rect().min + vec2(276.0, 68.0), vec2(998.0, 832.0));
             page_view.show_at_with(
@@ -1471,6 +1475,28 @@ fn prefetch_asks_for_the_rows_ahead_of_the_motion_and_none_behind() {
         }
         assert!(behind > 0, "two-up {two_up}: travel back asks for the pages before");
     }
+}
+
+#[trial]
+fn whole_line_messages_in_one_frame_turn_each_fitted_spread() {
+    let Rig { mut fixture, state, .. } = paged(8, |s| {
+        s.display = PageDisplay::TwoUp;
+        s.cover = true;
+    });
+    let packet = |lines| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, lines),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    fixture.frame(vec![egui::Event::PointerMoved(pos2(450.0, 300.0))]);
+    fixture.frame(vec![packet(-1.0), packet(-1.0), packet(-1.0)]);
+    assert_eq!(state.borrow().current, 5, "three messages turn from the cover through three spreads");
+    fixture.frame(vec![packet(3.0)]);
+    assert_eq!(state.borrow().current, 3, "one accelerated message turns back one spread");
+    fixture.frame(vec![packet(1.0), packet(1.0), packet(1.0)]);
+    assert_eq!(state.borrow().current, 0, "backward steps stop at the cover");
 }
 
 #[trial]
