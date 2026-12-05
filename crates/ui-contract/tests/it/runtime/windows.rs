@@ -1732,6 +1732,49 @@ fn a_window_with_its_own_scale_reports_the_monitor_under_it_on_a_mixed_scale_des
     assert_eq!(found.as_deref(), Some("second"), "macOS: the window is on the second monitor");
 }
 
+/// The monitor of a palette asked from the main window's pass while the interface zoom changes from 1 to 2. The
+/// palette's corner at pixel 1100 on the first of two scale-1 monitors reports 1100 points at zoom 1 and 550 at zoom 2.
+/// Until the palette's own pass records the new rect, its last rect is still in points at zoom 1, and the lookup keeps
+/// the first monitor.
+#[trial]
+fn a_palettes_monitor_asked_across_a_zoom_change_stays_the_monitor_under_it() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 1.0);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system));
+    let placed_at = |x: f32| {
+        let placed = Rect::from_min_size(Pos2::new(x, 50.0), Vec2::new(300.0, 200.0));
+        ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() }
+    };
+    let palette = std::cell::Cell::new(None);
+    let seen = std::cell::RefCell::new(Vec::new());
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            if let Some(id) = palette.get() {
+                let found = WindowHost::of(ui.ctx()).monitor_of(id).map(|monitor| monitor.key.name);
+                seen.borrow_mut().push((ui.ctx().zoom_factor(), found));
+            }
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    palette.set(Some(builder_titled(&frame(), "tool").0));
+    windows.child_info(placed_at(1100.0));
+    frame();
+    frame();
+    windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
+    windows.child_info(placed_at(550.0));
+    for _ in 0..4 {
+        frame();
+    }
+    let seen = seen.into_inner();
+    assert!(seen.iter().any(|(zoom, _)| *zoom == 2.0), "the interface zoom became 2: {seen:?}");
+    let reported: Vec<_> = seen.iter().filter_map(|(_, found)| found.clone()).collect();
+    assert!(!reported.is_empty() && reported.iter().all(|name| name == "first"), "the palette stays on the first monitor: {seen:?}");
+}
+
 /// A palette's window over the main window is the window under a point inside it while it is shown. While the app's
 /// state hides it (under the main window's modal) or the window is minimized, the main window is the one under that
 /// point, and the palette's window is not listed.

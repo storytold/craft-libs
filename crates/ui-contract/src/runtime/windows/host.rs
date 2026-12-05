@@ -563,12 +563,13 @@ pub(super) fn monitors(ctx: &Context) -> Vec<Monitor> {
 }
 
 /// The monitor the top-left corner of a window with `facts` lies on. A window's rects are in its points at the
-/// interface zoom, so the corner is first taken to points at zoom 1. Outside macOS, when the platform reports the
+/// interface zoom they were recorded at ([`viewports::Facts::zoom`]), so the corner is first taken to points at zoom 1.
+/// Outside macOS, when the platform reports the
 /// window's scale, the corner is on a monitor when its pixel position at that scale is inside the monitor: the
 /// window's points are its physical pixels over its own scale. On macOS, or with no scale reported, a corner is on a
 /// monitor when its pixel position at that monitor's scale is inside the monitor.
 pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Monitor> {
-    let corner = facts.outer.or(facts.inner)?.min * ctx.zoom_factor();
+    let corner = facts.outer.or(facts.inner)?.min * facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
     let own = facts.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0 && super::shell::os_of(ctx) != craft_host::target::Os::Mac);
     monitors(ctx).into_iter().find(|monitor| monitor.rect_px().contains(corner * own.unwrap_or(monitor.scale)))
 }
