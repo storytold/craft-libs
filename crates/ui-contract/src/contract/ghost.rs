@@ -112,7 +112,8 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
-    let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
+    // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
+    let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
     let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. });
     let whole = pointer_art(env, &cursor, closed, false);
     // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
@@ -148,7 +149,7 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
-    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, None).iter().any(|over| over.intersects(bounds))
+    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 
 /// Paints `art` at the pointer `at` (screen space) on `region`'s layer, clipped to the region.

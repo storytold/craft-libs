@@ -10,8 +10,6 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::DialogRole;
-use craft_behavior::IconId;
-use craft_host::target::Os;
 use craft_keymap::{Chord, Key, Mods};
 use craft_quit::{CloseAnswer, CloseScope};
 use craft_theme::variant::Tone;
@@ -49,114 +47,118 @@ impl Outcome for UnsavedChangesOutput {
 }
 
 /// The question for one modified document: a prompt titled "Unsaved changes" with the document's name in the
-/// message, Save (the accepting answer), Don't Save and Cancel in the platform's order and words, and, while the
-/// guard has more documents, an "Apply to All" check box. Windows and Linux ask Yes, No and Cancel. Reverting asks
-/// Revert and Cancel; Revert answers `CloseAnswer::DontSave`.
+/// message, Save (the accepting answer), Don't Save and Cancel, and, while the guard has more documents, an "Apply to
+/// All" check box. Save has the focus first and Enter answers it, Escape answers Cancel, and Cmd+D (Ctrl+D off macOS)
+/// answers Don't Save; Don't Save is never the default.
+///
+/// Reverting asks Cancel and Revert, Revert in the danger look; Revert answers `CloseAnswer::DontSave`. Cancel has the
+/// focus first, so Space answers Cancel, Escape answers Cancel, and Enter answers nothing whatever has the focus: only a
+/// click, Revert's letter or Space on Revert reverts.
+///
+/// The words, the order and the keys are the same on every platform and in every app, and cannot be restyled. The
+/// buttons stand Don't Save, Cancel, Save from the start edge (Cancel, Revert when reverting) on Windows, macOS and
+/// Linux alike, while other Craft dialogs follow the platform's order. Only the save failure (`reason`) and the
+/// documents still to ask about (`remaining`) change what it shows.
 ///
 /// The node has the alert-dialog role (`Role::ALERT_DIALOG`), described by the consequence message and any save
 /// failure reason.
 ///
-/// The result is `Ok(UnsavedAnswer)` for every answer, Cancel included (the guard needs it), and
-/// `DialogResult::Cancel` only when the host closed the dialog from outside.
-#[derive(crate::contract::Pattern)]
-pub struct UnsavedChangesDialog {
+/// The open state is the `opened` binding; without one the question is open whenever it is shown, so a question shown
+/// after an answer asks afresh. `answer` is `Some` the pass the question is answered, Cancel included (the guard needs
+/// it). On the dialog host it is a [`HostedUnsavedChangesDialog`].
+#[derive(crate::contract::Pattern, crate::contract::Props)]
+pub struct UnsavedChangesDialog<'a> {
+    question: Question,
+    /// Binds the open state to `open`.
+    #[prop(name = "opened")]
+    open: Option<Bind<'a, bool>>,
+}
+
+/// An [`UnsavedChangesDialog`] on the [`DialogHost`](super::DialogHost). The result is `Ok(UnsavedAnswer)` for every
+/// answer, Cancel included, and `DialogResult::Cancel` only when the host closed the dialog from outside.
+///
+/// ```ignore
+/// host.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
+/// ```
+pub struct HostedUnsavedChangesDialog {
+    question: Question,
+    open: bool,
+}
+
+impl HostedUnsavedChangesDialog {
+    /// `dialog` on the host; its own `opened` binding is not used.
+    pub fn new(dialog: UnsavedChangesDialog<'_>) -> Self {
+        HostedUnsavedChangesDialog { question: dialog.question, open: true }
+    }
+}
+
+/// What an unsaved-changes question asks, without its open state.
+struct Question {
     id: DialogId,
     scope: CloseScope,
     name: String,
     remaining: usize,
     apply_to_all: bool,
-    open: bool,
     /// What a programmatic OK answers; the accepting answer's when `None`.
     chosen: Option<CloseAnswer>,
     /// Why the last save failed, shown under the message.
     reason: Option<String>,
-    /// The buttons are worded and ordered as a document app's save question: Don't save, Cancel, Save.
-    document_wording: bool,
-    title: Option<Label>,
-    message: Option<Label>,
-    note: Option<Label>,
-    icon: Option<IconId>,
-    /// The app's word for the Don't Save button, replacing the catalog's.
-    dont_save: Option<Label>,
 }
 
-impl UnsavedChangesDialog {
+impl UnsavedChangesDialog<'_> {
     /// The question for the document `document_name`, closing under `scope`; the guard asks about one document.
     pub fn new(scope: CloseScope, document_name: impl Into<String>) -> Self {
-        Self {
+        let question = Question {
             id: dialog_id("unsaved-changes"),
             scope,
             name: document_name.into(),
             remaining: 1,
             apply_to_all: false,
-            open: true,
             chosen: None,
             reason: None,
-            document_wording: false,
-            title: None,
-            message: None,
-            note: None,
-            icon: None,
-            dont_save: None,
-        }
+        };
+        Self { question, open: None }
     }
 
     /// Shows why the last save failed, in the bad tone under the message.
     #[must_use]
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
-        self.reason = Some(reason.into());
+        self.question.reason = Some(reason.into());
         self
     }
 
-    /// The answer a host-side `confirm` gives, as pressing that button would; the accepting answer's until set. An
-    /// answer the question has no button for (Save while reverting) gives none.
+    /// How many documents the guard still asks about, this one included; above one the "Apply to All" box shows.
+    #[must_use]
+    pub fn remaining(mut self, remaining: usize) -> Self {
+        self.question.remaining = remaining;
+        self
+    }
+
+    /// Shows the question; `answer` is `Some` the pass a button, Enter, Escape or the close action answers. Without an
+    /// `opened` binding it is open in every pass it is shown.
+    pub fn show(mut self, ui: &mut Ui) -> UnsavedChangesOutput {
+        match self.open.take() {
+            Some(open) => self.question.present(ui, false, Some(open)),
+            None => {
+                // Open while the app shows it: a slot of its own would stay closed after an answer, and the next
+                // question under the same id would not open.
+                let mut open = true;
+                self.question.present(ui, false, Some(Bind::bound(&mut open)))
+            }
+        }
+    }
+}
+
+impl HostedUnsavedChangesDialog {
+    /// The answer a host-side `confirm` gives, as pressing that button would; until set, Save, or Revert when reverting
+    /// (a programmatic OK may revert though the user's Enter does not). An answer the question has no button for (Save
+    /// while reverting) gives none.
     pub fn set_answer(&mut self, answer: CloseAnswer) {
-        self.chosen = Some(answer);
+        self.question.chosen = Some(answer);
     }
+}
 
-    /// Words and orders the buttons as a document app's save question on every platform: Don't save, Cancel and Save
-    /// last, the accepting answer at the end.
-    #[must_use]
-    pub fn document_wording(mut self, on: bool) -> Self {
-        self.document_wording = on;
-        self
-    }
-
-    /// Replaces the title ("Unsaved changes").
-    #[must_use]
-    pub fn title(mut self, title: impl Into<Label>) -> Self {
-        self.title = Some(title.into());
-        self
-    }
-
-    /// Replaces the question, in the app's words (the document's name is the app's to put in).
-    #[must_use]
-    pub fn message(mut self, message: impl Into<Label>) -> Self {
-        self.message = Some(message.into());
-        self
-    }
-
-    /// A muted note under the question.
-    #[must_use]
-    pub fn note(mut self, note: impl Into<Label>) -> Self {
-        self.note = Some(note.into());
-        self
-    }
-
-    /// An icon of the catalog beside the question.
-    #[must_use]
-    pub fn icon(mut self, icon: IconId) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    /// Replaces the Don't Save button's word, in the app's words.
-    #[must_use]
-    pub fn dont_save_label(mut self, label: impl Into<Label>) -> Self {
-        self.dont_save = Some(label.into());
-        self
-    }
-
+impl Question {
     /// What a programmatic OK answers.
     fn chosen(&self) -> CloseAnswer {
         let accepting = if self.scope == CloseScope::Revert { CloseAnswer::DontSave } else { CloseAnswer::Save };
@@ -168,28 +170,17 @@ impl UnsavedChangesDialog {
         self.remaining > 1 && self.scope != CloseScope::Revert
     }
 
-    /// How many documents the guard still asks about, this one included; above one the "Apply to All" box shows.
-    #[must_use]
-    pub fn remaining(mut self, remaining: usize) -> Self {
-        self.remaining = remaining;
-        self
-    }
-
-    /// The answers in the order the buttons are given: what each means and how it is asked. Cmd+D (Ctrl+D off macOS)
-    /// also answers Don't Save, as the platform's own save sheets do; Revert has no such chord.
-    fn replies(&self, words: &DialogWords, cancel: Label, os: Os) -> Vec<(CloseAnswer, Reply)> {
-        let mac = os == Os::Mac || self.document_wording;
+    /// The answers in the order they are given: what each means and how it is asked, in the same words on every
+    /// platform; the footer stands them at their places (`place`). Cmd+D (Ctrl+D off macOS) also answers Don't Save;
+    /// Revert, a destructive answer, has no such chord.
+    fn replies(&self, words: &DialogWords, cancel: Label) -> Vec<(CloseAnswer, Reply)> {
         self.offered()
             .iter()
             .map(|&answer| {
                 let reply = match answer {
-                    CloseAnswer::Save => Reply::new(if mac { &words.unsaved_save } else { &words.unsaved_yes }.clone(), DialogRole::Accept),
-                    CloseAnswer::DontSave if self.scope == CloseScope::Revert => Reply::new(words.unsaved_revert.clone(), DialogRole::Accept),
-                    CloseAnswer::DontSave => {
-                        let word = if mac { &words.unsaved_dont_save } else { &words.unsaved_no };
-                        let word = self.dont_save.as_ref().unwrap_or(word);
-                        Reply::new(word.clone(), DialogRole::Alternate).chord(Chord::new(Mods::CMD, Key::D))
-                    }
+                    CloseAnswer::Save => Reply::new(words.unsaved_save.clone(), DialogRole::Accept),
+                    CloseAnswer::DontSave if self.scope == CloseScope::Revert => Reply::new(words.unsaved_revert.clone(), DialogRole::Destructive),
+                    CloseAnswer::DontSave => Reply::new(words.unsaved_dont_save.clone(), DialogRole::Alternate).chord(Chord::new(Mods::CMD, Key::D)),
                     CloseAnswer::Cancel => Reply::new(cancel.clone(), DialogRole::Cancel),
                 };
                 (answer, reply)
@@ -197,12 +188,22 @@ impl UnsavedChangesDialog {
             .collect()
     }
 
-    /// The answers the question has buttons for, in button order: reverting has no Save.
+    /// Where `answer` stands in the row, from the start edge, on every OS: Don't Save, Cancel, Save; reverting, Cancel,
+    /// Revert.
+    fn place(&self, answer: CloseAnswer) -> u8 {
+        match (self.scope, answer) {
+            (CloseScope::Revert, CloseAnswer::Cancel) => 0,
+            (CloseScope::Revert, _) => 1,
+            (_, CloseAnswer::DontSave) => 0,
+            (_, CloseAnswer::Cancel) => 1,
+            (_, CloseAnswer::Save) => 2,
+        }
+    }
+
+    /// The answers the question has buttons for, in the order given to the footer: reverting has no Save.
     fn offered(&self) -> &'static [CloseAnswer] {
         if self.scope == CloseScope::Revert {
             &[CloseAnswer::DontSave, CloseAnswer::Cancel]
-        } else if self.document_wording {
-            &[CloseAnswer::DontSave, CloseAnswer::Cancel, CloseAnswer::Save]
         } else {
             &[CloseAnswer::Save, CloseAnswer::DontSave, CloseAnswer::Cancel]
         }
@@ -212,9 +213,9 @@ impl UnsavedChangesDialog {
         UnsavedAnswer { answer, apply_to_all: self.apply_to_all && self.remaining > 1 }
     }
 
-    /// Shows the question; `hosted` holds the open state and the "Apply to All" box in the dialog's own fields, else
-    /// in memory.
-    fn present(&mut self, ui: &mut Ui, hosted: bool) -> UnsavedChangesOutput {
+    /// Shows the question with the open state `open`, else the prompt's own; `hosted` holds the "Apply to All" box in
+    /// the question's own field, else in memory.
+    fn present<'p>(&'p mut self, ui: &mut Ui, hosted: bool, open: Option<Bind<'p, bool>>) -> UnsavedChangesOutput {
         let env = Env::of(ui);
         let (words, common) = (env.words::<DialogWords>(), env.words::<CommonWords>());
         let template = match self.scope {
@@ -223,65 +224,58 @@ impl UnsavedChangesDialog {
             CloseScope::Revert => &words.unsaved_reverting,
         };
         let message = template.fill(&[("name", self.name.as_str())]);
-        let replies = self.replies(&words, common.cancel.clone(), env.view().shell().os);
+        let replies = self.replies(&words, common.cancel.clone());
         let answers: Vec<CloseAnswer> = replies.iter().map(|(answer, _)| *answer).collect();
         let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| reply).collect();
-        let title = self.title.clone().unwrap_or_else(|| words.unsaved_title.clone());
-        let message = self.message.clone().unwrap_or_else(|| Label::from(message));
-        let mut prompt = Prompt::new(title, message).alert().answers(buttons(&env, replies));
+        let placed = buttons(&env, replies).into_iter().zip(&answers).map(|(button, &answer)| button.fixed_place(self.place(answer)));
+        let mut prompt = Prompt::new(words.unsaved_title.clone(), message).alert().answers(placed);
+        if self.scope == CloseScope::Revert {
+            prompt = prompt.no_default();
+        }
         if let Some(reason) = &self.reason {
             prompt = prompt.tone(Tone::Bad, reason.clone());
-        }
-        if let Some(icon) = self.icon.clone() {
-            prompt = prompt.icon(icon);
-        }
-        if let Some(note) = self.note.clone() {
-            prompt = prompt.note(note);
         }
         let mut ticked = hosted && self.apply_to_all;
         if self.offers_apply_to_all() {
             prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
         }
-        if hosted {
-            prompt = prompt.opened(Bind::bound(&mut self.open));
+        if let Some(open) = open {
+            prompt = prompt.opened(open);
         }
         let shown = prompt.show(ui);
         let answer = shown.picked.map(|at| UnsavedAnswer { answer: answers[at], apply_to_all: ticked && self.remaining > 1 });
         UnsavedChangesOutput { response: shown.response, closed: shown.closed, answer }
     }
-
-    /// Shows the question; `answer` is `Some` the pass a button, Enter, Escape or the close action answers.
-    pub fn show(mut self, ui: &mut Ui) -> UnsavedChangesOutput {
-        self.present(ui, false)
-    }
 }
 
-impl StackDialog for UnsavedChangesDialog {
+impl StackDialog for HostedUnsavedChangesDialog {
     type Result = UnsavedAnswer;
 
     fn id(&self) -> DialogId {
-        self.id
+        self.question.id
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<UnsavedAnswer>> {
-        self.present(ui, true).answer.map(DialogResult::Ok)
+        self.question.present(ui, true, Some(Bind::bound(&mut self.open))).answer.map(DialogResult::Ok)
     }
 
     /// The answer set with `set_answer`; the accepting answer's (Save, or Don't Save when reverting) unless set.
     /// None for an answer the question has no button for.
     fn confirm(&mut self, _: &Context) -> Option<UnsavedAnswer> {
-        let chosen = self.chosen();
-        self.offered().contains(&chosen).then(|| self.answer(chosen))
+        let question = &self.question;
+        let chosen = question.chosen();
+        question.offered().contains(&chosen).then(|| question.answer(chosen))
     }
 
     /// `choice` (`save`, `dontSave` or `cancel`), the answer a programmatic OK gives, and `applyToAll` while the
     /// guard has more documents.
     fn json_fields(&self) -> Option<Value> {
-        let mut fields = json!({ "choice": answer_name(self.chosen()) });
-        if self.offers_apply_to_all() {
-            fields["applyToAll"] = Value::Bool(self.apply_to_all);
+        let question = &self.question;
+        let mut fields = json!({ "choice": answer_name(question.chosen()) });
+        if question.offers_apply_to_all() {
+            fields["applyToAll"] = Value::Bool(question.apply_to_all);
         }
-        if let Some(reason) = &self.reason {
+        if let Some(reason) = &question.reason {
             fields["reason"] = Value::String(reason.clone());
         }
         Some(fields)
@@ -290,12 +284,12 @@ impl StackDialog for UnsavedChangesDialog {
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
         match field {
             "choice" => {
-                let answer = self.offered().iter().copied().find(|answer| value.as_str() == Some(answer_name(*answer)));
+                let answer = self.question.offered().iter().copied().find(|answer| value.as_str() == Some(answer_name(*answer)));
                 let Some(answer) = answer else { return Err(FieldRefusal::Rejects(&value).message(field)) };
                 self.set_answer(answer);
             }
-            "applyToAll" if self.offers_apply_to_all() => match value.as_bool() {
-                Some(on) => self.apply_to_all = on,
+            "applyToAll" if self.question.offers_apply_to_all() => match value.as_bool() {
+                Some(on) => self.question.apply_to_all = on,
                 None => return Err(FieldRefusal::Rejects(&value).message(field)),
             },
             _ => return Err(FieldRefusal::Unknown.message(field)),

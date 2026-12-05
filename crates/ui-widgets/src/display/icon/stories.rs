@@ -4,6 +4,7 @@ use super::Icon;
 use crate::contract::{Props as _, Show as _, ShowContainer as _};
 use crate::layout_components::Grid;
 use crate::primitives::IconSpec;
+use crate::style::Ink;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::{ColumnWidth, IconId};
 use craft_theme::ControlSize;
@@ -13,6 +14,18 @@ use egui::Ui;
 #[story(Icon<'static>, covers = [Default], drive = Drive::Never)]
 fn icon(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Icon::new(IconSpec::svg(IconId::new("settings"))).label("Settings").show(ui).into()
+}
+
+/// An icon in the panel's ink beside one in the muted ink, which marks its neighbour without drawing the eye.
+#[story(Icon<'static>, covers = [], drive = Drive::Never)]
+fn icon_muted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 2];
+    Grid::new(COLUMNS)
+        .show(ui, |ui, _| {
+            Icon::new(IconSpec::svg(IconId::new("eyedropper"))).id_salt("panel").show(ui);
+            Icon::new(IconSpec::svg(IconId::new("eyedropper")).ink(Ink::Muted)).id_salt("muted").show(ui);
+        })
+        .into()
 }
 
 /// Six icons at each control size (an icon's side is its control size's icon side), then one in each tone.
