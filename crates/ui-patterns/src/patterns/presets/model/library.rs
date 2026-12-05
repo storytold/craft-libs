@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::PresetRow;
+use super::apply::looked_up;
 
 /// A group or folder by its names from the top group down: `["Brushes", "Dry Media"]`. The empty
 /// path is the library's root, which holds the ungrouped presets and the top groups. Names are
@@ -391,7 +392,13 @@ impl<T> PresetLibrary<T> {
 
     /// The group at `path` (the root for the empty path).
     pub fn group(&self, path: &GroupPath) -> Option<&PresetGroup<T>> {
-        path.names().iter().try_fold(&self.root, |group, name| group.groups.iter().find(|g| g.name == *name))
+        looked_up(1);
+        path.names().iter().try_fold(&self.root, |group, name| {
+            group.groups.iter().find(|g| {
+                looked_up(1);
+                g.name == *name
+            })
+        })
     }
 
     /// The group that holds preset `id`.
@@ -438,7 +445,13 @@ impl<T> PresetLibrary<T> {
     }
 
     pub(super) fn group_mut(&mut self, path: &GroupPath) -> Option<&mut PresetGroup<T>> {
-        path.names().iter().try_fold(&mut self.root, |group, name| group.groups.iter_mut().find(|g| g.name == *name))
+        looked_up(1);
+        path.names().iter().try_fold(&mut self.root, |group, name| {
+            group.groups.iter_mut().find(|g| {
+                looked_up(1);
+                g.name == *name
+            })
+        })
     }
 
     fn is_taken(&self, name: &str) -> bool {
@@ -543,7 +556,11 @@ fn find_item_mut<T>(group: &mut PresetGroup<T>, id: PresetId) -> Option<&mut Pre
 }
 
 fn find_group_of<T>(group: &PresetGroup<T>, id: PresetId, path: &GroupPath) -> Option<GroupPath> {
-    if group.items.iter().any(|i| i.id == id) {
+    looked_up(1);
+    if group.items.iter().any(|i| {
+        looked_up(1);
+        i.id == id
+    }) {
         return Some(path.clone());
     }
     group.groups.iter().find_map(|g| find_group_of(g, id, &path.child(g.name.clone())))

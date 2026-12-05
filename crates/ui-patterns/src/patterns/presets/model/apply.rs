@@ -26,23 +26,23 @@ type Key = PresetKey<PresetId>;
 
 #[cfg(feature = "testing")]
 thread_local! {
-    /// Row visits and key comparisons made by this thread's reorders (`take_reorder_lookups`).
+    /// Row visits and key comparisons made by this thread's reorders and shared lookups (`take_reorder_lookups`).
     static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts `n` row visits or key comparisons.
 #[cfg(feature = "testing")]
-fn looked_up(n: usize) {
+pub(super) fn looked_up(n: usize) {
     LOOKUPS.with(|count| count.set(count.get() + n));
 }
 
 /// Counts `n` row visits or key comparisons: nothing to count without the `testing` feature.
 #[cfg(not(feature = "testing"))]
-fn looked_up(_: usize) {}
+pub(super) fn looked_up(_: usize) {}
 
-/// The row visits and key comparisons that this thread's reorders made since the last call, with the count started
-/// again: each row scanned, each equality check in the sets of moved keys, and each preset and folder visited to find,
-/// check and take out the moved rows and to adjust the destination slot.
+/// Returns and resets this thread's count of row visits and key comparisons in reorders and shared lookups.
+/// Counts instrumented row scans, equality checks in the sets of moved keys, and preset and folder visits while
+/// finding, checking and removing moved rows, adjusting the destination slot, and resolving groups.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub fn take_reorder_lookups() -> usize {
