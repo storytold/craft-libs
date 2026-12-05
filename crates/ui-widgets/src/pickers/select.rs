@@ -343,19 +343,23 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     /// The widest face of an entry (its closed label, or its picture), the placeholder and the mixed word, so the field
     /// keeps its size whichever is shown; a quiet select's face as it shows now. At least the least width; a number
-    /// cell's width with [`number_cell`](Select::number_cell).
+    /// cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
+    /// texts and pictures stay the same (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = cx.words::<PickerWords>().mixed.clone();
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
-        let face = |(text, picture): (&Label, bool)| cx.face(self.sized_face(cx.env.resolve(text), picture, fit));
+        let face = |(text, picture): (Label, bool)| cx.face(self.sized_face(text, picture, fit));
         let size = if self.look == SelectLook::Quiet {
             let (text, muted) = self.shown(cx.value(), &mixed);
-            face((text.unwrap_or(&Label::Empty), !muted))
+            face((cx.env.resolve(text.unwrap_or(&Label::Empty)), !muted))
         } else {
             let entries = self.entries.iter().filter(|entry| entry.is_item()).map(|entry| (entry.face_label(), true));
             let (unlisted, muted) = self.unlisted_face();
             let texts = entries.chain(unlisted.map(|text| (text, !muted))).chain(std::iter::once((&mixed, false)));
-            texts.map(face).fold(Vec2::ZERO, Vec2::max)
+            let faces: Vec<(Label, bool)> = texts.map(|(text, picture)| (cx.env.resolve(text), picture)).collect();
+            let picture = self.picture.is_some().then(|| (self.picture_only, self.picture_aspect.of(1.0).to_bits()));
+            let key = (faces.iter().map(|(text, picture)| (text.as_str(), *picture)).collect::<Vec<_>>(), fit, picture);
+            cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };
         let width = if self.number_cell { cx.style.cell } else { size.x.max(cx.style.least_width) };
         Vec2::new(width, size.y)
