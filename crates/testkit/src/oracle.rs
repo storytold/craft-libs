@@ -578,7 +578,18 @@ fn probe_dir<'a>(s: &Search<'a>) -> Option<&'a Path> {
 #[cfg(all(unix, not(any(target_os = "android", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn searchable(dir: &Path) -> Option<bool> {
     use rustix::fs::{Access, AtFlags, CWD, accessat};
-    Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::EACCESS).is_ok())
+    search_permission(accessat(CWD, dir, Access::EXEC_OK, AtFlags::EACCESS))
+}
+
+/// The answer of a search permission check. A check the system refused or does not offer, such as
+/// `EPERM` from a syscall filter, gives `None`, so the launch decides.
+#[cfg(all(unix, not(any(target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+fn search_permission(result: rustix::io::Result<()>) -> Option<bool> {
+    match result {
+        Ok(()) => Some(true),
+        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// rustix does not offer `AT_EACCESS` on Android, so the check uses the real ids. When they differ
@@ -590,7 +601,7 @@ fn searchable(dir: &Path) -> Option<bool> {
     if getuid() != geteuid() || getgid() != getegid() {
         return None;
     }
-    Some(accessat(CWD, dir, Access::EXEC_OK, AtFlags::empty()).is_ok())
+    search_permission(accessat(CWD, dir, Access::EXEC_OK, AtFlags::empty()))
 }
 
 #[cfg(any(not(unix), target_os = "horizon", target_os = "redox", target_os = "vita"))]
@@ -922,6 +933,18 @@ mod tests {
         assert!(!execute_permission(Err(Errno::ACCESS)));
         assert!(!execute_permission(Err(Errno::NOENT)));
         assert!(!execute_permission(Err(Errno::NOTDIR)));
+    }
+
+    #[cfg(all(unix, not(any(target_os = "horizon", target_os = "redox", target_os = "vita"))))]
+    #[test]
+    fn an_unavailable_search_permission_check_keeps_the_captured_directory() {
+        use rustix::io::Errno;
+        assert_eq!(search_permission(Err(Errno::PERM)), None);
+        assert_eq!(search_permission(Err(Errno::NOSYS)), None);
+        assert_eq!(search_permission(Ok(())), Some(true));
+        assert_eq!(search_permission(Err(Errno::ACCESS)), Some(false));
+        assert_eq!(search_permission(Err(Errno::NOENT)), Some(false));
+        assert_eq!(search_permission(Err(Errno::NOTDIR)), Some(false));
     }
 
     #[test]

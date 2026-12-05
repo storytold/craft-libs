@@ -138,6 +138,9 @@ type WaitReaders = fn(&Receiver<StreamResult>, usize, Duration) -> usize;
 /// the child.
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 
+/// The longest single wait for a reader result before the deadline is checked again.
+const MAX_WAIT: Duration = Duration::from_secs(60 * 60);
+
 /// How long a failed run waits for the child to exit after attempting to kill it.
 const REAP_GRACE: Duration = Duration::from_secs(2);
 
@@ -325,11 +328,17 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     Ok(Output { status, stdout, stderr })
 }
 
-/// The next reader result, waiting until `deadline` or, without one, until a reader sends.
+/// The next reader result, waiting until `deadline` or, without one, until a reader sends. Each
+/// wait lasts at most [`MAX_WAIT`]: on Windows a wait of about 49.7 days or more never ends.
 fn receive(rx: &Receiver<StreamResult>, deadline: Option<Instant>) -> Result<StreamResult, RecvTimeoutError> {
-    match deadline {
-        Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
-        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    let Some(deadline) = deadline else {
+        return rx.recv().map_err(|_| RecvTimeoutError::Disconnected);
+    };
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(MAX_WAIT)) {
+            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+            received => return received,
+        }
     }
 }
 
