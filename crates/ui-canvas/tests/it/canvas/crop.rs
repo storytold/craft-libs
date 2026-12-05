@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 pub(crate) mod crop_grid_cell;
 pub(crate) mod crop_overlay_line_look;
+#[path = "../../../src/canvas/crop/handle_drag_lines_tests.rs"]
+pub(crate) mod handle_drag_lines_tests;
 
 // Real input through the canvas: a frame per event batch, the view and the shown options held by the rig.
 
