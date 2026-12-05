@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::session::{TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
+use super::session::{Interpolation, TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
 use super::transform_fields::{TransformFields, TransformGroups, TransformRow, size_unit_of};
 use craft_behavior::{EditEvent, IconId, Mixed, RulerUnits};
 use craft_ui::bars::{Bar, BarKind};
@@ -100,6 +100,7 @@ pub struct TransformBar<'a, W> {
     extra: Option<BarSlot<'a>>,
     units: (RulerText, RulerText),
     size_units: Option<&'a [Entry<UnitKind>]>,
+    unavailable: &'a [Interpolation],
 }
 
 impl<'a, W: TransformWarp> TransformBar<'a, W> {
@@ -115,6 +116,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             extra: None,
             units: (pixels, pixels),
             size_units: None,
+            unavailable: &[],
         }
     }
 
@@ -148,9 +150,17 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         self
     }
 
+    /// The interpolations the select lists greyed, such as the ones a document's depth cannot resample with: shown in
+    /// their place, never picked. The select still shows the session's interpolation; the app sets that to one it can
+    /// use. All are available by default.
+    pub fn unavailable_interpolations(mut self, choices: &'a [Interpolation]) -> Self {
+        self.unavailable = choices;
+        self
+    }
+
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) -> TransformBarOutput<W> {
-        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut extra, units, size_units } = self;
+        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut extra, units, size_units, unavailable } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
         let points = env.units().points_per_inch();
@@ -195,7 +205,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .relative(Bind::given(current.relative_position))
                     .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, craft_behavior::kurbo::Point::ZERO))
                     .size_unit(size_unit_of(unit, units.0, points))
-                    .interpolation(Bind::given(session.interpolation()));
+                    .interpolation(Bind::given(session.interpolation()))
+                    .unavailable_interpolations(unavailable);
                 if let Some(entries) = &entries {
                     fields = fields.size_units(entries);
                 }
