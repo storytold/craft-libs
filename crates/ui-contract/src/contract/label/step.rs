@@ -520,16 +520,22 @@ fn named_directly(env: &Env, container: Id) -> bool {
 /// a member of a group, a radio, is named by the group and keeps its own text):
 /// that scope's label is the visible text, so the control's own is not shown twice. A control in a row or grid inside
 /// the scope is part of the field's arrangement, as the accessibility tree has it (`ScopeNode::arranged`): the label
-/// names the group, and the control shows its own label. Every other leaf shows as it is.
+/// names the group, and the control shows its own label. An inert control that is not the collection item the scope
+/// shows takes no space, so its label is not shown either. Every other leaf shows as it is.
 pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output {
     let env = Env::of(ui);
     let named_by_scope = env.arena.is_none() && scope::label_container(ui.ctx()).is_some_and(|container| named_directly(&env, container));
     let shows = C::LABELLED_AFTER && child.shows_label() && child.common(crate::contract::Internal::new()).label != Label::Empty && !named_by_scope;
-    if !shows {
+    let facts = crate::contract::run::TypeFacts::of::<C>();
+    // The run's step 1 drops an inert leaf unless it is the item the scope shows; the label goes with it.
+    let inert = || {
+        let item = steps_id(ui, &child, &facts);
+        !env.item_facts.as_ref().is_some_and(|facts| facts.item == item) && child.inert()
+    };
+    if !shows || inert() {
         return crate::contract::run::show_leaf(&mut Some(child), ui, (crate::contract::run::ShowAt::Flow, env), None);
     }
     let label = std::mem::take(&mut child.common_mut(crate::contract::Internal::new()).label);
-    let facts = crate::contract::run::TypeFacts::of::<C>();
     let id = crate::contract::steps::id(ui, &child.common(crate::contract::Internal::new()).id, false, true, facts.style_key, facts.name);
     let side = SideLabel::new().layout(FieldLayout::After);
     let side = match child.label_detail() {
@@ -538,4 +544,9 @@ pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output
     };
     let under = (env.enabled, env.size);
     flow_leaf((ui, env), (id, id), under, label, side, child, None)
+}
+
+/// The id the run's step 1 gives `child` when it compares it with the collection item the scope shows.
+fn steps_id<C: Show>(ui: &Ui, child: &C, facts: &crate::contract::run::TypeFacts) -> Id {
+    crate::contract::steps::id(ui, &child.common(crate::contract::Internal::new()).id, false, false, facts.style_key, facts.name)
 }
