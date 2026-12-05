@@ -2,7 +2,7 @@
 
 use super::erased::{ScrubSources, ValueSteps};
 use crate::contract::cx::CxCore;
-use crate::contract::{Component, Cx, Edit as _, ValueOf};
+use crate::contract::{Component, Cx, ValueOf};
 use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
@@ -47,6 +47,51 @@ fn side_label(core: &CxCore<'_>) -> Option<(craft_behavior::PressState, bool)> {
 #[derive(Clone, Default)]
 struct ScrubStart(f64);
 
+/// Presses from the previous edit target that cannot start or continue a scrub.
+#[derive(Clone, Default)]
+struct ScrubBlocked(Vec<PressKey>);
+
+/// The starts of presses as this field first observed them, before any coordinate remapping.
+#[derive(Clone, Default)]
+struct ScrubSeen(Vec<PressKey>);
+
+type PressKey = craft_behavior::PressStart;
+
+impl ScrubSeen {
+    /// Keeps a hidden source's held press until its button is released or another press replaces it.
+    fn retain_hidden(&mut self, previous: &Self, frame: &crate::runtime::pointer::PointerFrame) {
+        let mut retained = craft_behavior::Buttons::default();
+        for key in previous.0.iter().rev() {
+            if frame.buttons.contains(craft_behavior::Buttons::of(key.button))
+                && frame.release != Some(key.button)
+                && frame.press.is_none_or(|press| press.button != key.button)
+                && !retained.contains(craft_behavior::Buttons::of(key.button))
+                && !self.0.contains(key)
+            {
+                self.0.push(*key);
+                retained |= craft_behavior::Buttons::of(key.button);
+            }
+        }
+    }
+}
+
+/// Whether this press belongs to an earlier edit target, including after coordinate remapping.
+pub(crate) fn scrub_press_blocked(core: &CxCore<'_>, press: craft_behavior::PressState) -> bool {
+    let blocked = core.memory.recall::<ScrubBlocked>(sub(core.id, "scrub_blocked"));
+    let seen = core.memory.recall::<ScrubSeen>(sub(core.id, "scrub_seen"));
+    blocked.0.iter().any(|key| Some(*key) == press_key(&seen, press))
+}
+
+/// Keeps the first observed start through a held press's coordinate remapping. A new Down uses its own origin,
+/// distinguishing presses whose time and click count match after a distant press resets the click run in one batch.
+fn press_key(seen: &ScrubSeen, press: craft_behavior::PressState) -> Option<PressKey> {
+    let start = press.phase.start()?;
+    if matches!(press.phase, craft_behavior::PressPhase::Down { .. }) {
+        return Some(start);
+    }
+    Some(seen.0.iter().find(|key| key.button == start.button && key.time == start.time && key.clicks == start.clicks).copied().unwrap_or(start))
+}
+
 /// The pointer warps of the running label scrub.
 #[derive(Clone, Default)]
 struct ScrubWarp(DragWarp);
@@ -82,22 +127,74 @@ pub(crate) fn scrub_by_label<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
     scrub_by_label_in(&mut cx.steps(comp));
 }
 
-/// Cancels the old edit target's gesture, keeping a running scrub cancelled while its source's press is held.
-pub(crate) fn cancel_edit_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
-    let slot = crate::contract::cx::gesture_key(cx.core.id);
-    let running = cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).is_running();
-    let held = cx.steps(comp).scrub_press().is_some_and(|(press, _)| press.phase.button_down());
-    cx.cancel(CancelReason::HostChanged);
-    if running && held {
-        cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).dead = true;
+/// Blocks a carried press after sensing, leaving a fresh press and keyboard typing available.
+pub(crate) fn block_edit_target_scrub<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
+    let scrub = comp.scrub();
+    let presses = [Some(cx.core.press), side_label(cx.core).map(|(press, _)| press)];
+    let parts = scrub.iter().flat_map(|scrub| &scrub.parts).map(|(part, _)| cx.core.results.get(&(part.key, part.index)).map(|result| result.press));
+    let seen = cx.core.memory.recall::<ScrubSeen>(sub(cx.core.id, "scrub_seen"));
+    // A press delivered in an earlier pass belongs to the old target, including across a discarded pass.
+    let buttons = crate::runtime::pointer::frame_raw(&cx.core.ctx).buttons;
+    let carried: Vec<_> = presses
+        .into_iter()
+        .chain(parts)
+        .flatten()
+        .filter_map(|press| press_key(&seen, press))
+        .filter(|key| seen.0.contains(key))
+        // A hidden source cannot report its press in this pass, but its held button still carries it.
+        .chain(seen.0.iter().copied().filter(|key| buttons.contains(craft_behavior::Buttons::of(key.button))))
+        .collect();
+    let blocked_id = sub(cx.core.id, "scrub_blocked");
+    if !carried.is_empty() || !cx.core.memory.recall::<ScrubBlocked>(blocked_id).0.is_empty() {
+        cx.core.memory.shown::<ScrubBlocked>(blocked_id).0 = carried;
     }
+    // The old target's cancellation must not suppress keyboard previews or fresh presses on the new target.
+    // ScrubBlocked alone prevents the carried press from starting or continuing a scrub, through release.
+    let slot = crate::contract::cx::gesture_key(cx.core.id);
+    cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).dead = false;
 }
 
 /// [`scrub_by_label`] apart from the component type. It reads the component's scrub twice, once for its sources and
 /// its numbers and once for the press (`ValueSteps::scrub_press`).
 fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     use craft_behavior::{PressCancel, PressPhase};
-    if !v.read_scrub() {
+    let has_scrub = v.read_scrub();
+    let core = v.core();
+    let seen_id = sub(core.id, "scrub_seen");
+    let blocked_id = sub(core.id, "scrub_blocked");
+    if !has_scrub && core.memory.recall::<ScrubSeen>(seen_id).0.is_empty() && core.memory.recall::<ScrubBlocked>(blocked_id).0.is_empty() {
+        return;
+    }
+    let previous = core.memory.recall::<ScrubSeen>(seen_id);
+    let frame = crate::runtime::pointer::frame_raw(&core.ctx);
+    let mut seen = ScrubSeen::default();
+    for key in [Some(core.press), side_label(core).map(|(press, _)| press)]
+        .into_iter()
+        .flatten()
+        .chain(core.results.values().map(|result| result.press))
+        .filter_map(|press| press_key(&previous, press))
+    {
+        if !seen.0.contains(&key) {
+            seen.0.push(key);
+        }
+    }
+    seen.retain_hidden(&previous, &frame);
+    if !seen.0.is_empty() || !previous.0.is_empty() {
+        *core.memory.shown::<ScrubSeen>(seen_id) = seen.clone();
+    }
+    let mut blocked = core.memory.recall::<ScrubBlocked>(blocked_id);
+    // Retain each old press while its button is held, even if its part disappears, and through its release phase.
+    if !blocked.0.is_empty() {
+        let buttons = crate::runtime::pointer::frame_raw(&core.ctx).buttons;
+        blocked.0.retain(|key| {
+            buttons.contains(craft_behavior::Buttons::of(key.button))
+                || Some(*key) == press_key(&seen, core.press)
+                || side_label(core).is_some_and(|(press, _)| Some(*key) == press_key(&seen, press))
+                || core.results.values().any(|result| Some(*key) == press_key(&seen, result.press))
+        });
+        *core.memory.shown::<ScrubBlocked>(blocked_id) = blocked;
+    }
+    if !has_scrub {
         return;
     }
     let running = v.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update));
@@ -120,7 +217,12 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     if part_hovered || field_hovered || label.is_some_and(|(_, hovered)| hovered) {
         crate::runtime::cursor::request(&core.ctx, Cursor::System(craft_behavior::CursorIcon::ResizeHorizontal), CursorPriority::Part);
     }
-    let Some((press, drag)) = v.scrub_press() else { return };
+    let press = v.scrub_press();
+    let core = v.core();
+    let Some((press, drag)) = press else { return };
+    if scrub_press_blocked(core, press) {
+        return;
+    }
     if v.gesture_dead() {
         return;
     }
@@ -159,4 +261,10 @@ fn hide_scrub_cursor(core: &CxCore<'_>, drag: &ValueDrag) {
     if drag.hides_cursor() {
         crate::runtime::cursor::request(&core.ctx, Cursor::Painted(PaintedCursor::Hidden), CursorPriority::Drag);
     }
+}
+
+/// The press count used by memory regression trials, without exposing the stored type.
+#[cfg(feature = "testing")]
+pub(crate) fn scrub_seen_presses(ctx: &egui::Context, id: egui::Id) -> usize {
+    crate::runtime::memory::MemoryStage::peek::<ScrubSeen>(ctx, sub(id, "scrub_seen")).0.len()
 }

@@ -29,7 +29,9 @@ pub(crate) use env::{EnvStep, env, resolved, variants};
 pub(crate) use finish::{before_finish, inert_response, record_body_size, record_size, value_changed};
 pub(super) use id::measuring;
 pub(crate) use id::{claim_id, draft, id, keeping_ids};
-pub(crate) use label::{cancel_edit_target, scrub_by_label};
+#[cfg(feature = "testing")]
+pub(crate) use label::scrub_seen_presses;
+pub(crate) use label::{block_edit_target_scrub, scrub_by_label, scrub_press_blocked};
 pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx, padding, whole};
 pub(crate) use paint::{Fade, UnderVeil, fade, paint_focus, paint_part_layers, paint_surface, surface_ink, unfade};
 #[cfg(feature = "testing")]

@@ -16,7 +16,8 @@ use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, NotAValue, PartKey, PartRef, Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, NotAValue, PartKey, PartRef,
+    Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -750,7 +751,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // A component that senses a drag on its root scrubs its value by it: the field takes the pointer only once it is
     // in edit, a press that begins in edit stays the text's (a drag selects), and a click that enters it selects as
     // focus does (`decl.caret`).
-    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG);
+    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
     let mut in_edit_before = false;
     if scrubs {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
@@ -921,7 +922,6 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
 /// Step 8b: runs the text adapter at the part's rect, then the typing run over what it recorded, and applies the
 /// run's events: a typed value reaches the binding in the pass it is typed.
 pub(crate) fn run<C: Component>(
-    comp: &mut C,
     cx: &mut Cx<'_, C>,
     ui: &mut Ui,
     step: &mut TextStep,
@@ -937,10 +937,7 @@ pub(crate) fn run<C: Component>(
     };
     let resolve = *resolve;
     let part = &decl.part;
-    let (memory, mut state, host_changed) = take_state(cx.core, part);
-    if host_changed {
-        super::steps::cancel_edit_target(comp, cx);
-    }
+    let (memory, mut state) = take_state(cx.core, part);
     (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
@@ -973,10 +970,56 @@ pub(crate) fn run<C: Component>(
     end_pass(cx.core, part, keys, done.read_only, resolved.end);
 }
 
-/// Takes the text part's memory out of the component's for this pass, and its adapter state out of that. The flag
-/// says the part's gesture must be cancelled before the pass goes on: the part was shown last pass and its edit target
-/// changed.
-fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState, bool) {
+/// Whether the declared text part belongs to a different target than the previous pass.
+pub(crate) fn target_changed(core: &mut CxCore<'_>, step: &TextStep) -> bool {
+    let Some(decl) = step.decl.as_ref() else { return false };
+    let previous = core.memory.shown::<TextMemory>(state_id(core.id)).text.edit_target;
+    crate::runtime::memory::shown_last_pass(&core.ctx, core.id) && previous != decl.part.options.edit_target
+}
+
+/// Cancels the previous target's gesture and reloads the binding before its text declaration is rebuilt.
+/// Returns whether the target changed.
+pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, step: &TextStep) -> bool {
+    let Some(decl) = step.decl.as_ref() else { return false };
+    if !target_changed(cx.core, step) {
+        return false;
+    }
+    cx.cancel(CancelReason::HostChanged);
+    // Step 4 may already have canceled the gesture. Keep its reason, but never restore the old target's value.
+    for event in &mut cx.events {
+        if let EditEvent::Cancel { before, .. } = event {
+            *before = None;
+        }
+    }
+    clear_target_state(cx.core, decl.part.key);
+    cx.core.memory.shown::<TextMemory>(state_id(cx.core.id)).text.edit_target = decl.part.options.edit_target;
+    let value = super::steps::value(comp, cx.core.memory, cx.core.id, cx.core.command.as_deref());
+    cx.shown = value.value;
+    cx.mixed = value.mixed;
+    true
+}
+
+/// Clears the target's draft, editor history, composition and queued text requests.
+fn clear_target_state(core: &mut CxCore<'_>, key: PartKey) {
+    let (ctx, id) = (&core.ctx, core.id);
+    let widget = adapter::text_id(id, key);
+    adapter::clear_history(ctx, widget);
+    crate::runtime::ime::request_interrupt(ctx, widget);
+    let _ = crate::runtime::ime::take(ctx, widget, false);
+    let _ = crate::runtime::ime::take_leaving(ctx, widget);
+    discard_target_requests(core);
+    core.memory.shown::<TextMemory>(state_id(id)).text = TextState::default();
+}
+
+/// Drops queued and held text requests for the previous target, including requests read after its state was cleared.
+pub(crate) fn discard_target_requests(core: &mut CxCore<'_>) {
+    while core.intents.take_access_placed_where(text_access::is_text_request).is_some() {}
+    let ctx = &core.ctx;
+    crate::runtime::frame::discard_held_text_edits(ctx, crate::runtime::egui::pass::current_viewport(ctx), core.id);
+}
+
+/// Takes the text part's memory out of the component's for this pass, and its adapter state out of that.
+fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState) {
     let (ctx, id) = (core.ctx.clone(), core.id);
     let mut memory = std::mem::take(core.memory.shown::<TextMemory>(state_id(id)));
     memory.owner = Some(with_owners(&ctx, |owners| owners.0.last().copied()).unwrap_or(id));
@@ -984,27 +1027,12 @@ fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState,
     // A part that was not shown last pass lost its focus, and its typing run with it: the run is forgotten (step 4
     // ended its gesture without putting back the value from before it), and the part starts afresh from its value.
     let shown_last_pass = crate::runtime::memory::shown_last_pass(&ctx, id);
-    let mut host_changed = false;
     if !shown_last_pass || state.edit_target != part.options.edit_target {
-        // The old target's draft and gesture must never reach the new target's binding. A hidden part's gesture
-        // already ended, but its widget may still retain history and composition.
-        host_changed = shown_last_pass;
-        let widget = adapter::text_id(id, part.key);
-        adapter::clear_history(&ctx, widget);
-        crate::runtime::ime::request_interrupt(&ctx, widget);
-        // Input was folded before this part ran; discard events already queued for the old target too.
-        let _ = crate::runtime::ime::take(&ctx, widget, false);
-        // A focus change may already have handed the old composition to this adapter.
-        let _ = crate::runtime::ime::take_leaving(&ctx, widget);
-        // Text requests queued this pass were issued for the old target, a masked field's included, which keeps no
-        // report to check them against.
-        while core.intents.take_access_placed_where(text_access::is_text_request).is_some() {}
-        // So are the ones the key stage held for the next pass; a reportless one would reach the new target there.
-        crate::runtime::frame::discard_held_text_edits(&ctx, crate::runtime::egui::pass::current_viewport(&ctx), id);
+        clear_target_state(core, part.key);
         state = TextState::default();
     }
     state.edit_target = part.options.edit_target;
-    (memory, state, host_changed)
+    (memory, state)
 }
 
 /// The text step's pass between the calls that need the component's value type.

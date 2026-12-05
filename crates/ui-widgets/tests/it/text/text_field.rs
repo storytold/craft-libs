@@ -108,6 +108,145 @@ fn changing_a_multiline_edit_target_retires_its_draft_without_moving_focus() {
     }
 }
 
+/// Switching a running proposal to a mixed target retires its draft, history and composition before the editor returns.
+#[trial]
+fn a_text_target_switch_that_removes_the_editor_clears_its_state() {
+    use craft_behavior::{Mixed, PlainText};
+    use egui::{Event, ImeEvent};
+
+    for composing in [false, true] {
+        let phase = Rc::new(Cell::new(0));
+        let commits = Rc::new(RefCell::new(Vec::new()));
+        let (shown_phase, shown_commits) = (phase.clone(), commits.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let phase = shown_phase.get();
+            let value = match phase {
+                1 => Mixed::Mixed,
+                _ => Mixed::Same("starting note".to_owned()),
+            };
+            let out = TextField::with_codec("Note", Bind::given(value), PlainText).id_salt("note").edit_target(usize::from(phase == 1)).show(ui);
+            if let Some(value) = out.events.committed() {
+                shown_commits.borrow_mut().push(value.clone());
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the note field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("unfinished note").advance(2.0).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "unfinished note"), "the first target has a draft");
+        if composing {
+            fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "marked".into(), active_range_chars: None })]).settle();
+            assert!(fixture.texts().iter().any(|text| text.text.contains("marked")), "the first target has a composition");
+        }
+
+        // The running proposal initially keeps an editor declared despite the mixed binding. Its new target cancels
+        // the gesture and rebuilds the parts without an editor. Returning to the original target must keep that reset.
+        phase.set(1);
+        fixture.frame(Vec::new()).settle();
+        assert!(
+            !fixture.texts().iter().any(|text| text.text.contains("unfinished") || text.text.contains("marked")),
+            "the mixed target has no editor"
+        );
+        phase.set(2);
+        fixture.frame(Vec::new()).settle();
+        assert!(
+            fixture.texts().iter().any(|text| text.text == "starting note"),
+            "the returning editor shows the binding before input can end a stale draft"
+        );
+        assert!(!fixture.texts().iter().any(|text| text.text.contains("marked")), "the returning editor cannot restore the old composition");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(commits.borrow().is_empty(), "the returning editor cannot commit the old draft");
+        let field = fixture.by_label("Note").expect("the returning note field");
+        fixture.click(&field).settle();
+        assert!(fixture.focused_stop().is_some(), "the returning editor has focus for Undo and Redo");
+        for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::COMMAND] {
+            fixture.key(Key::Z, modifiers).settle();
+            assert!(fixture.texts().iter().any(|text| text.text == "starting note"), "Undo and Redo cannot restore the removed editor's history");
+        }
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("fresh note").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(commits.borrow().last().map(String::as_str), Some("fresh note"), "the returning editor accepts fresh typing");
+    }
+}
+
+/// A capped row keeps a field's layout when a target switch reloads text with the same natural field width.
+#[trial]
+fn a_capped_text_field_switches_targets_without_discarding_an_unchanged_natural_size() {
+    use craft_ui::layout_components::Row;
+
+    let target = Rc::new(Cell::new(0));
+    let width = Rc::new(Cell::new(600.0));
+    let discards = Rc::new(Cell::new(0));
+    let (shown_target, shown_width, shown_discards) = (target.clone(), width.clone(), discards.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(shown_width.get(), 100.0));
+        Row::new().show_at(ui, rect, |ui, _| {
+            TextField::new("Note", Bind::given("starting note".to_owned()))
+                .id_salt("note")
+                .edit_target(shown_target.get())
+                .placeholder("A note placeholder wide enough to be capped by the row")
+                .sizing(Sizing::Content)
+                .show(ui);
+        });
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_discards.set(shown_discards.get() + ui.ctx().output(|output| output.request_discard_reasons.len()));
+        }
+    });
+    fixture.settle();
+    let natural = fixture.by_label("Note").expect("the note field").rect.width();
+    width.set(natural * 0.75);
+    fixture.settle();
+    let field = fixture.by_label("Note").expect("the capped note field");
+    assert!(field.rect.width() < natural, "the row caps the field below its natural width");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("unfinished note").settle();
+    assert_eq!(fixture.tree().value_of(field.node), Some("unfinished note"), "the field has a different live preview");
+    width.set(600.0);
+    fixture.settle();
+    let preview = fixture.by_label("Note").expect("the uncapped preview");
+    assert!((preview.rect.width() - natural).abs() <= SNAP, "the draft and the binding have the same natural field width");
+    width.set(natural * 0.75);
+    fixture.settle();
+    fixture.idle(3);
+    assert_eq!(fixture.passes(), 1, "the capped preview has settled");
+
+    target.set(1);
+    discards.set(0);
+    fixture.frame(Vec::new());
+    assert_eq!(discards.get(), 0, "reloading an equal natural width under a row cap requests no discarded pass");
+    assert_eq!(fixture.passes(), 1, "reloading an equal natural width under a row cap needs no discarded pass");
+    let switched = fixture.by_label("Note").expect("the reloaded note field");
+    assert_eq!(fixture.tree().value_of(switched.node), Some("starting note"), "the target switch reloads the binding");
+    assert_eq!(switched.rect.size(), field.rect.size(), "the capped field keeps its size");
+}
+
+/// Switching a text field's target under a held press leaves scrub tracking absent.
+#[trial]
+fn a_text_field_target_switch_allocates_no_scrub_tracking_memory() {
+    use craft_ui::testing::memory::{slot_records_at, sub};
+
+    let target = Rc::new(Cell::new(0));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (shown_target, shown_id) = (target.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextField::new("Note", Bind::given("starting note".to_owned())).id_salt("note").edit_target(shown_target.get()).show(ui);
+        shown_id.set(out.response.id);
+    });
+    fixture.settle();
+    let scrub_ids = [sub(id.get(), "scrub_seen"), sub(id.get(), "scrub_blocked")];
+    for scrub_id in scrub_ids {
+        assert_eq!(slot_records_at(fixture.ctx(), scrub_id), 0, "an idle text field stores no scrub-tracking slot");
+    }
+    let field = fixture.by_label("Note").expect("the text field");
+    fixture.press(&field).settle();
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    for scrub_id in scrub_ids {
+        assert_eq!(slot_records_at(fixture.ctx(), scrub_id), 0, "a text field target switch under a held press stores no scrub-tracking slot");
+    }
+    fixture.release(&field).settle();
+    for scrub_id in scrub_ids {
+        assert_eq!(slot_records_at(fixture.ctx(), scrub_id), 0, "a released text field stores no scrub-tracking slot");
+    }
+}
+
 /// Where a field's text is painted, found by a piece of it no label holds: the whole text, scrolled past the field's
 /// edges when it is taller.
 fn run_with(fixture: &Fixture, piece: &str) -> Rect {

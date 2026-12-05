@@ -435,6 +435,47 @@ fn a_caption_scrub_stays_canceled_for_a_new_edit_target_with_equal_x() {
     assert_eq!(*rows[1].borrow(), second, "the release commits nothing to the new box");
 }
 
+/// A caption press on the old box cannot scrub a new box with the same X; a fresh press can.
+#[trial]
+fn a_pending_caption_scrub_leaves_a_new_edit_target_with_equal_x_alone() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let second = TransformRow::new(BoxState::from_rect(Rect::new(0.0, 50.0, 200.0, 150.0)), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let rows = Rc::new([RefCell::new(first), RefCell::new(second)]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_rows, shown_events) = (Rc::clone(&target), Rc::clone(&rows), Rc::clone(&events));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let start = Rect::from_points(row.state.quad[0], row.state.quad[2]);
+        let out = TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).edit_target(current).show(ui);
+        shown_events.borrow_mut().extend(out.events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.frame(vec![egui::Event::PointerMoved(glyph)]);
+    fixture.frame(vec![egui::Event::PointerButton { pos: glyph, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    assert!(events.borrow().is_empty(), "the pending press starts no edit");
+
+    target.set(1);
+    fixture.frame(Vec::new());
+    let end = glyph + egui::vec2(80.0, 0.0);
+    for step in 1..=4 {
+        fixture.frame(vec![egui::Event::PointerMoved(glyph + egui::vec2(20.0 * step as f32, 0.0))]).settle();
+        assert_eq!(*rows[1].borrow(), second, "the old press leaves the new box alone");
+        assert!(events.borrow().is_empty(), "the old press emits no edit for the new box");
+    }
+    fixture.release_at(end).settle();
+    assert_eq!(*rows[1].borrow(), second, "the old press's release leaves the new box alone");
+    assert!(events.borrow().is_empty(), "the old press's release emits nothing");
+
+    fixture.drag_at(glyph, egui::vec2(40.0, 0.0));
+    assert_ne!(*rows[1].borrow(), second, "a fresh press scrubs the new box");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh press commits the transform");
+}
+
 /// A caption scrub that previews on the box, ended by the app's Undo, leaves the box the Undo restored: the box the
 /// scrub began from is not written over it, and the release commits nothing.
 #[trial]
