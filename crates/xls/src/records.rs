@@ -2,6 +2,7 @@
 //! 2.5.293, 2.5.294) that may continue across `Continue` records.
 
 use crate::Error;
+use crate::model::TextRun;
 
 /// `Continue` record type.
 pub(crate) const CONTINUE: u16 = 0x003C;
@@ -173,19 +174,23 @@ impl<'a, 'b> Cursor<'a, 'b> {
         self.chars(cch, high)
     }
 
-    /// XLUnicodeRichExtendedString: the text; formatting runs and phonetic data are skipped.
-    pub fn rich_string(&mut self) -> Result<String, Error> {
+    /// XLUnicodeRichExtendedString: the text and its formatting runs (FormatRun: first character, font index), in file order;
+    /// phonetic data is skipped.
+    pub fn rich_string_runs(&mut self) -> Result<(String, Vec<TextRun>), Error> {
         let cch = usize::from(self.u16()?);
         let flags = self.u8()?;
-        let runs = if flags & 0x08 != 0 { usize::from(self.u16()?) } else { 0 };
+        let nruns = if flags & 0x08 != 0 { usize::from(self.u16()?) } else { 0 };
         let ext = if flags & 0x04 != 0 { self.u32()? as usize } else { 0 };
         let text = self.chars(cch, flags & 1 != 0)?;
-        let extra = runs.saturating_mul(4).saturating_add(ext);
-        if extra > self.remaining() {
+        if nruns.saturating_mul(4).saturating_add(ext) > self.remaining() {
             return Err(Error::Invalid("string formatting runs past the end of the record".into()));
         }
-        self.skip(extra)?;
-        Ok(text)
+        let mut runs = Vec::with_capacity(nruns);
+        for _ in 0..nruns {
+            runs.push(TextRun { start: self.u16()?, font: self.u16()? });
+        }
+        self.skip(ext)?;
+        Ok((text, runs))
     }
 }
 
@@ -200,7 +205,7 @@ mod tests {
         let second: &[u8] = &[1, 0xE7, 0, b'd', 0];
         let parts = [first, second];
         let mut c = Cursor::new(&parts);
-        assert_eq!(c.rich_string().unwrap(), "abçd");
+        assert_eq!(c.rich_string_runs().unwrap().0, "abçd");
         assert_eq!(c.remaining(), 0);
         let mut c = Cursor::new(&parts);
         assert!(c.chars(MAX_CHARS + 1, false).is_err());
