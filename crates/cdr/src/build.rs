@@ -1517,7 +1517,7 @@ mod tests {
             clip_cut: false,
             own: HashMap::new(),
             trfds: HashMap::new(),
-            damaged_texts: HashSet::new(),
+            refused_texts: HashMap::new(),
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             outline_eq: OutlineEq::default(),
