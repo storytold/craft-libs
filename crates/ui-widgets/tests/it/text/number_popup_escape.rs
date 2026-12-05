@@ -1,0 +1,126 @@
+//! Escape in a number field's popup slider with `popup_slider_escape_undoes_step`: it closes the slider and puts back
+//! only the value from before the last drag or arrow step (storytold/photocraft#19645).
+
+use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberField;
+use egui::{Key, Modifiers, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// An Opacity field over 1 to 100 % that starts at `start`, its slider popup closed.
+fn opacity(start: f64, undoes_step: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
+    let value = Rc::new(Cell::new(Some(start)));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let field = NumberField::new("Opacity", Bind::bound(&mut now)).range(1.0..=100.0).step(1.0).unit("%").popup_slider(1.0..=100.0);
+        let field = if undoes_step { field.popup_slider_escape_undoes_step() } else { field };
+        field.show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    (fixture, value)
+}
+
+/// Opens the slider with a click on the field's chevron.
+fn open(fixture: &mut Fixture) {
+    let chevron = fixture.by_role(Role::BUTTON).into_iter().next().unwrap_or_else(|| panic!("the field shows its chevron"));
+    fixture.click(&chevron).settle();
+    assert!(slider_open(fixture), "the chevron opened the slider");
+}
+
+fn slider_open(fixture: &Fixture) -> bool {
+    !fixture.by_role(Role::SLIDER).is_empty()
+}
+
+/// Drags on the open slider from its centre by `share` of its width: one gesture.
+fn drag(fixture: &mut Fixture, share: f32) {
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().unwrap_or_else(|| panic!("the slider is open"));
+    fixture.drag_at(slider.rect.center(), Vec2::new(slider.rect.width() * share, 0.0)).settle();
+}
+
+fn escape(fixture: &mut Fixture) {
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+}
+
+fn now(value: &Cell<Option<f64>>) -> f64 {
+    value.get().unwrap_or_else(|| panic!("the field holds a number"))
+}
+
+/// Two drags, then Escape: the slider closes and the value is the first drag's, not the second's nor the start.
+#[trial]
+fn escape_after_two_drags_puts_back_the_first_drags_value() {
+    let (mut fixture, value) = opacity(41.0, true);
+    open(&mut fixture);
+    drag(&mut fixture, 0.1);
+    let first = now(&value);
+    assert!(first != 41.0, "the first drag moved the value: {first}");
+    drag(&mut fixture, 0.38);
+    let second = now(&value);
+    assert!(second > first, "the second drag moved the value on: {first} then {second}");
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(now(&value), first, "Escape undid only the second drag");
+}
+
+/// One drag, then Escape: the value from when the slider opened comes back.
+#[trial]
+fn escape_after_one_drag_puts_back_the_opening_value() {
+    let (mut fixture, value) = opacity(27.0, true);
+    open(&mut fixture);
+    drag(&mut fixture, 0.37);
+    assert!(now(&value) > 27.0, "the drag moved the value");
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(now(&value), 27.0, "Escape undid the drag");
+}
+
+/// A drag then an arrow step, then Escape: only the arrow step is undone. Two arrow steps, then Escape: only the
+/// second is undone.
+#[trial]
+fn escape_undoes_only_the_last_arrow_step() {
+    let (mut fixture, value) = opacity(60.0, true);
+    open(&mut fixture);
+    drag(&mut fixture, 0.1);
+    let dragged = now(&value);
+    assert!(dragged > 60.0, "the drag moved the value");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert!(now(&value) > dragged, "Right stepped the value up");
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(now(&value), dragged, "Escape undid the step and kept the drag");
+
+    let (mut fixture, value) = opacity(60.0, true);
+    open(&mut fixture);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let once = now(&value);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let twice = now(&value);
+    assert!(60.0 < once && once < twice, "each Right stepped the value up: {once} then {twice}");
+    escape(&mut fixture);
+    assert_eq!(now(&value), once, "Escape undid the second step only");
+}
+
+/// Opened and closed with Escape with no step on the slider: the value stays.
+#[trial]
+fn escape_with_no_step_keeps_the_value() {
+    let (mut fixture, value) = opacity(41.0, true);
+    open(&mut fixture);
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(now(&value), 41.0, "nothing to undo");
+}
+
+/// A field that does not ask for it keeps every step on Escape.
+#[trial]
+fn without_the_option_escape_keeps_the_last_step() {
+    let (mut fixture, value) = opacity(41.0, false);
+    open(&mut fixture);
+    drag(&mut fixture, 0.1);
+    let dragged = now(&value);
+    assert!(dragged != 41.0, "the drag moved the value");
+    escape(&mut fixture);
+    assert!(!slider_open(&fixture), "Escape closed the slider");
+    assert_eq!(now(&value), dragged, "the drag stays");
+}
