@@ -624,7 +624,12 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
 /// Ends every captured press of the running viewport at its next lifecycle run in this pass (Escape, a part
 /// turning disabled). The next begin hook ends egui's own drag so hover reaches other widgets again.
 pub(crate) fn cancel_press(ctx: &Context, reason: PressCancel) {
-    let viewport = pass::current_viewport(ctx);
+    cancel_press_in(ctx, pass::current_viewport(ctx), reason);
+}
+
+/// Ends every captured press of `viewport` at its next lifecycle run: in this pass when the running pass is that
+/// viewport's, else in that viewport's next pass.
+pub(crate) fn cancel_press_in(ctx: &Context, viewport: ViewportId, reason: PressCancel) {
     let pass_nr = pass::pass_nr(ctx, viewport);
     PerViewport::<Memory>::with(ctx, viewport, |memory| memory.requested = Some((pass_nr, reason)));
 }
