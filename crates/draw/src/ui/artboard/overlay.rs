@@ -8,6 +8,7 @@ use crate::ui::add_beside::AddSide;
 use crate::ui::slice::{Run, cancel_reason, handle_point, snapped_move, whole};
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
+use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
     Axis, CursorIcon, GestureId, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense,
     resize_cursor,
@@ -109,12 +110,18 @@ impl Held {
     }
 }
 
+/// The board whose name label the latest press landed on, and when: its second press in a double click is left to
+/// the `Pasteboard`'s name beneath.
+#[derive(Clone, Debug, Default)]
+struct LabelPressed(Option<(usize, f64)>);
+
 /// The boards of a canvas, taken by the pointer and the keyboard.
 ///
 /// - A press in a board selects it; a drag moves it with its contents in whole pixels (the canvas's snapping applies
 ///   to the boards' edges); a locked board selects and never moves. Under [`ArtboardRules::move_by_label`] a press on
 ///   a board's name label or on its [`content`](ArtboardItem::content) does the same, and a press inside a board off
 ///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). The
+///   second press of a double click on the label is left to the `Pasteboard`'s name beneath (its rename). The
 ///   active board's eight handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag;
 ///   Alt about the centre).
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
@@ -190,6 +197,11 @@ impl<'a> ArtboardOverlay<'a> {
                     let mods = press.mods;
                     live = true;
                     held = Held::Hold;
+                    *cx.memory::<LabelPressed>() = LabelPressed((part.key == LABEL).then_some((index, start.time)));
+                    if part.key == LABEL {
+                        // The pass after the double-click time restores the label.
+                        craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, MULTI_CLICK_TIME + 0.05);
+                    }
                     if self.rules.multi_select && mods.shift {
                         let run = Run::new(mint(cx), label(&words.new_board), DocRect::from_origin_size(at, (0.0, 0.0)));
                         held = Held::New { toggle: index, run, start: at };
@@ -484,14 +496,22 @@ impl Component for ArtboardOverlay<'_> {
             // A label hidden while a press is open (zoomed out, renamed to nothing) stays declared, empty, at the
             // board's corner: the press on it still gets its release or cancel, and no new press lands on it.
             let held = cx.press_slot::<Held>().is_some();
+            // The second press of a double click on the label is the `Pasteboard`'s name's beneath (its rename field,
+            // its `name_clicked`): a press goes to the shapes of the pass before it, so once the first press of the
+            // double click is over, its label only hovers until the double-click time has passed.
+            let frame = craft_ui::runtime::pointer::frame(cx.ui.ctx());
+            let after_press = !held || frame.release.is_some();
+            let again =
+                cx.recall::<LabelPressed>().0.filter(|&(_, time)| after_press && frame.time - time <= MULTI_CLICK_TIME).map(|(index, _)| index);
             for (index, item) in self.items.iter().enumerate() {
                 let rect = match label_rect(cx, &view, item) {
                     Some(rect) => rect,
                     None if held => Rect::from_min_size(view.to_screen(Point::new(item.rect.abs().x0, item.rect.abs().y0)), Vec2::ZERO),
                     None => continue,
                 };
+                let sense = if again == Some(index) { Sense::HOVER } else { Sense::DRAG | Sense::CLICK };
                 cx.part(LABEL.at(index as u64), rect)
-                    .sense(Sense::DRAG | Sense::CLICK)
+                    .sense(sense)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                     .pointer_only("the board's own stop selects it and the arrows move it");

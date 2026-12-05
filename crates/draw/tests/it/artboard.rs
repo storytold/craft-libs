@@ -221,6 +221,19 @@ fn a_board_moves_by_its_label_and_its_content_and_a_press_off_its_content_hands_
     assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOff { .. })), "{events:?}");
 }
 
+/// The second press of a double click on the name label is not the overlay's: it falls through to the `Pasteboard`'s
+/// name beneath (its rename field), so only the first press selects the board.
+#[trial]
+fn a_double_press_on_the_label_leaves_its_second_press_to_the_pasteboard_name() {
+    let mut rig = overlay();
+    let label =
+        rig.fixture.fixture().part_rect(rig.id.get().expect("the overlay's id"), craft_behavior::PartKey::new("label").at(0)).expect("a label area");
+    rig.fixture.double_press_at(label.center());
+    let events: Vec<ArtboardEvent> = rig.log.borrow_mut().drain(..).collect();
+    let selects = events.iter().filter(|event| matches!(event, ArtboardEvent::Select { .. })).count();
+    assert_eq!(selects, 1, "only the first press of the double click is the overlay's: {events:?}");
+}
+
 /// A label drag whose label hides before the release (the board renamed to nothing, as zooming out hides it) still
 /// ends: the release reaches the held label and commits the move.
 #[trial]
