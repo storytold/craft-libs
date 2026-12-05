@@ -7,6 +7,9 @@ use craft_behavior::{Axis, CanvasView};
 use craft_keymap::{Mods, Platform};
 use std::sync::Arc;
 
+/// How far apart two coordinates may be and still line up: boards and layers sit on whole pixels.
+const ALIGNED: f64 = 1e-6;
+
 /// A canvas's snapping of a coordinate the pointer sets (View > Snap To), as data over the document's [`SnapTargets`]:
 /// the axis a guide at the coordinate would run along (an x coordinate is across `Axis::Y`), the document coordinate
 /// under the pointer and the modifiers held, to the coordinate to use. The app gives it to the canvas once
@@ -122,6 +125,17 @@ impl Snap {
             Some(tolerance) => self.targets.snap_rect_edges_of(rect, tolerance, kinds, along),
             None => (Vec2::ZERO, Vec::new()),
         }
+    }
+
+    /// The lines of the edges and centre of `rect` that already sit on a target, `rect` itself staying put: what a box
+    /// placed by its own snapping (a drawn board's snapped corners, a board moved by its snapped edges) lines up with.
+    /// None on an axis where the box would still move onto a target, and none when snapping is off or suspended.
+    pub fn aligned(&self, rect: craft_behavior::kurbo::Rect, mods: Mods) -> Vec<SnapLine> {
+        let (offset, lines) = self.rect(rect, mods);
+        // No offset on an axis means an edge or the centre sits on a target there, and the lines of that axis are the
+        // ones at the box's own edges and centre.
+        let still = |along: Axis| if along == Axis::Y { offset.x.abs() < ALIGNED } else { offset.y.abs() < ALIGNED };
+        lines.into_iter().filter(|line| still(line.along)).collect()
     }
 
     /// The snapping distance in document units for this pass, or `None` when snapping is off, the canvas has not given
