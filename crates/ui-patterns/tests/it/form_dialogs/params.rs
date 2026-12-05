@@ -1021,6 +1021,36 @@ fn an_optional_number_is_held_to_its_bounds_and_remembered_while_off() {
     assert_eq!(values.borrow().number("quality"), Some(7.0), "the box on again brings back the value typed before");
 }
 
+/// A cleared Number row keeps its value, unless its codec reads empty text as a number (`NumberCodec::empty_as`): then
+/// the cleared field commits that number.
+#[trial]
+fn a_cleared_number_row_commits_its_codecs_empty_value() {
+    let percent = |text: &str| text.strip_suffix('%').and_then(|digits| digits.trim().parse::<f64>().ok());
+    let opacity = craft_behavior::NumberCodec::new(craft_behavior::Reader::new(), 0).or_parse(percent).empty_as(0.0);
+    let params = vec![
+        Param::number("plain", "Plain", 100.0, 1.0, 0).bounds(Some(0.0), Some(100.0)),
+        Param::number("opacity", "Opacity", 100.0, 1.0, 0).bounds(Some(0.0), Some(100.0)).codec(opacity),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    let enter = |fixture: &mut Fixture, label: &str, text: &str| {
+        let field = fixture.by_label(label).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+    };
+    for label in ["Plain", "Opacity"] {
+        enter(&mut fixture, label, "60");
+    }
+    assert_eq!((values.borrow().number("plain"), values.borrow().number("opacity")), (Some(60.0), Some(60.0)));
+    for label in ["Plain", "Opacity"] {
+        enter(&mut fixture, label, "");
+    }
+    assert_eq!(values.borrow().number("plain"), Some(60.0), "a cleared row without an empty value keeps its value");
+    assert_eq!(values.borrow().number("opacity"), Some(0.0), "a cleared row with an empty value commits it");
+    enter(&mut fixture, "Opacity", "50%");
+    assert_eq!(values.borrow().number("opacity"), Some(50.0), "the codec's second reader still runs");
+}
+
 // A text row with `max_chars` stops typing at its limit, and the host's `set` refuses longer text; the limit counts
 // characters, not bytes.
 #[trial]
