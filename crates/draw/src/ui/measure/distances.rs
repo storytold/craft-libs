@@ -36,6 +36,8 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
     if !coords.iter().all(|v| v.is_finite()) {
         return (lines, measures);
     }
+    // Ordered bounds, whichever way the corners came.
+    let (a, b) = (a.abs(), b.abs());
     let (a, b) = ([a.x0, a.y0, a.x1, a.y1], [b.x0, b.y0, b.x1, b.y1]);
     // Apart with a gap: touching boxes keep the like-edge distances.
     let apart = |k: usize| a[k + 2] < b[k] || b[k + 2] < a[k];
@@ -51,7 +53,8 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
         let (sa, sb) = ([a[k], a[k + 2]], [b[k], b[k + 2]]);
         let (oa, ob) = ([a[o], a[o + 2]], [b[o], b[o + 2]]);
         let (lo, hi) = (oa[0].max(ob[0]), oa[1].min(ob[1]));
-        let at = if lo < hi { (lo + hi) / 2.0 } else { f64::midpoint(oa[0], oa[1]) };
+        // A one-axis neighbour's gap stays on its span, even a zero-width one.
+        let at = if lo < hi || (one_axis && lo == hi) { (lo + hi) / 2.0 } else { f64::midpoint(oa[0], oa[1]) };
         // Each pair: the two ends, and which of them lies on `b`'s edge.
         let pairs = if sa[1] <= sb[0] {
             vec![(sa[1], sb[0], sb[0])]
@@ -67,8 +70,11 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
             // No like-edge distances along the shared span, only the extensions of `b`'s edges to `a`'s far edge:
             // the first edge when `b` is centred on `a`, else both, as before.
             let (near, far) = if at < ob[0] { (ob[0], oa[0]) } else { (ob[1], oa[1]) };
-            let edges = pairs.iter().filter(|(from, to, _)| to - from > 0.0).map(|(_, _, edge)| *edge).take(if centred { 1 } else { 2 });
-            lines.extend(edges.map(|edge| SmartLine::new(point(edge, near), point(edge, far)).dotted()));
+            let mut edges: Vec<f64> =
+                if centred { vec![sb[0]] } else { pairs.iter().filter(|(from, to, _)| to - from > 0.0).map(|(_, _, edge)| *edge).collect() };
+            // A zero-width `b` has one edge, not two.
+            edges.dedup();
+            lines.extend(edges.into_iter().map(|edge| SmartLine::new(point(edge, near), point(edge, far)).dotted()));
             continue;
         }
         for (from, to, edge) in pairs {
