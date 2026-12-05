@@ -243,6 +243,9 @@ pub struct PreviewOutput {
     /// on the press and on each pass the held pointer moves, not when it ends as a click. `None` for a view that is not
     /// `fixed` (a drag pans there), off the picture, or in a pass that carries no press or move.
     pub pressed: Option<Pos2>,
+    /// The part of the picture the pane showed this pass, in the same units as `clicked`: a host that renders a large
+    /// picture can build only this part. `None` when the pane drew no picture or none of it shows.
+    pub visible: Option<Rect>,
 }
 
 impl Outcome for PreviewOutput {
@@ -293,6 +296,8 @@ pub struct PreviewPane<'a> {
     clicked: Option<Pos2>,
     /// The picture point a primary press of a fixed view landed on or moved over this pass.
     pressed: Option<Pos2>,
+    /// The part of the picture the pane showed this pass, in the picture's units.
+    visible: Option<Rect>,
     /// The host's drawing over the picture of a `Ready` pane.
     #[prop(func = "FnOnce(&ContentPainterCx, CanvasTransform, Rect)")]
     overlay: Option<PaneOverlay<'a>>,
@@ -327,6 +332,7 @@ impl PreviewPane<'_> {
             double_clicked: false,
             clicked: None,
             pressed: None,
+            visible: None,
             overlay: None,
             tint: None,
             overflow: (false, false),
@@ -611,6 +617,12 @@ impl Component for PreviewPane<'_> {
                             }
                             None => painter.picture(texture.id, visible, uv, 0.0),
                         }
+                        // What the user sees: an ancestor's clip (a scroll viewport, say) cuts the pane's rect too.
+                        let shown = visible.intersect(painter.painter.clip_rect());
+                        if shown.width() > 0.0 && shown.height() > 0.0 {
+                            let unit = |p: Pos2| pos2((p.x - picture.min.x) / view.scale, (p.y - picture.min.y) / view.scale);
+                            self.visible = Some(Rect::from_min_max(unit(shown.min), unit(shown.max)));
+                        }
                     }
                     if let Some(PaneOverlay(overlay)) = self.overlay.take() {
                         overlay(&painter, view, picture);
@@ -648,6 +660,7 @@ impl Component for PreviewPane<'_> {
             double_clicked: self.double_clicked,
             clicked: self.clicked,
             pressed: self.pressed,
+            visible: self.visible,
         }
     }
 }
