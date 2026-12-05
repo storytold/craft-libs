@@ -27,8 +27,8 @@
 //!   and Hyperlink dialogs, the find bar and the Find and Replace dialog. With `font-picker`, the
 //!   Character controls' family field is craft-font-manager's font picker.
 //!
-//! Language features (`spanish`, `german`, …, `all-languages`) add data for that language and
-//! turn on the modules that use it.
+//! Language features (`thai`, `lao`, `khmer`, `burmese`, `all-languages`) add ICU4X's word data for
+//! that language to `segment` and turn it on.
 #![warn(missing_docs)]
 
 pub mod embed;
