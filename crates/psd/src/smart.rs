@@ -659,10 +659,13 @@ pub fn library_link(item: &[u8]) -> Result<Option<LibraryLink>> {
 }
 
 impl LinkedRecord<'_> {
-    /// The record's library link, when it is a complete external record that names a library
-    /// asset (see [`library_link`]).
-    pub fn library_link(&self) -> Option<LibraryLink> {
-        library_link(self.item()?).ok().flatten()
+    /// The record's library link (see [`library_link`]): `Ok(None)` for a record that is not
+    /// external (`liFE`) or names no library asset. An error for a record whose descriptor is cut
+    /// short, and for a record shorter than its length field says (which has no
+    /// [`item`](Self::item)), so a damaged link is not taken for a record without one.
+    pub fn library_link(&self) -> Result<Option<LibraryLink>> {
+        let item = self.item().ok_or_else(|| PsdError::invalid("a linked-layer record is cut short"))?;
+        library_link(item)
     }
 }
 
@@ -1131,7 +1134,7 @@ mod tests {
         data.extend(encode_library_linked_file("library", "Badge.png", &link));
         data.extend(linked_record(b"liFE", "file", "b.psd", b"8BPS", &[]));
         let records = linked_records(&data);
-        let links: Vec<_> = records.iter().map(|r| (r.uuid_str(), r.library_link())).collect();
+        let links: Vec<_> = records.iter().map(|r| (r.uuid_str(), r.library_link().unwrap())).collect();
         assert_eq!(links, [(Some("embedded"), None), (Some("library"), Some(link)), (Some("file"), None)]);
         // The record still reads as an external file, so other readers walk past it.
         let files = linked_files(&data);
@@ -1143,7 +1146,7 @@ mod tests {
         // A link without a date, or with a whole-number date, still reads.
         let undated = LibraryLink { date_modified: None, ..sample_library_link() };
         let raw = encode_library_linked_file("u", "n", &undated);
-        assert_eq!(linked_records(&raw)[0].library_link(), Some(undated));
+        assert_eq!(linked_records(&raw)[0].library_link().unwrap(), Some(undated));
         let d = Descriptor::new("null").with("elementReference", Value::Text(UnicodeString::new("a"))).with("dateModified", Value::LargeInteger(5));
         assert_eq!(LibraryLink::from_descriptor(&d).and_then(|l| l.date_modified), Some(5.0));
     }
@@ -1153,7 +1156,7 @@ mod tests {
     #[test]
     fn damaged_library_records_give_no_link() {
         let empty = LibraryLink { element_reference: String::new(), ..sample_library_link() };
-        assert_eq!(linked_records(&encode_library_linked_file("e", "n", &empty))[0].library_link(), None);
+        assert_eq!(linked_records(&encode_library_linked_file("e", "n", &empty))[0].library_link().unwrap(), None);
         let raw = encode_library_linked_file("library", "Badge.png", &sample_library_link());
         let item = linked_records(&raw)[0].item().unwrap();
         // A cut record is an error until the whole descriptor is there, then the same link.
@@ -1165,6 +1168,21 @@ mod tests {
             changed[at] ^= 0xFF;
             let _ = library_link(&changed);
         }
+    }
+
+    /// A record whose length field ends it inside its linked-file descriptor, or one shorter
+    /// than its length field says, reports an error through the record too, not "no link".
+    #[test]
+    fn cut_library_records_are_errors_through_the_record() {
+        let raw = encode_library_linked_file("library", "Badge.png", &sample_library_link());
+        let item = linked_records(&raw)[0].item().unwrap();
+        let cut = &item[..item.len() - 40];
+        let mut framed = (cut.len() as u64).to_be_bytes().to_vec();
+        framed.extend(cut);
+        let records = linked_records(&framed);
+        assert!(records[0].item().is_some());
+        assert!(records[0].library_link().is_err());
+        assert!(linked_records(&raw[..raw.len() - 8])[0].library_link().is_err());
     }
 
     #[test]
