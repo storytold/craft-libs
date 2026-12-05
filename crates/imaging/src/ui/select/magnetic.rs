@@ -39,6 +39,12 @@ pub trait EdgeTracer {
     /// The path along the edges from `from` to `to`, both included, following the pointer's
     /// recent `guide` points. Empty when it finds none: the tool draws a straight segment.
     fn trace(&mut self, from: Point, to: Point, guide: &[Point], search: EdgeSearch) -> Vec<Point>;
+
+    /// Where [`snap`](Self::snap) and [`trace`](Self::trace) take `p`: a tracer that keeps points inside the image
+    /// moves one off it onto its rim. The default keeps every point where it is.
+    fn place(&self, p: Point) -> Point {
+        p
+    }
 }
 
 /// The Magnetic Lasso's options bar, persisted by the app (decisions §2.4). The options bar edits
@@ -396,8 +402,10 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
             };
             o.path.extend(head.into_iter().skip(1));
             o.anchors.push(o.path.len() - 1);
-            // Edges are looked for along the pointer's path from where it passed the new point.
-            let near = o.trail.iter().enumerate().min_by(|a, b| a.1.distance(point).total_cmp(&b.1.distance(point))).map_or(0, |(i, _)| i);
+            // Edges are looked for along the pointer's path from where it passed the new point, measured where the
+            // tracer takes the path: off the image, the pointer passes a point on the rim beside it.
+            let far = |q: &Point| tracer.place(*q).distance(point);
+            let near = o.trail.iter().enumerate().min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map_or(0, |(i, _)| i);
             let rest: Vec<Point> = o.trail.iter().skip(near + 1).copied().collect();
             o.trail = std::iter::once(point).chain(rest).collect();
         }
