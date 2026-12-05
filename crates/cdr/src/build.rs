@@ -30,6 +30,9 @@ const POLYGON: u32 = 0x14;
 const GUIDELINE: u32 = 0x16;
 const PATH: u32 = 0x25;
 /// Argument types (R6, R20, R21, R33, R52).
+/// Most earlier distinct looks that a paragraph's newly resolved character style is compared with.
+const MAX_LOOKS_COMPARED: usize = 256;
+
 const ARG_OUTLINE: u32 = 10;
 const ARG_FILL: u32 = 20;
 const ARG_COORDS: u32 = 30;
@@ -1061,8 +1064,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 None => {
                     let look = self.look(p.styles.get(at), base, fill, outline);
                     let charset = look.1;
+                    // Only the first distinct looks are searched: past them a new look takes its
+                    // own number, so a paragraph of many styles costs a bounded scan for each.
+                    // `flush` still joins runs of equal looks that sit side by side.
                     let number = canonical
                         .iter()
+                        .take(MAX_LOOKS_COMPARED)
                         .enumerate()
                         .find_map(|(number, &i)| {
                             let previous = looks.get(i)?.as_ref()?;
@@ -1473,6 +1480,63 @@ mod tests {
         assert_eq!(paragraph.runs.len(), 1);
         assert_eq!(paragraph.runs[0].text, "\u{1f600}".repeat(300));
         assert_eq!(paragraph.runs[0].outline.as_ref(), Some(outline.as_ref()));
+        assert!(cx.warn.is_empty());
+    }
+
+    /// A paragraph of many character styles, each a look of its own, compares each new one with a
+    /// bounded number of earlier looks, and equal looks past that bound still join into one run.
+    #[test]
+    fn paragraph_compares_each_new_look_with_a_bounded_number_of_earlier_ones() {
+        let file = crate::synth::riff(1200, &[]);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = crate::riff::Index::build(&file, None, &mut budget, &mut warn).unwrap();
+        let mut cx = Ctx {
+            ix: &ix,
+            p: layout::for_version(1200).unwrap(),
+            budget: &mut budget,
+            warn: &mut warn,
+            fill_chunks: HashMap::new(),
+            outline_chunks: HashMap::new(),
+            fills: HashMap::new(),
+            outlines: HashMap::new(),
+            bitmap_list: Vec::new(),
+            bitmap_next: 0,
+            bitmap_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            styles: Ok(Styles::default()),
+            clips: HashMap::new(),
+            open_clips: Vec::new(),
+            clip_cut: false,
+            own: HashMap::new(),
+            trfds: HashMap::new(),
+            damaged_texts: HashSet::new(),
+            font_names: HashMap::new(),
+            font_ids: HashMap::new(),
+            outline_eq: OutlineEq::default(),
+        };
+        let count = 20_000;
+        // A style for each of `count` sizes, then two more in the last size.
+        let mut styles: Vec<text::CharStyle> =
+            (0..count).map(|i| text::CharStyle { size: Some(8.0 + i as f64 * 0.01), ..text::CharStyle::default() }).collect();
+        styles.extend([styles[count - 1]; 2]);
+        let mut chars: Vec<(usize, text::Unit)> = (0..count).map(|i| (i, text::Unit::Byte(b'a'))).collect();
+        chars.extend([(count, text::Unit::Byte(b'x')), (count + 1, text::Unit::Byte(b'y'))]);
+        let para = text::Para { style: 0, chars, styles };
+        let mut comparisons = 0usize;
+        let mut eq = OutlineEq::default();
+        let paragraph = cx.paragraph_with(&para, None, None, |a, b| {
+            comparisons += 1;
+            same_look(a, b, &mut eq)
+        });
+        let styles = para.styles.len();
+        assert!(comparisons > 0);
+        assert!(comparisons <= MAX_LOOKS_COMPARED * styles, "{comparisons} look comparisons for {styles} styles");
+        // Each size is a run of its own, and the last two styles, whose looks the scan past the bound
+        // does not find, still join the run of the look they equal.
+        assert_eq!(paragraph.runs.len(), count);
+        assert!(paragraph.runs[..count - 1].iter().all(|r| r.text == "a"));
+        assert_eq!(paragraph.runs[count - 1].text, "axy");
         assert!(cx.warn.is_empty());
     }
 
