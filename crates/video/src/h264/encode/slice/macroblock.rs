@@ -1,5 +1,11 @@
 use super::{BitWriter, CabacEstimator, Cand, MbCtx, MbKind, NbCtx, Pixel, SliceEnc, SliceType, Src, cabac_mb, cavlc, ssd};
 
+/// The share of the mode-decision lambda (0.85 * 2^((QP - 12) / 3) per squared error) that rate-distortion decisions
+/// weigh bits with. The full lambda made Quality's decisions lose VMAF to Balanced's at 8 Mbit/s: they favour cheap
+/// modes (skips, no residual) whose cost lands on later pictures, which predict from them, and which the decision
+/// does not see. 0.7 measured 0.3 VMAF and 0.08 dB more on 1080p at 8 Mbit/s, the same at 25.
+const RD_LAMBDA: f64 = 0.7;
+
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     // ------------------------------------------------------------------ macroblock
 
@@ -159,10 +165,12 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
     }
 
+    /// The rate-distortion cost of candidate `c` at QP' `qp`: squared error (luma and chroma) plus [`RD_LAMBDA`] times the
+    /// mode-decision lambda times its CABAC-estimated bits, in 1/256 units.
     pub(super) fn rd_cost(&self, mx: usize, my: usize, c: &Cand<P>, src: &Src<P>, qp: u8) -> u64 {
         let d = ssd(&src.y, 16, &c.ry, 16, 16, 16) + ssd(&src.u, 8, &c.ru, 8, 8, 8) + ssd(&src.v, 8, &c.rv, 8, 8, 8);
         let bits = self.est_bits(mx, my, c, qp);
-        let lam = self.f.lam.ssd[qp as usize];
+        let lam = self.f.lam.ssd[qp as usize] * RD_LAMBDA;
         (d as f64 * 256.0 + lam * bits as f64) as u64
     }
 }
