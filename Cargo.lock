@@ -2281,6 +2281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-conic"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+]
+
+[[package]]
 name = "craft-control"
 version = "0.1.0"
 dependencies = [

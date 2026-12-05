@@ -1,0 +1,14 @@
+[package]
+name = "craft-conic"
+description = "Exact plane conics: implicit conics and pencils, line, circle and ellipse intersections with ellipses, and the closest point on an ellipse or elliptical arc."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
