@@ -480,7 +480,7 @@ impl SpanLayout {
             return None;
         }
         let fit = (flow.view / row_h).floor() as usize;
-        let shown = flow.most.map_or(fit, |most| fit.min(most)).max(1);
+        let shown = flow.most.map_or(fit, |most| fit.min(most)).min(self.count).max(1);
         let rows = shown.max(self.count.div_ceil(allowed as usize));
         Some(Flowing { rows, row_h, pitch: flow.cell + flow.gap, cell: flow.cell })
     }
@@ -1050,6 +1050,11 @@ mod tests {
         let capped = flowing(749.0, 30.0).flow_rows(7);
         let heads: Vec<usize> = (0..21).filter(|&row| at(&capped, row).top() == at(&capped, 0).top()).collect();
         assert_eq!(heads, vec![0, 7, 14], "a view capped at seven rows flows into columns of seven, however tall");
+
+        let few = crate::item_source::keyed(&keys[..3], |key| *key);
+        let three = SpanLayout::new(&few, 749.0, 24.0).flow(191.0, 1.0, 30.0 * 24.0).flow_rows(7);
+        let items = at(&three, 2).bottom() - at(&three, 0).top();
+        assert!(three.content_size().y <= f64::from(items), "fewer rows than the cap take no more height than they need");
     }
 
     /// A row as wide as it measured is that wide from the start edge and takes no point past its end; the rows around
