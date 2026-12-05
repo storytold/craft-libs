@@ -53,7 +53,10 @@ pub use math::Mat3;
 pub use named::{NamedColor, NamedColors};
 pub use normalize::normalize_for_embedding;
 pub use profile::{ColorSpace, Pcs, Profile, ProfileClass};
-pub use transform::{SampleKind, Transform, TransformOptions, black_point, cached};
+pub use transform::{
+    CacheLimits, CacheStats, SampleKind, Transform, TransformCache, TransformOptions, black_point, cache_limits, cache_stats, cached, clear_cache,
+    set_cache_limits,
+};
 pub use write::profile_id;
 
 /// ICC rendering intent.
