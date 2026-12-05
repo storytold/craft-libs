@@ -587,6 +587,20 @@ fn a_closed_spline_edge_keeps_its_small_loop_beside_a_long_unused_tail() {
     let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
     assert!(clean(&o), "{o:?}");
     check(&o, &[[7.0, 3.0]], &[[3.0, 7.0], [-5.0, 6.0]]);
+    // A long unused span among the segments nearest (0, 0) does not widen the match, so the
+    // tail's corner at (0.5, 0.5) is not a third visit, whichever way the controls run.
+    let mut ctrl = [[-1e6, 0.0], [0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 0.0], [0.0, 10.0], [0.5, 10.0], [0.5, 0.5], [1e6, 0.5], [1e6, 1e6]];
+    for reversed in [false, true] {
+        if reversed {
+            ctrl.reverse();
+        }
+        let pts: String = ctrl.iter().map(|c| format!(" {} {} 0", c[0], c[1])).collect();
+        let curve = format!("intcurve-curve $-1 -1 $-1 forward {{ exactcur 0 nubs 1 open 10 0 2 1 1 2 1 3 1 4 1 5 1 6 1 7 1 8 1 9 2{pts} }} I I");
+        let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(curve), flip: false, against: false };
+        let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
+        assert!(clean(&o), "reversed {reversed}: {o:?}");
+        check(&o, &[[7.0, 3.0]], &[[3.0, 7.0], [0.25, 5.0], [-5.0, 0.1]]);
+    }
 }
 
 #[test]

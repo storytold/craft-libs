@@ -867,15 +867,22 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         // A match also lies about as near as the nearest one, so a part of the curve that only
         // passes close by does not count beside parts that reach the point. "About as near" is
         // the endpoint tolerance at the smaller of the two segments' sizes, so a return that
-        // misses the point by less than the file's endpoint tolerance is still a visit.
+        // misses the point by less than the file's endpoint tolerance is still a visit. The
+        // nearest segment's size is the smallest among the segments equally near the point, so
+        // the result does not depend on which of them comes first.
         let best = n.distance_sq.sqrt();
         let seg_size = |i: usize| {
             let r = segs[i].bounding_box();
             r.width().max(r.height())
         };
+        let near_size = near
+            .iter()
+            .filter(|(m, _)| m.distance_sq.sqrt() <= best + 4.0 * (1e-9 + rounding(p)))
+            .map(|(_, i)| seg_size(*i))
+            .fold(seg_size(*i_near), f64::min);
         let matches = |q: Point, i: usize| {
             let d = p.distance(q);
-            let slack = 1e-6 * (1.0 + seg_size(i).min(seg_size(*i_near))) + rounding(p);
+            let slack = 1e-6 * (1.0 + seg_size(i).min(near_size)) + rounding(p);
             (!endpoints_apart(p, q, seg_size(i)) || d <= 2.0 * fit[i]) && d <= best + 2.0 * fit[i] + slack
         };
         let mut locations: Vec<_> =
