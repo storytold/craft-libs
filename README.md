@@ -444,9 +444,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   against a pinned SHA-256 list. Its `fixtures` module (native targets only) generates test fixtures
   under `target/fixtures` and publishes each one under a lock. Its `temp` module makes a new test folder, private to the user on
   Unix, that is removed with its contents when dropped (best effort). Not published.
-- [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
-  hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
-  for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and
+- [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
+  segmentation (hyphenation is craft-proof's). With `ui`, the canvas text editor, Character and
   Paragraph controls, text style panels and Check Spelling dialog, and the paged-text controls
   (ruler, Tabs, Paragraph, Columns and Hyperlink dialogs, notes editor, find); `spell` and `find`
   (regex) are features.
