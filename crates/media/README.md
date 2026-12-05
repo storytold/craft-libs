@@ -219,6 +219,9 @@ fields, and `HevcSps::picture_size` is the picture size inside the conformance w
 the wrong type, an empty one, one longer than 65,535 bytes or a length size other than 1, 2 or 4 is
 an error.
 
+`avc_sps_with_colour(sps, primaries, transfer, matrix, full_range)` returns an H.264 SPS with that colour
+description in its VUI, for encoders that write none. The rest of the SPS is kept.
+
 Video entries also parse `colr` (`nclx`/`nclc`/ICC), `pasp`, `clap`, `fiel`, `gama` and `btrt` into
 `VideoParams`, and QuickTime's `logs` box into `VideoParams::log_transfer_function`: the CoreMedia log
 transfer-function identifier (`com.apple.rec2020.apple-log` for Apple Log), kept as text whatever
