@@ -686,6 +686,40 @@ fn empty_message<'w>(words: &'w FontPickerWords, narrowing: &FontFilters, favori
     }
 }
 
+/// The rows the popup lists. An open popup lists with new font reads; a closed one, with the reads already held, so a
+/// bound property filter starts no reads for a list nobody sees, and a fading popup keeps its rows.
+fn popup_rows(
+    open: bool,
+    catalog: &Arc<Catalog>,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    language: &Language<'_>,
+    cx: &Cx<'_, FontPicker<'_>>,
+) -> (Vec<FamilyRow>, bool, bool) {
+    if open { ui_list(catalog, infos, listing, language, cx) } else { closed_list(catalog, infos, listing, language, cx) }
+}
+
+/// The slot the field's value rests on: the host row `current_host` names, else the row of `family`.
+fn current_slot(slots: &[Slot], current_host: Option<&str>, family: &str) -> Option<usize> {
+    match current_host {
+        Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
+        None => slots.iter().position(|slot| matches!(slot, Slot::Family { row, .. } if row.family == family)),
+    }
+}
+
+/// Whether the rows still show `family`.
+fn rows_show(slots: &[Slot], family: &str) -> bool {
+    slots.iter().any(|slot| slot.family() == Some(family))
+}
+
+/// Whether the lead's preview was proposed by the pointer, whether the list has a lead, and whether the rows no longer
+/// show the lead's family.
+fn lead_state(cx: &mut Cx<'_, FontPicker<'_>>, slots: &[Slot]) -> (bool, bool, bool) {
+    let typing = cx.memory::<Typing>();
+    let gone = typing.lead.as_deref().is_some_and(|lead| !rows_show(slots, lead));
+    (typing.lead_by_pointer, typing.lead.is_some(), gone)
+}
+
 /// What the list shows above its rows or in their place: the loading line, the note that Show Similar Fonts has no
 /// reference to compare with, and, when `empty` holds the message for no rows (and whether it is italic), that message
 /// unless font information is still loading. True when the list has no rows to show.
@@ -756,21 +790,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let (folder, collator) = (cx.env.folder(), cx.env.collator());
     let listing = Listing { query: &query, settings: settings.as_ref(), filters: &narrowing, language: &language_code, served: picker.served, sets };
     let open = popup.is_open(cx);
-    // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
-    // sees, and a fading popup keeps its rows.
     let language = Language { folder: &folder, collator: &collator };
-    let (found, comparable, information_loading) =
-        if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
+    let (found, comparable, information_loading) = popup_rows(open, catalog, &infos, &listing, &language, cx);
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
-    let current = match picker.current_host.as_deref() {
-        Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
-        None => slots.iter().position(|slot| matches!(slot, Slot::Family { row, .. } if row.family == family)),
-    };
+    let current = current_slot(&slots, picker.current_host.as_deref(), &family);
     let size = settings.as_ref().map_or(ThumbSize::None, |s| s.preview.thumb());
     let sample_size = cx.style.sample(size);
     let mut columns = Vec::with_capacity(4);
@@ -786,7 +814,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let narrowed_by = (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, &narrowing.sets);
     (&query, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
     // A lead whose family the rows no longer show draws no banner; the preview ends below.
-    let banner_family = lead.filter(|lead| slots.iter().any(|slot| slot.family() == Some(lead.as_str()))).unwrap_or_else(|| family.clone());
+    let banner_family = lead.filter(|lead| rows_show(&slots, lead)).unwrap_or_else(|| family.clone());
     let texts = picker.sample_texts;
     let chosen = chosen_sample(texts, settings.as_ref());
     let mut sample_key = settings.as_ref().and_then(|s| s.sample_text.clone());
@@ -966,11 +994,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
     // proposes again. A preview of a family the rows no longer show (new results or a pending read left it out) ends
     // however it was led.
-    let (by_pointer, led, lead_gone) = {
-        let typing = cx.memory::<Typing>();
-        let gone = typing.lead.as_deref().is_some_and(|lead| !slots.iter().any(|slot| slot.family() == Some(lead)));
-        (typing.lead_by_pointer, typing.lead.is_some(), gone)
-    };
+    let (by_pointer, led, lead_gone) = lead_state(cx, &slots);
     if lead_gone || (by_pointer && !over_rows) {
         end_preview(picker, cx);
     } else if over_rows
