@@ -263,6 +263,11 @@ pub struct PaintBarOutput<M> {
     pub mixer_clean: bool,
     /// A value was typed out of range, the last one this pass.
     pub out_of_range: Option<RangeAlert>,
+    /// A keystroke left a percent field's text outside its range in the pass it was typed, before any commit; the
+    /// last one this pass. `Some` here means `values` holds the range's end the field wrote, not what was typed, so
+    /// a host that applies only in-range keystrokes as they are typed leaves its own value where the last in-range
+    /// keystroke left it. The pass that commits reports [`Self::out_of_range`] instead.
+    pub live_out_of_range: Option<RangeAlert>,
 }
 
 impl<'a, M: Value> PaintBar<'a, M> {
@@ -291,7 +296,8 @@ impl<'a, M: Value> PaintBar<'a, M> {
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
         let sized = eraser != EraserMode::Block;
         let soft = eraser == EraserMode::Brush;
-        let mut pass = Pass { values, edits: EditEvents::new(), eraser_edit: None, out_of_range: None, load: false, clean: false };
+        let mut pass =
+            Pass { values, edits: EditEvents::new(), eraser_edit: None, out_of_range: None, live_out_of_range: None, load: false, clean: false };
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, cx| {
             if tool == PaintTool::MixerBrush {
                 pass.mixer_load(ui, &words);
@@ -338,6 +344,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             mixer_load: pass.load,
             mixer_clean: pass.clean,
             out_of_range: pass.out_of_range,
+            live_out_of_range: pass.live_out_of_range,
         }
     }
 }
@@ -348,6 +355,7 @@ struct Pass<'p, M: Value> {
     edits: EditEvents<PaintValues<M>>,
     eraser_edit: Option<EditEvent<EraserMode>>,
     out_of_range: Option<RangeAlert>,
+    live_out_of_range: Option<RangeAlert>,
     load: bool,
     clean: bool,
 }
@@ -395,7 +403,10 @@ impl<M: Value> Pass<'_, M> {
         let Percents { range, enabled } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
-        let collected: RefCell<(EditEvents<Option<f64>>, Option<RangeAlert>)> = RefCell::new((EditEvents::new(), None));
+        // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
+        // the events, the commit's alert, and the live keystroke's alert.
+        type Collected = (EditEvents<Option<f64>>, Option<RangeAlert>, Option<RangeAlert>);
+        let collected: RefCell<Collected> = RefCell::new((EditEvents::new(), None, None));
         let _ = Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
             let field = NumberField::new(caption.clone(), Bind::given(Some(current * 100.0)))
                 .unit_kind(UnitKind::Percent)
@@ -410,10 +421,16 @@ impl<M: Value> Pass<'_, M> {
             if field.out_of_range.is_some() {
                 sink.1 = field.out_of_range;
             }
+            if field.live_out_of_range.is_some() {
+                sink.2 = field.live_out_of_range;
+            }
         });
-        let (events, alert) = collected.into_inner();
+        let (events, alert, live) = collected.into_inner();
         if alert.is_some() {
             self.out_of_range = alert;
+        }
+        if live.is_some() {
+            self.live_out_of_range = live;
         }
         self.emit(events, move |v, shown: Option<f64>| {
             if let Some(percent) = shown {
