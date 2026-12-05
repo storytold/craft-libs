@@ -48,10 +48,12 @@ fn package(body: &str, styles: Option<&str>) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-/// Without a default table style (no styles part, or none marked `w:default`) Word gives a table
-/// no cell margins: a cell that sets only its right margin has none on its other sides.
+/// Without a table style (no styles part, or none marked `w:default`, and none named) Word gives a
+/// table 0.5 pt left and right cell margins and none at the top and bottom: a cell that sets only its
+/// right margin has those on its other sides. A table style that isn't Normal Table and sets no
+/// margins gives none (measured in Word for Windows, which reports and saves 10 twips and 0).
 #[test]
-fn no_default_table_style_means_no_cell_margins() {
+fn cell_margins_without_normal_table() {
     let body = r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcMar><w:right w:w="108" w:type="dxa"/></w:tcMar></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#;
     let normal_table = r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"#;
     let margins = |styles: Option<&str>| {
@@ -59,44 +61,48 @@ fn no_default_table_style_means_no_cell_margins() {
         let table = doc.body[0].as_table().unwrap();
         (table.props.cell_margins, table.rows[0].cells[0].props.resolved_margins(table.props.cell_margins.unwrap_or([0.0, 5.4, 0.0, 5.4])))
     };
-    assert_eq!(margins(None), (Some([0.0; 4]), [0.0, 0.0, 0.0, 5.4]));
-    assert_eq!(margins(Some(r#"<w:docDefaults/>"#)), (Some([0.0; 4]), [0.0, 0.0, 0.0, 5.4]));
+    const HALF: [f32; 4] = [0.0, 0.5, 0.0, 0.5];
+    assert_eq!(margins(None), (Some(HALF), [0.0, 0.5, 0.0, 5.4]));
+    assert_eq!(margins(Some(r#"<w:docDefaults/>"#)), (Some(HALF), [0.0, 0.5, 0.0, 5.4]));
     // With Word's usual Normal Table the table keeps no margins of its own (the defaults apply).
     assert_eq!(margins(Some(normal_table)).0, None);
     // A style defined twice is its last definition: a default one redefined as not default leaves none.
     let redefined = format!(r#"{normal_table}<w:style w:type="table" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>"#);
-    assert_eq!(margins(Some(&redefined)).0, Some([0.0; 4]));
-    // A custom default table style marked `on` is a default too, also after saving and reopening.
+    assert_eq!(margins(Some(&redefined)).0, Some(HALF));
+    // A custom default table style marked `on` is a default too, and without margins of its own it
+    // gives none, also after saving and reopening.
     let plain = r#"<w:style w:type="table" w:default="on" w:customStyle="1" w:styleId="Plain"><w:name w:val="Plain"/></w:style>"#;
     let doc = craft_docx::read(&package(body, Some(plain))).unwrap();
-    assert_eq!(doc.body[0].as_table().unwrap().props.cell_margins, None);
+    assert_eq!(doc.body[0].as_table().unwrap().props.cell_margins, Some([0.0; 4]));
     let reopened = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
-    assert_eq!(reopened.body[0].as_table().unwrap().props.cell_margins, None);
-    // A table that sets only some sides keeps them; the sides it omits are 0.
+    assert_eq!(reopened.body[0].as_table().unwrap().props.cell_margins, Some([0.0; 4]));
+    // A table that sets only some sides keeps them; the sides it omits are as without them.
     let partial = body.replace("<w:tblPr>", r#"<w:tblPr><w:tblCellMar><w:left w:w="144" w:type="dxa"/></w:tblCellMar>"#);
     let doc = craft_docx::read(&package(&partial, None)).unwrap();
+    assert_eq!(doc.body[0].as_table().unwrap().props.cell_margins, Some([0.0, 7.2, 0.0, 0.5]));
+    let doc = craft_docx::read(&package(&partial, Some(plain))).unwrap();
     assert_eq!(doc.body[0].as_table().unwrap().props.cell_margins, Some([0.0, 7.2, 0.0, 0.0]));
-    // Rejecting a tracked change to the table's properties brings back the same zero margins.
+    // Rejecting a tracked change to the table's properties brings back the same margins.
     let tracked = body.replace(
         "</w:tblPr>",
         r#"<w:tblPrChange w:id="1" w:author="A" w:date="2026-11-13T00:00:00Z"><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr></w:tblPrChange></w:tblPr>"#,
     );
     let doc = craft_docx::read(&package(&tracked, None)).unwrap();
     let change = doc.body[0].as_table().unwrap().props.fmt_change.as_deref().expect("a tracked table change");
-    assert_eq!(change.old.cell_margins, Some([0.0; 4]));
+    assert_eq!(change.old.cell_margins, Some(HALF));
     // A table whose own style gives margins keeps them.
     let styled = body.replace("<w:tblPr>", r#"<w:tblPr><w:tblStyle w:val="Boxed"/>"#);
     let boxed = r#"<w:style w:type="table" w:styleId="Boxed"><w:name w:val="Boxed"/><w:tblPr><w:tblCellMar><w:left w:w="144" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"#;
     let doc = craft_docx::read(&package(&styled, Some(boxed))).unwrap();
     assert_eq!(doc.body[0].as_table().unwrap().props.cell_margins, None);
-    // The zeros survive saving, which writes a default Normal Table.
+    // The margins survive saving, which writes a default Normal Table, as the 10 twips Word saves.
     let doc = craft_docx::read(&package(body, None)).unwrap();
     let bytes = craft_docx::write(&doc).unwrap();
     let mut xml = String::new();
     zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap().by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
-    assert!(xml.contains("<w:tblCellMar>"), "{xml}");
+    assert!(xml.contains(r#"<w:left w:w="10" w:type="dxa"/>"#), "{xml}");
     let reopened = craft_docx::read(&bytes).unwrap();
-    assert_eq!(reopened.body[0].as_table().unwrap().props.cell_margins, Some([0.0; 4]));
+    assert_eq!(reopened.body[0].as_table().unwrap().props.cell_margins, Some(HALF));
 }
 
 #[test]

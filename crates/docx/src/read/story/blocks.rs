@@ -319,35 +319,60 @@ impl Reader<'_> {
 
     // ---- tables ----
 
-    /// Word gives a table no cell margins when the file has no default table style and neither the
-    /// table nor its style sets them; saving may write a default Normal Table, so the zeros are
-    /// kept as the table's own. shortcut: they stay direct formatting (a table style applied later
-    /// keeps them), until the model knows the file's default table style. A `w:tblCellMar` that sets
-    /// only some sides keeps them: only the sides it omits become 0.
-    fn no_default_margins(&self, props: &mut craft_wordmodel::props::TableProps) {
-        if self.no_default_table_style
-            && props.cell_margins.is_none()
-            && props.style.as_deref().and_then(|id| self.doc.styles.table_style(id)).is_none_or(|s| s.parts.cell_margins.is_none())
-        {
-            props.cell_margins = Some([0.0; 4]);
+    /// The table style Word formats a table with: the one it names, when the file has it, else the
+    /// file's default table style. `None` when there is neither, or the file has no styles part
+    /// (the styles are then our built-in ones, not the file's).
+    fn table_style_in_effect<'a>(&'a self, named: Option<&'a str>) -> Option<&'a str> {
+        if !self.pc.styles_read {
+            return None;
+        }
+        named.filter(|id| self.doc.styles.table_style(id).is_some()).or_else(|| self.pc.default_table_styles.last().map(String::as_str))
+    }
+
+    /// The cell margins Word gives the sides that neither a table nor its style sets (measured in
+    /// Word for Windows): Word's own 0.08" left and right with Normal Table behind the style, none
+    /// under a style that isn't based on it, and 0.5 pt left and right with no table style at all
+    /// (Word reports and saves them as 10 twips).
+    fn table_margin_base(&self, named: Option<&str>) -> [f32; 4] {
+        let styles = &self.doc.styles;
+        match self.table_style_in_effect(named) {
+            Some(id) => styles.table_style(id).and_then(|st| st.parts.cell_margins).unwrap_or(if styles.table_style_has_normal_table(id) {
+                crate::read::props::WORD_CELL_MARGINS
+            } else {
+                [0.0; 4]
+            }),
+            None => NO_STYLE_CELL_MARGINS,
         }
     }
 
-    /// Omitted table-margin sides inherit from that property set's style.
-    fn table_margin_base(&self, style: Option<&str>) -> [f32; 4] {
-        style.and_then(|id| self.doc.styles.table_style(id)).and_then(|st| st.parts.cell_margins).unwrap_or(if self.no_default_table_style {
-            [0.0; 4]
-        } else {
-            crate::read::props::WORD_CELL_MARGINS
-        })
+    /// A table whose margins neither it nor its style sets gets the ones Word gives it as its own
+    /// ([`Self::table_margin_base`]), unless Normal Table is behind the style: those are the 0.08"
+    /// that WordCraft gives a table without margins too. shortcut: they stay direct formatting (a
+    /// table style applied later keeps them), until the model knows the file's default table
+    /// style. A `w:tblCellMar` that sets only some sides keeps them: the others come from there.
+    fn no_default_margins(&self, props: &mut craft_wordmodel::props::TableProps) {
+        if props.cell_margins.is_some() {
+            return;
+        }
+        let styles = &self.doc.styles;
+        let style = self.table_style_in_effect(props.style.as_deref());
+        if style.and_then(|id| styles.table_style(id)).is_some_and(|s| s.parts.cell_margins.is_some())
+            || style.is_some_and(|id| styles.table_style_has_normal_table(id))
+        {
+            return;
+        }
+        props.cell_margins = Some(self.table_margin_base(props.style.as_deref()));
     }
 
     fn read_table(&mut self, sc: &mut StoryCtx, t: &El, rels: &Rels, depth: usize) -> Option<Table> {
         let mut table = Table::default();
         if let Some(p) = t.child("w:tblPr") {
             table.props = self.pc.tblpr(p);
-            // Sides `w:tblCellMar` leaves out keep the style's margins; without a style, Word's
-            // 0.08" left and right, or none in a file with no default table style.
+            // Word reads a table's own `w:tblInd` of 0 as none: the table takes its style's indent,
+            // and before mode 15 its edge stays at the margin (measured in Word for Windows; it
+            // reports the style's indent, or the first cell's margin, and saves that instead).
+            table.props.indent = table.props.indent.filter(|i| *i != 0.0);
+            // Sides `w:tblCellMar` leaves out keep the margins Word gives without it.
             if let Some(m) = p.child("w:tblCellMar") {
                 let base = self.table_margin_base(table.props.style.as_deref());
                 table.props.cell_margins = Some(crate::read::props::margins_over(m, base));
@@ -369,8 +394,6 @@ impl Reader<'_> {
                 table.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
             }
         }
-        // The margins the file gives the table, before the zeros for a file with no default table style.
-        let file_margins = table.props.cell_margins;
         self.no_default_margins(&mut table.props);
         if let Some(g) = t.child("w:tblGrid") {
             table.grid = g
@@ -424,7 +447,7 @@ impl Reader<'_> {
             table.grid = if t.child("w:tblGrid").is_none() { grid_from_cells(&table) } else { vec![72.0; table.cols().clamp(1, MAX_COLS)] };
         }
         if sc.cell_depth == 0 {
-            self.settle_start_without_normal_table(&mut table, file_margins);
+            self.settle_start_without_normal_table(&mut table);
         }
         // The cells' paragraphs, with the run formatting the table style gives each cell (a
         // table inside has marked its own).
@@ -443,39 +466,32 @@ impl Reader<'_> {
         Some(table)
     }
 
-    /// Before mode 15 Word stands a table out by its first cell's margin only with Normal Table
-    /// behind it: the table's style is based on it, or it names no style and the file flags it the
-    /// default. Otherwise its edge is at the margin (measured in Word for Windows). That goes on
-    /// the table as the indent that cancels the margin, so the layout need not know the file's
-    /// styles and a save, which may add Normal Table, looks the same in Word.
-    ///
-    /// Not without a margin from the table or its style: Word has no margin then, and an indent
-    /// for ours would move the table once saved. The zeros [`Self::no_default_margins`] gives a
-    /// table in a file with no default table style are that absence too, so `file_margins` is the
-    /// table's own as the file wrote them. Not with an indent from a style: that's the
-    /// indent Word starts from.
-    fn settle_start_without_normal_table(&self, table: &mut Table, file_margins: Option<[f32; 4]>) {
+    /// Before mode 15 Word stands a table in the text out by its first cell's margin only when an
+    /// indent is set: its own (not 0, [`Self::read_table`]), or one in its style's chain, where
+    /// Normal Table always counts as an indent of 0 whatever the file says. Otherwise its edge is
+    /// at the margin (measured in Word for Windows). That goes on the table as the indent that
+    /// cancels the margin, as Word reports and saves it, so the layout need not know the file's
+    /// styles and a save, which may add Normal Table, looks the same in Word. A margin of zero has
+    /// nothing to cancel.
+    fn settle_start_without_normal_table(&self, table: &mut Table) {
         if self.doc.settings.effective_compat_mode() >= 15 || table.props.indent.is_some() || table.props.float.is_some() {
             return;
         }
         let styles = &self.doc.styles;
-        let read = self.pc.styles_read;
-        let named = table.props.style.as_deref().filter(|id| read && styles.table_style(id).is_some());
-        if read && named.map_or(self.pc.default_normal_table, |id| styles.table_style_has_normal_table(id)) {
+        let style = self.table_style_in_effect(table.props.style.as_deref());
+        if style.is_some_and(|id| {
+            styles.table_style_has_normal_table(id) || styles.chain(id).iter().any(|s| self.pc.table_styles_with_indent.contains(&s.id))
+        }) {
             return;
         }
-        let sets_indent = |id: &String| styles.chain(id).iter().any(|s| self.pc.table_styles_with_indent.contains(&s.id));
-        let indented = match named {
-            Some(id) => sets_indent(&id.to_string()),
-            None => read && self.pc.default_table_styles.iter().any(sets_indent),
-        };
-        let margins = file_margins.or_else(|| styles.table_style(named?)?.parts.cell_margins);
-        if let (false, Some(margins)) = (indented, margins) {
-            // A margin of zero has nothing to cancel, and Word would read an indent of zero as set.
-            table.props.indent = table.rows.first().and_then(|r| r.cells.first()).map(|c| c.props.resolved_margins(margins)[1]).filter(|m| *m > 0.0);
-        }
+        let Some(margins) = table.props.cell_margins.or_else(|| styles.table_style(style?)?.parts.cell_margins) else { return };
+        table.props.indent = table.rows.first().and_then(|r| r.cells.first()).map(|c| c.props.resolved_margins(margins)[1]).filter(|m| *m > 0.0);
     }
 }
+
+/// The cell margins (top, left, bottom, right; points) Word gives a table with no table style at
+/// all that sets none: 10 twips left and right.
+const NO_STYLE_CELL_MARGINS: [f32; 4] = [0.0, 0.5, 0.0, 0.5];
 
 /// The narrowest column Word rebuilds for a table without `w:tblGrid`: 26 twips, for a cell of
 /// 10 twips and for 10 twips left over by a spanning cell alike (measured: Word re-saves both as

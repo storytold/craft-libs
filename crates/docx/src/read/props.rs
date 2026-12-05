@@ -68,11 +68,10 @@ pub struct PropCtx {
     /// The file's styles were read: without them its table styles are the built-in ones, which
     /// are ours and not the file's.
     pub styles_read: bool,
-    /// The file flags a Normal Table style as the default table style.
-    pub default_normal_table: bool,
-    /// The table styles the file flags as default.
+    /// The table styles the file flags as default, by their last definitions (the last one is
+    /// taken as the default).
     pub default_table_styles: Vec<String>,
-    /// The table styles that set a `w:tblInd` of their own.
+    /// The table styles that set a `w:tblInd` of their own, by their last definitions.
     pub table_styles_with_indent: Vec<String>,
 }
 

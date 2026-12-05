@@ -170,7 +170,6 @@ impl Reader<'_> {
                     ),
                 ..Default::default()
             };
-            self.note_table_style(s, &st);
             let mut old_para = None;
             let mut old_chr = None;
             if let Some(p) = s.child("w:pPr") {
@@ -207,6 +206,7 @@ impl Reader<'_> {
                 let parts = self.table_style_parts(s, &mut st);
                 st.table = (parts != TableStyleParts::default()).then_some(parts);
             }
+            self.note_table_style(s, &st);
             // CT_Style has no `stylePrChange`. Keep its two valid revision carriers separate: a
             // foreign document may attribute paragraph and run changes to different authors.
             if let Some((rev, old)) = old_para {
@@ -276,16 +276,18 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// What deciding where a table starts needs from a table style as the file wrote it.
+    /// What deciding where a table starts needs from a table style as the file wrote it. A style
+    /// defined again is its last definition, whole, so what an earlier one noted goes.
     fn note_table_style(&mut self, s: &El, st: &Style) {
+        self.pc.default_table_styles.retain(|id| *id != st.id);
+        self.pc.table_styles_with_indent.retain(|id| *id != st.id);
         if st.kind != StyleKind::Table {
             return;
         }
-        if s.attr("w:default").is_some_and(|v| v == "1" || v == "true") {
-            self.pc.default_normal_table |= st.is_normal_table();
+        if style_is_default(s) {
             self.pc.default_table_styles.push(st.id.clone());
         }
-        if !st.is_normal_table() && s.child("w:tblPr").is_some_and(|p| p.child("w:tblInd").is_some()) {
+        if !st.is_normal_table() && st.table.as_ref().is_some_and(|t| t.indent.is_some()) {
             self.pc.table_styles_with_indent.push(st.id.clone());
         }
     }
