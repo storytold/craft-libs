@@ -244,6 +244,38 @@ impl LeastWidth {
     }
 }
 
+/// A size that sets the least height of an unwrapped `Row` body's line: points, or a role from the theme's tokens, so
+/// the line follows the size set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum LeastHeight {
+    /// This many points.
+    Points(f32),
+    /// `size.plot.height` under `size.panel_header`, with `space.pad.control` above and below: a row of titled panels
+    /// under a view (a 2D view's information and histogram panels), tall enough for a plot in its panel.
+    ViewPanels,
+}
+
+impl LeastHeight {
+    /// The height the size names in `tokens`.
+    pub fn points(self, tokens: &craft_theme::Tokens) -> f32 {
+        match self {
+            LeastHeight::Points(points) => points,
+            LeastHeight::ViewPanels => tokens.size.plot.height + tokens.size.panel_header + 2.0 * tokens.space.pad.control,
+        }
+    }
+}
+
+/// The most height of a container's body, as a share of its flow's whole height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum MostHeight {
+    /// This share (0 to 1) of the flow's whole height, not of what the siblings above it left, and never more than
+    /// what is left: a row of panels under a picture takes its content height, at most this share, so a short view
+    /// keeps showing the picture.
+    Share(f32),
+}
+
 /// A size role that sets the line length of the paragraphs in a container whose width comes from its content: a
 /// wrapping text breaks its lines there when its room is wider, and content wider than it still widens the container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,6 +432,10 @@ pub struct HeaderRegion {
     pub inset: Pad,
     /// The space between a stacked header and the body, none by default.
     pub gap: Option<Gap>,
+    /// Whether the OS title bar stands for the header: where the container is a viewport mount in an OS window of its
+    /// own whose frame the OS draws (`WindowChrome::Native`), the title bar carries its title and close button, and
+    /// the container has no header. As a layer, or in a window the app frames, it keeps the header.
+    pub os_title: bool,
 }
 
 impl HeaderRegion {
@@ -415,7 +451,14 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            os_title: false,
         }
+    }
+
+    /// Whether the OS title bar stands for the header (see [`HeaderRegion::os_title`]).
+    pub const fn os_title(mut self, on: bool) -> Self {
+        self.os_title = on;
+        self
     }
 
     /// The surface of a band behind the header.
@@ -897,6 +940,9 @@ pub struct ContainerProps {
     /// as a scrolling list is as tall as its rows until they outgrow the room. A host that shows content of either
     /// kind at a definite room (a story in a gallery card) sets it.
     pub room_height: Option<f32>,
+    /// The room height as a share of the flow's, when `room_height` is unset: the body offers its children at most
+    /// that share, and takes their content height up to it.
+    pub most_height: Option<MostHeight>,
     /// How the body lays out its children.
     pub layout: BodyLayout,
     /// A header region.
@@ -922,10 +968,12 @@ pub struct ContainerProps {
     pub body_gap: Gap,
     /// The least width of the content, from a size role; the content may be wider.
     pub least_width: Option<LeastWidth>,
-    /// The least height of an unwrapped `Row` body's line, in points: the line is at least this high, as if a child of
-    /// more than one line this high stood in it, so the children that fill the line's height take at least it. Other
-    /// layouts ignore it.
-    pub least_height: Option<f32>,
+    /// The most width of the content of a container sized from its content, from a size role; wider content is cut to it.
+    pub most_width: Option<LeastWidth>,
+    /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
+    /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
+    /// ignore it.
+    pub least_height: Option<LeastHeight>,
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
     pub wrap_width: Option<WrapWidth>,
     /// A divider along the inner edge of a container mounted as an edge pane (`Mount::Pane` at an edge): the edge that
@@ -998,6 +1046,7 @@ impl ContainerProps {
             && self.sizing == other.sizing
             && self.content_in_bar == other.content_in_bar
             && self.room_height == other.room_height
+            && self.most_height == other.most_height
             && self.fit_rank == other.fit_rank
             && self.layout == other.layout
             && self.header == other.header
@@ -1008,6 +1057,7 @@ impl ContainerProps {
             && self.collapse == other.collapse
             && self.body_gap == other.body_gap
             && self.least_width == other.least_width
+            && self.most_width == other.most_width
             && self.least_height == other.least_height
             && self.wrap_width == other.wrap_width
             && self.child_size == other.child_size
@@ -1031,6 +1081,7 @@ impl ContainerProps {
             sizing: Sizing::Content,
             content_in_bar: false,
             room_height: None,
+            most_height: None,
             layout: BodyLayout::Stack,
             header: None,
             scroll: None,
@@ -1043,6 +1094,7 @@ impl ContainerProps {
             collapse: None,
             body_gap: Gap::Row,
             least_width: None,
+            most_width: None,
             least_height: None,
             wrap_width: None,
             edge_rule: false,
@@ -1109,6 +1161,18 @@ impl ContainerProps {
     /// The height the body offers its children in flow ([`room_height`](Self::room_height)).
     pub const fn room_height(mut self, height: f32) -> Self {
         self.room_height = Some(height);
+        self
+    }
+
+    /// The most height of the body as a share of the flow's room ([`most_height`](Self::most_height)).
+    pub const fn most_height(mut self, most: MostHeight) -> Self {
+        self.most_height = Some(most);
+        self
+    }
+
+    /// The most width of a content-sized body's content ([`most_width`](Self::most_width)).
+    pub const fn most_width(mut self, most: LeastWidth) -> Self {
+        self.most_width = Some(most);
         self
     }
 
@@ -1194,8 +1258,8 @@ impl ContainerProps {
     }
 
     /// The least height of an unwrapped `Row` body's line ([`least_height`](Self::least_height)).
-    pub const fn least_height(mut self, points: f32) -> Self {
-        self.least_height = Some(points);
+    pub const fn least_height(mut self, least: LeastHeight) -> Self {
+        self.least_height = Some(least);
         self
     }
 

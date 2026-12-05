@@ -1,7 +1,7 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
 use super::leaf::{LabelLeaf, colon};
-use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme};
+use super::props::{CaptionColumn, FieldLayout, LabelGap, LabelKind, LabelScheme};
 use super::step::LabelIn;
 use crate::contract::Show;
 use crate::runtime::access::scope::{self};
@@ -81,15 +81,21 @@ pub(super) fn hidden_control(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flo
 /// The label column a control with its label after it (a check box row: a labelled check box, or a field whose label
 /// follows its control) starts past. Under a form whose labelled rows share a label column, a row of the column's flow
 /// starts past the column and the gap, so its control lines up with theirs, when the row has room for the column, the
-/// gap and the control: that column, or 0 while the form has none. `None` where the row stays at its start whatever
-/// the column: an inspector's check rows, a row outside the column's flow, and a row too narrow for the column.
-fn after_column(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32) -> Option<f32> {
+/// gap, the control, a second gap and the label `label` wide (natural width), or at least as wide as the column, so
+/// the label is never squeezed narrower than the column it skips: that column, or 0 while the form has none. `None`
+/// where the row stays at its start whatever the column: an inspector's check rows, a row outside the column's flow,
+/// and a row too narrow for the column and its label.
+fn after_column(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32, label: f32) -> Option<f32> {
     if input.side.layout != FieldLayout::After || !input.in_column || env.values.get::<LabelScheme>() != LabelScheme::Form {
         return None;
     }
+    // What the column and the label share: the row less the control and both gaps.
+    let shared = input.room - gap - input.control_min - gap;
     match crate::layout::ambient_width(ctx, &crate::layout::LABELS, 0.0).filter(|column| *column > 0.0) {
-        Some(column) if input.room >= column + gap + input.control_min => {
-            crate::layout::note_beside(ctx, &crate::layout::LABELS, input.room - gap - input.control_min);
+        Some(column) if shared >= column + label.min(column) => {
+            // The widest column that still leaves the label its room: half the shared room while the label is wider
+            // than the column, else the shared room less the label.
+            crate::layout::note_beside(ctx, &crate::layout::LABELS, (shared / 2.0).max(shared - label));
             Some(column)
         }
         Some(_) => None,
@@ -102,9 +108,9 @@ fn after_column(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32) -
 pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: &Ui, leaf: &mut LabelLeaf, glyph: bool, flow: Flow) -> Placed {
     let rtl = env.direction.is_rtl();
     let gap = label_gap(env);
-    let after_column = after_column(ctx, env, input, gap);
-    let indent = after_column.filter(|column| *column > 0.0).map_or(0.0, |column| column + gap);
     let mut natural = leaf.measure_in(kids, craft_behavior::Proposal::Ideal);
+    let after_column = after_column(ctx, env, input, gap, natural.x);
+    let indent = after_column.filter(|column| *column > 0.0).map_or(0.0, |column| column + gap);
     if input.side.layout == FieldLayout::After && !input.egui_cell {
         // The label takes the room the control and the gap leave, and its detail wraps there.
         let room = (input.row.width() - indent - input.control_min - gap).max(0.0);
@@ -233,10 +239,16 @@ fn widened(flow: Flow, need: f32, grows: Grows) -> Flow {
     Flow::new(wide, flow.is_rtl())
 }
 
-/// The gap between a label and its control: `space.gap.inline`, `space.gap.item` inside a bar.
+/// The gap between a label and its control: `space.gap.item` inside a bar, else the scope's [`LabelGap`].
 pub(crate) fn label_gap(env: &Env) -> f32 {
     let gaps = &env.tokens.space.gap;
-    if env.values.get::<crate::contract::container::InBar>().0 { gaps.item } else { gaps.inline }
+    if env.values.get::<crate::contract::container::InBar>().0 {
+        return gaps.item;
+    }
+    match env.values.get::<LabelGap>() {
+        LabelGap::Inline => gaps.inline,
+        LabelGap::Section => gaps.section,
+    }
 }
 
 /// Where the control sits once `input.control_min` is known: the decision `run` takes, without showing the label. A

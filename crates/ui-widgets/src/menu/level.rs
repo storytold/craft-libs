@@ -61,6 +61,8 @@ struct LevelState {
     keyboard: bool,
     /// A value menu: every row is a radio item.
     values: bool,
+    /// How the value menu marks its current value.
+    value_mark: ValueMark,
     /// The row a typed letter runs in this pass.
     run: Option<Id>,
     close: bool,
@@ -164,13 +166,14 @@ impl MenuLevel {
     /// Starts a body run over the level. The rows of this pass register in the measuring run and again in the real
     /// run; the first row a pass registers drops the rows of the passes before.
     /// Rows get no mnemonic when `lettered` is `None`: a Mac menu has no access letters.
-    fn begin(&self, submenu: bool, values: bool, keyboard: bool, lettered: Option<Folder>, pointer: Option<Pos2>, pad: f32) {
+    fn begin(&self, submenu: bool, values: Option<ValueMark>, keyboard: bool, lettered: Option<Folder>, pointer: Option<Pos2>, pad: f32) {
         self.with(|state| {
             state.pad = pad;
             state.keyboard = keyboard;
             state.lettered = lettered;
             state.submenu = submenu;
-            state.values = values;
+            state.values = values.is_some();
+            state.value_mark = values.unwrap_or_default();
             if state.pointer != pointer {
                 state.previous_pointer = state.pointer;
                 state.pointer = pointer;
@@ -278,6 +281,11 @@ impl MenuLevel {
 
     pub(crate) fn values(&self) -> bool {
         self.with(|state| state.values)
+    }
+
+    /// How the level marks its current value; the radio mark outside a value menu.
+    pub(crate) fn value_mark(&self) -> ValueMark {
+        self.with(|state| state.value_mark)
     }
 
     /// Whether the keyboard drives a menu: the mnemonics show.
@@ -448,6 +456,21 @@ pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, su
     // The aim follows every move of the pointer while the menu shows: a tracked read.
     let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
-    level.begin(submenu, valued, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    let marked = valued.then(|| cx.env.get::<ValueMark>());
+    level.begin(submenu, marked, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
     values.set(level);
+}
+
+/// How a value menu ([`Menu::values`](super::Menu::values)) marks its current value. An app sets it once at its root
+/// (`RootEnv::values`); the default is the radio mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ValueMark {
+    /// Every row is a radio item, and the current one carries the dot.
+    #[default]
+    Radio,
+    /// The rows carry no mark: the current one shows the selection fill (`state.selected`), as a listbox's chosen
+    /// option does.
+    Fill,
 }

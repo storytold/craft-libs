@@ -1,7 +1,7 @@
 //! The dialog body: the app's tabs, the set row, the header, the table and the detail pane side by side, the
 //! keyboard pane, the import review in place of them, and the bars under them.
 //!
-//! Focus order is the order the parts are shown: set row, Show, Filter, Search, the keyboard toggle, the table,
+//! Focus order is the order the parts are shown: set row, the app's controls under it, Show, Filter, Search, the keyboard toggle, the table,
 //! the detail pane, the conflict bar, the footer.
 
 mod bars;
@@ -65,11 +65,14 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         return;
     }
     sets::show(ui, env, state);
-    let browsing = state.review.is_none();
-    Stack::new().enabled(browsing).show(ui, |ui, cx| header::show(ui, cx, now, env, state));
-    if !browsing {
+    if state.review.is_some() {
+        // The review takes the header's room too: a short window keeps the review's buttons in view.
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| review::show(ui, cx, env, state));
     } else {
+        if let Some(draw) = env.under_sets.as_deref_mut() {
+            draw(ui);
+        }
+        Stack::new().show(ui, |ui, cx| header::show(ui, cx, now, env, state));
         let idle = state.prompt.is_none();
         Stack::new().fill().enabled(idle).show(ui, |ui, cx| middle(ui, cx, now, env, state));
     }
@@ -170,10 +173,16 @@ pub(crate) fn area_key(id: &AreaId) -> String {
     }
 }
 
-/// "press keys", or the chord waiting for a second press.
+/// "press keys", the chord waiting for a second press, or the chord waiting in a shortcut cell.
 pub(super) fn recording_text(env: &Env<'_>, state: &DialogState) -> String {
     let words = env.text.words();
-    match state.recording.as_ref().and_then(|recording| recording.waiting.as_ref()) {
+    let waiting = state.recording.as_ref().and_then(|recording| recording.waiting.as_ref());
+    if waiting.is_none()
+        && let Some(pending) = &state.pending
+    {
+        return pending.chord.clone();
+    }
+    match waiting {
         Some((trigger, _)) => {
             let platform: Platform = env.keymap.platform();
             let chord = env.text.trigger(trigger, platform);

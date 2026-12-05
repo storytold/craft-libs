@@ -18,16 +18,7 @@ pub fn place_label(ui: &Ui, id: Id, size: ControlSize, column: &LabelColumn, flo
 /// Stores the distance from the top of the control of `size` of the row `id` to its first baseline, for the next
 /// pass's `place_label`, and for the first appearance of later rows with a control of `size`.
 pub fn record_control_baseline(ui: &Ui, id: Id, size: ControlSize, baseline: f32) {
-    record_baseline(ui.ctx(), id, Some(size), baseline);
-}
-
-/// `record_control_baseline` for the control of the row `id`; `size`: the control's size, when the row's label step
-/// knows it.
-pub(crate) fn record_baseline(ctx: &egui::Context, id: Id, size: Option<ControlSize>, baseline: f32) {
-    layout_memory::record(ctx, sub(id, "baseline"), Vec2::new(0.0, baseline));
-    if let Some(size) = size {
-        layout_memory::note_typical(ctx, baseline_kind(size), Vec2::new(0.0, baseline));
-    }
+    layout_memory::record_control_baseline(ui.ctx(), id, Some(size), baseline);
 }
 
 /// The first baseline of the control of `size` of the row `id`, from its top, as `record_control_baseline` stored it
@@ -39,13 +30,8 @@ pub fn control_baseline(ctx: &egui::Context, id: Id, size: ControlSize, label: V
         .map(|size| size.y)
         .or_else(|| layout_memory::read(ctx, sub(id, "centre")).map(|size| size.y + label_baseline - label.y / 2.0));
     own.or_else(|| {
-        let typical = layout_memory::typical(ctx, baseline_kind(size))?;
+        let typical = layout_memory::typical(ctx, layout_memory::control_baseline_kind(size))?;
         layout_memory::assume(ctx, sub(id, "baseline"), typical);
         Some(typical.y)
     })
-}
-
-/// The key the baselines of the controls of `size` are noted under.
-fn baseline_kind(size: ControlSize) -> Id {
-    crate::runtime::memory::unique(("label control baseline", size))
 }

@@ -87,7 +87,7 @@ pub struct SubDecl<'a> {
 /// What the face painted for a part adds to the part's sub-node.
 #[doc(hidden)]
 pub struct FaceFacts<'a> {
-    pub name: &'a str,
+    pub name: &'a Name,
     pub flags: Flags,
     pub numeric: Option<&'a Numeric>,
     pub expanded: Option<bool>,
@@ -120,7 +120,17 @@ fn named(name: &Name, label: &str, fallbacks: &[Option<&str>]) -> Named {
     } else {
         text
     };
+    let text = one_line(text);
     Named { text: (!text.is_empty()).then_some(text), labelled_by, hidden }
+}
+
+/// A name is read as one line: a label's own line break ("Effect\nOptions", a stacked face's two lines) reads as a
+/// space.
+fn one_line(text: String) -> String {
+    if !text.contains('\n') {
+        return text;
+    }
+    text.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A
@@ -348,7 +358,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             .controls(!relations.controls.is_empty()),
         true,
     );
-    keys::register_node(ctx, own.id, own.id, None, own.focusable);
+    keys::register_node(ctx, own.id, own.id, None, own.focusable, numeric.is_some());
     keys::register_expanded(ctx, own.id, expanded, own.toggle);
     if !own.enabled {
         keys::register_disabled(ctx, own.id);
@@ -389,14 +399,16 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
                 widths: &run.widths,
             },
         );
-        keys::register_node(ctx, id, decl.owner, Some(node.part), false);
+        keys::register_node(ctx, id, decl.owner, Some(node.part), false, false);
         if !decl.enabled {
             keys::register_disabled(ctx, id);
         }
         return;
     }
-    let face_name = decl.face.as_ref().map(|face| face.name);
-    let name = named(&node.name, face_name.unwrap_or(decl.label), &[]);
+    let name = match (&node.name, decl.face.as_ref()) {
+        (Name::FromLabel, Some(face)) => named(face.name, decl.label, &[]),
+        (name, _) => named(name, decl.label, &[]),
+    };
     if name.hidden {
         return;
     }
@@ -426,6 +438,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.sort = node.sort;
     spec.sortable = node.sortable;
     write_states(&mut spec, flags, None, decl.enabled, false);
+    spec.ltr_axis = node.ltr_axis;
     declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric, None);
     if node.steps && numeric.is_none() && decl.enabled {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
@@ -448,7 +461,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
             .expanded(expanded),
         false,
     );
-    keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable);
+    keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable, numeric.is_some());
     keys::register_expanded(ctx, id, expanded, None);
     if !decl.enabled {
         keys::register_disabled(ctx, id);

@@ -445,6 +445,7 @@ mod format_tests {
             height_mm: 50.0,
             view_box: [0.0, 0.0, 50.0, 50.0],
             paths: vec![crate::write::PdfPath { path: square, color_rgb: [255, 0, 0], stroke_width_mm: None }],
+            images: vec![],
         }])
         .unwrap();
         let image = render_pdf_page(&pdf, 0, 72.0, Limits::default()).unwrap();

@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::store::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
+use crate::testing::MemoryFiles;
+use crate::{Location, OpenOptions, SaveStatus, SettingsFiles, SettingsStore};
 use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
-use craft_settings::store::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
-use craft_settings::testing::MemoryFiles;
-use craft_settings::{Location, OpenOptions, SaveStatus, SettingsFiles, SettingsStore};
 
 #[test]
 fn comments_unknown_keys_and_order_survive_a_save() {
@@ -174,12 +174,13 @@ fn a_loaded_change_is_not_saved_over_another_instances_edit() {
 /// Options for a `Prefs` store in `dir`, importing `legacy.txt` (its text is the language) when there is no
 /// `config.toml`.
 fn read_options(dir: &Path) -> OpenOptions<Prefs> {
-    fn parse(bytes: &[u8]) -> Result<(Prefs, Vec<craft_settings::SectionError>), String> {
+    fn parse(files: &[crate::migrate::LegacyInput<'_>]) -> Result<(Prefs, Vec<crate::SectionError>), String> {
+        let [Ok(Some(bytes)), Ok(None)] = files else { return Err("expected a language file and an absent sibling".into()) };
         let mut prefs = Prefs::default();
         prefs.general.language = String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?;
         Ok((prefs, Vec::new()))
     }
-    let legacy = craft_settings::LegacyFile { path: dir.join("legacy.txt"), parse };
+    let legacy = crate::LegacyFile { paths: vec![dir.join("legacy.txt"), dir.join("legacy-missing.txt")], parse };
     OpenOptions::new(Location::Dir(dir.to_path_buf())).probe(empty_probe()).legacy(vec![legacy])
 }
 
@@ -195,8 +196,11 @@ fn a_read_sees_what_a_store_wrote_and_touches_nothing_on_disk() {
 
     // With no config.toml the legacy file is imported in memory only.
     std::fs::write(tmp.path().join("legacy.txt"), "nl").unwrap();
-    let (prefs, _) = SettingsStore::<Prefs>::read(&read_options(tmp.path()));
+    let (prefs, report) = SettingsStore::<Prefs>::read(&read_options(tmp.path()));
     assert_eq!(prefs.general.language, "nl");
+    assert_eq!(report.source, crate::Source::Legacy(tmp.path().join("legacy.txt")));
+    assert!(report.section_errors.is_empty());
+    assert_eq!(std::fs::read_to_string(tmp.path().join("legacy.txt")).unwrap(), "nl", "the legacy source stays readable for rollback");
     assert!(!config_path(tmp.path()).exists(), "a read writes no config.toml");
 
     // What an opened store saved is what a read sees, ahead of the legacy file.
@@ -219,6 +223,116 @@ fn a_read_sees_what_a_store_wrote_and_touches_nothing_on_disk() {
     assert!(!moved, "nothing is moved aside");
 }
 
+#[test]
+fn a_failed_or_rejected_legacy_read_keeps_its_slot_and_reports_without_an_import() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Ordered slots preserve a valid sibling even when the first section is absent or damaged.
+    fn sections(inputs: &[crate::migrate::LegacyInput<'_>]) -> Result<(Prefs, Vec<crate::SectionError>), String> {
+        let mut prefs = Prefs::default();
+        let mut errors = Vec::new();
+        for (index, input) in inputs.iter().enumerate() {
+            let result = match input {
+                Ok(Some(bytes)) => std::str::from_utf8(bytes).map(Some).map_err(|e| e.to_string()),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            };
+            match result {
+                Ok(Some(text)) if index == 1 => prefs.general.language = text.to_owned(),
+                Ok(_) => {}
+                Err(message) => errors.push(crate::SectionError { section: format!("section{index}"), message }),
+            }
+        }
+        Ok((prefs, errors))
+    }
+    let sibling = tmp.path().join("preferences.raw");
+    std::fs::write(&sibling, "fr").unwrap();
+    for first in [tmp.path().join("absent.raw"), tmp.path().join("invalid.raw"), tmp.path().to_path_buf()] {
+        if first.ends_with("invalid.raw") {
+            std::fs::write(&first, [0xff]).unwrap();
+        }
+        for open in [false, true] {
+            let legacy = crate::LegacyFile { paths: vec![first.clone(), sibling.clone()], parse: sections };
+            let options = OpenOptions::new(Location::Dir(tmp.path().to_path_buf())).probe(empty_probe()).legacy(vec![legacy]);
+            let (prefs, report) = if open {
+                let (store, report) = SettingsStore::<Prefs>::open_with(options);
+                (store.get().clone(), report)
+            } else {
+                SettingsStore::<Prefs>::read(&options)
+            };
+            assert_eq!(prefs.general.language, "fr", "a bad sibling cannot discard the readable section");
+            assert_eq!(report.section_errors.is_empty(), first.ends_with("absent.raw"));
+            let source = if first.ends_with("invalid.raw") { first.clone() } else { sibling.clone() };
+            assert_eq!(report.source, crate::Source::Legacy(source), "the first raw read names the import");
+        }
+    }
+
+    let memory = Arc::new(MemoryFiles::new());
+    memory.put_bytes("invalid.raw", [0xff]);
+    memory.put_bytes("preferences.raw", b"es".to_vec());
+    let options = OpenOptions::new(Location::Dir(PathBuf::from("/raw")))
+        .probe(empty_probe())
+        .files(memory.clone())
+        .legacy(vec![crate::LegacyFile { paths: vec!["invalid.raw".into(), "preferences.raw".into()], parse: sections }]);
+    let (prefs, report) = SettingsStore::<Prefs>::read(&options);
+    assert_eq!(prefs.general.language, "es");
+    assert!(!report.section_errors.is_empty(), "invalid UTF-8 reaches the section parser");
+    assert!(memory.read(Path::new("invalid.raw")).is_err(), "ordinary text reads still reject invalid UTF-8");
+
+    fn reject(_inputs: &[crate::migrate::LegacyInput<'_>]) -> Result<(Prefs, Vec<crate::SectionError>), String> {
+        Err("legacy format is unusable".into())
+    }
+    for open in [false, true] {
+        let options = OpenOptions::new(Location::Dir(PathBuf::from("/raw"))).probe(empty_probe()).files(memory.clone()).legacy(vec![
+            crate::LegacyFile { paths: vec!["invalid.raw".into()], parse: reject },
+            crate::LegacyFile { paths: vec!["absent.raw".into(), "preferences.raw".into()], parse: sections },
+        ]);
+        let (prefs, report) = if open {
+            let (store, report) = SettingsStore::<Prefs>::open_with(options);
+            (store.get().clone(), report)
+        } else {
+            SettingsStore::<Prefs>::read(&options)
+        };
+        assert_eq!(prefs.general.language, "es", "a rejected entry cannot stop later imports");
+        assert_eq!(report.source, crate::Source::Legacy(PathBuf::from("preferences.raw")));
+        assert!(!report.section_errors.is_empty(), "both loading paths retain diagnostics from rejected entries");
+    }
+
+    for open in [false, true] {
+        for parse in [sections as crate::migrate::ParseLegacy<Prefs>, reject] {
+            let options = OpenOptions::new(Location::Dir(tmp.path().to_path_buf()))
+                .probe(empty_probe())
+                .legacy(vec![crate::LegacyFile { paths: vec![tmp.path().to_path_buf()], parse }]);
+            let (prefs, report) = if open {
+                let (store, report) = SettingsStore::<Prefs>::open_with(options);
+                (store.get().clone(), report)
+            } else {
+                SettingsStore::<Prefs>::read(&options)
+            };
+            assert_eq!(prefs, Prefs::default());
+            assert!(matches!(report.source, crate::Source::Defaults));
+            assert!(!report.section_errors.is_empty(), "a failed read is reported even when nothing imports");
+        }
+
+        let options = OpenOptions::new(Location::Dir(PathBuf::from("/raw")))
+            .probe(empty_probe())
+            .files(memory.clone())
+            .legacy(vec![crate::LegacyFile { paths: vec!["invalid.raw".into()], parse: reject }]);
+        let (prefs, report) = if open {
+            let (store, report) = SettingsStore::<Prefs>::open_with(options);
+            (store.get().clone(), report)
+        } else {
+            SettingsStore::<Prefs>::read(&options)
+        };
+        assert_eq!(prefs, Prefs::default());
+        assert!(matches!(report.source, crate::Source::Defaults));
+        assert!(
+            report.section_errors.iter().any(|error| error.message == "legacy format is unusable"),
+            "a rejected readable import is reported even when nothing imports"
+        );
+    }
+}
+
 /// A portable folder that is not writable: `read` loads the platform folder, as `open_with` does.
 #[cfg(unix)]
 #[test]
@@ -234,7 +348,7 @@ fn a_read_falls_back_to_the_platform_folder_like_an_open() {
     write_config(&portable, "schema_version = 2\n[general]\nlanguage = \"portable\"\n");
     write_config(&platform.join("testcraft"), "schema_version = 2\n[general]\nlanguage = \"platform\"\n");
     let options = || {
-        let probe = craft_settings::Probe { env: Box::new(|_| None), exe_dir: Some(exe.clone()), platform_config_dir: Some(platform.clone()) };
+        let probe = crate::Probe { env: Box::new(|_| None), exe_dir: Some(exe.clone()), platform_config_dir: Some(platform.clone()) };
         OpenOptions::<Prefs>::new(Location::Auto).probe(probe)
     };
     let (prefs, _) = SettingsStore::<Prefs>::read(&options());
@@ -289,9 +403,9 @@ impl Drop for Guard {
 }
 
 impl SettingsFiles for Recording {
-    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         self.record(Call::Read);
-        self.inner.read(path)
+        self.inner.read_bytes(path)
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {

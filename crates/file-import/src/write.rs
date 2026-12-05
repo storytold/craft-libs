@@ -36,6 +36,9 @@ pub struct OutputPath {
     pub data_kind: Option<String>,
     /// Close each open contour for formats that require closed cutting operations.
     pub close_open_contours: bool,
+    /// The colour the path is filled with in SVG and PDF output (even-odd, as drawn); `None`
+    /// leaves it unfilled. Cutter and DXF writers ignore it.
+    pub fill_rgb: Option<[u8; 3]>,
 }
 
 /// A placed raster picture: straight RGBA pixels, row by row from the top, and the box it
@@ -171,11 +174,15 @@ fn write_svg(scene: &OutputScene) -> Result<String, Error> {
                 .iter()
                 .map(|path| {
                     let color = path.color_rgb;
+                    let fill = path.fill_rgb.map_or_else(|| "none".to_string(), |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
                     let mut attributes = vec![
-                        craft_svg::write::Attribute::text("fill", "none"),
+                        craft_svg::write::Attribute::text("fill", fill),
                         craft_svg::write::Attribute::text("stroke", format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])),
                         craft_svg::write::Attribute::text("stroke-width", format_float(path.stroke_width_mm / view_scale)),
                     ];
+                    if path.fill_rgb.is_some() {
+                        attributes.push(craft_svg::write::Attribute::text("fill-rule", "evenodd"));
+                    }
                     if let Some(class) = &path.class {
                         attributes.push(craft_svg::write::Attribute::text("class", class.clone()));
                     }
@@ -211,15 +218,20 @@ fn write_pdf(scene: &OutputScene) -> Result<Vec<u8>, Error> {
         .enumerate()
         .filter(|(_, layer)| layer.visible)
         .flat_map(|(layer_index, _)| paths_by_layer[layer_index].iter().copied())
-        .map(|path| PdfPath { path: path.path.clone(), color_rgb: path.color_rgb, stroke_width_mm: Some(path.stroke_width_mm) })
+        // A filled path paints its fill, then its line over it.
+        .flat_map(|path| {
+            let fill = path.fill_rgb.map(|rgb| PdfPath { path: path.path.clone(), color_rgb: rgb, stroke_width_mm: None });
+            fill.into_iter().chain(std::iter::once(PdfPath {
+                path: path.path.clone(),
+                color_rgb: path.color_rgb,
+                stroke_width_mm: Some(path.stroke_width_mm),
+            }))
+        })
         .collect();
-    write_pdf_pages(&[PdfPage {
-        width_mm: scene.width_mm,
-        height_mm: scene.height_mm,
-        view_box: scene.view_box,
-        paths,
-        images: scene.images.clone(),
-    }])
+    write_pdf_pages_with_rule(
+        &[PdfPage { width_mm: scene.width_mm, height_mm: scene.height_mm, view_box: scene.view_box, paths, images: scene.images.clone() }],
+        craft_pdf::write::backend::paint::FillRule::EvenOdd,
+    )
 }
 
 /// Group the neutral paths once so writing does not rescan all paths for every layer.
@@ -235,6 +247,11 @@ fn paths_by_layer(scene: &OutputScene) -> Vec<Vec<&OutputPath>> {
 
 /// Encode a neutral list of laid-out pages with vector paths as PDF.
 pub fn write_pdf_pages(pages: &[PdfPage]) -> Result<Vec<u8>, Error> {
+    write_pdf_pages_with_rule(pages, craft_pdf::write::backend::paint::FillRule::NonZero)
+}
+
+// Scene fills are explicitly even-odd. Keep the existing standalone PDF page API's nonzero rule.
+fn write_pdf_pages_with_rule(pages: &[PdfPage], fill_rule: craft_pdf::write::backend::paint::FillRule) -> Result<Vec<u8>, Error> {
     use craft_pdf::write::{Metadata, Writer, backend};
     const PT_PER_MM: f64 = 72.0 / 25.4;
     craft_pdf::write::guard(|| {
@@ -352,7 +369,7 @@ pub fn write_pdf_pages(pages: &[PdfPage]) -> Result<Vec<u8>, Error> {
                         }
                         None => {
                             surface.set_stroke(None);
-                            surface.set_fill(Some(backend::paint::Fill { paint: color.into(), ..Default::default() }));
+                            surface.set_fill(Some(backend::paint::Fill { paint: color.into(), rule: fill_rule, ..Default::default() }));
                         }
                     }
                     surface.draw_path(&path);
@@ -511,6 +528,77 @@ fn point_is_finite(point: Point) -> bool {
 
 fn format_float(value: f64) -> String {
     value.to_string()
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    fn scene(fill_rgb: Option<[u8; 3]>) -> OutputScene {
+        let mut square = BezPath::new();
+        square.move_to((10.0, 10.0));
+        square.line_to((30.0, 10.0));
+        square.line_to((30.0, 30.0));
+        square.line_to((10.0, 30.0));
+        square.close_path();
+        OutputScene {
+            width_mm: 50.0,
+            height_mm: 50.0,
+            view_box: [0.0, 0.0, 50.0, 50.0],
+            layers: vec![OutputLayer { name: "cut".into(), dxf_name: "CUT".into(), visible: true, dxf_color_index: 1, class: None, data_kind: None }],
+            paths: vec![OutputPath {
+                path: square,
+                layer: 0,
+                color_rgb: [255, 0, 0],
+                stroke_width_mm: 0.25,
+                class: None,
+                data_kind: None,
+                close_open_contours: false,
+                fill_rgb,
+            }],
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_filled_path_is_filled_in_svg_and_pdf() {
+        let svg = write_svg(&scene(Some([0x12, 0x34, 0x56]))).unwrap();
+        assert!(svg.contains("fill=\"#123456\""), "{svg}");
+        assert!(write_svg(&scene(None)).unwrap().contains("fill=\"none\""));
+        let filled = write_pdf(&scene(Some([0x12, 0x34, 0x56]))).unwrap();
+        let plain = write_pdf(&scene(None)).unwrap();
+        assert!(filled.len() > plain.len(), "a fill is drawn as well as the line");
+    }
+
+    #[test]
+    fn same_direction_nested_contours_preserve_the_hole() {
+        let mut scene = scene(Some([255, 0, 0]));
+        let path = &mut scene.paths[0].path;
+        path.move_to((15.0, 15.0));
+        path.line_to((25.0, 15.0));
+        path.line_to((25.0, 25.0));
+        path.line_to((15.0, 25.0));
+        path.close_path();
+        assert!(write_svg(&scene).unwrap().contains("fill-rule=\"evenodd\""));
+        let sample = |pdf: &[u8], x_mm: f64, y_mm: f64| {
+            let image = crate::render_pdf_page(pdf, 0, 72.0, crate::Limits::default()).unwrap();
+            let (x, y) = ((x_mm / 25.4 * 72.0) as u32, (y_mm / 25.4 * 72.0) as u32);
+            let i = ((y * image.width + x) * 4) as usize;
+            [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+        };
+        let pdf = write_pdf(&scene).unwrap();
+        assert_eq!(sample(&pdf, 12.0, 12.0), [255, 0, 0]);
+        assert_eq!(sample(&pdf, 20.0, 20.0), [255, 255, 255]);
+        let standalone = write_pdf_pages(&[PdfPage {
+            width_mm: scene.width_mm,
+            height_mm: scene.height_mm,
+            view_box: scene.view_box,
+            paths: vec![PdfPath { path: scene.paths[0].path.clone(), color_rgb: [255, 0, 0], stroke_width_mm: None }],
+            images: Vec::new(),
+        }])
+        .unwrap();
+        assert_eq!(sample(&standalone, 20.0, 20.0), [255, 0, 0], "standalone PDF API retains nonzero fill");
+    }
 }
 
 #[cfg(test)]
