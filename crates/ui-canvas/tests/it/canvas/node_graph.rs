@@ -10,6 +10,7 @@ use craft_ui::graph::{Node, NodeEvent, NodeGraph, NodeId, NodeKind, PortDirectio
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::runtime::env::with_env;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2};
@@ -499,5 +500,23 @@ fn a_key_that_leads_to_a_node_off_the_canvas_pans_the_canvas_to_it() {
     let port = fixture.by_label("C in").expect("the canvas built C once it led");
     assert!(CANVAS.contains(port.rect.center()), "C's input is on the canvas: {:?}", port.rect);
     let at = view.get().to_screen(Point::new(f64::from(nodes.borrow()[2].min.x), f64::from(nodes.borrow()[2].center().y)));
+    assert!(port.rect.center().distance(at) < 1.0, "C shows at its document point: {:?} vs {at:?}", port.rect.center());
+}
+
+/// A screen reader's Scroll Into View on a node off the canvas pans the canvas to it, as a key that leads to it does.
+#[trial]
+fn scroll_into_view_on_a_node_off_the_canvas_pans_the_canvas_to_it() {
+    let Movable { mut fixture, nodes, view, selection } = movable_graph();
+    // C picked, so the graph builds it, and reports its node, while it lies off the canvas.
+    *selection.borrow_mut() = Selection::single(NodeId::new(2));
+    fixture.settle();
+    let off = fixture.by_label("C in").expect("C is built while it is picked");
+    assert!(!CANVAS.contains(off.rect.center()), "C starts off the canvas: {:?}", off.rect);
+    let card = fixture.by_label("C").expect("C's card");
+    fixture.access(AccessActionKind::ScrollIntoView, &card).settle();
+    let port = fixture.by_label("C in").expect("C is built");
+    assert!(CANVAS.contains(port.rect.center()), "C's input is on the canvas: {:?}", port.rect);
+    let c = nodes.borrow()[2];
+    let at = view.get().to_screen(Point::new(f64::from(c.min.x), f64::from(c.center().y)));
     assert!(port.rect.center().distance(at) < 1.0, "C shows at its document point: {:?} vs {at:?}", port.rect.center());
 }
