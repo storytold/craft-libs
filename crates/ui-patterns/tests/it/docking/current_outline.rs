@@ -43,8 +43,8 @@ fn body_of(fixture: &Fixture, name: &str) -> Pos2 {
     Pos2::new(tab.center().x, tab.bottom() + 200.0)
 }
 
-/// The stroked open lines that run across the top of `name`'s group body, under its tab row and over its body point's
-/// column: the current group's mark (the group's frame is a rect that starts above its tabs).
+/// The lines that run across the top of `name`'s group body, under its tab row and over its body point's column, stroked
+/// or filled as a thin band: the current group's mark (the group's frame is a rect that starts above its tabs).
 fn body_outlines(fixture: &mut Fixture, name: &str) -> Vec<Rect> {
     let tab = fixture.by_label(name).expect("a group's tab").rect;
     let inside = body_of(fixture, name);
@@ -54,10 +54,24 @@ fn body_outlines(fixture: &mut Fixture, name: &str) -> Vec<Rect> {
         .filter_map(|(_, shape)| match shape {
             egui::Shape::Path(path) if !path.closed && path.stroke.width > 0.0 => Some(Rect::from_points(&path.points)),
             egui::Shape::LineSegment { points, stroke } if stroke.width > 0.0 => Some(Rect::from_points(&points)),
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.height() > 0.0 && rect.rect.height() <= 2.0 => Some(rect.rect),
             _ => None,
         })
         .filter(|line| line.top() >= tab.bottom() - 1.0 && line.top() < inside.y && line.x_range().contains(inside.x))
         .collect()
+}
+
+/// The current group's rule covers whole pixel rows, as an inside stroke does, so it shows at its full ink: a line on
+/// the body's edge would split over the two rows the edge runs between, each at half strength.
+#[trial]
+fn the_current_groups_rule_covers_whole_pixel_rows() {
+    let (mut fixture, _) = two_groups(DockConfig::default().current_outline(true));
+    let a = body_of(&fixture, "Panel 0");
+    fixture.click_at(a).idle(2);
+    let marks = body_outlines(&mut fixture, "Panel 0");
+    let mark = marks.first().copied().expect("the pressed group is marked");
+    let whole = |y: f32| (y - y.round()).abs() < 0.01;
+    assert!(mark.height() > 0.0 && whole(mark.top()) && whole(mark.bottom()), "the rule fills whole rows: {mark:?}");
 }
 
 /// With the option, the group the user pressed last is outlined and the outline follows the next press; a host that

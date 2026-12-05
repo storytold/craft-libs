@@ -31,6 +31,45 @@ fn a_scope_with_no_data_shows_its_cell_text_and_an_empty_list_shows_no_scopes() 
     assert!(no_scopes.by_label(words.no_scopes.as_str()).is_some());
 }
 
+/// Scopes with nothing to scope (no sequence) say so once, centred in their area, with no cell, caption or per-cell
+/// no-data line, where the same scopes without a status letter each empty cell.
+#[trial]
+fn scopes_with_a_status_show_one_centred_line_in_place_of_their_cells() {
+    let words = ScopeWords::default();
+    let run = |status: Option<&'static str>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let frame = VideoScopeFrame::new(LevelScale::percent((0.0, 1.0), LevelCodes::None));
+            with_env(
+                ui,
+                |env| {
+                    env.values.set(ScopeCells::Plot);
+                },
+                |ui| {
+                    let scopes = VideoScopes::new("Scopes", &[VideoScope::Parade, VideoScope::VectorscopeYuv], &frame);
+                    match status {
+                        Some(status) => scopes.status(status),
+                        None => scopes,
+                    }
+                    .show(ui)
+                },
+            );
+        });
+        fixture.room(egui::vec2(400.0, 300.0)).settle();
+        let area = fixture.by_label("Scopes").expect("scopes").rect;
+        let texts: Vec<(String, Rect)> = fixture.texts().iter().map(|run| (run.text.clone(), run.rect)).collect();
+        (area, texts)
+    };
+    let (_, cells) = run(None);
+    assert!(cells.iter().filter(|(text, _)| text == words.no_data.as_str()).count() >= 2, "each empty cell says so: {cells:?}");
+    let (area, texts) = run(Some("(no sequence)"));
+    let lines: Vec<&(String, Rect)> = texts.iter().filter(|(text, _)| !text.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "one line and nothing else: {texts:?}");
+    let (text, rect) = lines[0];
+    assert_eq!(text, "(no sequence)");
+    let middle = Rect::from_center_size(area.center(), area.size() / 3.0);
+    assert!(middle.contains(rect.center()), "the line stands in the area's middle: {rect:?} in {area:?}");
+}
+
 #[trial]
 fn a_level_plot_maps_its_range_and_is_named_by_its_kind() {
     let words = ScopeWords::default();
@@ -255,6 +294,37 @@ fn the_degrees_graticule_ticks_its_ring_and_writes_its_letters_without_dots() {
     assert!(lines > spokes, "degree ticks and axes outnumber the spokes: {lines} against {spokes}");
     assert!(spoke_dots > 0 && dots == 0, "no spoke dots ({dots}) where the rings' spokes end in them ({spoke_dots})");
     assert!(letters >= 6, "the hues are lettered: {letters}");
+}
+
+/// The hue letters are words: an app that names its hues otherwise (a video editor's "Yl", "Mg", "Cy") overlays them
+/// and the plot writes its words in place of the default letters.
+#[trial]
+fn the_hue_letters_are_the_words_an_app_overlays() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::runtime::env::WordsOverride;
+    let mut fixture = Fixture::new(|ui| {
+        let counts = [0; 16];
+        let frame = VectorscopeFrame::new(&counts, 4, 4, None);
+        let rows = WordRows::new()
+            .row(Word::keyed("scopes.hueYellow", "Y"), "Yl")
+            .row(Word::keyed("scopes.hueCyan", "C"), "Cy")
+            .row(Word::keyed("scopes.hueMagenta", "M"), "Mg");
+        with_env(
+            ui,
+            |env| {
+                env.values.set(VectorscopeGraticule::Degrees);
+                env.words = Some(WordsOverride::Overlay(rows));
+            },
+            |ui| VectorscopePlot::new("Vectorscope", &frame).show(ui),
+        );
+    });
+    fixture.room(egui::vec2(300.0, 300.0)).settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    for overlaid in ["Yl", "Cy", "Mg"] {
+        assert!(texts.iter().any(|text| text == overlaid), "{overlaid} is written: {texts:?}");
+    }
+    assert!(!texts.iter().any(|text| ["Y", "C", "M"].contains(&text.as_str())), "the default letters give way: {texts:?}");
+    assert!(texts.iter().any(|text| text == "R"), "the words not overlaid keep their default: {texts:?}");
 }
 
 /// A target's box takes its hue, as production's colour-bar boxes do; with targets the boxes mark the hues, so the

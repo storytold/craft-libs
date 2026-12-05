@@ -67,6 +67,13 @@ craft_ui::words! {
         vectorscope_yuv: "scopes.vectorscopeYuv" = "Vectorscope YUV";
         /// The HLS vectorscope cell.
         vectorscope_hls: "scopes.vectorscopeHls" = "Vectorscope HLS";
+        /// The vectorscope's hue letters, red first and then round the wheel (yellow, green, cyan, blue, magenta).
+        hue_red: "scopes.hueRed" = "R";
+        hue_yellow: "scopes.hueYellow" = "Y";
+        hue_green: "scopes.hueGreen" = "G";
+        hue_cyan: "scopes.hueCyan" = "C";
+        hue_blue: "scopes.hueBlue" = "B";
+        hue_magenta: "scopes.hueMagenta" = "M";
         /// The vectorscope's value text.
         vectorscope_value: template "scopes.vectorscopeValue" = "Peak saturation {saturation} %, mean hue {hue} degrees";
         /// The hover badge, RGB form: `{r}`, `{g}`, `{b}` in 0..=255, no decimals.

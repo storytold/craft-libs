@@ -723,10 +723,13 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
         if self.current && !self.minimized {
             let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + cx.style.header), cx.rect.max);
-            // A rule across the body's top edge, under the tab row, as production marked its focused panel.
+            // A rule across the body's top edge, under the tab row, as production marked its focused panel: a band just
+            // inside the edge, so it covers whole pixel rows and keeps its full ink, as an inside stroke does (a path on
+            // the edge would split it over the two rows the edge runs between, each at half strength).
             if body.is_positive() {
-                let rule = PaintShape::Path(vec![body.left_top(), body.right_top()]);
-                ui.draw().stroke(&rule, StrokeWidth::Thin, cx.style.current);
+                let draw = ui.draw();
+                let band = Rect::from_min_max(body.left_top(), Pos2::new(body.right(), body.top() + draw.width(StrokeWidth::Thin)));
+                draw.fill(&PaintShape::Rect(band, egui::CornerRadius::ZERO), cx.style.current);
             }
         }
     }

@@ -1342,6 +1342,26 @@ fn a_framed_groups_rows_stand_inside_its_frame_and_the_rows_after_its_end_do_not
     assert!(after.left() < inside.left(), "a row after the group's end stands outside the frame");
 }
 
+// A framed group lays its rows out as a group box: its captions share a column of their own, so a short caption in the
+// frame starts at the frame's edge with the frame's other rows, not at the column of a longer caption outside it.
+#[trial]
+fn a_framed_groups_captions_start_at_its_edge_not_at_the_forms_label_column() {
+    let params = vec![
+        Param::framed("Point"),
+        Param::new("inside", "Inside", ParamKind::bool(false)),
+        Param::new("offset", "Offset", ParamKind::int(Some(-10), Some(10), 0)),
+        Param::section_end("end"),
+        Param::new("track", "A much longer reference caption", ParamKind::text("")),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|text| text.text.starts_with(name)).map(|text| text.rect).expect(name);
+    let (inside, offset, track) = (text("Inside"), text("Offset"), text("A much longer"));
+    assert!(offset.left() <= inside.left() + 1.0, "the caption starts at the frame's edge with the check box row: {offset:?}, {inside:?}");
+    assert!(offset.left() < track.right() - offset.width(), "the caption does not stand in the form's wider column: {offset:?}, {track:?}");
+}
+
 /// A dialog with one colour row.
 fn tinted(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new("tint", "Tint", vec![Param::new("tint", "Tint", ParamKind::color(None))]).values(Bind::bound(fields))

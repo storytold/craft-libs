@@ -162,16 +162,12 @@ impl Component for SlipMonitor<'_> {
         Vec2::new(cx.room.unwrap_or(0.0), 0.0)
     }
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (slots, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
+        let (slots, plate, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
         let words = cx.words::<SlipWords>();
         let key = cx.resolved.automation_key.map(str::to_owned);
-        // The slip shows as one composite picture: the four frames and their timecodes on a black plate across the
-        // monitor, a line clear above and below them, as an editor's slip overlay stands in the monitor's picture.
-        let pictures = slots.iter().fold(Rect::NOTHING, |all, slot| all.union(*slot));
-        if pictures.is_positive() {
-            let room = cx.rect.shrink(cx.style.inset);
-            let plate = Rect::from_min_max(pos2(room.left(), pictures.top() - cx.style.line), pos2(room.right(), pictures.bottom() + cx.style.line))
-                .intersect(room);
+        // The slip shows as one composite picture: the four frames and their timecodes on a black plate the shape of the
+        // monitor's picture, as an editor's slip overlay stands in it.
+        if plate.is_positive() {
             super::preview::fill_letterbox(ui, plate);
         }
         for (i, frame) in self.frames.iter().enumerate() {
@@ -240,7 +236,7 @@ impl Component for SlipMonitor<'_> {
         ui.draw().text(right, &TextRun::new(offset.as_str()).role(TypeRole::Heading).color(color).align(HAlign::End).elide());
     }
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        let (slots, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
+        let (slots, _, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
         let words = cx.words::<SlipWords>();
         let captions = self
             .frames
@@ -270,16 +266,23 @@ impl Component for SlipMonitor<'_> {
 }
 
 impl SlipMonitor<'_> {
-    fn rects(&self, rect: Rect, line: f32) -> ([Rect; 4], Rect) {
+    /// The four pictures, the plate they stand on and the offset bar in `rect`. The plate is a frame's shape, as large as
+    /// the room over a line for the bar allows and centred in it: the monitor's picture, which the four frames stand in,
+    /// centred, so a band of the plate shows above and below them. The bar is a line across the plate's width, centred
+    /// in the room under the plate.
+    fn rects(&self, rect: Rect, line: f32) -> ([Rect; 4], Rect, Rect) {
         let aspect = self
             .frames
             .iter()
             .filter_map(|f| f.frame.map(|(_, s)| s))
             .find(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)
             .map_or(16.0 / 9.0, |s| s.x / s.y);
-        let bar = Rect::from_min_max(pos2(rect.left(), (rect.bottom() - line).max(rect.top())), rect.max);
-        let canvas = Rect::from_min_max(rect.min, pos2(rect.right(), bar.top()));
-        (layout(canvas, aspect), bar)
+        let room = Rect::from_min_max(rect.min, pos2(rect.right(), (rect.bottom() - line).max(rect.top())));
+        let width = room.width().min(room.height() * aspect).max(0.0);
+        let plate = Rect::from_center_size(room.center(), vec2(width, width / aspect));
+        let under = ((plate.bottom() + rect.bottom()) / 2.0).max(plate.bottom() + line / 2.0);
+        let bar = Rect::from_min_max(pos2(plate.left(), under - line / 2.0), pos2(plate.right(), under + line / 2.0));
+        (layout(plate, aspect), plate, bar)
     }
     fn time_rect(&self, slot: Rect, line: f32) -> Rect {
         Rect::from_min_max(pos2(slot.left(), (slot.bottom() - line).max(slot.top())), slot.max)

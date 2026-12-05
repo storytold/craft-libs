@@ -323,7 +323,9 @@ impl Component for VectorscopePlot<'_> {
                 });
             }
         }
-        for (index, letter) in ["R", "Y", "G", "C", "B", "M"].into_iter().enumerate() {
+        let words = cx.words::<ScopeWords>();
+        let letters = [&words.hue_red, &words.hue_yellow, &words.hue_green, &words.hue_cyan, &words.hue_blue, &words.hue_magenta];
+        for (index, letter) in letters.into_iter().map(|word| word.as_str()).enumerate() {
             let hue = index as f32 / 6.0;
             let color = scope_hue(hue, 1.0, style.level);
             if degrees {
