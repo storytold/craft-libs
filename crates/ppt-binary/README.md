@@ -22,27 +22,41 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
 - Main masters become masters, with their colour scheme, fonts, text styles, background and
   decorative shapes. Title masters become layouts of their main master.
 - Slides keep their shapes (preset and freeform geometry, groups, rotation and flips), fills,
-  lines, shadows, pictures (PNG, JPEG, DIB, TIFF, EMF and WMF), tables (with merged cells, borders
-  and row heights), and text with the master's styles resolved into it, along with
-  fields, numbering, headers and footers, notes, hidden slides, and their transitions
-  (PowerPoint 97's effects, speed, sound, advancing on a click or after a time), and PowerPoint 97
-  animations (each effect as the nearest entrance effect, in build order, on a click or after the
-  previous one, by paragraph, word or letter, with dimming or hiding afterwards).
+  lines, shadows, pictures (PNG, JPEG, DIB, TIFF, EMF and WMF), tables (with merged cells, borders,
+  diagonals and row heights), and text with the master's styles resolved into it, along with
+  fields, numbering, headers and footers (kept off title slides when the document says so), notes
+  and the notes master, comments, hidden slides, and their transitions (PowerPoint 97's effects,
+  speed, advancing on a click or after a time; a plain cut reads as no transition, which looks
+  the same), and animations: the PowerPoint 2002 timeline when the slide has one with an effect
+  in it (entrance, emphasis, exit, motion path and media effects with their timing, triggers and
+  paragraph builds, read as a `.pptx` slide's timing is), else the PowerPoint 97 builds (each
+  effect as the nearest entrance effect, in build order, on a click or after the previous one, by
+  paragraph to the level the build names, word or letter, following the master's placeholder
+  where the build says so, with dimming or hiding afterwards). The presentation keeps its first
+  slide number, its slide show settings (looping, kiosk mode, pen colour, slide range, timings and
+  narration) and its custom shows.
 - `export(&presentation)` writes a `.ppt` file, and `export_report` also names what the file
   couldn't keep (once each): transitions with no PowerPoint 97 effect, transition sounds that
-  aren't embedded WAV or AIFF, lengths other than the three speeds', animations, turned or flipped tables (written upright),
-  table styles, charts, audio and video, ink, links and click actions, freeform geometry (written
-  as its box), preset shapes with no PowerPoint 97 shape type (written as rectangles), adjustments
-  of presets other than a rounded rectangle, shapes on layouts, picture bullets, embedded objects
-  and 3-D models (kept as their picture), shapes with no position, pictures in formats the file
-  can't hold (GIF, WebP, SVG) or past the 4,095 a file can hold, and page sizes outside 1 to 56
-  inches. The file is written as one edit: masters with their colour scheme, text styles,
-  background and shapes; slides with their shapes, groups, rotation, flips and hidden flags, fills
-  (solid, gradients of any number of colours, picture), lines, shadows, pictures (PNG, JPEG, TIFF,
-  BMP, EMF and WMF), tables (cells and borders as a table group), placeholders, their layout's
-  background and colour map, and text with its formatting and numbering written out; the
-  document's header and footer settings, notes pages, hidden slides and transitions with their sounds. A deck of
-  more than 4,094 slides, masters and notes pages together, or a file past 2 GB, is refused
+  aren't embedded WAV or AIFF, lengths other than the three speeds', waits before advancing past a day, animations, turned or
+  flipped tables (written upright), table styles, table rows and columns under half a point
+  (written half a point wide), table cells past the cell limit, charts, audio and video, ink,
+  links and click actions, freeform geometry (written as its box), preset shapes with no
+  PowerPoint 97 shape type (written as rectangles, named), adjustments of presets other than a
+  rounded rectangle, crops of picture fills, shapes on layouts, picture bullets, embedded objects
+  and 3-D models (kept as their picture when they have a preview or poster, reported when they
+  don't), shapes with no position, pictures in formats the file can't hold (GIF, WebP, SVG) or past
+  the 4,095 a file can hold, page sizes outside 1 to 56 inches, first slide numbers past 9,999,
+  comment replies (written as comments of their own), resolved states and shape anchors of
+  comments, the laser pointer colour and media controls of the slide show, sections, the handout
+  master, embedded fonts and document properties. The file is written as one edit: masters with
+  their colour scheme, text styles, background and shapes; slides with their shapes, groups,
+  rotation, flips and hidden flags, fills (solid, gradients of any number of colours, picture),
+  lines, shadows, pictures (PNG, JPEG, TIFF, BMP, EMF and WMF), tables (cells, borders and
+  diagonals as a table group), placeholders, their layout's background and colour map, comments,
+  and text with its formatting and numbering written out; the document's header and footer
+  settings, notes pages and the notes master, hidden slides, transitions, the first slide number,
+  slide show settings and custom shows. A deck of more than 4,094 slides, masters and notes pages
+  together, counting the notes master when there are notes, or a file past 2 GB, is refused
   (`WriteError::TooLarge`). `writable_transition(kind, option)` and `writable_preset(name)` tell
   an app beforehand whether a transition or a preset shape will be kept.
 - Damaged files read as far as they can: a broken edit chain falls back to a scan of the edits,

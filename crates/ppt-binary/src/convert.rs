@@ -103,6 +103,12 @@ struct Ctx<'a> {
     anims: Vec<(i16, craft_pptx::Animation, u8)>,
     /// Master placeholders' PowerPoint 97 build types (`None`: not built), by master and kind.
     master_builds: HashMap<(u32, u8), Option<u8>>,
+    /// The current slide's shapes by their id in the file.
+    spids: HashMap<u32, ShapeId>,
+    /// File shape ids the current slide's PowerPoint 2002 timeline animates.
+    targets: HashSet<u32>,
+    /// Shapes met so far that an animation targets.
+    animated: usize,
 }
 
 /// A page side in master units as points, else `fallback` when it is missing or out of range.
@@ -133,6 +139,9 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
         notes_styles: None,
         anims: Vec::new(),
         master_builds: HashMap::new(),
+        spids: HashMap::new(),
+        targets: HashSet::new(),
+        animated: 0,
         text_items: std::cell::Cell::new(0),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -506,17 +515,23 @@ impl<'a> Ctx<'a> {
         };
         let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
         self.anims.clear();
+        self.spids.clear();
+        self.targets = crate::anim10::targets(&s.rec);
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // In the slide's build order; those following the master's order come last.
         let mut anims = std::mem::take(&mut self.anims);
         anims.sort_by_key(|(order, ..)| (*order < 0, *order.max(&0)));
-        let animations: Vec<craft_pptx::Animation> = anims
+        let anims: Vec<craft_pptx::Animation> = anims
             .into_iter()
             .flat_map(|(_, a, depth)| {
                 let text = (depth > 1).then(|| find_shape(&shapes, a.shape)).flatten().and_then(|sh| sh.text.as_ref());
                 text.and_then(|t| crate::anim97::split_levels(&a, depth, t)).unwrap_or_else(|| vec![a])
             })
             .collect();
+        // PowerPoint 2002's time nodes supersede the PowerPoint 97 build settings, unless they are
+        // empty (other programs write an empty tree beside the builds).
+        let spids = std::mem::take(&mut self.spids);
+        let animations = crate::anim10::read(&s.rec, &shapes, &|f| spids.get(&f).copied()).filter(|a| !a.is_empty()).unwrap_or(anims);
         // The slide's own headers and footers, else the document's for every slide but title
         // slides when the document skips those.
         let skip = atom.geom == 0 && self.p.header_footer.hide_on_title;
@@ -694,22 +709,28 @@ impl<'a> Ctx<'a> {
             hidden: props.flag(prop::GROUP_BOOLS, 1).unwrap_or(false),
             ..Default::default()
         };
+        if !scope.master {
+            self.spids.insert(raw.spid, s.id);
+        }
         if !scope.master
             && let Some(data) = raw.anim
             && let Some(a) = crate::anim97::read(data, s.id, &scope.scheme, self.master_build(raw, scope))
         {
             self.anims.push(a);
+            self.animated += 1;
+        } else if !scope.master && self.targets.contains(&raw.spid) {
+            self.animated += 1;
         }
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
             let inner = Map::into_group(&at, &raw.group_rect.unwrap_or(anchor));
-            let animated = self.anims.len();
+            let animated = self.animated;
             let children: Vec<Shape> = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
             // A table is a group PowerPoint marks as one: its cells and border lines become the table.
             // A table with animated cells stays a group, so the animations keep their shapes.
             let is_table =
-                raw.props.get(crate::table::TABLE_PROPERTIES).is_some_and(|f| f & crate::table::IS_TABLE != 0) && self.anims.len() == animated;
+                raw.props.get(crate::table::TABLE_PROPERTIES).is_some_and(|f| f & crate::table::IS_TABLE != 0) && self.animated == animated;
             let heights = raw.props.complex(crate::table::TABLE_ROW_PROPERTIES).map(|b| crate::table::row_heights(b, inner.sy));
             if is_table && let Some(t) = crate::table::from_shapes(&children, heights.as_deref()) {
                 s.kind = ShapeKind::Table(t);
