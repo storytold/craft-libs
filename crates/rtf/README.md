@@ -95,8 +95,9 @@ by Martin Ball and the MailCraft contributors.
 `craft_rtf::doc` reads RTF into the word model (`craft_wordmodel::Document`) and writes it
 back, through the text formats' flow (`craft_flow`): styles, lists, fields, bookmarks,
 pictures (PNG, JPEG, metafiles; other formats re-encoded as PNG within a bounded decode),
-tables, notes, comments, tracked changes, sections, headers and footers. It is WordCraft's RTF
-reader and writer, on this crate's code pages, dates and escaping.
+tables, notes, comments, tracked changes, sections, headers and footers, and text languages
+(runs and the document's defaults; read, not written). It is WordCraft's RTF reader and
+writer, on this crate's code pages, dates and escaping.
 
 - `doc::import(bytes) -> Result<Document, String>`, `doc::parse(bytes) -> Result<Flow, String>`
 - `doc::export(&Document) -> String`
