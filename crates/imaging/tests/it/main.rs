@@ -7,6 +7,7 @@ pub(crate) mod blur_pins;
 pub(crate) mod brightness_contrast_clip_sdr;
 pub(crate) mod brightness_contrast_limits;
 pub(crate) mod channels_delete;
+pub(crate) mod channels_load_cursor;
 pub(crate) mod channels_memo;
 pub(crate) mod color_range;
 pub(crate) mod contour_field;
