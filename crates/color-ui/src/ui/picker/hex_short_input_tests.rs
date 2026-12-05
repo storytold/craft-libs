@@ -40,6 +40,21 @@ fn seven_digits_then_enter_keep_the_dialog_open_with_the_alert_and_the_next_ente
     assert_eq!(rig.answered().as_deref(), Some("#ffffff"));
 }
 
+/// With no colour yet OK is off, so Enter dismisses the dialog; the Enter that inserts the closest value still keeps it
+/// open for the alert, and the next Enter confirms.
+#[trial]
+fn seven_digits_then_enter_without_a_colour_keep_the_dialog_open_with_the_alert() {
+    let mut rig = Rig::open_without_color();
+    rig.type_enter(HEX, "1234567");
+    assert!(rig.is_open(), "the Enter that inserted the closest value does not dismiss the dialog");
+    assert_eq!(rig.answered(), None);
+    assert_eq!(rig.color(), "#ffffff");
+    assert!(rig.take_alert().is_some(), "the dialog holds the alert for the host");
+    rig.enter();
+    assert!(!rig.is_open(), "the next Enter confirms");
+    assert_eq!(rig.answered().as_deref(), Some("#ffffff"));
+}
+
 /// In range, Enter commits the digits and confirms at once.
 #[trial]
 fn six_digits_then_enter_answer_at_once() {

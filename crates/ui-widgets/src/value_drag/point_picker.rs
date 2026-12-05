@@ -444,11 +444,13 @@ impl Component for PointPicker<'_> {
         }
         if self.mark_at_pointer {
             let (value, running, appeared) = (cx.value().map(|value| (*value, self.mark_context)), cx.gesture().is_some(), cx.appeared());
+            // A cancelled drag puts the value back; the point it rejected is not the pointer's pick.
+            let cancelled = matches!(cx.gesture(), Some(GesturePhase::Cancel));
             let mark = cx.memory::<PointerMark>();
-            if appeared {
+            if appeared || cancelled {
                 *mark = PointerMark::default();
             }
-            if picked.is_some() {
+            if picked.is_some() && !cancelled {
                 *mark = PointerMark { point: picked, value: None };
             } else if mark.point.is_some() {
                 // The first value after the pick is the host's answer to it; any later change forgets the point.

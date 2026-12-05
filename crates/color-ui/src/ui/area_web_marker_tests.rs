@@ -15,12 +15,18 @@ struct Picker {
     fixture: Fixture,
     color: Rc<Cell<PickedColor>>,
     visible: Rc<Cell<bool>>,
+    mode: Rc<Cell<AreaMode>>,
 }
 
 fn picker(web: bool, mode: AreaMode) -> Picker {
-    let color = Rc::new(Cell::new(PickedColor::rgb(Srgba::rgb(0.2, 0.4, 0.6))));
+    picker_on(Srgba::rgb(0.2, 0.4, 0.6), web, mode)
+}
+
+fn picker_on(start: Srgba, web: bool, mode: AreaMode) -> Picker {
+    let color = Rc::new(Cell::new(PickedColor::rgb(start)));
     let visible = Rc::new(Cell::new(true));
-    let (shown, open) = (Rc::clone(&color), Rc::clone(&visible));
+    let mode = Rc::new(Cell::new(mode));
+    let (shown, open, shown_mode) = (Rc::clone(&color), Rc::clone(&visible), Rc::clone(&mode));
     let mut fixture = Fixture::new(move |ui| {
         if !open.get() {
             return;
@@ -30,13 +36,13 @@ fn picker(web: bool, mode: AreaMode) -> Picker {
         let _ = ColorPicker::new("Color", Bind::bound(&mut color))
             .layout(ColorPickerLayout::Full)
             .models(models)
-            .mode(Bind::given(mode))
+            .mode(Bind::given(shown_mode.get()))
             .web_colors(Bind::given(web))
             .show(ui);
         shown.set(color);
     });
     fixture.room(vec2(900.0, 700.0)).settle();
-    Picker { fixture, color, visible }
+    Picker { fixture, color, visible, mode }
 }
 
 fn area(fixture: &Fixture, mode: AreaMode) -> Rect {
@@ -114,7 +120,7 @@ fn web_only_click_and_drag_mark_the_pointer_while_the_color_snaps() {
 
 #[trial]
 fn web_only_marker_returns_to_the_color_after_a_key_step_or_reopening() {
-    let Picker { mut fixture, color, visible } = picker(true, AreaMode::Hue);
+    let Picker { mut fixture, color, visible, .. } = picker(true, AreaMode::Hue);
     let area = area(&fixture, AreaMode::Hue);
     let at = point(area, OFF_CELL.0, OFF_CELL.1);
     click(&mut fixture, at);
@@ -163,4 +169,21 @@ fn web_only_marker_returns_to_the_color_after_a_strip_change() {
     assert_ne!(stripped.r, clicked.r, "the strip changes red");
     assert_eq!((stripped.g, stripped.b), (clicked.g, clicked.b), "the field's channels stay");
     assert!(ring(&mut fixture, area).distance(at) > 1.0, "a colour changed outside the field is marked where it is");
+}
+
+/// Red and Green mode put blue across and the other two channels down, so on a grey a click's point is the same pair
+/// of values in both; the mark still belongs to the mode it was made in.
+#[trial]
+fn web_only_marker_returns_to_the_color_after_a_mode_change() {
+    let Picker { mut fixture, color, mode, .. } = picker_on(Srgba::from_hex("#666666").expect("a grey"), true, AreaMode::Red);
+    let area = area(&fixture, AreaMode::Red);
+    // Inside the grey's web cell (0.4 on every channel) but off its point.
+    let at = point(area, 0.43, 0.57);
+    click(&mut fixture, at);
+    assert_eq!(color.get().color.to_hex(), "#666666", "the click keeps the grey");
+    assert!(ring(&mut fixture, area).distance(at) <= 0.5);
+    mode.set(AreaMode::Green);
+    fixture.settle();
+    let area = self::area(&fixture, AreaMode::Green);
+    assert!(ring(&mut fixture, area).distance(at) > 1.0, "the other mode marks the colour, not the click");
 }

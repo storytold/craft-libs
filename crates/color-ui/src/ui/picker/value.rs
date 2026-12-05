@@ -121,13 +121,13 @@ impl PickedColor {
     }
 
     /// [`Self::with_channel`] with the model's other channels as their fields show them, rounded to each channel's
-    /// decimals: what the person sees is what is kept.
+    /// decimals the way the field formats them (exact halves to even): what the person sees is what is kept.
     pub(super) fn with_channel_as_shown(&self, model: &dyn ColorModel, channel: usize, value: f64, rules: &Rules<'_>) -> PickedColor {
         let mut values = self.values_in(model);
         for (i, (v, rule)) in values.values.iter_mut().zip(model.channels().iter().map(|ch| ChannelRule::in_model(model, ch))).enumerate() {
             if i != channel {
-                let scale = 10f64.powi(i32::from(rule.decimals));
-                *v = ((f64::from(*v) * scale).round() / scale) as f32;
+                let shown = format!("{:.*}", usize::from(rule.decimals), f64::from(*v));
+                *v = shown.parse::<f64>().map_or(*v, |n| n as f32);
             }
         }
         if model.channel_precision() == ChannelPrecision::Float32 && !value.is_finite() {
@@ -166,6 +166,17 @@ impl PickedColor {
         }
         let color = Srgba::from(rgba);
         self.with_color(if rules.exact_rgb.is_some() { color.with_alpha(self.color.a) } else { color }, rules)
+    }
+
+    /// The hex field's commit of typed digits whose draft already applied: the typed colour through the rules, once.
+    /// The draft stays, with its values, while that is the colour it already shows (as a hex value, or exactly with
+    /// exact RGB), so a host constraint that is not idempotent does not apply twice; otherwise the typed colour commits,
+    /// snapped by Only Web Colors, and with exact RGB at the typed 8-bit value and the current alpha.
+    pub(super) fn with_typed_hex(&self, rgba: Rgba, rules: &Rules<'_>) -> PickedColor {
+        let typed = Srgba::from(rgba);
+        let committed = self.with_color(if rules.exact_rgb.is_some() { typed.with_alpha(self.color.a) } else { typed }, rules);
+        let same = if rules.exact_rgb.is_some() { committed.color == self.color } else { committed.color.to_rgba() == self.color.to_rgba() };
+        if same { *self } else { committed }
     }
 
     /// The alpha in percent.
@@ -276,5 +287,33 @@ pub(crate) mod exact_review_tests {
         let constrained = picked.with_alpha(50.0, &Rules { constrain: Some(ColorConstraint::new(|c| c.with_alpha(0.25))), ..rules });
         assert_eq!(constrained.model, picked.model, "alpha-only constraints do not invalidate RGB metadata");
         assert_eq!(constrained.color.a, 0.25);
+    }
+    #[trial]
+    fn a_typed_hex_commit_applies_the_rules_once_and_keeps_exact_rgb_digits() {
+        let twice = Rules { web: false, constrain: Some(ColorConstraint::new(|c| Srgba { r: c.r * 0.999, ..c })), exact_rgb: None };
+        let draft = PickedColor::rgb(Srgba::rgb(0.0, 0.0, 0.0)).with_hex(Srgba::rgb(1.0, 0.0, 0.0).to_rgba(), &twice);
+        let committed = draft.with_typed_hex(Srgba::rgb(1.0, 0.0, 0.0).to_rgba(), &twice);
+        assert_eq!(committed.color.to_hex(), draft.color.to_hex(), "the constraint applies once: the draft's ff0000 stays");
+        let web = Rules { web: true, constrain: None, exact_rgb: None };
+        let typed = Srgba::from_hex("#123456").expect("a colour");
+        let unsnapped = PickedColor::rgb(typed);
+        assert_eq!(unsnapped.with_typed_hex(typed.to_rgba(), &web).color.to_hex(), "#003366", "Only Web Colors snaps the commit");
+        let rgb = FloatRgbModel::raw();
+        let exact = Rules { web: false, constrain: None, exact_rgb: Some(&rgb) };
+        let float = PickedColor { color: Srgba::rgb(0.534, 0.0, 0.0).with_alpha(0.4), model: None };
+        let committed = float.with_typed_hex(float.color.to_rgba(), &exact);
+        assert_eq!(committed.color.to_rgb_array(), Srgba::from(float.color.to_rgba()).to_rgb_array(), "exact RGB commits the typed digits");
+        assert_eq!(committed.color.a, 0.4);
+    }
+
+    #[trial]
+    fn unedited_channels_round_as_their_fields_show_them() {
+        let values = ModelValues::new(HsbModel.id(), &[44.5, 50.0, 50.0]);
+        let picked = PickedColor { color: HsbModel.to_srgb(&values.values), model: Some(values) };
+        let rules = Rules { web: false, constrain: None, exact_rgb: None };
+        let hue = ChannelRule::in_model(&HsbModel, &HsbModel.channels()[0]);
+        let shown = format!("{:.*}", usize::from(hue.decimals), 44.5f64);
+        let edited = picked.with_channel_as_shown(&HsbModel, 2, 60.0, &rules);
+        assert_eq!(edited.values_in(&HsbModel).values[0].to_string(), shown, "the hue keeps the value its field shows");
     }
 }

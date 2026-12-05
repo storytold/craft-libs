@@ -209,7 +209,7 @@ impl<'a> ColorArea<'a> {
                 values.values[down] = settled(model, down, point[1] as f32);
                 quantized(model, &values, levels)
             };
-            picker = picker.same(move |from, to| color(from) == color(to)).mark_at_pointer(self.mark_at_pointer).mark_context(context(&base));
+            picker = picker.same(move |from, to| color(from) == color(to)).mark_at_pointer(self.mark_at_pointer).mark_context(context(mode, &base));
         }
         if field {
             picker
@@ -295,10 +295,13 @@ struct Shading {
     light: Stroke,
 }
 
-/// A hash of all of `values`, the area's channels and the others: the context its pointer mark is kept in.
-fn context(values: &ModelValues) -> u64 {
+/// A hash of `mode` and all of `values`, the area's channels and the others: the context its pointer mark is kept in.
+/// The mode is in it because two modes of one model can show the same point over the same values (a grey in Red and
+/// Green mode) while the point means other channels.
+fn context(mode: AreaMode, values: &ModelValues) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::hash::DefaultHasher::new();
+    mode.hash(&mut hasher);
     values.values.iter().for_each(|value| value.to_bits().hash(&mut hasher));
     hasher.finish()
 }

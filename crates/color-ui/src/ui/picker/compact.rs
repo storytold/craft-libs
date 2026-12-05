@@ -158,11 +158,9 @@ impl<'a> Body<'a> {
         // back moved and the field would drop the draft. The commit goes through Only Web Colors' snap as well, so a
         // typed 123456 commits as 003366.
         let typing = Rules { web: false, ..pass.rules.clone() };
-        got.adopt_typed(edit, pass.shown, &|v, mine| *mine = mine.with_hex(*v, &typing), &|v, mine| {
-            // The typed draft already shows unsnapped: its commit goes through the rules even when it is that colour.
-            // Either way the rules apply once, so a host constraint that is not idempotent does not apply twice.
-            *mine = if *v == mine.color.to_rgba() { mine.through(&pass.rules) } else { mine.with_hex(*v, &pass.rules) };
-        });
+        // The commit takes the typed digits through the rules once, so a host constraint that is not idempotent does
+        // not apply twice to the draft it already moved, and exact RGB commits the typed 8-bit value.
+        got.adopt_typed(edit, pass.shown, &|v, mine| *mine = mine.with_hex(*v, &typing), &|v, mine| *mine = mine.with_typed_hex(*v, &pass.rules));
     }
 
     /// The screen-pick button; its press is the output's `screen_pick`.

@@ -708,8 +708,8 @@ impl ColorPickerDialog {
         self
     }
 
-    /// A typed Lab channel keeps the other Lab channels as their fields show them, for a host whose document is Lab
-    /// ([`ColorPicker::lab_values_as_shown`]).
+    /// In the Full layout, a typed Lab channel keeps the other Lab channels as their fields show them, for a host whose
+    /// document is Lab ([`ColorPicker::lab_values_as_shown`]). The Compact layout does not use it.
     #[must_use]
     pub fn lab_values_as_shown(mut self) -> Self {
         self.lab_values_as_shown = true;
@@ -1219,6 +1219,12 @@ impl StackDialog for ColorPickerDialog {
         }
         let ok = (picked == Some(0) || closed == Some(CloseReason::Enter)) && self.current.is_some() && !held_now.get();
         if picked == Some(0) && held_now.get() {
+            return None;
+        }
+        if closed == Some(CloseReason::Enter) && held_now.get() {
+            // With OK off (no colour yet) Enter dismissed the dialog in the press that inserted the closest value: it stays
+            // open over that value for the alert, as when OK takes the Enter.
+            self.open = true;
             return None;
         }
         if !ok && picked == Some(1) && footer.resetting() {

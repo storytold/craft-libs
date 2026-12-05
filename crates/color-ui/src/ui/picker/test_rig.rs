@@ -33,6 +33,19 @@ impl Rig {
         Rig { fixture, dialogs }
     }
 
+    /// The foreground Color Picker opened with no colour, as a component's request without one opens it.
+    pub fn open_without_color() -> Rig {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(vec2(900.0, 700.0));
+        fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+        let request = craft_ui::runtime::requests::ColorRequest::new("foreground", None);
+        dialogs.borrow_mut().open(ColorPickerDialog::from_request(request).web_colors_remembered(false));
+        fixture.idle(6);
+        Rig { fixture, dialogs }
+    }
+
     /// The colour OK would answer, as `#rrggbb`.
     pub fn color(&self) -> String {
         self.dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.current()).map(|p| p.color.to_hex()).unwrap_or_default()

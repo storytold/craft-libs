@@ -371,9 +371,9 @@ pub struct ColorPicker<'a> {
     /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
     #[prop]
     focus_lab_lightness: bool,
-    /// A typed Lab channel keeps the other Lab channels as their fields show them (whole numbers), not the unrounded
-    /// values the colour converts to, so the Lab values the person sees are the ones kept: `L: 50` on ff8000 keeps
-    /// a 45 and b 75. For a host whose document is Lab.
+    /// In the Full layout, a typed Lab channel keeps the other Lab channels as their fields show them (whole numbers),
+    /// not the unrounded values the colour converts to, so the Lab values the person sees are the ones kept: `L: 50` on
+    /// ff8000 keeps a 45 and b 75. For a host whose document is Lab. The Compact layout's channel rows do not use it.
     #[prop]
     lab_values_as_shown: bool,
 }
