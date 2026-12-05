@@ -597,8 +597,12 @@ impl<'a> PageRulers<'a> {
         let vertical = vertical.show_at(ui, left_strip);
 
         let margins_label = Label::from(words.margins.fill(&[("name", label.as_str())]));
-        let margins =
-            MarginHandles::new(margins_label, page, edges).gutter(gutter).mirrored_even(mirrored_even).unit(unit.kind).show_at(ui, canvas_rect);
+        let margins = MarginHandles::new(margins_label, page, edges)
+            .gutter(gutter)
+            .mirrored_even(mirrored_even)
+            .unit(unit.kind)
+            .clear_of(&ruler_out.items)
+            .show_at(ui, canvas_rect);
         PageRulersOutput { ruler: ruler_out, margins, row: vertical.row }
     }
 }
