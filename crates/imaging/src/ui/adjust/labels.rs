@@ -153,6 +153,7 @@ craft_ui::words! {
 
         // The Adjustments panel's titles the editors above lack.
         brightness_contrast: "adjust.brightnessContrast" = "Brightness/Contrast";
+        grain: "adjust.grain" = "Grain";
         color_balance: "adjust.colorBalance" = "Color Balance";
         photo_filter: "adjust.photoFilter" = "Photo Filter";
         invert: "adjust.invert" = "Invert";
