@@ -334,6 +334,9 @@ pub(crate) struct Persist {
     outside_press: Option<Pos2>,
     /// The top live modal layer of the last finished pass in this viewport.
     top_modal: Option<TopModal>,
+    /// The live modal layers over the whole window of the last finished pass in this viewport, bottom to top: the last
+    /// one is `top_modal`.
+    modals: Vec<TopModal>,
     /// A popup stands over a modal layer here, as of the last finished pass.
     popup_over_modal: bool,
     /// The layers that first showed while the primary button was held, until that press ends.
@@ -498,6 +501,16 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
+/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
+/// each popup.
+pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {
+    with_pass(ctx, |pass| {
+        let live = || pass.last.iter().filter(|entry| !entry.exiting);
+        let modal = live().any(|entry| entry.rank.is_modal());
+        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| entry.rect).collect())
+    })
+}
+
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
 pub fn top(ctx: &Context) -> Option<Id> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
@@ -623,6 +636,11 @@ pub(crate) fn note_appeared(ctx: &Context, id: Id, exiting: bool) -> bool {
 pub(crate) fn appeared_this_frame(ctx: &Context, id: Id) -> bool {
     let now = pass::root_frame_nr(ctx);
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).is_some_and(|(frame, _)| *frame == now))
+}
+
+/// The root frame and viewport pass in which the layer `id` first shows.
+pub(crate) fn appeared_at(ctx: &Context, id: Id) -> Option<(u64, u64)> {
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).copied())
 }
 
 /// Marks the layer `id`'s body as running, so layers opened from inside it become its children, with the `side` of
@@ -1107,6 +1125,11 @@ pub(crate) fn end_pass(ctx: &Context) {
         let top = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
         persist.modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
         persist.top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
+        persist.modals = current
+            .iter()
+            .filter(|entry| entry.blocks_window() && !entry.exiting)
+            .map(|entry| TopModal { id: entry.id, cover: entry.cover })
+            .collect();
         persist.popup_over_modal = current.iter().filter(|entry| entry.rank == Rank::Popup && !entry.exiting).any(|popup| {
             let mut at = popup.parent;
             while let Some(parent) = at.and_then(|id| current.iter().find(|entry| entry.id == id)) {
@@ -1370,6 +1393,11 @@ pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
 /// The top live modal layer shown in `viewport` as of its last finished pass.
 pub(crate) fn top_modal_in(ctx: &Context, viewport: ViewportId) -> Option<TopModal> {
     with_persist(ctx, viewport, |persist| persist.top_modal)
+}
+
+/// The live modal layers shown in `viewport` as of its last finished pass, bottom to top.
+pub(crate) fn modals_in(ctx: &Context, viewport: ViewportId) -> Vec<TopModal> {
+    with_persist(ctx, viewport, |persist| persist.modals.clone())
 }
 
 /// Whether the layer `id` is the top modal layer of some live viewport.

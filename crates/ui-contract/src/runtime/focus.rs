@@ -1281,7 +1281,13 @@ pub(crate) fn commit_now(ctx: &Context) -> Option<Id> {
 /// (the drop step) or between passes (the close hold), it applies in the next `begin`, so the first pass to run takes
 /// it once; asked for after it (the board's fire step), it applies at once.
 pub(crate) fn commit_focused(ctx: &Context) {
-    with(ctx, |state| {
+    commit_focused_in(ctx, viewport(ctx));
+}
+
+/// [`commit_focused`] for the focus of `viewport`: a windowless root's close commits the draft of the document window
+/// that holds it, in that window's next pass.
+pub(crate) fn commit_focused_in(ctx: &Context, viewport: ViewportId) {
+    with_viewport(ctx, viewport, |state| {
         if state.in_pass {
             commit_focused_stop(state);
         } else {
@@ -1295,21 +1301,21 @@ pub(crate) fn commit_asked(ctx: &Context) -> bool {
     with(ctx, |state| state.press.commit_asked)
 }
 
-/// Whether a commit asked for outside a pass still waits for the next pass to apply it.
-pub(crate) fn commit_pending(ctx: &Context) -> bool {
-    with(ctx, |state| state.commit_requested)
+/// Whether a commit asked for outside a pass in the focus of `viewport` still waits for its next pass to apply it.
+pub(crate) fn commit_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.commit_requested)
 }
 
 /// Records that the text part of `id`, focused or under its open edit menu, holds typed text not yet committed, for
-/// `draft_held` until the next pass.
+/// `draft_held_in` until the next pass.
 pub(crate) fn note_draft(ctx: &Context, id: Id) {
     with(ctx, |state| state.drafts.push(id));
 }
 
-/// Whether a text part held typed text not yet committed at the end of the last pass, with the focus or under its
-/// open edit menu.
-pub(crate) fn draft_held(ctx: &Context) -> bool {
-    with(ctx, |state| !(if state.in_pass { &state.last_drafts } else { &state.drafts }).is_empty())
+/// Whether a text part in the focus of `viewport` held typed text not yet committed at the end of the last pass, with
+/// the focus or under its open edit menu.
+pub(crate) fn draft_held_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| !(if state.in_pass { &state.last_drafts } else { &state.drafts }).is_empty())
 }
 
 /// Sets `commit_now` to the focused stop when it is a text stop, as a press that leaves it does (`classify_press`),
