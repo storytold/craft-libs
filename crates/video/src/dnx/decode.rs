@@ -3,6 +3,7 @@
 use crate::dnx::bits::Reader;
 use crate::dnx::dct::idct8x8;
 use crate::dnx::header::{self, FieldCode, FrameHeader, SCAN_INDEX_OFFSET};
+use crate::dnx::spec_tables::W_D_4;
 use crate::dnx::tables::{AMP_EOB, AMP_FINDEX, AMP_FRUN, CidInfo, VlcSet, ZIGZAG, cid_info, vlc};
 use crate::dnx::{ChromaFormat, ColorInterpretation, Error, Frame, Interlace, Result};
 
@@ -24,6 +25,10 @@ pub struct DecodeOptions {
     /// Use the standard's integer inverse quantisation (equation 8.1) instead of the
     /// ffmpeg-compatible reconstruction (default false; see the README).
     pub spec_dequant: bool,
+    /// Read DNxHR HQX (CID 1271) with the Table D.4 weights instead of the standard's Table D.1.
+    /// ffmpeg wrote and read HQX with D.4 until 9.1, and so did this crate's encoder while it
+    /// followed ffmpeg; nothing in such a stream says so (default false; see the README).
+    pub hqx_table_d4: bool,
     /// Interpret the 4:4:4 `CLF` flag according to the selected convention.
     pub color_interpretation: ColorInterpretation,
     /// Maximum decoded plane storage per coding unit (default 256 MiB).
@@ -35,6 +40,7 @@ impl Default for DecodeOptions {
         DecodeOptions {
             threads: true,
             spec_dequant: false,
+            hqx_table_d4: false,
             color_interpretation: ColorInterpretation::FfmpegCompatible,
             max_decoded_plane_bytes: DEFAULT_MAX_DECODED_PLANE_BYTES,
         }
@@ -212,10 +218,15 @@ const LAYOUT_444: [BlockPos; 12] =
     [(0, 0, 0), (0, 8, 0), (1, 0, 0), (1, 8, 0), (2, 0, 0), (2, 8, 0), (0, 0, 8), (0, 8, 8), (1, 0, 8), (1, 8, 8), (2, 0, 8), (2, 8, 8)];
 const LAYOUT_ALPHA: [BlockPos; 4] = [(3, 0, 0), (3, 8, 0), (3, 0, 8), (3, 8, 8)];
 
+/// The compression ID of DNxHR HQX.
+const HQX_CID: u32 = 1271;
+
 /// Per-coding-unit decoding context.
 struct Ctx<'a> {
     h: &'a FrameHeader,
     info: &'static CidInfo,
+    /// Quantisation weights, `[luma, chroma]`: the compression ID's, or Table D.4 on request.
+    weights: &'static [[u8; 63]; 2],
     vlc: &'static VlcSet,
     nw: usize,
     layout: &'static [BlockPos],
@@ -258,6 +269,7 @@ fn decode_unit(h: &FrameHeader, data: &[u8], opts: &DecodeOptions) -> Result<Cod
     let ctx = Ctx {
         h,
         info,
+        weights: if opts.hqx_table_d4 && h.cid == HQX_CID { &W_D_4 } else { info.weights },
         vlc: vlc(info.vlc),
         nw,
         layout,
@@ -379,7 +391,7 @@ fn decode_row(ctx: &Ctx, data: &[u8], bands: [&mut [u16]; 4], rgb: bool) -> Resu
             return Err(Error::Invalid("MFF field coding is invalid for 4:2:0"));
         }
         let acf = rgb && flag;
-        let wq = scaled_weights(ctx.info.weights, qsf);
+        let wq = scaled_weights(ctx.weights, qsf);
         for &(plane, xo, yo) in ctx.layout {
             let comp = plane as usize;
             let slot = if rgb && !acf { 3 + comp } else { comp };
@@ -416,7 +428,7 @@ fn decode_row(ctx: &Ctx, data: &[u8], bands: [&mut [u16]; 4], rgb: bool) -> Resu
                     r.read(1);
                     q
                 };
-                let wq = scaled_weights(ctx.info.weights, qsf);
+                let wq = scaled_weights(ctx.weights, qsf);
                 for &(plane, xo, yo) in &LAYOUT_ALPHA {
                     decode_block(ctx, &mut r, &mut pred[6], &wq[0], &mut block)?;
                     store(
