@@ -435,7 +435,7 @@ fn a_box_drag_starts_on_the_document_bounds_the_canvas_snaps_to() {
     }
 }
 
-#[test]
+#[trial]
 fn a_new_box_snaps_its_moving_corner_and_uses_the_release_position() {
     let mut rig = Rig::snapping(Some(SnapOptions::default()));
     let from = rig.at(7.0, 7.0);
@@ -449,7 +449,7 @@ fn a_new_box_snaps_its_moving_corner_and_uses_the_release_position() {
     assert!(near(rig.quad(), [(0.0, 0.0), (400.0, 0.0), (400.0, 300.0), (0.0, 300.0)]), "{:?}", rig.quad());
 }
 
-#[test]
+#[trial]
 fn a_corner_drag_snaps_within_eight_points_only_with_document_bounds_enabled() {
     let original = [(40.0, 40.0), (300.0, 50.0), (280.0, 220.0), (50.0, 240.0)];
     let snap = SnapOptions::default();
