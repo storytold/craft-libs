@@ -44,14 +44,13 @@ impl Frames for NoFrames {
     fn close_ticket(&self, _ticket: &str) {}
 }
 
-#[test]
-fn native_transport_authenticates_and_delivers_commands() {
+fn serve(app: &str) -> (Server, Cleanup) {
     let mut nonce = [0u8; 4];
     getrandom::getrandom(&mut nonce).unwrap();
     let path = std::env::temp_dir().join(format!("cl-nr-{}-{}", std::process::id(), u32::from_le_bytes(nonce)));
     let cleanup = Cleanup(path.clone());
     let server = Server::start(ServerConfig {
-        app: "ec".into(),
+        app: app.into(),
         app_version: "test".into(),
         instance: None,
         runtime: Some(RuntimeDir::at(path).unwrap()),
@@ -61,6 +60,12 @@ fn native_transport_authenticates_and_delivers_commands() {
         frames: Arc::new(NoFrames),
     })
     .unwrap();
+    (server, cleanup)
+}
+
+#[test]
+fn native_transport_authenticates_and_delivers_commands() {
+    let (server, cleanup) = serve("ec");
     let mut client = Client::connect(server.record()).unwrap();
     client
         .hello(&HelloClient {
@@ -90,4 +95,15 @@ fn native_transport_authenticates_and_delivers_commands() {
     drop(client);
     drop(server);
     drop(cleanup);
+}
+
+#[test]
+fn native_transport_carries_lines_longer_than_a_pipe_buffer() {
+    let (server, _cleanup) = serve("lc");
+    let mut client = Client::connect(server.record()).unwrap();
+    for size in [400, 600, 64 * 1024] {
+        let params = json!({"pad": "x".repeat(size)});
+        let reply = client.call("engine.execute", params.clone()).unwrap_or_else(|err| panic!("{size} bytes: {err:?}"));
+        assert_eq!(reply["params"], params, "{size} bytes");
+    }
 }
