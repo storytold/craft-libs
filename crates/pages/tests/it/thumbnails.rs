@@ -579,7 +579,7 @@ fn frame_of_second_page(
 
 /// The frame of the unselected second page when its picture failed, and the placeholder in its place: every visible
 /// line as long as a page's edge is one rect (no second outline), and the placeholder fills it. Also asserts the page
-/// reached `Failed` (the warning icon is painted, smaller than the placeholder, at its centre) and that nothing painted
+/// reached `Failed` (the warning icon is painted, no wider than the placeholder's short side, at its centre) and that nothing painted
 /// is NaN or infinite. Returns the frame.
 fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) -> egui::Rect {
     one_outline_filled_by_the_placeholder_at(label, pages, arrangement, View::default())
@@ -606,7 +606,10 @@ fn one_outline_filled_by_the_placeholder_at(label: &str, pages: SizedPages, arra
         .rect;
     let off = off_by(placeholder, first);
     assert!(off.iter().all(|gap| gap.abs() <= 1.0), "{label}: the placeholder {placeholder:?} fills the frame {first:?} (off by {off:?})");
-    let warning = meshes.iter().find(|mesh| mesh.width() < placeholder.width() && (mesh.center() - placeholder.center()).length() <= 1.0);
+    // The icon is drawn no wider than the placeholder's short side (a full-width fill mesh on a non-square placeholder
+    // is wider), so on a narrow placeholder it can be exactly as wide.
+    let short_side = placeholder.width().min(placeholder.height());
+    let warning = meshes.iter().find(|mesh| mesh.width() <= short_side + 0.5 && (mesh.center() - placeholder.center()).length() <= 1.0);
     // A sliver of a page leaves no room for an icon; every other placeholder carries it.
     assert!(
         placeholder.height().min(placeholder.width()) < 8.0 || warning.is_some(),
@@ -690,13 +693,13 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
 
 /// A page far longer than it is wide (1:98) still gets a frame with its own shape, not a flatter one: the frame is as
 /// thin as the page, so it hugs the picture fitted to the page's true ratio. A large card thumbnail lowers the tile's
-/// limit, so there the page is 1:40, which the limit still allows.
+/// limit, so there the page is 1:50, which the limit still allows.
 #[trial]
 fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
     let large = View { zoom: 1.0, card: Some(512.0), room: vec2(900.0, 2000.0) };
     // The tolerance on the frame's short side: the default view keeps the old one. In the large view the picture is
     // snapped to whole pixels over a taller frame, so its short side is off by up to a pixel.
-    for (view, long_side, short_side, slack) in [(View::default(), 60000.0, 612.0, 0.25), (large, 60000.0, 1500.0, 1.0)] {
+    for (view, long_side, short_side, slack) in [(View::default(), 60000.0, 612.0, 0.25), (large, 60000.0, 1200.0, 1.0)] {
         for (width, height) in [(short_side, long_side), (long_side, short_side)] {
             let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), kurbo::Size::new(width, height)]);
             let frame = one_outline_filled_by_the_placeholder_at(&format!("{width} x {height}"), pages, ThumbnailArrangement::Organize, view);
@@ -768,7 +771,7 @@ fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
         if zoom > 1.0 {
             // The card is drawn at the zoomed side (the card's padding makes it a little wider).
             assert!(
-                tile.is_some_and(|tile| tile.width() >= 512.0 * 1.5 - 1.0),
+                tile.is_some_and(|tile| tile.width() >= 512.0 * zoom as f32 - 1.0),
                 "zoom {zoom}, {width} x {height}: the card {tile:?} is as wide as the zoomed side"
             );
         }
