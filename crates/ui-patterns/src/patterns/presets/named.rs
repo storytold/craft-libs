@@ -573,7 +573,11 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
             (submitted, escaped) = (edit.submitted, edit.escaped);
         }
         let commit = if self.own_line && draft.target.is_none() { words.save.clone() } else { self.common.ok.clone() };
-        let ok = clicked(&keyed(Button::new(commit).id_salt("ok").variant(Variant::PRIMARY), (self.key)("ok")).show(ui));
+        // On its own line the prompt is a row of the panel, not a dialog: its commit stands plain beside the field, as
+        // the panel's other buttons; the prompt with Cancel ends in the primary commit, as a dialog's footer does.
+        let commit = Button::new(commit).id_salt("ok");
+        let commit = if self.own_line { commit } else { commit.variant(Variant::PRIMARY) };
+        let ok = clicked(&keyed(commit, (self.key)("ok")).show(ui));
         // On its own line the prompt is the field and its commit button, so both fit beside each other: Escape closes it.
         let cancel = !self.own_line && clicked(&Button::new(self.common.cancel.clone()).id_salt("cancel").show(ui));
         let name = effective_name(&draft.text, fallback);

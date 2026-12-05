@@ -1,6 +1,8 @@
 //! `NamedPresetRow`: F2 on the picker renames a user preset and nothing else; New… opens the name prompt; the Icons
 //! style's Delete deletes only a user preset and its Save opens the prompt under the row.
 
+use craft_theme::Variant;
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::patterns::presets::{
@@ -95,6 +97,21 @@ fn a_keyed_row_names_save_delete_and_the_prompt_parts_in_every_style() {
             assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key} once the prompt is open");
         }
     }
+}
+
+/// The prompt under an Icons row is a row of the panel: its commit stands plain beside the field. The prompt with
+/// Cancel ends in the primary commit, as a dialog's footer does.
+#[trial]
+fn only_the_prompt_with_cancel_ends_in_a_primary_commit() {
+    let primary = |style: NamedPresetStyle| {
+        let mut rig = rig(style, MINE);
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+        rig.fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert!(rig.prompt().is_some(), "{style:?}: F2 opened the prompt");
+        rig.fixture.styles_of(std::any::type_name::<Button<'static>>()).iter().any(|style| style.variant == Variant::PRIMARY)
+    };
+    assert!(primary(NamedPresetStyle::Buttons), "the prompt with Cancel commits with a primary button");
+    assert!(!primary(NamedPresetStyle::Icons), "the prompt under an Icons row commits with a plain button");
 }
 
 /// A row inside a modal dialog (a settings page) keeps its file entries: the modal gate leaves Load… enabled there,
