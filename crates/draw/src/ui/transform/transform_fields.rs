@@ -511,7 +511,8 @@ impl Cells<'_> {
             Conversion { rect: self.start, rulers: self.rulers, size: self.size_unit.clone(), linked, document: self.document, relative };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
         let shown = cx.memory::<ShownTarget>();
-        let bases = if shown.0 == self.edit_target {
+        let target_changed = shown.0 != self.edit_target;
+        let bases = if !target_changed {
             cx.memory::<Bases>().clone()
         } else {
             shown.0 = self.edit_target;
@@ -824,9 +825,10 @@ impl Cells<'_> {
 }
 
 /// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
-/// cancel restores that row, unless the field's cancel restores nothing (the document moved, or the edit target
-/// changed and the binding is now another target's). A one-step value that the field's rounding leaves where it was
-/// (within `tolerance` of `current`) is no change.
+/// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
+/// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
+/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`)
+/// is no change.
 fn lift(
     bases: &mut Bases,
     before: &TransformRow,
@@ -852,9 +854,9 @@ fn lift(
             Some(EditEvent::commit(id, Mixed::Same(origin), conversion.row(&origin, field, value)))
         }
         EditEvent::Cancel { id, reason, before: restored, .. } => {
-            let origin = bases.origin(field, id, before);
+            let origin = restored.and_then(|_| bases.0[slot].filter(|(of, ..)| *of == id).map(|(_, row, _)| Mixed::Same(row)));
             bases.0[slot] = None;
-            Some(EditEvent::cancel(id, reason, restored.map(|_| Mixed::Same(origin))))
+            Some(EditEvent::cancel(id, reason, origin))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
             if (value - current).abs() < tolerance {

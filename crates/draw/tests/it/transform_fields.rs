@@ -404,6 +404,150 @@ fn an_edit_ended_by_a_new_edit_target_leaves_the_new_box_alone() {
     assert_eq!(*rows[1].borrow(), second, "the release after the change commits nothing to the new box");
 }
 
+/// Escape in the target-switch pass leaves a mixed selection mixed; on the same target it restores the scrub's box.
+#[trial]
+fn an_escape_during_an_edit_target_switch_leaves_the_new_binding_mixed() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    for switch_target in [false, true] {
+        let target = Rc::new(Cell::new(0_usize));
+        let rows = Rc::new([RefCell::new(Mixed::Same(first)), RefCell::new(Mixed::Mixed)]);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, shown_rows, shown_events) = (Rc::clone(&target), Rc::clone(&rows), Rc::clone(&events));
+        let mut linked = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let row = &mut *shown_rows[current].borrow_mut();
+            let out = TransformFields::new("Transform", Bind::bound_mixed(row), START, Bind::bound(&mut linked)).edit_target(current).show(ui);
+            shown_events.borrow_mut().extend(out.events);
+        });
+        fixture.record_paint().settle();
+        let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+        fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0)).settle();
+        assert_ne!(*rows[0].borrow(), Mixed::Same(first), "the scrub previews on the first box");
+        events.borrow_mut().clear();
+
+        craft_ui::runtime::edit::cancel_all(fixture.ctx(), CancelReason::Escape);
+        if switch_target {
+            target.set(1);
+        }
+        fixture.frame(Vec::new());
+        if switch_target {
+            assert_eq!(*rows[1].borrow(), Mixed::Mixed, "Escape during a target switch leaves the new binding mixed");
+            assert!(events.borrow().iter().all(|event| event.landed().is_none()), "the old target's cancellation writes no box");
+            assert!(
+                matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Escape, before: None, .. })),
+                "the old target's Escape cancellation restores nothing"
+            );
+        } else {
+            assert_eq!(*rows[0].borrow(), Mixed::Same(first), "Escape on the same target restores the scrub's starting box");
+            assert!(
+                matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Escape, before: Some(Mixed::Same(row)), .. }) if *row == first),
+                "the same target's Escape cancellation carries the starting box"
+            );
+        }
+        events.borrow_mut().clear();
+        fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+        let current = target.get();
+        let expected = if switch_target { Mixed::Mixed } else { Mixed::Same(first) };
+        assert_eq!(*rows[current].borrow(), expected, "release after Escape leaves the binding alone");
+        assert!(events.borrow().iter().all(|event| event.landed().is_none()), "release after Escape writes no box");
+    }
+}
+
+/// A scrub hidden during a target switch cannot restore a box into the mixed binding when its field returns.
+#[trial]
+fn a_hidden_scrubs_delayed_cancellation_leaves_the_new_binding_mixed() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let hidden = Rc::new(Cell::new(false));
+    let rows = Rc::new([RefCell::new(Mixed::Same(first)), RefCell::new(Mixed::Mixed)]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_hidden) = (Rc::clone(&target), Rc::clone(&hidden));
+    let (shown_rows, shown_events) = (Rc::clone(&rows), Rc::clone(&events));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let groups = TransformGroups { position: !shown_hidden.get(), ..TransformGroups::ALL };
+        let out =
+            TransformFields::new("Transform", Bind::bound_mixed(row), START, Bind::bound(&mut linked)).edit_target(current).groups(groups).show(ui);
+        shown_events.borrow_mut().extend(out.events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0)).settle();
+    assert_ne!(*rows[0].borrow(), Mixed::Same(first), "the scrub previews on the first box");
+    events.borrow_mut().clear();
+
+    target.set(1);
+    hidden.set(true);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("X position").is_none(), "the scrubbed field is hidden during the target switch");
+    assert!(events.borrow().is_empty(), "the hidden field has not yet reported its cancellation");
+    hidden.set(false);
+    fixture.frame(Vec::new());
+    assert_eq!(*rows[1].borrow(), Mixed::Mixed, "the returning field's delayed cancellation leaves the new binding mixed");
+    assert!(
+        matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Removed, before: None, .. })),
+        "the returning field reports Removed without a restoration"
+    );
+    events.borrow_mut().clear();
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*rows[1].borrow(), Mixed::Mixed, "release after the delayed cancellation leaves the new binding mixed");
+    assert!(events.borrow().iter().all(|event| event.landed().is_none()), "release after the delayed cancellation writes no box");
+}
+
+/// A scrub hidden across switches away and back cannot restore into the original target's now-mixed binding.
+#[trial]
+fn a_hidden_scrubs_delayed_cancellation_leaves_the_returned_binding_mixed() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let hidden = Rc::new(Cell::new(false));
+    let rows = Rc::new([RefCell::new(Mixed::Same(first)), RefCell::new(Mixed::Mixed)]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_hidden) = (Rc::clone(&target), Rc::clone(&hidden));
+    let (shown_rows, shown_events) = (Rc::clone(&rows), Rc::clone(&events));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let groups = TransformGroups { position: !shown_hidden.get(), ..TransformGroups::ALL };
+        let out =
+            TransformFields::new("Transform", Bind::bound_mixed(row), START, Bind::bound(&mut linked)).edit_target(current).groups(groups).show(ui);
+        shown_events.borrow_mut().extend(out.events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0)).settle();
+    assert_ne!(*rows[0].borrow(), Mixed::Same(first), "the scrub previews on the first box");
+    events.borrow_mut().clear();
+
+    hidden.set(true);
+    target.set(1);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("X position").is_none(), "the scrubbed field is hidden while switching away");
+    *rows[0].borrow_mut() = Mixed::Mixed;
+    target.set(0);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("X position").is_none(), "the scrubbed field stays hidden while switching back");
+    assert!(events.borrow().is_empty(), "the hidden field has not yet reported its cancellation");
+
+    hidden.set(false);
+    fixture.frame(Vec::new());
+    assert_eq!(*rows[0].borrow(), Mixed::Mixed, "the delayed cancellation after switching away and back leaves A's binding mixed");
+    assert!(
+        matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Removed, before: None, .. })),
+        "the returning field reports Removed without a restoration after switching away and back"
+    );
+    events.borrow_mut().clear();
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*rows[0].borrow(), Mixed::Mixed, "release after the delayed cancellation leaves A's binding mixed");
+    assert!(events.borrow().iter().all(|event| event.landed().is_none()), "release after the delayed cancellation writes no box");
+}
+
 /// A caption scrub stays canceled until release when the new target has the same starting X and a different Y.
 #[trial]
 fn a_caption_scrub_stays_canceled_for_a_new_edit_target_with_equal_x() {
