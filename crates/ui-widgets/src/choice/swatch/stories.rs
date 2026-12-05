@@ -89,6 +89,20 @@ fn swatch_palette(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// Four channel dots in a `RadioGroup`: small round wells, the picked one ringed clear of its dot.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never)]
+fn swatch_dots(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    RadioGroup::new("Channel", data.bind("channel", 0u8))
+        .show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                for (n, color) in (0u8..).zip([Srgba::rgb(1.0, 1.0, 1.0), PALETTE[0], PALETTE[4], BLUE]) {
+                    Swatch::new(format!("Channel {}", n + 1), color).dot().member(n).show(ui);
+                }
+            });
+        })
+        .into()
+}
+
 /// A row of `cell` swatches, one selected: the owning table places them against each other.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_table_cells(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

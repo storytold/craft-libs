@@ -125,6 +125,8 @@ pub struct SwatchStyle {
     mixed_rgba: Rgba,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
+    /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
+    dot: f32,
 }
 
 impl SwatchStyle {
@@ -327,6 +329,11 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[style_key]
     #[prop(flag)]
     well: bool,
+    /// A radio dot: a round `size.icon.sm` well centred in a `size.control.sm` square cell, the selection ring round
+    /// the cell's edge, clear of the dot: a row of channel dots.
+    #[style_key]
+    #[prop(flag)]
+    dot: bool,
     /// Paints these marks on the well: the edge mark, a locked corner square, a web-safe centre diamond, the
     /// transparent checker half and the source-colour corner triangle, each from tokens.
     #[prop]
@@ -372,6 +379,7 @@ impl Swatch<()> {
             member: None,
             cell: false,
             well: false,
+            dot: false,
             marks: CellMarks::default(),
             stroke: false,
             face: None,
@@ -417,6 +425,7 @@ impl<T: Value + 'static> Swatch<T> {
             member: Some(value),
             cell: self.cell,
             well: self.well,
+            dot: self.dot,
             marks: self.marks,
             stroke: self.stroke,
             face: self.face,
@@ -537,8 +546,20 @@ impl<T: Value + 'static> Component for Swatch<T> {
         SwatchStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
-            side: if key.cell && !key.well { metrics.cell } else { metrics.side },
-            width: if key.cell { if key.well { metrics.side } else { metrics.cell } } else { metrics.width },
+            side: if key.dot {
+                cx.tokens.size.control.sm
+            } else if key.cell && !key.well {
+                metrics.cell
+            } else {
+                metrics.side
+            },
+            width: if key.dot {
+                cx.tokens.size.control.sm
+            } else if key.cell {
+                if key.well { metrics.side } else { metrics.cell }
+            } else {
+                metrics.width
+            },
             radius: if key.cell && !key.well { CornerRadius::ZERO } else { metrics.radius },
             edge: Stateful::new(rest),
             ring: Stateful::new(clear).on(States::new(accent, accent, accent, accent)).when(Flags::LEAD, cx.color(colors.line.focus)),
@@ -548,6 +569,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
             mixed_rgba: colors.surface.sunken,
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
+            dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
         }
     }
 
@@ -556,8 +578,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well keeps its shape.
-        let least = if self.shape == SwatchShape::Square { cx.style.width } else { side };
+        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape.
+        let least = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
         let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
             cx.room.filter(|room| room.is_finite()).map_or(least, |room| room.max(least))
         } else {
@@ -585,6 +607,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             self.checked = group.is(value);
         }
         match self.shape {
+            _ if self.dot => cx.focus_shape(FocusShape::Circle),
             SwatchShape::Square | SwatchShape::Bar => {}
             SwatchShape::Round => cx.focus_shape(FocusShape::Circle),
             SwatchShape::Hexagon => cx.focus_shape(FocusShape::Polygon(hexagon(cx.rect))),
@@ -652,7 +675,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             stroke: self.stroke || cx.value() == Some(&false),
             marks: self.marks,
             glyph: self.icon.as_ref(),
-            shape: self.shape,
+            shape: if self.dot { SwatchShape::Round } else { self.shape },
             mixed_mark: self.mixed_mark,
             rtl: cx.flow.is_rtl(),
         };
@@ -689,8 +712,10 @@ struct Face<'a> {
 }
 
 impl Face<'_> {
-    fn paint(&self, painter: &ContentPainterCx<'_>, well: Rect) {
+    fn paint(&self, painter: &ContentPainterCx<'_>, cell: Rect) {
         let style = self.style;
+        // A dot's well is its small round centre; its selection ring goes round the cell, clear of the dot.
+        let well = if style.dot > 0.0 { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
         let edge = self.outline(well);
         let ring = match self.fill {
             SwatchFill::Color(Mixed::Same(color)) if self.stroke && self.face.is_none() && self.glyph.is_none() => Some(*color),
@@ -730,7 +755,8 @@ impl Face<'_> {
                 None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),
             }
             self.paint_marks(draw, well);
-            draw.stroke(&edge, StrokeWidth::Thick, self.state.resolve(&style.ring));
+            let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
+            draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
     }
 
