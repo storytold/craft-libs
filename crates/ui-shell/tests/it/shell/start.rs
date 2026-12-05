@@ -1416,24 +1416,15 @@ fn a_column_page_takes_its_rhythm_from_the_page_sizes() {
     }
 }
 
-/// With `RecentRowLook::Inline` a recent file's folder follows its name on the name's line; stacked, it takes a line
-/// of its own under the name.
+/// With `RecentRows::Inline` a recent file's folder follows its name on the name's line; with the default two lines,
+/// it takes a line of its own under the name.
 #[trial]
 fn an_inline_recent_row_sets_the_folder_on_the_names_line() {
     let rows = |inline: bool| {
         let mut fixture = Fixture::new(move |ui| {
             let files = [RecentFile::new("/srv/projects/Projects/Travel.fcproj", "Travel.fcproj")];
-            craft_ui::runtime::env::with_env(
-                ui,
-                |overrides| {
-                    if inline {
-                        overrides.values.set(craft_ui::shell::RecentRowLook::Inline);
-                    }
-                },
-                |ui| {
-                    let _ = RecentList::new(&files).show(ui);
-                },
-            );
+            let list = RecentList::new(&files);
+            let _ = if inline { list.rows(RecentRows::Inline) } else { list }.show(ui);
         });
         fixture.room(egui::Vec2::new(800.0, 400.0)).settle();
         let texts = fixture.texts();
@@ -1443,6 +1434,8 @@ fn an_inline_recent_row_sets_the_folder_on_the_names_line() {
     };
     let (name, folder) = rows(true);
     assert!((folder.center().y - name.center().y).abs() < name.height() / 2.0, "inline, the folder is on the name's line: {folder:?}, {name:?}");
+    assert!(folder.left() > name.right(), "inline, the folder follows the name: {name:?} {folder:?}");
+    assert!(folder.height() < name.height(), "inline, the folder is set smaller than the name: {folder:?}, {name:?}");
     let (name, folder) = rows(false);
     assert!(folder.top() >= name.bottom() - 0.5, "stacked, the folder is under the name: {folder:?}, {name:?}");
 }

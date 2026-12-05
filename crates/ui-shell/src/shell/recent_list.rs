@@ -16,7 +16,7 @@ use crate::display::{Shade, Text};
 use crate::list::{List, ListRow, RowEvent, RowInk, ThumbAspect, ThumbSize, TrailingFace};
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
-use crate::primitives::{IconSpec, Span, ThumbSource, Thumbnails};
+use crate::primitives::{IconSpec, ThumbSource, Thumbnails};
 use crate::runtime::commands::{self, CommandSet as _, Commands as _};
 use crate::runtime::env::{Env, Label};
 use crate::tile_grid::{Tile, TilePartEvent};
@@ -50,20 +50,10 @@ pub enum RecentRows {
     /// One line: the icon, the name in the accent ink and the folder after it on the same line in the detail's look.
     /// The row shows no picture, so a list of them stays one control row per file.
     OneLine,
-}
-
-/// How a list of recent files sets each file, app-wide. An app sets it once at its root (`RootEnv::values`); the
-/// default is `Stacked`, which leaves each list's [`RecentRows`]; `Inline` sets the rows' text whatever a list's
-/// `rows` asks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
-#[env(style)]
-#[non_exhaustive]
-pub enum RecentRowLook {
-    /// The name over its folder, two lines a file.
-    #[default]
-    Stacked,
-    /// One line a file: the name, then its folder muted on the same line; the list's heading in the heading strength
-    /// with no rule above it. FilmCraft's Import page.
+    /// One line, as `OneLine` but the name in the row's plain text: the icon, the name, then its folder on the same
+    /// line in the detail's look, smaller and dimmer. A [`RecentList`] of them stands under its heading in the heading
+    /// strength with no rule above it, as the rows read as one block with it. The row shows no picture. FilmCraft's
+    /// Import page.
     Inline,
 }
 
@@ -181,7 +171,7 @@ impl<'a> RecentList<'a> {
         let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture, remove, rows, icon, heading_sections } = self;
         let env = Env::of(ui);
         // An inline list stands under a quiet heading, as the line rows read as one block with it.
-        let heading_sections = heading_sections || env.get::<RecentRowLook>() == RecentRowLook::Inline;
+        let heading_sections = heading_sections || rows == RecentRows::Inline;
         let words = env.words::<ShellWords>();
         let actions = RefCell::new(Vec::new());
         let page = Page {
@@ -308,19 +298,13 @@ pub(super) fn recent_body(
             .natural_height(true)
             .show_items(ui, &source, &mut |path, _| {
                 let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
-                let row = match page.env.get::<RecentRowLook>() {
-                    // The folder follows the name on its line, muted, a space apart.
-                    RecentRowLook::Inline => {
-                        let spans = vec![Span::new(file.name.clone()), Span::new(format!("  {}", folder_of(&file.path))).muted()];
-                        ListRow::new(Label::from(file.name.clone())).label_spans(spans)
-                    }
-                    _ => {
-                        let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path));
-                        match page.recent_rows {
-                            RecentRows::TwoLines => row,
-                            RecentRows::OneLine => row.ink(RowInk::Accent).detail_after(),
-                        }
-                    }
+                let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path));
+                let row = match page.recent_rows {
+                    RecentRows::TwoLines => row,
+                    // The folder follows the name on its line in the detail's look; the one-line rows differ only in
+                    // the name's ink.
+                    RecentRows::OneLine => row.ink(RowInk::Accent).detail_after(),
+                    RecentRows::Inline => row.detail_after(),
                 };
                 let row = row.tooltip(file.path.display().to_string());
                 let detail = page.recent_detail(file);

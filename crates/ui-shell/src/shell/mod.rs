@@ -40,7 +40,7 @@ pub(crate) mod start;
 pub(crate) mod viewport_window;
 
 pub use recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
-pub use recent_list::{RecentList, RecentRemove, RecentRowLook, RecentRows};
+pub use recent_list::{RecentList, RecentRemove, RecentRows};
 pub use start::{
     FolderListing, GreetingInset, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, StartAction, StartLayout, StartLink, StartLinkTarget, StartOutput,
     StartPinnedCommands, StartPlace, StartRecentCommands, StartScreen,
