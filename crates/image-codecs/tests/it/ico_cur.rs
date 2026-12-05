@@ -186,22 +186,39 @@ fn icon_and_cursor_registry_and_detection() {
 }
 
 #[test]
-fn cursor_dib_32bit_frame_decodes_bgra_and_applies_the_and_mask() {
+fn cursor_dib_32bit_frame_decodes_bgra_and_keeps_stored_alpha() {
     let pixels: &[[u8; 4]] = &[
         [255, 0, 0, 255], // top-left: red
         [0, 0, 255, 128], // top-right: blue, translucent through its alpha
         [0, 255, 0, 255], // bottom-left: green
-        [0, 0, 0, 255],   // bottom-right: black, made transparent by the AND mask
+        [0, 0, 0, 255],   // bottom-right: the AND mask is ignored while alpha is present
     ];
     let dib = dib_32(2, 2, pixels);
     let bytes = cur_container(2, 2, &dib, (7, 9));
     let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (2, 2));
     assert_eq!(back.cursor_hotspot(), Some((7, 9)));
-    // The rows decode bottom-up XOR data to top-down RGBA, BGRA to RGBA, alpha to alpha, and the
-    // AND mask to transparency.
-    let want: Vec<u8> = [[255u8, 0, 0, 255], [0, 0, 255, 128], [0, 255, 0, 255], [0, 0, 0, 0]].concat();
+    // The rows decode bottom-up XOR data to top-down RGBA, and BGRA to RGBA. The stored alpha,
+    // 128 included, is authoritative: the AND mask only matters to frames without alpha.
+    let want: Vec<u8> = [[255u8, 0, 0, 255], [0, 0, 255, 128], [0, 255, 0, 255], [0, 0, 0, 255]].concat();
     assert_eq!(back.data(), &want[..], "the DIB's BGRA rows decode to RGBA");
+}
+
+#[test]
+fn legacy_dib_32bit_frame_without_alpha_uses_the_and_mask() {
+    let pixels: &[[u8; 4]] = &[
+        [255, 0, 0, 0], // top-left: red
+        [0, 0, 255, 0], // top-right: blue
+        [0, 255, 0, 0], // bottom-left: green
+        [0, 0, 0, 0],   // bottom-right: made transparent by the AND mask
+    ];
+    let dib = dib_32(2, 2, pixels);
+    let bytes = cur_container(2, 2, &dib, (0, 0));
+    let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
+    // Every alpha byte is zero, so the frame is a legacy 32-bit icon: clear mask bits are
+    // opaque, and the set bit is transparent.
+    let want: Vec<u8> = [[255u8, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255], [0, 0, 0, 0]].concat();
+    assert_eq!(back.data(), &want[..]);
 }
 
 #[test]
@@ -243,4 +260,33 @@ fn truncated_icon_frames_error_without_panicking() {
     let size = u32::from_le_bytes([truncated[14], truncated[15], truncated[16], truncated[17]]);
     truncated.truncate(22 + size as usize - 1);
     assert!(decode_as_with(Format::Ico, &truncated, &DecodeOptions::default()).is_err());
+}
+
+#[test]
+fn malformed_containers_error_without_panicking() {
+    let img = rgba_image(2, 2, &rgba_pixels(2, 2, 5));
+    let png = encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+    let valid = container(1, 2, 2, &png, (0, 0));
+
+    // A directory entry whose frame runs past the end of the file.
+    let mut past_the_end = valid.clone();
+    past_the_end[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(decode_as_with(Format::Ico, &past_the_end, &DecodeOptions::default()).is_err());
+
+    // More entries than the file has room for.
+    let mut too_many = valid.clone();
+    too_many[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert!(decode_as_with(Format::Ico, &too_many, &DecodeOptions::default()).is_err());
+
+    // A header too short for ICONDIR, and a directory cut off inside its entry.
+    assert!(decode_as_with(Format::Ico, &valid[..4], &DecodeOptions::default()).is_err());
+    assert!(decode_as_with(Format::Ico, &valid[..12], &DecodeOptions::default()).is_err());
+
+    // A DIB frame that declares no pixels in one direction.
+    for field in [4..8, 8..12] {
+        let mut dib = dib_32(2, 2, &[[1, 2, 3, 255]; 4]);
+        dib[field].copy_from_slice(&0u32.to_le_bytes());
+        let bytes = container(1, 2, 2, &dib, (0, 0));
+        assert!(decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).is_err());
+    }
 }

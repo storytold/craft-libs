@@ -24,6 +24,9 @@ struct IconEntry {
     offset: u32,
 }
 
+/// A frame's size and embedded EXIF, as the probe reports them.
+type FrameInfo = (u32, u32, Option<Vec<u8>>);
+
 fn le_u16(bytes: &[u8], at: usize) -> Option<u16> {
     bytes.get(at..at.checked_add(2)?)?.try_into().ok().map(u16::from_le_bytes)
 }
@@ -97,16 +100,18 @@ fn declared_area(entry: &IconEntry) -> usize {
 
 /// The primary image: the valid entry declaring the largest frame. Entries are tried from the
 /// largest, so a container of smaller frames decodes the one that holds the picture.
-fn best_entry(format: Format, bytes: &[u8], entries: &[IconEntry], limits: &Limits) -> Result<IconEntry, CodecError> {
+fn select_entry(format: Format, bytes: &[u8], entries: &[IconEntry], limits: &Limits) -> Result<(IconEntry, FrameInfo), CodecError> {
     if entries.is_empty() {
         return Err(CodecError::malformed(format, "the icon has no valid images"));
     }
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_by_key(|index| std::cmp::Reverse(declared_area(&entries[*index])));
     for index in order {
-        match decode_entry(format, bytes, &entries[index], limits) {
-            Ok(_) => return Ok(entries[index]),
-            // A frame the caller's limits exclude is not a reason to decode a smaller one: the
+        let entry = entries[index];
+        let payload = entry_payload(format, bytes, &entry)?;
+        match frame_info(format, payload, limits) {
+            Ok(info) => return Ok((entry, info)),
+            // A frame the caller's limits exclude is not a reason to read a smaller one: the
             // declared image is over budget, so refuse it.
             Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
             Err(_) => {}
@@ -124,11 +129,27 @@ fn decode_png(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, 
     if width == 0 || height == 0 || width > MAX_ICON_DIMENSIONS || height > MAX_ICON_DIMENSIONS {
         return Err(CodecError::InvalidImage(format!("icon frame is {width}x{height}, outside 1x1 to {MAX_ICON_DIMENSIONS}x{MAX_ICON_DIMENSIONS}")));
     }
+    // The converted frame is RGBA8: check its allocation before widening an RGB or indexed PNG.
+    limits.check(width, height, ChannelLayout::Rgba, SampleType::U8)?;
     // An icon frame is a 32-bit RGBA picture: an RGB or indexed PNG frame widens to RGBA.
     Ok(image.converted(ChannelLayout::Rgba, SampleType::U8).into_owned())
 }
 
-fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, CodecError> {
+/// The parts of a DIB frame header the decoder and the probe share: the frame size, the row
+/// layout, and where the colour data and AND mask sit in the payload.
+struct DibLayout {
+    width: u32,
+    height: u32,
+    bits: u16,
+    top_down: bool,
+    xor_start: usize,
+    xor_stride: usize,
+    xor_len: usize,
+    and_stride: usize,
+    palette_count: usize,
+}
+
+fn dib_layout(format: Format, payload: &[u8], limits: &Limits) -> Result<DibLayout, CodecError> {
     let bad = || CodecError::malformed(format, "truncated icon DIB frame");
     if payload.len() < 40 || le_u32(payload, 0).ok_or_else(bad)? != 40 {
         return Err(bad());
@@ -168,9 +189,22 @@ fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, 
     if payload.len() < end {
         return Err(bad());
     }
-    let mut out = vec![0u8; width as usize * image_height as usize * 4];
-    for y in 0..image_height as usize {
-        let row = if top_down { y } else { image_height as usize - 1 - y };
+    Ok(DibLayout { width, height: image_height, bits, top_down, xor_start, xor_stride, xor_len, and_stride, palette_count })
+}
+
+fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, CodecError> {
+    let layout = dib_layout(format, payload, limits)?;
+    let DibLayout { width, height, bits, top_down, xor_start, xor_stride, xor_len, and_stride, palette_count, .. } = layout;
+    // A 32-bit DIB's alpha channel carries transparency. Some writers leave every alpha byte
+    // zero and put the transparency in the AND mask instead, as the older depths do.
+    let alpha_present = bits == 32
+        && (0..height as usize).any(|row| {
+            let at = xor_start + row * xor_stride;
+            (0..width as usize).any(|x| payload[at + x * 4 + 3] != 0)
+        });
+    let mut out = vec![0u8; width as usize * height as usize * 4];
+    for y in 0..height as usize {
+        let row = if top_down { y } else { height as usize - 1 - y };
         let xor_at = xor_start + row * xor_stride;
         let and_at = xor_start + xor_len + row * and_stride;
         let destination = y * (width as usize * 4);
@@ -190,36 +224,49 @@ fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, 
                 out[destination + x * 4..destination + x * 4 + 4].copy_from_slice(&[colour.0, colour.1, colour.2, colour.3]);
             } else {
                 let at = xor_at + x * usize::from(bits / 8);
-                let alpha = if transparent {
-                    0
-                } else if bits == 32 {
-                    payload[at + 3]
-                } else {
-                    255
-                };
+                // When the frame carries alpha, its stored value wins, including 0 and 128;
+                // only a 32-bit frame with no alpha at all falls back to the AND mask.
+                let alpha = if bits == 24 || (bits == 32 && !alpha_present) { if transparent { 0 } else { 255 } } else { payload[at + 3] };
                 out[destination + x * 4..destination + x * 4 + 4].copy_from_slice(&[payload[at + 2], payload[at + 1], payload[at], alpha]);
             }
         }
     }
-    Image::from_u8(width, image_height, ChannelLayout::Rgba, out).map_err(|e| CodecError::malformed(format, e.to_string()))
+    Image::from_u8(width, height, ChannelLayout::Rgba, out).map_err(|e| CodecError::malformed(format, e.to_string()))
 }
 
-fn decode_entry(format: Format, bytes: &[u8], entry: &IconEntry, limits: &Limits) -> Result<Image, CodecError> {
+fn entry_payload<'a>(format: Format, bytes: &'a [u8], entry: &IconEntry) -> Result<&'a [u8], CodecError> {
     let start = usize::try_from(entry.offset).map_err(|_| CodecError::malformed(format, "icon offset overflows usize"))?;
     let size = usize::try_from(entry.size).map_err(|_| CodecError::malformed(format, "icon size overflows usize"))?;
     let end = start.checked_add(size).ok_or_else(|| CodecError::malformed(format, "icon frame overflows the file"))?;
-    if end > bytes.len() {
-        return Err(CodecError::malformed(format, "truncated icon frame"));
+    bytes.get(start..end).ok_or_else(|| CodecError::malformed(format, "truncated icon frame"))
+}
+
+/// The frame size and embedded EXIF of an icon payload, read from its header alone.
+fn frame_info(format: Format, payload: &[u8], limits: &Limits) -> Result<FrameInfo, CodecError> {
+    if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
+        let (width, height, exif) = png::probe(payload, limits)?;
+        if width == 0 || height == 0 || width > MAX_ICON_DIMENSIONS || height > MAX_ICON_DIMENSIONS {
+            return Err(CodecError::InvalidImage(format!(
+                "icon frame is {width}x{height}, outside 1x1 to {MAX_ICON_DIMENSIONS}x{MAX_ICON_DIMENSIONS}"
+            )));
+        }
+        Ok((width, height, exif))
+    } else if payload.len() >= 40 {
+        let layout = dib_layout(format, payload, limits)?;
+        Ok((layout.width, layout.height, None))
+    } else {
+        Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"))
     }
-    let payload = &bytes[start..end];
-    let image = if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
+}
+
+fn decode_entry(format: Format, payload: &[u8], entry: &IconEntry, limits: &Limits) -> Result<Image, CodecError> {
+    let mut image = if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
         decode_png(format, payload, limits)?
-    } else if entry.size >= 40 {
+    } else if payload.len() >= 40 {
         decode_dib(format, payload, limits)?
     } else {
         return Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"));
     };
-    let mut image = image;
     if format == Format::Cur {
         image.meta.cursor_hotspot = Some(entry.hotspot);
     }
@@ -229,30 +276,16 @@ fn decode_entry(format: Format, bytes: &[u8], entry: &IconEntry, limits: &Limits
 /// Decode the icon (`.ico`) or cursor (`.cur`) named by `format`, reading its primary image.
 pub(crate) fn decode(format: Format, bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let entries = entries(format, bytes)?;
-    let entry = best_entry(format, bytes, &entries, limits)?;
-    decode_entry(format, bytes, &entry, limits)
+    let (entry, _) = select_entry(format, bytes, &entries, limits)?;
+    let payload = entry_payload(format, bytes, &entry)?;
+    decode_entry(format, payload, &entry, limits)
 }
 
 /// The frame size [`decode`] returns for the primary image, read without decoding pixels.
-pub(crate) fn probe(format: Format, bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<Vec<u8>>), CodecError> {
+pub(crate) fn probe(format: Format, bytes: &[u8], limits: &Limits) -> Result<FrameInfo, CodecError> {
     let entries = entries(format, bytes)?;
-    let entry = best_entry(format, bytes, &entries, limits)?;
-    let start = usize::try_from(entry.offset).map_err(|_| CodecError::malformed(format, "icon offset overflows usize"))?;
-    let size = usize::try_from(entry.size).map_err(|_| CodecError::malformed(format, "icon size overflows usize"))?;
-    let end = start.checked_add(size).ok_or_else(|| CodecError::malformed(format, "icon frame overflows the file"))?;
-    if end > bytes.len() {
-        return Err(CodecError::malformed(format, "truncated icon frame"));
-    }
-    let payload = &bytes[start..end];
-    if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
-        png::probe(payload, limits)
-    } else if entry.size >= 40 {
-        let width = le_i32(payload, 4).ok_or_else(|| CodecError::malformed(format, "truncated icon DIB frame"))?.unsigned_abs();
-        let height = le_i32(payload, 8).ok_or_else(|| CodecError::malformed(format, "truncated icon DIB frame"))?.unsigned_abs() / 2;
-        Ok((width, height, None))
-    } else {
-        Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"))
-    }
+    let (_, info) = select_entry(format, bytes, &entries, limits)?;
+    Ok(info)
 }
 
 /// Encode an RGBA8 image as one PNG-backed frame in a Windows icon or cursor.

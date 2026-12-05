@@ -286,6 +286,41 @@ fn png_finishes_upright_in_bands_for_every_orientation() {
     }
 }
 
+/// A cursor hotspot is a pixel position, so it turns with the image; it is dropped when it
+/// falls outside the source image.
+#[test]
+fn cursor_hotspot_turns_with_the_image() {
+    for o in 1..=8u16 {
+        let img = Image::from_u8(5, 3, ChannelLayout::Gray, vec![0; 15]).unwrap().with_cursor_hotspot((1, 2));
+        let turned = img.oriented(o).unwrap();
+        let want = match o {
+            1 => (1, 2),
+            2 => (3, 2),
+            3 => (3, 0),
+            4 => (1, 0),
+            5 => (2, 1),
+            6 => (0, 1),
+            7 => (0, 3),
+            8 => (2, 3),
+            _ => unreachable!(),
+        };
+        assert_eq!(turned.cursor_hotspot(), Some(want), "o={o}");
+    }
+
+    let img = Image::from_u8(5, 3, ChannelLayout::Gray, vec![0; 15]).unwrap().with_cursor_hotspot((5, 0));
+    assert_eq!(img.oriented(6).unwrap().cursor_hotspot(), None, "a hotspot outside the image is dropped");
+
+    // The banded path shares the same metadata transform.
+    let img = Image::from_u8(5, 3, ChannelLayout::Gray, vec![0; 15]).unwrap().with_cursor_hotspot((1, 2));
+    let mut steps = OrientSteps::new(img, 6).unwrap();
+    let turned = loop {
+        if let Some(img) = steps.step(&mut || true).unwrap() {
+            break img;
+        }
+    };
+    assert_eq!(turned.cursor_hotspot(), Some((0, 1)));
+}
+
 /// Extra samples (a TIFF's alpha and spot planes) turn with the image, so a channel stays
 /// aligned with the pixels for every orientation.
 #[test]
