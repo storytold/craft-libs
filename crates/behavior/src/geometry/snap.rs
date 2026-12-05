@@ -19,6 +19,10 @@ use kurbo::{Point, Rect, Vec2};
 /// Screen points within which a position snaps (Photoshop): 7 still snaps, 8 does not, at any zoom.
 pub const SNAP_PX: f64 = 7.0;
 
+/// Screen points within which a moved box snaps to equal spacing ([`SnapTargets::pull_to_equal_gaps`]): 8 still snaps,
+/// 9 does not (the reference application, at 100 %), one more than an edge's [`SNAP_PX`].
+pub const EQUAL_GAP_PX: f64 = 8.0;
+
 /// What a target is, so an app can filter (Snap To › Guides only) and the lines can be drawn in
 /// the smart-guide colour or the plain one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -239,6 +243,9 @@ pub struct SnapTargets {
     /// Whether a target with a span catches a point or box anywhere along its line, the span only shaping the drawn
     /// smart guide ([`reach_past_spans`](Self::reach_past_spans)).
     past_spans: bool,
+    /// Whether a moved box also snaps to where it makes equal gaps with its neighbours
+    /// ([`pull_to_equal_gaps`](Self::pull_to_equal_gaps)).
+    equal_gap_pull: bool,
 }
 
 /// Distances closer than this are equal.
@@ -329,6 +336,18 @@ impl SnapTargets {
         self
     }
 
+    /// These targets also pulling a moved box ([`snap_rect_of`](Self::snap_rect_of),
+    /// [`snap_rect_edges_of`](Self::snap_rect_edges_of)) to where it makes two equal gaps with the objects beside it, as
+    /// [`equal_gaps`](Self::equal_gaps) marks them: after two objects, between two or before two in a row or a column.
+    /// The pull reaches [`EQUAL_GAP_PX`] for every [`SNAP_PX`] of the tolerance, and an edge or centre target at the
+    /// same distance or nearer wins. The reference application pulls a layer the Move tool drags with Smart Guides on;
+    /// the app turns it on for that drag alone.
+    #[must_use]
+    pub fn pull_to_equal_gaps(mut self) -> Self {
+        self.equal_gap_pull = true;
+        self
+    }
+
     /// Add one target.
     pub fn add(&mut self, target: SnapTarget) {
         self.targets.push(target);
@@ -405,7 +424,12 @@ impl SnapTargets {
     /// Only the targets `keep` accepts (Snap To with one kind off).
     pub fn filtered(&self, keep: impl Fn(SnapKind) -> bool) -> SnapTargets {
         let objects = if keep(SnapKind::LayerEdge) { self.objects.clone() } else { Vec::new() };
-        SnapTargets { targets: self.targets.iter().copied().filter(|t| keep(t.kind)).collect(), objects, past_spans: self.past_spans }
+        SnapTargets {
+            targets: self.targets.iter().copied().filter(|t| keep(t.kind)).collect(),
+            objects,
+            past_spans: self.past_spans,
+            equal_gap_pull: self.equal_gap_pull,
+        }
     }
 
     /// Whether there is no target.
@@ -453,6 +477,40 @@ impl SnapTargets {
                 push(gap(&moved, &n), gap(&n, &m));
             }
         }
+        out
+    }
+
+    /// The offsets along `along` that move `rect` to where it makes two equal gaps with its neighbours: after the object
+    /// before it and that one's own neighbour, centred between the objects on each side, or before the object after it
+    /// and that one's own neighbour. Only offsets where [`equal_gaps`](Self::equal_gaps) marks a run along `along`.
+    fn equal_gap_offsets(&self, rect: &Rect, along: Axis) -> Vec<f64> {
+        let span = |r: &Rect| extents(r, along).0;
+        let (lo, hi) = span(rect);
+        let mut out = Vec::new();
+        let before = self.neighbour(rect, along, false);
+        let after = self.neighbour(rect, along, true);
+        if let Some(p) = before {
+            let (p_lo, p_hi) = span(&p);
+            if let Some(q) = self.neighbour(&p, along, false) {
+                out.push(p_hi + (p_lo - span(&q).1) - lo);
+            }
+            if let Some(n) = after {
+                out.push((p_hi + span(&n).0 - (hi - lo)) / 2.0 - lo);
+            }
+        }
+        if let Some(n) = after
+            && let Some(m) = self.neighbour(&n, along, true)
+        {
+            let (n_lo, n_hi) = span(&n);
+            out.push(n_lo - (span(&m).0 - n_hi) - hi);
+        }
+        out.retain(|&d| {
+            let offset = match along {
+                Axis::X => Vec2::new(d, 0.0),
+                Axis::Y => Vec2::new(0.0, d),
+            };
+            self.equal_gaps(*rect + offset).iter().any(|g| g.along == along)
+        });
         out
     }
 
@@ -572,6 +630,15 @@ impl SnapTargets {
                 if let Some(t) = self.nearest_within(along, anchor, Some(other), tolerance, kinds) {
                     let d = t.position - anchor;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
+                        best = Some(d);
+                    }
+                }
+            }
+            // Equal spacing pulls a little further than an edge, and an edge or centre as near or nearer wins.
+            if self.equal_gap_pull && kinds.contains(SnapKind::LayerEdge) {
+                let reach = tolerance * EQUAL_GAP_PX / SNAP_PX;
+                for d in self.equal_gap_offsets(&rect, across_axis(along)) {
+                    if d.abs() <= reach && best.is_none_or(|b| d.abs() < b.abs() - TIE) {
                         best = Some(d);
                     }
                 }

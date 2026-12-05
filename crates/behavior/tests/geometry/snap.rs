@@ -1,7 +1,7 @@
 //! Snapping to targets within a tolerance.
 
 use craft_behavior::Axis;
-use craft_behavior::geometry::{SnapKind, SnapKinds, SnapTarget, SnapTargets};
+use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapTarget, SnapTargets};
 use kurbo::{Point, Rect, Vec2};
 
 fn guide(along: Axis, position: f64) -> SnapTarget {
@@ -171,6 +171,77 @@ fn equal_gaps_ignore_other_kinds_of_rect() {
     targets.add_rect(Rect::new(100.0, 100.0, 300.0, 260.0), SnapKind::Selection, SnapKind::Selection);
     targets.add_rect(Rect::new(400.0, 100.0, 500.0, 200.0), SnapKind::Bounds, SnapKind::Center);
     assert!(targets.equal_gaps(Rect::new(600.0, 100.0, 750.0, 220.0)).is_empty());
+}
+
+/// The issue's column at 100 %: A 100,50 to 300,150 and C 120,250 to 220,310 in a 1000 x 800 document; B (150 x 80) makes
+/// gaps of 100 and 100 with its top at 410.
+fn column() -> SnapTargets {
+    let mut targets = SnapTargets::new().reach_past_spans().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(0.0, 0.0, 1000.0, 800.0), SnapKind::Bounds, SnapKind::Center);
+    targets.add_rect(Rect::new(100.0, 50.0, 300.0, 150.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(120.0, 250.0, 220.0, 310.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets
+}
+
+fn b_at_top(top: f64) -> Rect {
+    Rect::new(145.0, top, 295.0, top + 80.0)
+}
+
+#[test]
+fn a_moved_box_snaps_to_equal_spacing_a_pixel_further_than_to_an_edge() {
+    let targets = column();
+    for top in [412.0, 415.0, 418.0] {
+        let (offset, _) = targets.snap_rect(b_at_top(top), SNAP_PX);
+        assert_eq!(top + offset.y, 410.0, "top at {top}");
+        assert_eq!(targets.equal_gaps(b_at_top(top) + offset).len(), 2, "top at {top} lands on equal gaps");
+    }
+    for top in [419.0, 425.0] {
+        let (offset, _) = targets.snap_rect(b_at_top(top), SNAP_PX);
+        assert_eq!(offset.y, 0.0, "top at {top} is out of reach");
+    }
+    let edges = targets.snap_rect_edges_of(b_at_top(416.0), SNAP_PX, SnapKinds::ALL, &[Axis::X]).0;
+    assert_eq!(edges.y, -6.0, "an edges-only snap pulls too");
+}
+
+#[test]
+fn equal_spacing_pulls_along_a_row_too() {
+    // A 100,100 to 300,260 and C 400,100 to 500,200; B (150 x 120) makes gaps of 100 and 100 with its left edge at 600.
+    let mut targets = SnapTargets::new().reach_past_spans().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(100.0, 100.0, 300.0, 260.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(400.0, 100.0, 500.0, 200.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    let b = |left: f64| Rect::new(left, 130.0, left + 150.0, 250.0);
+    assert_eq!(targets.snap_rect(b(608.0), SNAP_PX).0.x, -8.0);
+    assert_eq!(targets.snap_rect(b(609.0), SNAP_PX).0.x, 0.0);
+}
+
+#[test]
+fn a_box_between_two_objects_snaps_to_the_middle() {
+    // A 100,50 to 300,150 and C 120,450 to 220,510; B (80 tall) centred between them has its top at 260.
+    let mut targets = SnapTargets::new().reach_past_spans().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(100.0, 50.0, 300.0, 150.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(120.0, 450.0, 220.0, 510.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    let (offset, _) = targets.snap_rect(Rect::new(160.0, 265.0, 310.0, 345.0), SNAP_PX);
+    assert_eq!(offset.y, -5.0);
+}
+
+#[test]
+fn a_nearer_edge_or_centre_wins_over_equal_spacing() {
+    // B's top at 404: the document's centre line 400 is 4 away, the equal gap 410 is 6 away.
+    let (offset, lines) = column().snap_rect(b_at_top(404.0), SNAP_PX);
+    assert_eq!(offset.y, -4.0);
+    assert!(lines.iter().any(|l| l.kind == SnapKind::Center && l.position == 400.0), "{lines:?}");
+}
+
+#[test]
+fn equal_spacing_pulls_only_when_asked_and_only_with_layers() {
+    let mut plain = SnapTargets::new().reach_past_spans();
+    plain.add_rect(Rect::new(100.0, 50.0, 300.0, 150.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    plain.add_rect(Rect::new(120.0, 250.0, 220.0, 310.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    assert_eq!(plain.snap_rect(b_at_top(415.0), SNAP_PX).0.y, 0.0, "without pull_to_equal_gaps");
+    let no_layers = column().filtered(|k| k != SnapKind::LayerEdge);
+    assert_eq!(no_layers.snap_rect(b_at_top(415.0), SNAP_PX).0.y, 0.0, "without layer edges");
+    let kinds = SnapKinds::ALL.without(SnapKind::LayerEdge);
+    assert_eq!(column().snap_rect_of(b_at_top(415.0), SNAP_PX, kinds).0.y, 0.0, "layer edges left out of the kinds");
 }
 
 /// A moved box's centre on another layer's centre draws the guide from one centre to the other, not across both boxes
