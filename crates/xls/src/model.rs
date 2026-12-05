@@ -112,9 +112,23 @@ pub struct Sheet {
     pub conditional_formats: Vec<ConditionalFormat>,
     /// Pictures placed on the sheet, in drawing order.
     pub pictures: Vec<Picture>,
+    /// Hyperlinks (HLink records), in file order.
+    pub hyperlinks: Vec<Hyperlink>,
     /// The AutoFilter's range: the sheet's `_FilterDatabase` name, when the sheet has an
     /// AutoFilterInfo record (the name can outlive the filter). The criteria are not read.
     pub autofilter: Option<Range>,
+}
+
+/// A hyperlink (HLink, [MS-XLS] 2.4.140) over a range of cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hyperlink {
+    pub range: Range,
+    /// A URL or file path (relative paths with `/`); empty for a link inside the workbook.
+    pub target: String,
+    /// A place in the target (`Sheet2!A1`, a name); empty when there is none.
+    pub location: String,
+    /// The tooltip shown over the link (HLinkTooltip, [MS-XLS] 2.4.141).
+    pub tooltip: Option<String>,
 }
 
 /// A cell comment (Note, [MS-XLS] 2.4.179, with the TxO text of its object).
