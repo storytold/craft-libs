@@ -2,6 +2,42 @@
 
 All crates share the workspace version. See [the versioning policy](docs/versioning.md).
 
+## Unreleased
+
+### craft-ui-panels: one unsaved-changes dialog
+
+- `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
+  changes", standing Don't Save, Cancel, Save from the start edge on Windows, macOS and Linux. Other dialogs keep the
+  platform's order. Save is the default; Don't Save never has the focus first.
+- Revert asks Cancel, then Revert in the danger look. Cancel has the focus first and Enter answers nothing; Escape
+  answers Cancel. A programmatic OK still answers Revert (`CloseAnswer::DontSave`).
+- Shown without an `opened` binding, the question opens every time it is shown, so the next question after an answer
+  opens without an id of its own.
+- Removed the style knobs `document_wording`, `title`, `message`, `note`, `icon` and `dont_save_label`, and the words
+  `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
+  `craft_ui::dialog`.
+
+### craft-dwg
+
+- Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
+  unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
+  including table styles, proxy objects and text across DXF round trips.
+
+### Windowless root
+
+- Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
+  `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
+  and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
+### StencilCraft document model
+
+- Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs
+  through `Layer.members`, and the independent, ordered `Document.operations` hold production
+  passes with their own `OperationSettings` and shape memberships. Guide operations are non-output.
+- The native header now uses format version 2. This pre-release format supersedes the earlier
+  schema: readers reject version 1 and other unsupported versions. Builds predating this change
+  cannot open version 2 files.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

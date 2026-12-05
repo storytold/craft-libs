@@ -46,6 +46,74 @@ fn the_properties_rows_leave_out_baseline_shift_and_the_style_toggles() {
     }
 }
 
+/// A value typed into a number field and not yet committed belongs to the edit target it was typed for: when the
+/// target changes, the controls drop it, though the new target has the same values, and Enter commits nothing.
+#[trial]
+fn changing_the_edit_target_drops_an_unfinished_value_in_every_number_field() {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let rows =
+        CharacterRows::default().with(CharacterRows::ROTATION, true).with(CharacterRows::EAST_ASIAN, true).with(CharacterRows::MIDDLE_EASTERN, true);
+    let values = CharacterValues {
+        size: Some(12.0),
+        leading: Some(Leading::Fixed(20.0)),
+        kerning: Some(Kerning::Manual(10.0)),
+        tracking: Some(10.0),
+        vertical_scale: Some(100.0),
+        horizontal_scale: Some(100.0),
+        baseline_shift: Some(2.0),
+        rotation: Some(5.0),
+        aki_left: Some(10.0),
+        aki_right: Some(10.0),
+        tsume: Some(10.0),
+        diacritic_x: Some(10.0),
+        diacritic_y: Some(10.0),
+        ..CharacterValues::default()
+    };
+    let labels = [
+        "Font size",
+        "Leading",
+        "Kerning",
+        "Tracking",
+        "Vertical scale",
+        "Horizontal scale",
+        "Baseline shift",
+        "Rotation",
+        "Insert Aki Left",
+        "Insert Aki Right",
+        "Tsume",
+        "Horizontal Diacritic Position",
+        "Vertical Diacritic Position",
+    ];
+    for label in labels {
+        let target = Rc::new(Cell::new(0_u32));
+        let edits: Rc<RefCell<Vec<(u32, CharacterChange)>>> = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, sink, shown_values) = (target.clone(), edits.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let out = CharacterControls::new("Character", &shown_values, &[], &[]).rows(rows).edit_target(current).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()).map(|change| (current, change)));
+        });
+        fixture.room(vec2(402.0, 1200.0)).settle();
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the typed value is shown");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the new target drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*edits.borrow(), [], "{label}: Enter commits nothing to the new target");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+1").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
+    }
+}
+
 /// Edges closer than this are the same edge.
 const EDGE: f32 = 0.5;
 
@@ -106,5 +174,97 @@ fn character_fields_line_up_in_their_columns_at_every_width_and_text_size() {
                 assert!(!text.elided && text.clip.expand(EDGE).contains_rect(text.rect), "{value} fits inside its field {at}: {text:?}");
             }
         }
+    }
+}
+
+/// A container measured around the controls and then shown at the measured width, as a pop-out shows its body: the
+/// controls' group spans the room, so the fields that fill it are inside the group and not cut at its edge.
+#[trial]
+fn character_fields_stay_inside_the_controls_in_a_measured_container() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::{Props as _, ShowContainer as _};
+    use craft_ui::layout_components::Stack;
+
+    const WIDTH: f32 = 290.0;
+    let families = vec!["Inter".to_owned()];
+    let styles = vec!["Regular".to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues {
+            family: Some("Inter".to_owned()),
+            style: Some("Regular".to_owned()),
+            size: Some(12.0),
+            leading: Some(Leading::Auto),
+            kerning: Some(Kerning::Metrics),
+            ..CharacterValues::default()
+        };
+        let controls = |ui: &mut egui::Ui| {
+            CharacterControls::new("Character", &values, &families, &styles).show(ui);
+        };
+        let _ = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| controls(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, vec2(WIDTH, 2000.0));
+        Stack::new().id_salt("measured").fill_width().show_at(ui, room, |ui, _| controls(ui));
+    });
+    fixture.room(vec2(800.0, 2000.0)).settle();
+    let group = fixture.by_label("Character").expect("the controls' group is shown").rect;
+    assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
+    for label in ["Font family", "Style", "Font size", "Leading", "Kerning", "Tracking", "Horizontal scale"] {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
+    }
+}
+
+/// The Digits select shows only for an app that passes its digit styles, and a pick reports the app's tag.
+#[trial]
+fn the_digits_select_reports_the_picked_tag() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_text::ui::character::CharacterChange;
+
+    let values = CharacterValues { digits: Some("western".to_owned()), ..CharacterValues::default() };
+    let plain = values.clone();
+    let shown = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &plain, &[], &[]).show(ui);
+    });
+    assert!(shown.by_label("Digits").is_none(), "no Digits row without the app's styles");
+
+    let digits: Vec<(String, String)> = [("western", "Western"), ("devanagari", "Devanagari")].map(|(t, n)| (t.to_owned(), n.to_owned())).to_vec();
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let picking = values;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = CharacterControls::new("Character", &picking, &[], &[]).digits(&digits).show(ui);
+        sink.borrow_mut().extend(out.edits);
+    });
+    fixture.idle(10);
+    let select = fixture.by_label("Digits").expect("the Digits row is shown");
+    fixture.click(&select).idle(10);
+    let entry = fixture.by_label("Devanagari").expect("the app's styles are offered");
+    fixture.click(&entry).idle(10);
+    let picked: Vec<CharacterChange> = edits.borrow().iter().filter_map(|e| e.value().cloned()).collect();
+    assert_eq!(picked, vec![CharacterChange::Digits("devanagari".to_owned())]);
+}
+
+#[trial]
+fn character_scale_menus_apply_the_selected_percentage() {
+    use craft_text::ui::character::CharacterChange;
+    use std::{cell::RefCell, rc::Rc};
+
+    for (label, expected) in
+        [("Vertical scale", CharacterChange::VerticalScale(125.0)), ("Horizontal scale", CharacterChange::HorizontalScale(125.0))]
+    {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let sink = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { vertical_scale: Some(121.0), horizontal_scale: Some(100.0), ..CharacterValues::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+        });
+        fixture.room(vec2(402.0, 800.0)).settle();
+        let field = fixture.by_label(label).expect("scale field").rect;
+        fixture.click_at(egui::pos2(field.right() - 8.0, field.center().y)).settle();
+        let row = fixture.texts().iter().find(|run| run.text == "125").expect("125 percent preset").rect;
+        fixture.click_at(row.center()).settle();
+        assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
     }
 }

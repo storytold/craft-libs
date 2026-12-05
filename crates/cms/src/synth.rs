@@ -319,23 +319,33 @@ fn solve_cmy_by<F: Forward + ?Sized>(model: &F, k: f64, limit: f64, seeds: &[[f6
 
 const SEEDS: [[f64; 3]; 5] = [[0.3, 0.3, 0.3], [0.05, 0.05, 0.05], [0.8, 0.8, 0.8], [0.9, 0.2, 0.2], [0.2, 0.9, 0.9]];
 
-/// Black for a gray component `g` (the smallest of C, M, Y without black).
+/// Black for a gray component `g` (the smallest of C, M, Y without black), at most the total ink
+/// limit: the CMY solve gets `tac - k`, so black above `tac` would break the limit on its own.
 fn gcr(p: &CmykParams, g: f64) -> f64 {
-    let Some(first) = p.gcr_curve.first() else {
+    let k = match p.gcr_curve.first() {
         // The Photocraft profile's curve.
-        return if g <= p.gcr_start { 0.0 } else { p.k_max * ((g - p.gcr_start) / (1.0 - p.gcr_start)).powf(p.gcr_gamma) };
-    };
-    let mut k = first[1];
-    for w in p.gcr_curve.windows(2) {
-        let ([g0, k0], [g1, k1]) = (w[0], w[1]);
-        if g >= g1 {
-            k = k1;
-        } else if g > g0 {
-            k = k0 + (k1 - k0) * (g - g0) / (g1 - g0);
-            break;
+        None => {
+            if g <= p.gcr_start {
+                0.0
+            } else {
+                p.k_max * ((g - p.gcr_start) / (1.0 - p.gcr_start)).powf(p.gcr_gamma)
+            }
         }
-    }
-    k.clamp(0.0, 1.0)
+        Some(first) => {
+            let mut k = first[1];
+            for w in p.gcr_curve.windows(2) {
+                let ([g0, k0], [g1, k1]) = (w[0], w[1]);
+                if g >= g1 {
+                    k = k1;
+                } else if g > g0 {
+                    k = k0 + (k1 - k0) * (g - g0) / (g1 - g0);
+                    break;
+                }
+            }
+            k
+        }
+    };
+    k.clamp(0.0, 1.0).min(p.tac.max(0.0))
 }
 
 /// Colorimetric separation of a relative Lab target: GCR black generation then a CMY solve.
@@ -554,13 +564,18 @@ impl<'a, F: Forward + ?Sized> OklabMapper<'a, F> {
             seeds.extend_from_slice(&SEEDS);
             solve_cmy_by(self.model, k, (self.p.tac - k).max(0.0), &seeds, residual(w)).0
         };
-        // A first clip without black measures how far outside the colour is. A colour just
-        // outside may give up a little lightness and hue to keep its chroma (a red reaches the
-        // full magenta and yellow edge); one far outside keeps its lightness and hue and loses
-        // chroma (a saturated blue does not slide along the gamut surface).
+        // Use the best chroma reached by the initial separation or a black-free clip:
+        // black-free gamut loss alone can overstate the printer's loss for a dark colour
+        // whose separation with generated black already retains its chroma. A colour just
+        // outside may give up a little lightness and hue to keep its chroma; one far outside
+        // keeps its lightness and hue and loses chroma.
         let first = solve(CLIP_WEIGHT, 0.0, [cmyk[0], cmyk[1], cmyk[2]]);
         let o = self.oklab(self.model.lab([first[0], first[1], first[2], 0.0]));
-        let loss = if c0 > 1e-9 { (1.0 - o[1].hypot(o[2]) / c0).clamp(0.0, 1.0) } else { 0.0 };
+        let separated = self.oklab(self.model.lab(cmyk));
+        let first_chroma = o[1].hypot(o[2]);
+        let separation_chroma = separated[1].hypot(separated[2]);
+        let available_chroma = first_chroma.max(separation_chroma);
+        let loss = if c0 > 1e-9 { (1.0 - available_chroma / c0).clamp(0.0, 1.0) } else { 0.0 };
         let w = CLIP_WEIGHT * (1.0 + CLIP_WEIGHT_GROWTH * loss * loss);
         let free = solve(w, 0.0, first);
         let norm = |c: [f64; 4]| residual(w)(self.model.lab(c)).iter().map(|v| v * v).sum::<f64>();
@@ -712,6 +727,9 @@ fn check_grids(p: &CmykParams) -> Result<(), CmsError> {
     if p.white_on_node && p.grid_b2a.is_multiple_of(2) {
         return Err(invalid_arg(format!("white on a node needs an odd BToA grid, not {}", p.grid_b2a)));
     }
+    if !(p.tac.is_finite() && p.tac >= 0.0) {
+        return Err(invalid_arg(format!("total ink limit {} must be finite and not negative", p.tac)));
+    }
     let valid = |v: &[f64; 2]| v.iter().all(|x| (0.0..=1.0).contains(x));
     if !p.gcr_curve.iter().all(valid) || p.gcr_curve.windows(2).any(|w| w[1][0] <= w[0][0]) {
         return Err(invalid_arg(format!("black generation curve {:?} needs points in [0, 1] with increasing gray components", p.gcr_curve)));
@@ -848,6 +866,33 @@ mod tests {
     }
 
     #[test]
+    fn total_ink_limit_must_be_finite_and_not_negative() {
+        for tac in [-0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let p = CmykParams { grid_a2b: 2, grid_b2a: 2, tac, ..CmykParams::default() };
+            assert!(cmyk_profile(&p).is_err(), "tac {tac}");
+        }
+        // `separate` is public and does not validate: black is still never negative.
+        let p = CmykParams { tac: -0.5, gcr_curve: vec![[0.0, 0.75]], ..CmykParams::default() };
+        assert_eq!(gcr(&p, 0.5), 0.0);
+    }
+
+    #[test]
+    fn curve_black_stays_within_the_ink_limit() {
+        // Black from either the profile curve or the default empty-curve fallback never exceeds the ink limit.
+        let m = CmykModel::coated(CmykParams::default().tvi);
+        for gcr_curve in [vec![[0.0, 0.75]], vec![]] {
+            for tac in [0.5, 0.0] {
+                let p = CmykParams { tac, gcr_curve: gcr_curve.clone(), ..CmykParams::default() };
+                assert!(gcr(&p, 1.0) <= p.tac, "tac {tac} curve {gcr_curve:?}");
+                for target in [[50.0, 0.0, 0.0], [90.0, 0.0, 0.0], [30.0, 20.0, -10.0]] {
+                    let (cmyk, _) = separate(&m, &p, target, None);
+                    assert!(cmyk.iter().sum::<f64>() <= p.tac + 1e-6, "{target:?} -> {cmyk:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn oklab_round_trips() {
         let m = CmykModel::coated(CmykParams::default().tvi);
         let p = CmykParams::default();
@@ -861,9 +906,34 @@ mod tests {
 
     #[test]
     fn oklab_profile_has_three_tables() {
-        let p = CmykParams { grid_a2b: 5, grid_b2a: 5, mapping: GamutMapping::Oklab { knee: 0.65, saturation: 1.05 }, ..CmykParams::default() };
+        let p = CmykParams { grid_a2b: 3, grid_b2a: 3, mapping: GamutMapping::Oklab { knee: 0.65, saturation: 1.05 }, ..CmykParams::default() };
         let profile = cmyk_profile(&p).unwrap();
         let [Some(b0), Some(b1), Some(b2)] = &profile.b2a else { panic!("missing BToA tables") };
         assert!(b0 != b1 && b0 != b2, "perceptual shares a table");
+    }
+
+    #[test]
+    fn dark_chromatic_clip_preserves_reachable_colour() {
+        let profile = crate::builtin::Builtin::CoatedFogra39.profile();
+        let lut = profile.a2b[1].as_ref().expect("the printer's forward colour table");
+        let [Stage::Curves(input), Stage::Clut(table), Stage::Curves(output)] = lut.stages.as_slice() else {
+            panic!("expected the generated forward table's identity shapers");
+        };
+        assert!(input.iter().chain(output).all(Curve::is_identity));
+        // Only AToB is used: a pre-generated good BToA cannot hide a mapper regression.
+        let forward = TableForward(table.clone());
+        let p = CmykParams { tac: 3.3, gcr_curve: vec![[0.0, 0.0], [0.2, 0.05], [0.5, 0.205], [0.67, 0.5], [1.0, 0.95]], ..CmykParams::default() };
+        let mapper = OklabMapper::new(&forward, &p, 0.65, 1.05);
+        // Unaffected nearby in-gamut control first, then the dark chromatic target that
+        // black-free-only weighting clipped toward grey despite a reachable separation.
+        for target in [[18.75, 10.666666666666657, -10.666666666666671], [18.75, 10.666666666666657, -16.0]] {
+            let cmyk = mapper.clip(target, None);
+            let back = forward.lab(cmyk);
+            // REACH is the existing CIE76 reachability tolerance, not a weight oracle.
+            assert!(math::delta_e76(back, target) < REACH, "{target:?} -> {cmyk:?} -> {back:?}");
+            let chroma_loss = (back[1].hypot(back[2]) - target[1].hypot(target[2])).abs();
+            assert!(chroma_loss < REACH, "lost reachable Lab chroma: {target:?} -> {back:?}");
+            assert!(cmyk.iter().all(|v| (0.0..=1.0).contains(v)) && cmyk.iter().sum::<f64>() <= p.tac + 1e-6, "invalid inks: {cmyk:?}");
+        }
     }
 }

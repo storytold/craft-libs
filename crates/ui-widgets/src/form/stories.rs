@@ -1,17 +1,18 @@
 //! Stories of `Field`.
 
 use super::Help;
-use super::{Field, FieldGroup};
-use crate::buttons::Link;
+use super::{Field, FieldGroup, SliderField, SliderFieldLayout};
+use crate::buttons::{IconButton, Link};
 use crate::choice::Swatch;
 use crate::contract::{
-    CaptionInk, FieldLayout, GlyphColon, GlyphLabel, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _, ShowContainer as _, SideLabel,
-    Validity,
+    CaptionInk, FieldLayout, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _, ShowContainer as _,
+    SideLabel, Validity,
 };
+use crate::display::Text;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use crate::text::{HexField, NumberField};
+use crate::text::{HexField, NumberField, TextField};
 use craft_behavior::IconId;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -19,12 +20,12 @@ use egui::Ui;
 
 const SIZE: f64 = 12.0;
 
-#[story(Field, covers = [Default], drive = Drive::Never)]
+#[story(Field<'static>, covers = [Default], drive = Drive::Never)]
 fn field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Field::new("Size").help(Help::Text("In points".into())).show(ui, |ui, _| NumberField::new("Size", data.bind("size", Some(SIZE))).show(ui)).into()
 }
 
-#[story(Field, covers = [], drive = Drive::Never)]
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_above_with_status(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Field::new("Size")
         .layout(FieldLayout::Above)
@@ -33,7 +34,7 @@ fn field_above_with_status(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
-#[story(Field, covers = [LongText], drive = Drive::Never)]
+#[story(Field<'static>, covers = [LongText], drive = Drive::Never)]
 fn field_long_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Field::new("A label much longer than the column a form usually gives it")
         .help(Help::Text("A help text much longer than the room under the control, so it wraps onto more than one line".into()))
@@ -42,7 +43,7 @@ fn field_long_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// A number field whose side label is a link: a click reports to the host and leaves focus alone, a drag scrubs.
-#[story(Field, covers = [], drive = Drive::Never)]
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_link_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Field::new("Opacity")
         .side(SideLabel::new().link().scrub(true))
@@ -56,7 +57,7 @@ fn field_link_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A field's link label under each `LinkLabelInk`, each with a free link to options under it: the accent (the default)
 /// with a plain `Link`, then the body ink VectorCraft sets at its root with a `Link` in `Tone::Neutral`, the same ink.
 /// Both stay underlined.
-#[story(Field, covers = [], drive = Drive::Never)]
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_link_label_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut rows = |ui: &mut Ui, key: &'static str, tone: Option<Tone>| {
         Stack::new()
@@ -89,7 +90,7 @@ fn field_link_label_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 /// A field's label under each `CaptionInk`, enabled and disabled: the muted ink (the default), then the normal ink
 /// VectorCraft sets at its root. A disabled label reads in the disabled ink under both.
-#[story(Field, covers = [], drive = Drive::Never)]
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_caption_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut rows = |ui: &mut Ui, key: &'static str| {
         Stack::new().id_salt(key).show(ui, |ui, _| {
@@ -113,7 +114,7 @@ fn field_caption_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// A glyph label: the icon shows, the text only names the control.
-#[story(Field, covers = [], drive = Drive::Never)]
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_icon_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Field::new("Width")
         .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("list")))))
@@ -121,7 +122,7 @@ fn field_icon_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
-#[story(Field, covers = [], drive = Drive::Never)]
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_with_refused_value(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let refuse_negative = |size: &Option<f64>| match size {
         Some(size) if *size < 0.0 => Validity::Refuse(Message::new("Size cannot be negative")),
@@ -135,7 +136,7 @@ fn field_with_refused_value(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 /// An error that needs two fields: the end day may not come before the start day, and the line under the end field
 /// says so.
-#[story(Field, covers = [], drive = Drive::Never)]
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_with_cross_field_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let start = *data.value("start_day", Some(20.0));
     let end_before_start = |start: &Option<f64>, end: &Option<f64>| match end {
@@ -191,6 +192,25 @@ fn field_glyph_captions_with_colons(ui: &mut Ui, data: &mut StoryData) -> StoryO
     .into()
 }
 
+/// A page's property list under `LabelGap::Section`: the values stand in their own column, a section gap past the
+/// widest name, so a value never reads as part of its name.
+#[story(FieldGroup, covers = [], drive = Drive::Never)]
+fn field_property_list_gap(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LabelGap::Section);
+        },
+        |ui| {
+            FieldGroup::new("Properties").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new("Hidden slides").value("0").show(ui, |ui, _| Text::new("0").show(ui));
+                Field::new("Title").show(ui, |ui, _| TextField::new("Title", data.bind("title", String::new())).placeholder("Add a title").show(ui));
+            })
+        },
+    )
+    .into()
+}
+
 /// The rows of an inspector: glyph labels W and H sharing a row, word labels at the row's start without a colon, and
 /// controls that fill the rest of the row.
 #[story(FieldGroup, covers = [], drive = Drive::Never)]
@@ -210,5 +230,24 @@ fn field_inspector_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             }
             Field::new("Fill").show(ui, |ui, _| Swatch::new("Fill", FILL).show(ui));
         })
+        .into()
+}
+
+/// A property row that ends with its actions: the slider and its number, then two buttons at the row's end, after the
+/// control in Tab order.
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
+fn field_trailing_actions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    trailing_row(ui, data, "actions")
+}
+
+// PLAN: the sheet names `field_trailing_narrow`; the narrow room is the shared suite's small-room case and the trial checks 240 points, so the story is dropped.
+/// A Roughness row over `key`, with an expose and a menu button in its trailing group.
+fn trailing_row(ui: &mut Ui, data: &mut StoryData, key: &'static str) -> StoryOutput {
+    Field::new("Roughness")
+        .trailing(|ui, _| {
+            IconButton::new(IconId::new("settings")).label("Expose as input").show(ui);
+            IconButton::new(IconId::new("more")).label("More").show(ui);
+        })
+        .show(ui, |ui, _| SliderField::new("Roughness", data.bind(key, 0.5), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui))
         .into()
 }
