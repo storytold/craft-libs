@@ -42,7 +42,7 @@ mod write;
 use craft_cfb::{CompoundFile, Error as CfbError};
 use craft_pptx::{Defaults, Presentation};
 pub use transition::writable_transition;
-pub use write::{WriteError, export, export_report, writable_preset};
+pub use write::{WriteError, export, export_report, writable_animation, writable_preset};
 
 /// Name of the stream holding the presentation.
 const DOCUMENT_STREAM: &str = "PowerPoint Document";

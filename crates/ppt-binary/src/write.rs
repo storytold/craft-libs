@@ -41,6 +41,30 @@ pub fn writable_preset(name: &str) -> bool {
     draw::preset_type(name).is_some()
 }
 
+/// Whether a `.ppt` file keeps the animation `effect` (an id from craft-pptx's `ANIMATIONS`), in
+/// every class that names it, as its PowerPoint 2002 timeline.
+pub fn writable_animation(effect: &str) -> bool {
+    let shape = craft_pptx::Shape { id: ShapeId(2), ..Default::default() };
+    let slide = timeline::Slide { paragraphs: &|_, _, _| Some((0, 1)), scheme: &|_| Some([0; 3]) };
+    let mut infos = craft_pptx::anim::ANIMATIONS.iter().filter(|a| a.0 == effect).peekable();
+    infos.peek().is_some()
+        && infos.all(|info| {
+            let a = craft_pptx::Animation {
+                shape: shape.id,
+                class: info.2,
+                effect: effect.into(),
+                option: info.5.first().map_or_else(String::new, |o| (*o).into()),
+                duration_ms: info.4,
+                preset_id: Some(info.3),
+                path: craft_pptx::anim::preset_path(effect),
+                ..Default::default()
+            };
+            craft_pptx::anim::timing_markup(&[a], std::slice::from_ref(&shape), &|_| Some(2), &|_| None)
+                .and_then(|m| timeline::records(&m, &slide))
+                .is_some_and(|t| !t.untargeted)
+        })
+}
+
 /// Write `p` as a `.ppt` file.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, WriteError> {
     export_report(p).map(|(b, _)| b)
