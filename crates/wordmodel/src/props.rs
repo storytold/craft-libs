@@ -19,6 +19,7 @@ macro_rules! drop_same_fields {
 
 mod char_props;
 mod color;
+pub(crate) mod color_source;
 mod para_props;
 mod table_props;
 
@@ -27,6 +28,9 @@ pub use char_props::{
     ThemeFont, Underline, VertAlign,
 };
 pub use color::{Rgb, TextColor};
+pub use color_source::{
+    BlockColorSources, BorderColorSources, CharColorSources, ColorSource, SHADING_PATTERNS, ShadingSource, ThemeColor, ThemeRef, held, held_shading,
+};
 pub use para_props::{
     Align, Border, BorderStyle, Borders, Kashida, LineSpacing, NumRef, ParaProps, ParagraphTextDirection, TAB_POS_EPS, TabAlign, TabLeader, TabStop,
     TextAlignment, TextFrame,
@@ -100,6 +104,97 @@ mod tests {
         };
         base.overlay(&CharProps { font: Some("Georgia".into()), font_ascii_theme: Some(ThemeFont::MajorAscii), ..Default::default() });
         assert_eq!((base.font_ascii_theme, base.font_hansi_theme), (Some(ThemeFont::MajorAscii), None));
+    }
+
+    /// A colour and its theme colour record move as one: a colour set over a theme colour
+    /// replaces the record even when it looks the same (it was chosen), formatting that sets no
+    /// colour keeps it, and `minus` keeps such a chosen colour, so base plus patch is the run.
+    #[test]
+    fn a_colour_and_its_theme_colour_move_as_one() {
+        let shown = Rgb(0x26, 0x4C, 0x73);
+        let theme = ThemeRef { color: ThemeColor::Accent1, tint: None, shade: Some(0xBF) };
+        let color = ColorSource { theme, value: Some(TextColor::Rgb(Rgb(0xA1, 0xB2, 0xC3))), shown: Some(TextColor::Rgb(shown)) };
+        let shading = ShadingSource { fill_theme: Some(theme), shown: Some(shown), ..Default::default() };
+        let themed = CharProps {
+            color: Some(TextColor::Rgb(shown)),
+            shading: Some(shown),
+            color_sources: Some(Box::new(CharColorSources { color: Some(color), shading: Some(shading.clone()), ..Default::default() })),
+            ..Default::default()
+        };
+        let bold = themed.clone().overlaid(&CharProps { bold: Some(true), ..Default::default() });
+        assert_eq!(bold.color_sources, themed.color_sources, "bold sets no colour");
+        let chosen = themed.clone().overlaid(&CharProps { color: Some(TextColor::Rgb(shown)), ..Default::default() });
+        assert_eq!(chosen.color, themed.color);
+        let kept = chosen.color_sources.as_deref().unwrap();
+        assert_eq!((kept.color, kept.shading.as_ref()), (None, Some(&shading)), "the shading wasn't chosen");
+        for (base, run) in [(&themed, &chosen), (&chosen, &themed)] {
+            assert_eq!(base.clone().overlaid(&run.clone().minus(base)), *run);
+        }
+        let mut set = themed.clone();
+        set.set_shading(Some(shown));
+        assert_eq!(set.color_sources.as_deref().map(|s| (s.color, s.shading.is_some())), Some((Some(color), false)));
+    }
+
+    /// A theme colour record that no longer holds its colour (the colour was changed in place)
+    /// sets nothing: over a base with colours of its own, properties whose themed colours were
+    /// cleared in place, their records left behind, inherit the base's colours, as the writer,
+    /// which leaves such a record out, saves them. A record of a shading that paints nothing
+    /// still holds, and still clears the inherited shading. Runs, paragraphs and table style
+    /// parts alike.
+    #[test]
+    fn a_record_left_by_a_colour_cleared_in_place_sets_no_colour() {
+        let (red, blue) = (Rgb(0xC0, 0x30, 0x30), Rgb(0x30, 0x30, 0xC0));
+        let theme = ThemeRef { color: ThemeColor::Accent1, tint: None, shade: None };
+        let line = |color: Rgb| Border { style: BorderStyle::Single, width: 1.0, color: Some(color), space: 0.0 };
+        let record = |shown: Rgb| ColorSource { theme, value: None, shown: Some(TextColor::Rgb(shown)) };
+        let shading = |shown: Option<Rgb>| ShadingSource { pattern: Some("clear".into()), fill_theme: Some(theme), shown, ..Default::default() };
+        let left_behind =
+            BlockColorSources { shading: Some(shading(Some(blue))), borders: BorderColorSources { top: Some(record(blue)), ..Default::default() } };
+
+        let base = CharProps {
+            color: Some(TextColor::Rgb(red)),
+            underline_color: Some(red),
+            border: Some(line(red)),
+            shading: Some(red),
+            ..Default::default()
+        };
+        let mut run = CharProps {
+            color_sources: Some(Box::new(CharColorSources {
+                color: Some(record(blue)),
+                underline: Some(record(blue)),
+                border: Some(record(blue)),
+                shading: Some(shading(Some(blue))),
+            })),
+            ..Default::default()
+        };
+        let got = base.clone().overlaid(&run);
+        assert_eq!((got.color, got.underline_color, got.border, got.shading), (base.color, base.underline_color, base.border, base.shading), "a run");
+        run.color_sources = Some(Box::new(CharColorSources { shading: Some(shading(None)), ..Default::default() }));
+        assert_eq!(base.clone().overlaid(&run).shading, None, "a run's shading that paints nothing");
+
+        let base = ParaProps { shading: Some(red), borders: Some(Borders { top: Some(line(red)), ..Default::default() }), ..Default::default() };
+        let mut para = ParaProps { color_sources: Some(Box::new(left_behind.clone())), ..Default::default() };
+        let got = base.clone().overlaid(&para);
+        assert_eq!((got.shading, got.borders), (base.shading, base.borders), "a paragraph");
+        para.color_sources = Some(Box::new(BlockColorSources { shading: Some(shading(None)), ..Default::default() }));
+        assert_eq!(base.clone().overlaid(&para).shading, None, "a paragraph's shading that paints nothing");
+
+        // A part's borders that set the bottom side, with the top side's record left behind: the
+        // top keeps its colour and gets no record.
+        let base = crate::styles::PartFormat {
+            fill: Some(red),
+            borders: Some(Borders { top: Some(line(red)), ..Default::default() }),
+            ..Default::default()
+        };
+        let part = crate::styles::PartFormat {
+            borders: Some(Borders { bottom: Some(line(blue)), ..Default::default() }),
+            color_sources: Some(Box::new(left_behind)),
+            ..Default::default()
+        };
+        let mut got = base.clone();
+        got.overlay(&part);
+        let top = got.color_sources.as_deref().and_then(|s| s.borders.top);
+        assert_eq!((got.fill, got.borders.and_then(|b| b.top), top), (base.fill, Some(line(red)), None), "a table style part");
     }
 
     #[test]
