@@ -421,7 +421,7 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         let change_start = edits.len();
         if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request, report.as_deref()) {
             if !read_only {
-                apply_ime_before(&ctx, state, widget, &decl.shown, place, false, edits);
+                apply_ime_before(&ctx, state, widget, decl, place, false, edits);
             }
             let chars = report
                 .as_ref()
@@ -437,7 +437,9 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
         {
-            end_composition(&ctx, state, widget, &decl.shown, place, edits);
+            end_composition(&ctx, state, widget, decl, place, edits);
+            let text =
+                if let Some(limit) = decl.options.max_utf16_units { adapter::utf16_insert("", 0..0, &text, Some(limit)).to_owned() } else { text };
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
@@ -471,7 +473,7 @@ fn insert_access(
     edits: &mut Vec<Splice>,
     text: String,
 ) {
-    end_composition(ctx, state, widget, &decl.shown, place, edits);
+    end_composition(ctx, state, widget, decl, place, edits);
     let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
     let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
     if filtered != insert {
@@ -514,8 +516,9 @@ fn insert_access(
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
     let insert: String = filtered.chars().take(room).collect();
+    let insert = adapter::utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units);
     edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-    state.draft = Some(adapter::replace_selected(ctx, widget, base, &insert));
+    state.draft = Some(adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units));
     state.dirty = true;
     state.end = Some(End::Blur);
 }
@@ -542,7 +545,7 @@ fn displayed(state: &TextState, shown: &str) -> String {
 }
 
 /// The change input method edit `edit` makes to the text the part shows, composing text included.
-fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str, edit: &EditorInput) -> Option<Splice> {
+fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str, edit: &EditorInput, limit: Option<usize>) -> Option<Splice> {
     let end = draft.chars().count();
     // The adapter edits at the selection and the composing place clamped to the draft (`adapter::apply_ime`).
     let selection = adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)));
@@ -556,14 +559,17 @@ fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft
             Some(Splice { start, removed, inserted: text.chars().count() })
         }
         EditorInput::Text(typed) => {
-            if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
-                return None;
-            }
             let (start, removed) = composing.unwrap_or_else(|| {
                 let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
                 (lo, hi - lo)
             });
-            Some(Splice { start, removed, inserted: typed.chars().count() })
+            let end = if composing.is_some() { start } else { start + removed };
+            let accepted = adapter::utf16_insert(draft, start..end, typed, limit);
+            // Only an accepted commit identical to the displayed preedit leaves reported selection offsets unchanged.
+            if state.preedit.as_ref().is_some_and(|p| p.text == accepted) {
+                return None;
+            }
+            Some(Splice { start, removed, inserted: accepted.chars().count() })
         }
         _ => None,
     }
@@ -586,7 +592,7 @@ fn apply_ime_before(
     ctx: &egui::Context,
     state: &mut TextState,
     widget: egui::Id,
-    shown: &str,
+    decl: &TextPart,
     place: Option<usize>,
     replacing: bool,
     changes: &mut Vec<Splice>,
@@ -597,12 +603,12 @@ fn apply_ime_before(
     } else {
         crate::runtime::ime::take_before(ctx, widget, place)
     };
-    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
+    let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
     let mut changed = false;
     for edit in edits {
-        changes.extend(splice_of_ime(ctx, state, widget, &text, &edit));
+        changes.extend(splice_of_ime(ctx, state, widget, &text, &edit, decl.options.max_utf16_units));
         let deleting = matches!(edit, EditorInput::DeleteSurrounding { .. }).then(|| (text.chars().count(), kept_range(ctx, state, widget, &text)));
-        changed |= adapter::apply_ime(ctx, state, &mut text, widget, vec![edit]);
+        changed |= adapter::apply_ime(ctx, state, &mut text, widget, vec![edit], decl.options.max_utf16_units);
         if let Some((count, (lo, _))) = deleting {
             let (new_lo, new_hi) = kept_range(ctx, state, widget, &text);
             let removed = count.saturating_sub(text.chars().count());
@@ -623,12 +629,12 @@ fn apply_ime_before(
 /// events replaces its text: the input method's edits from before the request apply to the draft over `shown` (the
 /// value's own text), the composing text is not put into the new text, and the input method is told to end the
 /// composition. Committed text the input method sent after the request stays queued for the adapter.
-fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, shown: &str, place: Option<usize>, changes: &mut Vec<Splice>) {
-    apply_ime_before(ctx, state, widget, shown, place, true, changes);
+fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, decl: &TextPart, place: Option<usize>, changes: &mut Vec<Splice>) {
+    apply_ime_before(ctx, state, widget, decl, place, true, changes);
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
-        let start = preedit.at.min(state.draft.as_deref().unwrap_or(shown).chars().count());
+        let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
         changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }
     if dropped.is_some() || crate::runtime::ime::composing(ctx, widget) {
