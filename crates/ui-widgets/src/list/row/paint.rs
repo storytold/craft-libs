@@ -228,13 +228,28 @@ impl ListRow<'_> {
                 _ => {
                     let run = self.label_run(cx.resolved.label).role(look.role).color(ink).elide();
                     let room = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(width, sizes.label_line));
-                    if self.underline == LabelUnderline::Dashed {
-                        // The line runs under the shown (elided) text only.
+                    let after = self.detail_after_label();
+                    if self.underline == LabelUnderline::Dashed || after.is_some() {
                         let shown = draw.layout(&run, room.width());
                         let x = draw.text_x(room, &run, &shown);
                         draw.galley(Pos2::new(x, room.top()), &shown);
-                        let y = room.top() + shown.size().y;
-                        draw.dashed(&[Pos2::new(x, y), Pos2::new(x + shown.size().x, y)], draw.dashes(), StrokeWidth::Thin, ink);
+                        if self.underline == LabelUnderline::Dashed {
+                            // The line runs under the shown (elided) text only.
+                            let y = room.top() + shown.size().y;
+                            draw.dashed(&[Pos2::new(x, y), Pos2::new(x + shown.size().x, y)], draw.dashes(), StrokeWidth::Thin, ink);
+                        }
+                        // The detail takes the room the shown label leaves on its line, a gap after it.
+                        if let Some(detail) = after {
+                            let used = shown.size().x + sizes.gap;
+                            let left = (room.width() - used).max(0.0);
+                            if left > 0.0 {
+                                let start = if rtl { room.left() } else { room.left() + used };
+                                let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
+                                let shown = draw.layout(&run, left);
+                                let x = if rtl { start + left - shown.size().x } else { start };
+                                draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);
+                            }
+                        }
                     } else {
                         draw.text(room, &run);
                     }
@@ -242,7 +257,7 @@ impl ListRow<'_> {
             }
         }
         top += sizes.label_line;
-        if let Some(detail) = self.detail.as_ref().filter(|_| !self.heading) {
+        if let Some(detail) = self.detail.as_ref().filter(|_| self.detail_line()) {
             let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
             draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), sizes.detail_line)), &run);
             top += sizes.detail_line;

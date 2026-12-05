@@ -31,7 +31,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && self.content.y > view.height()
+        self.scrolls && !self.in_view && self.content.y > view.height()
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
@@ -47,8 +47,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
     }
 
+    /// How far the rows scroll down in a view `view` high: nowhere in a view's body, which pans them instead.
     pub(super) fn max_offset(&self, view: f32) -> f64 {
-        f64::from((self.content.y - view).max(0.0))
+        if self.in_view { 0.0 } else { f64::from((self.content.y - view).max(0.0)) }
+    }
+
+    /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.
+    pub(super) fn max_offset_x(&self, view: f32) -> f64 {
+        if self.in_view { 0.0 } else { f64::from((self.content.x - view).max(0.0)) }
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {
@@ -66,9 +72,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The rows in view and the positions the pass builds: the rows in view (out-of-view content runs nowhere,
     /// `runtime::lazy`), then the rows kept alive while scrolled out (the lead, the anchor, the renaming row and the
     /// grabbed row).
-    pub(super) fn built(&self, layout: &C::ItemLayout, view: Rect, offset: ScrollPos) -> (Vec<usize>, Vec<usize>) {
+    ///
+    /// `xf` is the body transform the rows are shown through: the layout culls in item space, so the screen viewport
+    /// is mapped into it and its moved min folded into the scroll offset.
+    pub(super) fn built(
+        &self,
+        layout: &C::ItemLayout,
+        view: Rect,
+        offset: ScrollPos,
+        xf: Option<crate::runtime::egui::areas::LayerMap>,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let (offset, size) = match xf {
+            Some(map) => {
+                let seen = Rect::from_two_pos(map.to_layer(view.min), map.to_layer(view.max));
+                let moved = seen.min - view.min;
+                (ScrollPos { x: offset.x + f64::from(moved.x), y: offset.y + f64::from(moved.y) }, seen.size())
+            }
+            None => (offset, view.size()),
+        };
         let mut shown = Vec::new();
-        layout.visible(offset, view.size(), &mut shown);
+        layout.visible(offset, size, &mut shown);
         let mut order = shown.clone();
         let keep = [self.lead.key.as_ref(), self.selection.anchor(), self.renaming.key.as_ref(), self.drags.grabbed.as_ref()];
         // An item of a closed group has no rect: it is never built.
