@@ -881,6 +881,26 @@ fn the_compact_picker_is_as_wide_as_its_area_and_strip_wherever_it_opens() {
     assert!(first.1 > first.0.x, "the rows reach past the area, to the strip's end");
 }
 
+/// A wide well fills its row, as a property row's colour value does; the default well stands square.
+#[trial]
+fn a_wide_well_fills_its_row_and_the_default_one_is_square() {
+    let well_of = |wide: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut color = PickedColor::rgb(Srgba::rgb(0.2, 0.4, 0.6));
+            Row::new().fill_width().show(ui, |ui, _| {
+                let popover = ColorPopover::new("Fill", Bind::bound(&mut color));
+                let _ = if wide { popover.wide() } else { popover }.show(ui);
+            });
+        });
+        fixture.room(vec2(400.0, 200.0));
+        fixture.settle();
+        fixture.by_label("Fill").expect("the well").rect
+    };
+    let (square, wide) = (well_of(false), well_of(true));
+    assert!((square.width() - square.height()).abs() <= 1.0, "the default well is square: {square:?}");
+    assert!(wide.width() > 300.0, "the wide well fills the row: {wide:?}");
+}
+
 /// A field of the open dialog as automation reads it.
 fn dialog_field(dialogs: &Rc<RefCell<DialogHost>>, name: &str) -> Option<serde_json::Value> {
     dialogs.borrow().get::<ColorPickerDialog>().and_then(|dialog| dialog.json_fields()).and_then(|fields| fields.get(name).cloned())
