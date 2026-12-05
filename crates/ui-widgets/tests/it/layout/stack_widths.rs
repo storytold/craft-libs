@@ -46,6 +46,18 @@ fn a_stacks_least_width_holds_it_wider_than_narrow_content() {
     assert!(menu.width() > plain.width() + 60.0, "the side menu's least width holds it wider: {menu:?} against {plain:?}");
 }
 
+/// A stack given a width role is that wide with narrow content and with a paragraph that would widen it to the room: a
+/// scene browser beside a 3D view keeps its width.
+#[trial]
+fn a_stacks_width_role_holds_it_at_that_width_with_narrow_and_wide_content() {
+    let (menu, _) = shown(|| Stack::new().least_width(LeastWidth::SideMenu), false);
+    let (narrow, _) = shown(|| Stack::new().width(LeastWidth::SideMenu), false);
+    let (wide, _) = shown(|| Stack::new().width(LeastWidth::SideMenu), true);
+    assert!(menu != Rect::NOTHING && narrow != Rect::NOTHING && wide != Rect::NOTHING, "the stacks showed");
+    assert!((narrow.width() - menu.width()).abs() < 0.5, "narrow content takes the role's width: {narrow:?} against {menu:?}");
+    assert!((wide.width() - narrow.width()).abs() < 0.5, "a long paragraph does not widen the stack past the role: {wide:?} against {narrow:?}");
+}
+
 /// In a row beside a page that fills, a full-height side menu keeps its least width: the row places its children by
 /// their measure, and that measure held only the menu's content (a File page's rail came out at its widest name).
 #[trial]
