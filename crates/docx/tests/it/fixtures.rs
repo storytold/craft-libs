@@ -4288,6 +4288,76 @@ fn a_list_level_without_a_list_takes_the_style_s_list() {
     assert_eq!(again.styles.get("Heading3").and_then(|s| s.para.numbering).map(|n| (n.num, n.level)), Some((15, 2)));
 }
 
+/// A style whose list names no level (`w:numId` without `w:ilvl`) takes the level of the list
+/// level linked to it (`w:lvl/w:pStyle`, ECMA-376 §17.9.23), else its based-on style's. It was
+/// read as level 0, which overrode the based-on style's level and dropped deeper labels.
+#[test]
+fn a_list_without_a_level_takes_the_level_from_the_based_on_style() {
+    // Deep32 and Deep31 both have based-on chains at the length cap, and the child comes first.
+    let style = |k: u32| {
+        let num = if k >= 31 { r#"<w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr>"# } else { "" };
+        let based_on = if k == 0 { String::new() } else { format!(r#"<w:basedOn w:val="Deep{}"/>"#, k - 1) };
+        format!(r#"<w:style w:type="paragraph" w:styleId="Deep{k}"><w:name w:val="Deep{k}"/>{based_on}{num}</w:style>"#)
+    };
+    let deep: String = (0..=32).rev().map(style).collect();
+    let styles = format!(
+        r#"<w:styles {W_NS}>
+        <w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Base"><w:name w:val="Base"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="7"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Child"><w:name w:val="Child"/><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Linked"><w:name w:val="Linked"/><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Orphan"><w:name w:val="Orphan"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="LinkedBase"><w:name w:val="LinkedBase"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="11"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="LinkedChild"><w:name w:val="LinkedChild"/><w:basedOn w:val="LinkedBase"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
+        {deep}
+        <w:style w:type="paragraph" w:styleId="Changed"><w:name w:val="Changed"/><w:pPr><w:numPr><w:ilvl w:val="4"/><w:numId w:val="7"/></w:numPr><w:pPrChange w:id="1" w:author="A" w:date="2026-10-01T00:00:00Z"><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:pPrChange></w:pPr></w:style>
+        </w:styles>"#
+    );
+    let lvl = |i: u8, style: &str| {
+        format!(r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>{style}<w:lvlText w:val="%{}."/></w:lvl>"#, i + 1)
+    };
+    let levels: String = (0..9)
+        .map(|i| {
+            lvl(
+                i,
+                match i {
+                    3 => r#"<w:pStyle w:val="Linked"/>"#,
+                    5 => r#"<w:pStyle w:val="Deep0"/>"#,
+                    _ => "",
+                },
+            )
+        })
+        .collect();
+    let base_levels: String = (0..9).map(|i| lvl(i, if i == 4 { r#"<w:pStyle w:val="LinkedBase"/>"# } else { "" })).collect();
+    let numbering = format!(
+        r#"<w:numbering {W_NS}><w:abstractNum w:abstractNumId="1">{levels}</w:abstractNum><w:abstractNum w:abstractNumId="2">{base_levels}</w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="9"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="11"><w:abstractNumId w:val="2"/></w:num></w:numbering>"#
+    );
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Base"/><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr><w:r><w:t>direct list</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Linked"/></w:pPr><w:r><w:t>linked</w:t></w:r></w:p>"#;
+    let d = craft_docx::read(&docx(
+        body,
+        &[("rId1", "styles", "styles.xml"), ("rId2", "numbering", "numbering.xml")],
+        &[("word/styles.xml", &styles), ("word/numbering.xml", &numbering)],
+    ))
+    .unwrap();
+    let num = |d: &Document, id: &str| d.styles.get(id).and_then(|s| s.para.numbering).map(|n| (n.num, n.level));
+    assert_eq!(num(&d, "Child"), Some((9, 2)), "the based-on style's level");
+    assert_eq!(num(&d, "Linked"), Some((9, 3)), "the level linked to the style wins over the based-on one");
+    assert_eq!(num(&d, "Orphan"), Some((9, 0)), "no level anywhere: level 0");
+    assert_eq!(num(&d, "LinkedChild"), Some((9, 4)), "the level the based-on style's link gives it, on another list");
+    assert_eq!(num(&d, "Deep31"), Some((9, 5)), "the level linked to the root of its chain");
+    assert_eq!(num(&d, "Deep32"), Some((9, 5)), "its based-on style's level, though both chains are at the cap");
+    let old = d.styles.get("Changed").and_then(|s| s.para_change.as_ref()).and_then(|c| c.old.numbering);
+    assert_eq!(old.map(|n| (n.num, n.level)), Some((9, 0)), "old properties don't inherit the style's current level");
+    let p = paras(&d);
+    assert_eq!(p[0].props.numbering.map(|n| (n.num, n.level)), Some((9, 2)), "a paragraph's own list, its style's level");
+    assert_eq!(d.styles.resolve_para(&p[1].props).numbering.map(|n| (n.num, n.level)), Some((9, 3)));
+    let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    for id in ["Child", "Linked", "Orphan", "LinkedChild"] {
+        assert_eq!(num(&again, id), num(&d, id), "{id} after save and reopen");
+    }
+}
+
 /// `w:hideMark` on a cell is read and written back (it was dropped, and the empty rows NIH's
 /// tables collapse with it showed as blank lines).
 #[test]
