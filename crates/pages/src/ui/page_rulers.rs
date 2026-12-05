@@ -116,7 +116,8 @@ struct Held(Option<(usize, f32)>);
 /// The vertical ruler of one page, with grips on the bottom borders of the caret row's table rows: the page's span is
 /// shaded as margin and the text range filled, and a drag of a grip is one gesture.
 ///
-/// - Ticks and numbers count from the page's top in the unit, through the canvas rulers' tick rule.
+/// - Ticks and numbers count in the unit, through the canvas rulers' tick rule, from the text range's top edge (the page's
+///   top without a text range), as the horizontal ruler counts from the column's start; the numbers stand inside the text range.
 /// - The face ([`RulerFace`]) is the prop's, else the component set's: the edge face hangs the ticks from the strip's
 ///   inner edge with each number below its whole-unit tick; the centred face (Word's) draws a bar inset in the strip
 ///   with the ticks centred on it and the numbers in place of the whole-unit ticks, over the text range only.
@@ -338,9 +339,13 @@ impl Component for VerticalRuler<'_> {
             draw.fill(&shape(band), style.fill);
         }
         let grips: Vec<Rect> = self.rows.iter().map(|row| self.grip_rect(rect, style, *row)).collect();
-        let (lo, hi) = (((page.min.y - self.y(0.0)) / scale).max(0.0), ((page.max.y - self.y(0.0)) / scale).max(0.0));
+        // The numbers count from the top margin's edge, as the horizontal ruler counts from the column's start: zero
+        // there, and a number stands inside the text range, not on its top edge (the margin's edge is zero).
+        let zero = self.text.map_or(0.0, |range| range.min);
+        let (lo, hi) = ((page.min.y - self.y(0.0)) / scale - zero, (page.max.y - self.y(0.0)) / scale - zero);
         let ticks: Vec<RulerTick> =
             Rulers::ticks(&text.units, TickRule::of_unit(self.unit.kind), f64::from(scale), (f64::from(lo) * per_doc)..=(f64::from(hi) * per_doc));
+        let at = |tick: &RulerTick| (tick.value / per_doc) as f32 + zero;
         let draw = ui.draw();
         let color: StyleColor = cx.resolve(&style.label.color);
         // The centred face numbers the text range only, as a word processor's vertical ruler does.
@@ -350,7 +355,10 @@ impl Component for VerticalRuler<'_> {
         };
         let mut runs = Vec::new();
         for tick in ticks.iter().filter(|tick| matches!(tick.rank, TickRank::Major)) {
-            let y = self.y((tick.value / per_doc) as f32);
+            if self.text.is_some_and(|range| at(tick) <= range.min || at(tick) > range.max) {
+                continue;
+            }
+            let y = self.y(at(tick));
             let run = TextRun::new(text.tick_label(&numbers, tick.value, tick.step)).role(style.label.role).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
             let boxed = match face {
@@ -364,7 +372,7 @@ impl Component for VerticalRuler<'_> {
         }
         let marks: Vec<Tick> = ticks
             .iter()
-            .map(|tick| (self.y((tick.value / per_doc) as f32), tick))
+            .map(|tick| (self.y(at(tick)), tick))
             .filter(|(y, _)| (page.min.y..=page.max.y).contains(y))
             .map(|(y, tick)| Tick::new(y - bar.min.y, tick.rank))
             .collect();
