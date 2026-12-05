@@ -3,7 +3,7 @@
 use super::placement::{Placed, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
-use super::thumb::{RowThumb, target_at};
+use super::thumb::{RowThumb, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, RowRun};
 use crate::buttons::IconButton;
@@ -95,6 +95,12 @@ impl ListRow<'_> {
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
                 ToggleFace::Icons { on, off } => {
+                    if toggle.off_box && toggle.state == ToggleState::Off {
+                        let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
+                        let draw = ui.draw();
+                        draw.fill(&r, cx.style.toggle_box_fill);
+                        draw.stroke(&r, StrokeWidth::Thin, cx.style.toggle_box);
+                    }
                     let shown = match toggle.state {
                         ToggleState::On | ToggleState::Mixed => Some(on),
                         ToggleState::Off if toggle.shows_off(cx.part(part).hovered && !self.toggle_closed(toggle)) => Some(off),
@@ -143,6 +149,11 @@ impl ListRow<'_> {
             at += 1;
             let r = framed.expand(outset);
             let draw = ui.draw();
+            if self.target_look == ThumbTargetLook::Ring {
+                // The line lies inside `r`: a gap of the outset less the line between it and the thumbnails' frame.
+                draw.stroke(&PaintShape::Rect(r, CornerRadius::ZERO), StrokeWidth::Thin, ink);
+                continue;
+            }
             for (corner, dx, dy) in
                 [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.right_bottom(), -1.0, -1.0), (r.left_bottom(), 1.0, -1.0)]
             {

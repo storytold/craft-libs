@@ -1,13 +1,16 @@
-//! One layer row: `LayerInfo` to `ListRow` (eye, thumbnails, kind icon, masks, brackets, trailing
+//! One layer row: `LayerInfo` to `ListRow` (eye, thumbnails, kind icon, masks, target marks, trailing
 //! parts, sub-rows).
 
 use craft_behavior::{ColumnKey, Cursor, CursorBadge, CursorIcon, IconId, PaintedCursor};
 use craft_keymap::Mods;
 use craft_theme::{LabelColor, Rgba, Srgba};
 use craft_ui::contract::Props as _;
-use craft_ui::list::{ListRow, RowDragSpot, RowInk, ThumbSize, ThumbTarget, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
+use craft_ui::list::{
+    ListRow, RowDragSpot, RowInk, ThumbAspect, ThumbSize, ThumbTarget, ThumbTargetLook, ToggleCell, ToggleFace, ToggleState, TrailingFace,
+    TrailingPart,
+};
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
-use craft_ui::primitives::{ContentPainterCx, IconSpec, StrokeWidth};
+use craft_ui::primitives::{Checker, ContentPainterCx, IconSpec, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{Corners, DataColor, SurfaceKind};
 use egui::emath::GuiRounding as _;
@@ -17,7 +20,7 @@ use super::body::thumb_click_replaces_select;
 use super::context::{PanelContext, ThumbHost};
 use super::drag::LayersDrag;
 use super::{LayerRowLook, LayersPanelWords};
-use crate::ui::thumbs::LayerThumb;
+use crate::ui::thumbs::{LayerThumb, ThumbContents};
 use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge};
 
 /// The eye column.
@@ -48,6 +51,16 @@ const KIND_GLYPH_SHARE: f32 = 0.64;
 /// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
 const TYPE_PAPER: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
 const TYPE_INK: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+/// The transparency grid behind a layer's picture, light and dark cells: white and a light grey, the same in every
+/// theme (the reference application, photocraft#20346). The canvas keeps the theme's checkerboard. An app that
+/// composites a picture over the grid itself (a thumbnail blended in linear light) takes the same two colours.
+pub const LAYER_THUMB_CHECKER: [Color32; 2] = [Color32::from_gray(255), Color32::from_gray(204)];
+
+/// How a layer's picture paints: over the layer thumbnail grid.
+fn layer_picture() -> PicturePaint {
+    let [light, dark] = LAYER_THUMB_CHECKER;
+    PicturePaint::default().grid(Checker::new().colors(DataColor::new(light), DataColor::new(dark)))
+}
 
 /// A data colour as the painter takes it.
 pub(super) fn paint_color(color: Rgba) -> Color32 {
@@ -127,7 +140,8 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
     let has = |part: LayerPart| info.masks.iter().any(|mask| mask.part == part);
     let flags = [
         (info.clipped, &words.clipped),
-        (info.locks.any(), &words.locked),
+        (info.locks.all, &words.fully_locked),
+        (info.locks.any() && !info.locks.all, &words.partly_locked),
         (info.linked, &words.linked),
         (has(LayerPart::LayerMask), &words.layer_mask),
         (has(LayerPart::VectorMask), &words.vector_mask),
@@ -257,8 +271,9 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         LayerView::Template => "layer_template",
     };
     let face = ToggleFace::icons(IconId::new(on), IconId::new("eye_off"));
-    // A hidden layer's eye box stays empty, also under the pointer (the reference application, photocraft#16321).
-    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).empty_off();
+    // A hidden layer's eye cell shows an empty square box with no icon, also under the pointer (the reference
+    // application, photocraft#16321, #20350).
+    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).off_box();
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
@@ -267,6 +282,24 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         row = row.toggle(ToggleCell::lock(LOCK, info.locks.any()).name(named(&words.lock_cell, &info.name)));
     }
     row
+}
+
+/// `row` with its thumbnails fitted at `aspect` (`LayerTree::thumb_aspect`), as tall as the square box under Layer
+/// Bounds; unchanged without one.
+fn fitted(row: ListRow<'_>, aspect: Option<ThumbAspect>, contents: ThumbContents) -> ListRow<'_> {
+    match aspect {
+        Some(aspect) if contents == ThumbContents::LayerBounds => row.thumb_fit(aspect).thumb_box_high(),
+        Some(aspect) => row.thumb_fit(aspect),
+        None => row,
+    }
+}
+
+/// `row` with an extra thumbnail painted by `paint`, fitted at `aspect` in a row of fitted thumbnails.
+fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnOnce(&ContentPainterCx, Rect) + 'r) -> ListRow<'r> {
+    match aspect {
+        Some(aspect) => row.extra_thumb_fit(aspect, paint),
+        None => row.extra_thumb(paint),
+    }
 }
 
 fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
@@ -305,11 +338,13 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     let tiled = size != ThumbSize::None && !compact;
     // A guide or a spine shows its glyph where a thumbnail would be, like a row that asks for no thumbnail.
     let glyph_only = !info.thumbnail || matches!(info.kind, LayerKind::Guide | LayerKind::Spine);
+    let fit = if tiled { cx.tree.thumb_aspect(&LayerThumb::pixels(id.clone(), contents)) } else { None };
+    row = fitted(row, fit, contents);
     if tiled && !glyph_only {
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
         row = row.thumb(size, move |painter, rect| {
-            if !paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &PicturePaint::default()) {
+            if !paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture()) {
                 paint_kind_tile(painter, rect, kind, glyph.clone());
             }
             if let Some(mark) = badge {
@@ -321,8 +356,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let layer = id.clone();
-            row = row.extra_thumb(move |painter, rect| {
-                if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &PicturePaint::default()) {
+            let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::frame_content(id.clone(), contents)));
+            row = with_extra(row, aspect, move |painter, rect| {
+                if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &layer_picture()) {
                     paint_kind_tile(painter, rect, LayerKind::Frame, kind_icon(LayerKind::Frame));
                 }
             });
@@ -331,7 +367,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let masks_from = usize::from(frame);
         for (at, mask) in info.masks.iter().enumerate() {
             let (layer, mask, badges, part) = (id.clone(), *mask, cx.options.show_layer_mask_badges, mask.part);
-            row = row.extra_thumb(move |painter, rect| {
+            let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::of_part(id.clone(), part, contents)));
+            row = with_extra(row, aspect, move |painter, rect| {
                 paint_picture(host, &LayerThumb::of_part(layer, part, contents), painter, rect, &PicturePaint::default().checker(false));
                 paint_mask_marks(painter, rect, &mask, badges);
             });
@@ -345,9 +382,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if active && !bar {
             match cx.selection.target {
                 LayerPart::FilterMask => {}
-                // A frame as a whole: its shape and its content.
-                LayerPart::Pixels if frame => row = row.thumb_target([ThumbTarget::First, ThumbTarget::Extra(0)]),
-                LayerPart::Pixels | LayerPart::FrameShape => row = row.thumb_target(ThumbTarget::First),
+                // The layer itself, a frame as a whole too: a thin line all round its first picture, the frame cell
+                // (the reference application, photocraft#20347).
+                LayerPart::Pixels | LayerPart::FrameShape => row = row.thumb_target(ThumbTarget::First).thumb_target_look(ThumbTargetLook::Ring),
                 part => row = row.thumb_target(info.thumb(part).unwrap_or(ThumbTarget::First)),
             }
         }
@@ -362,9 +399,11 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
+    // Lock All shows a filled lock, a partial lock set (the Background's) an outlined one (photocraft#20351).
     if info.locks.any() {
         let name = named(&words.unlock, &info.name);
-        row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(IconId::new("lock"))), name);
+        let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
+        row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(icon)), name);
     }
     if info.has_effects || info.has_smart_filters {
         let open = cx.tree.effects_open(id);
@@ -418,6 +457,7 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
     let header_mask = group == SubRowGroup::SmartFilters && index.is_none() && sub.mask && size != ThumbSize::None;
     if header_mask {
         let (host, layer) = (cx.thumbs, id.clone());
+        row = fitted(row, cx.tree.thumb_aspect(&LayerThumb::filter_mask(id.clone())), ThumbContents::EntireDocument);
         row = row.thumb(size, move |painter, rect| {
             paint_picture(host, &LayerThumb::filter_mask(layer), painter, rect, &PicturePaint::default().checker(false));
         });

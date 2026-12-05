@@ -1960,6 +1960,70 @@ fn custom_thumbnail_ratios_keep_their_geometry_and_invalid_ratios_are_square() {
     }
 }
 
+/// Fitted thumbnails keep their pictures' shapes in the size's square box, the frame hugging each picture: the longer
+/// side is the box's, the row stands as tall as its tallest picture (or the box with `thumb_box_high`), the label
+/// follows the picture, and a clipped row's thumbnail moves right by half its box.
+#[trial]
+fn fitted_thumbnails_keep_their_shape_and_stand_the_row_by_the_picture() {
+    use craft_ui::list::{ThumbAspect, ThumbSize};
+    const ROWS: [&str; 6] = ["Wide", "Square", "Tall", "Wide in a box", "Wide clipped", "Wide with a square mask"];
+    let pictures = Rc::new(RefCell::new(vec![egui::Rect::NOTHING; ROWS.len() + 1]));
+    let painted = pictures.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..ROWS.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let at = *key;
+            let aspect = match at {
+                1 => ThumbAspect::SQUARE,
+                2 => ThumbAspect::new(5, 8),
+                _ => ThumbAspect::new(8, 5),
+            };
+            let paint = painted.clone();
+            let mut row = ListRow::new(ROWS[at]).thumb(ThumbSize::Small, move |_, rect| paint.borrow_mut()[at] = rect).thumb_fit(aspect);
+            match at {
+                3 => row = row.thumb_box_high(),
+                4 => row = row.clipped(true),
+                5 => {
+                    let paint = painted.clone();
+                    row = row.extra_thumb_fit(ThumbAspect::SQUARE, move |_, rect| paint.borrow_mut()[ROWS.len()] = rect);
+                }
+                _ => {}
+            }
+            row
+        });
+    });
+    fixture.room(Vec2::new(400.0, 600.0));
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let pictures = pictures.borrow();
+    let [wide, square, tall, boxed, clipped, masked] = [0, 1, 2, 3, 4, 5].map(|at| pictures[at]);
+    let mask = pictures[ROWS.len()];
+    let height = |name: &str| fixture.by_label(name).expect("the row").rect.height();
+    let label_x = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its label").rect.left();
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+    assert!(near(wide.width(), wide.height() * 1.6), "the wide picture keeps its shape: {wide:?}");
+    assert!(near(tall.height(), tall.width() * 1.6), "the tall picture keeps its shape: {tall:?}");
+    assert!(near(wide.width(), square.width()) && near(tall.height(), square.height()), "the longer side is the box's: {wide:?} {tall:?} {square:?}");
+    assert!(near(mask.width(), mask.height()) && near(mask.width(), square.width()), "an extra picture keeps its own shape: {mask:?}");
+    // The frame hugs the picture: no band of the slot inside it.
+    let frame = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(rect) if !rect.stroke.is_empty() && rect.rect.contains_rect(wide) && rect.rect != wide => Some(rect.rect),
+            _ => None,
+        })
+        .expect("a frame paints around the wide picture");
+    assert!(near(frame.height(), wide.height() + 2.0) && near(frame.width(), wide.width() + 2.0), "the frame hugs the picture: {frame:?} {wide:?}");
+    assert!(height("Wide") < height("Square"), "a wide picture stands its row lower than a square one");
+    assert!(near(height("Tall"), height("Square")), "a tall picture stands its row as a square one does");
+    assert!(near(height("Wide in a box"), height("Square")), "a boxed row is as tall as its box: {boxed:?}");
+    assert!(near(height("Wide with a square mask"), height("Square")), "the tallest picture sets the row: {masked:?}");
+    assert!(label_x("Tall") < label_x("Wide"), "the label follows a narrow picture");
+    let shift = clipped.left() - wide.left();
+    assert!(near(shift, (square.width() + 2.0) / 2.0), "a clipped thumbnail moves right by half its box: {shift}");
+}
+
 /// A row whose label comes from styled spans draws its match, and nothing else of the label, on the highlight, and the
 /// joined text names the row. A row that dropped the spans would draw the label as one plain span.
 #[trial]
@@ -2870,4 +2934,63 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     let detail = detail.expect("the detail is drawn");
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}
+
+/// The shapes of `shapes`, nested ones too.
+fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    shapes
+        .into_iter()
+        .flat_map(|shape| match shape {
+            egui::Shape::Vec(inner) => flat(inner),
+            shape => vec![shape],
+        })
+        .collect()
+}
+
+/// A row's targeted thumbnail is framed by corner brackets unless the row asks for a ring: one line all round it, a
+/// gap outside the thumbnail's frame, instead of four marks at its corners.
+#[trial]
+fn a_ring_target_look_frames_the_thumbnail_all_round_instead_of_brackets() {
+    use craft_ui::list::{ThumbSize, ThumbTarget, ThumbTargetLook};
+    use std::cell::Cell;
+    let framed = |look: Option<ThumbTargetLook>| {
+        let painted = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let held = painted.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = List::new("Layers").show_items(ui, &source, &mut |_, _| {
+                let held = held.clone();
+                let row = ListRow::new(NAMES[0]).thumb(ThumbSize::Medium, move |_, rect| held.set(rect)).thumb_target(ThumbTarget::First);
+                match look {
+                    Some(look) => row.thumb_target_look(look),
+                    None => row,
+                }
+            });
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let shapes = flat(fixture.frame_shapes());
+        // The thumbnail's frame lies just outside its picture; a target mark lies outside the frame.
+        let frame = painted.get().expand(2.0);
+        let near = frame.expand(8.0);
+        let enclosing = shapes
+            .iter()
+            .filter(|shape| {
+                let bounds = shape.visual_bounding_rect();
+                near.contains_rect(bounds) && bounds.contains_rect(frame) && bounds.width() > frame.width() + 1.0
+            })
+            .count();
+        let corner_marks = shapes
+            .iter()
+            .filter(|shape| matches!(shape, egui::Shape::Path(path) if !path.closed && path.points.len() == 3 && near.contains_rect(shape.visual_bounding_rect())))
+            .count();
+        (enclosing, corner_marks)
+    };
+    let (ring, ring_marks) = framed(Some(ThumbTargetLook::Ring));
+    assert!(ring > 0, "a ring encloses the thumbnail, clear of its frame");
+    assert_eq!(ring_marks, 0, "a ring draws no corner brackets");
+    let (brackets, marks) = framed(None);
+    assert!(marks >= 4, "the default look marks the thumbnail's four corners, drew {marks}");
+    assert_eq!(brackets, 0, "brackets leave the thumbnail's sides open");
 }
