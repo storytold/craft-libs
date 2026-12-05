@@ -1254,6 +1254,7 @@ Item geometry: where each item of a collection sits for a scroll offset and view
   - `pub fn columns(mut self, columns: Vec<(ColumnKey, f32)>) -> Self`. The columns with their widths, from the start edge.
   - `pub fn tree(mut self) -> Self`. Rows that expand and collapse.
   - `pub fn flow(mut self, cell: f32, gap: f32, view_height: f32) -> Self`. Rows that flow into columns of cells `cell` wide and `gap` apart once the width holds two of them, in a view `view_height` high.
+  - `pub fn flow_rows(mut self, rows: usize) -> Self`. A flowing layout whose view shows at most `rows` rows, however high it is: its columns are as tall as the rows it shows, at the rows' own height.
 - `craft_behavior::item_layout::TileLayout`: `pub struct TileLayout { pub tile: Vec2, pub gap: f32, pub count: usize, pub width: f32, pub fixed_columns: Option<usize> }`. Equal tiles that wrap at the width: tile grids, preset grids, font cards and swatch grids.
   - `pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, tile: Vec2, gap: f32) -> Self`. One tile of `tile` per entry of `source`, `gap` apart, wrapping at `width`.
   - `pub fn in_columns(mut self, columns: usize) -> Self`. Exactly `columns` tiles per row, whatever the width (a user setting; at least one).

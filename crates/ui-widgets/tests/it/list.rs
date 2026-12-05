@@ -2874,13 +2874,42 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
 
 /// The rects of the 21 rows of a list whose rows flow into columns of 191-point cells, in `room`, and the rig.
 fn flowing_rows(room: Vec2) -> (Fixture, Vec<egui::Rect>) {
+    let (fixture, rects) = flowing_rows_of(room, None, &[]);
+    (fixture, rects.into_iter().map(|rect| rect.expect("every row has a node")).collect())
+}
+
+/// As `flowing_rows`, with the list capped at `max_rows` and the rows at `sections` section headings; a row the list
+/// does not build has no rect.
+fn flowing_rows_of(room: Vec2, max_rows: Option<u16>, sections: &'static [usize]) -> (Fixture, Vec<Option<egui::Rect>>) {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use std::borrow::Cow;
+    /// 21 flat rows, the ones at `sections` section headings at depth 0 with no children.
+    struct Rows(&'static [usize]);
+    impl DisplayOrder<usize> for Rows {
+        fn len(&self) -> usize {
+            21
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn is_section(&self, at: usize) -> bool {
+            self.0.contains(&at)
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Owned(format!("Preset {at}")))
+        }
+    }
+    impl ItemSource<usize> for Rows {}
     let mut fixture = Fixture::new(move |ui| {
-        let keys: Vec<usize> = (0..21).collect();
-        let source = keyed(&keys, |key: &usize| *key);
-        List::new("Presets").flow_columns(191.0, 1.0).show_items(ui, &source, &mut |key, _| ListRow::new(format!("Preset {key}")));
+        let list = List::new("Presets").flow_columns(191.0, 1.0);
+        let list = match max_rows {
+            Some(rows) => list.max_rows(rows),
+            None => list,
+        };
+        list.show_items(ui, &Rows(sections), &mut |key, _| ListRow::new(format!("Preset {key}")));
     });
     fixture.room(room).settle();
-    let rects = (0..21).map(|key| fixture.by_label(&format!("Preset {key}")).expect("every row has a node").rect).collect();
+    let rects = (0..21).map(|key| fixture.by_label(&format!("Preset {key}")).map(|node| node.rect)).collect();
     (fixture, rects)
 }
 
@@ -2903,4 +2932,19 @@ fn rows_that_flow_into_columns_keep_the_cell_width_and_take_the_focus_across() {
     let focused = craft_ui::testing::access::focused_key(fixture.tree());
     let target = fixture.by_label(&format!("Preset {next}")).expect("the row beside");
     assert_eq!(focused, target.node, "Right moves the focus to the row beside in the next column");
+}
+
+/// A list capped at five rows flows into columns of five however tall its room, and a flat list with section headings
+/// keeps its rows stacked across the width.
+#[trial]
+fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
+    let (_, capped) = flowing_rows_of(Vec2::new(1000.0, 900.0), Some(5), &[]);
+    let first = capped[0].expect("the first row");
+    let next = (1..21).find(|&at| capped[at].is_some_and(|rect| rect.top() == first.top())).expect("a second column under the cap");
+    assert!(capped[next].is_some_and(|rect| rect.left() > first.right()), "the second column sits right of the first: {:?}", capped[next]);
+
+    let (_, sectioned) = flowing_rows_of(Vec2::new(600.0, 200.0), None, &[0, 11]);
+    let sectioned: Vec<egui::Rect> = sectioned.into_iter().flatten().collect();
+    assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
+    assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
 }

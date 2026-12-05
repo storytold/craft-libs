@@ -365,6 +365,8 @@ struct ColumnFlow {
     cell: f32,
     gap: f32,
     view: f32,
+    /// The most rows the view shows, whatever its height (`flow_rows`).
+    most: Option<usize>,
 }
 
 /// Where a flowing layout puts its rows: rows per column, the row pitch and the column pitch.
@@ -449,7 +451,17 @@ impl SpanLayout {
     #[must_use]
     pub fn flow(mut self, cell: f32, gap: f32, view_height: f32) -> Self {
         let valid = cell.is_finite() && cell > 0.0 && gap.is_finite() && gap >= 0.0 && view_height.is_finite() && view_height >= 0.0;
-        self.flow = valid.then_some(ColumnFlow { cell, gap, view: view_height });
+        self.flow = valid.then_some(ColumnFlow { cell, gap, view: view_height, most: None });
+        self
+    }
+
+    /// A flowing layout whose view shows at most `rows` rows, however high it is: its columns are as tall as the
+    /// rows it shows, at the rows' own height. No effect on rows that do not `flow`.
+    #[must_use]
+    pub fn flow_rows(mut self, rows: usize) -> Self {
+        if let Some(flow) = &mut self.flow {
+            flow.most = Some(rows);
+        }
         self
     }
 
@@ -467,7 +479,8 @@ impl SpanLayout {
         if row_h.is_nan() || row_h <= 0.0 {
             return None;
         }
-        let shown = ((flow.view / row_h).floor() as usize).max(1);
+        let fit = (flow.view / row_h).floor() as usize;
+        let shown = flow.most.map_or(fit, |most| fit.min(most)).max(1);
         let rows = shown.max(self.count.div_ceil(allowed as usize));
         Some(Flowing { rows, row_h, pitch: flow.cell + flow.gap, cell: flow.cell })
     }
@@ -1033,6 +1046,10 @@ mod tests {
 
         let tall = flowing(749.0, 30.0);
         assert!(at(&tall, 0).width() < 749.0 / 2.0 && at(&tall, 20).left() == at(&tall, 0).left(), "one column at the cell width");
+
+        let capped = flowing(749.0, 30.0).flow_rows(7);
+        let heads: Vec<usize> = (0..21).filter(|&row| at(&capped, row).top() == at(&capped, 0).top()).collect();
+        assert_eq!(heads, vec![0, 7, 14], "a view capped at seven rows flows into columns of seven, however tall");
     }
 
     /// A row as wide as it measured is that wide from the start edge and takes no point past its end; the rows around
