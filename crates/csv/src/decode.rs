@@ -1,5 +1,5 @@
-//! Bytes of a text file to a string: byte order marks, UTF-8, and a guess between Windows-1252
-//! and Windows-1256 for everything else.
+//! Bytes of a text file to a string: byte order marks, UTF-8, and a guess between Windows-1252,
+//! Windows-1256 and Windows-874 for everything else.
 
 /// Windows-1252 code points for bytes 0x80–0x9F (others map to Latin-1).
 const CP1252: [u32; 32] = [
@@ -84,6 +84,116 @@ impl Cp1256Evidence {
     }
 }
 
+/// Evidence that bytes which aren't UTF-8 are Thai in Windows-874 (TIS-620 with a few punctuation
+/// bytes below 0xA0). Thai spelling fixes where its vowels and marks may stand, so text in another
+/// code page breaks those rules almost at once.
+#[derive(Default)]
+struct Cp874Evidence {
+    /// Thai consonants, 0xA1–0xCE.
+    consonants: usize,
+    /// Which of those consonants occur, one bit each: a repeated cell has few, running text many.
+    distinct_consonants: u64,
+    /// Consonants with no other Thai byte beside them: Thai words are runs of Thai bytes, while `£`,
+    /// `°` or `©` in Western text, the same bytes, stand alone.
+    lone_consonants: usize,
+    /// Consonants next to an ASCII letter: Western accents sit inside Latin words, Thai doesn't.
+    consonants_touching_latin: usize,
+    /// Bytes Windows-874 leaves unassigned, and vowels or marks where Thai can't put them: a vowel
+    /// above or below with no consonant under it, a tone mark on neither, a vowel that follows with
+    /// nothing to follow, a leading vowel with no consonant after it, `ั` with no final consonant.
+    misplaced: usize,
+    /// Tone marks (`่ ้ ๊ ๋`) in place. Windows-1256 reads those bytes as `è é ê ë`, rare in Arabic.
+    tone_marks: usize,
+}
+
+impl Cp874Evidence {
+    fn of(bytes: &[u8]) -> Self {
+        let mut e = Self::default();
+        let at = |i: usize| bytes.get(i).copied();
+        for (i, &b) in bytes.iter().enumerate() {
+            if b < 0x80 {
+                continue;
+            }
+            let before = i.checked_sub(1).and_then(at);
+            let after = at(i + 1);
+            let is = |x: Option<u8>, pred: fn(u8) -> bool| x.is_some_and(pred);
+            if is_cp874_unassigned(b) {
+                e.misplaced += 1;
+            } else if is_thai_vowel_above_or_below(b) {
+                let closed = b != 0xD1 || is(after, is_thai_consonant) || (is(after, is_thai_tone_or_sign) && is(at(i + 2), is_thai_consonant));
+                if !is(before, is_thai_consonant) || !closed {
+                    e.misplaced += 1;
+                }
+            } else if is_thai_tone_or_sign(b) {
+                if is(before, is_thai_consonant) || is(before, is_thai_vowel_above_or_below) {
+                    e.tone_marks += usize::from((0xE8..=0xEB).contains(&b));
+                } else {
+                    e.misplaced += 1;
+                }
+            } else if matches!(b, 0xD0 | 0xD2 | 0xD3 | 0xE5) {
+                let after_aa = b == 0xD0 && before == Some(0xD2);
+                if !(is(before, is_thai_consonant) || is(before, is_thai_tone_or_sign) || after_aa) {
+                    e.misplaced += 1;
+                }
+            } else if (0xE0..=0xE4).contains(&b) {
+                if !is(after, is_thai_consonant) {
+                    e.misplaced += 1;
+                }
+            } else if is_thai_consonant(b) {
+                e.consonants += 1;
+                e.distinct_consonants |= 1 << (b - 0xA1);
+                if !is(before, is_thai_byte) && !is(after, is_thai_byte) {
+                    e.lone_consonants += 1;
+                }
+                if is(before, |x| x.is_ascii_alphabetic()) || is(after, |x| x.is_ascii_alphabetic()) {
+                    e.consonants_touching_latin += 1;
+                }
+            }
+        }
+        e
+    }
+
+    /// Thresholds chosen against the strings of 40 locales of the craft apps, each in its Windows
+    /// code page, one to twenty at a time: every Western and Central European one stays Latin.
+    fn is_thai(&self) -> bool {
+        self.consonants >= 2
+            && self.misplaced * 20 <= self.consonants
+            && self.lone_consonants * 5 <= self.consonants
+            && self.consonants_touching_latin * 10 <= self.consonants * 3
+    }
+
+    /// Whether Thai wins over an Arabic reading of the same bytes: Thai without tone marks, `เ` or
+    /// `โ` also reads as plausible Windows-1256, and a short Arabic cell as plausible Thai. Without
+    /// a tone mark it takes six consonants of five kinds: the same cell twice (`باب,باب`) has more
+    /// consonants than once, not more evidence.
+    fn outweighs_arabic(&self) -> bool {
+        self.tone_marks > 0 || (self.consonants >= 6 && self.distinct_consonants.count_ones() >= 5)
+    }
+}
+
+fn is_thai_consonant(b: u8) -> bool {
+    (0xA1..=0xCE).contains(&b)
+}
+
+/// The letters, vowels, marks and digits of Windows-874, 0xA1–0xFB.
+fn is_thai_byte(b: u8) -> bool {
+    (0xA1..=0xFB).contains(&b)
+}
+
+/// `ั ิ ี ึ ื ุ ู` and phinthu, which sit on a consonant.
+fn is_thai_vowel_above_or_below(b: u8) -> bool {
+    matches!(b, 0xD1 | 0xD4..=0xDA)
+}
+
+/// Mai taikhu, the four tone marks, thanthakhat, nikhahit and yamakkan.
+fn is_thai_tone_or_sign(b: u8) -> bool {
+    (0xE7..=0xEE).contains(&b)
+}
+
+fn is_cp874_unassigned(b: u8) -> bool {
+    matches!(b, 0x81..=0x84 | 0x86..=0x90 | 0x98..=0x9F | 0xDB..=0xDE | 0xFC..=0xFF)
+}
+
 fn same_in_cp1252_and_cp1256(b: u8) -> bool {
     matches!(
         b,
@@ -116,8 +226,8 @@ fn is_cp1256_arabic(b: u8) -> bool {
 }
 
 /// Decodes the bytes of a text file with BOM-aware UTF-8 and UTF-16 handling. Without a BOM, valid UTF-8 is kept.
-/// Other bytes decode as Windows-1256 when they read as Arabic (see `Cp1256Evidence`), else as
-/// Windows-1252.
+/// Other bytes decode as Windows-874 when they read as Thai (see `Cp874Evidence`), as Windows-1256
+/// when they read as Arabic (see `Cp1256Evidence`), else as Windows-1252.
 pub fn decode_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(rest).into_owned();
@@ -135,7 +245,12 @@ pub fn decode_text(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
         Err(_) => {
-            let use_windows_1256 = Cp1256Evidence::of(bytes).is_arabic();
+            let thai = Cp874Evidence::of(bytes);
+            let arabic = Cp1256Evidence::of(bytes).is_arabic();
+            if thai.is_thai() && (!arabic || thai.outweighs_arabic()) {
+                return bytes.iter().map(|&b| craft_codepage::windows_byte(874, b)).collect();
+            }
+            let use_windows_1256 = arabic;
             bytes
                 .iter()
                 .map(|&b| match b {
@@ -254,6 +369,17 @@ mod tests {
     }
 
     #[test]
+    fn repeated_arabic_cells_stay_arabic() {
+        let cell = [0xC8, 0xC7, 0xC8];
+        let once = [&cell[..], b"\n"].concat();
+        let twice = [&cell[..], b",", &cell[..], b"\n"].concat();
+        let thrice = [&cell[..], b",", &cell[..], b",", &cell[..], b"\n"].concat();
+        assert!(reads_as_arabic(&once));
+        assert!(reads_as_arabic(&twice));
+        assert!(reads_as_arabic(&thrice));
+    }
+
+    #[test]
     fn short_arabic_words_read_as_arabic() {
         assert_eq!(decode_text(&[0xDD, 0xED, b',', 0xE3, 0xE4, b',', 0xDA, 0xE4, b'\n']), "في,من,عن\n");
         assert_eq!(decode_text(&[0xE4, 0xDA, 0xE3, b',', 0xE1, 0xC7, b'\n', 0xE1, 0xC7, b',', 0xE4, 0xDA, 0xE3, b'\n']), "نعم,لا\nلا,نعم\n");
@@ -263,6 +389,48 @@ mod tests {
             0xE1, 0xED, 0xFE,
         ];
         assert_eq!(decode_text(&with_marks), "كتاب\u{200C}ها,خانه\u{200C}ها,محمد\u{200F},علي\u{200F}");
+    }
+
+    /// `s` in Windows-874: ASCII, Thai, and the quotes and dashes below 0xA0.
+    fn windows_874(s: &str) -> Vec<u8> {
+        s.chars()
+            .map(|c| match c {
+                '\u{0E01}'..='\u{0E5B}' => u8::try_from(u32::from(c) - 0x0D60).unwrap_or(b'?'),
+                '…' => 0x85,
+                '‘' => 0x91,
+                '’' => 0x92,
+                '“' => 0x93,
+                '”' => 0x94,
+                '–' => 0x96,
+                _ => u8::try_from(u32::from(c)).unwrap_or(b'?'),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn thai_csv_in_windows_874_reads_as_thai() {
+        for text in [
+            "ชื่อ,จังหวัด,ยอดเงิน\r\nสมชาย,เชียงใหม่,1500\r\nสมหญิง,ขอนแก่น,2300\r\n",
+            "รหัส;รายการ;จำนวน\nA-01;กระดาษ A4;12\nA-02;ปากกาลูกลื่น;๓๐\n",
+            "Name,City\r\nสมชาย ใจดี,Bangkok\r\nวิภา รักไทย,Chiang Mai\r\n",
+            "“ราคาสุทธิ” – รวมภาษีมูลค่าเพิ่มแล้ว…",
+            "ภาษาไทย,ภาษาอังกฤษ",
+            "ปริมาณ,ราคา",
+            "ห้องสมุด",
+        ] {
+            assert_eq!(decode_text(&windows_874(text)), text);
+        }
+    }
+
+    #[test]
+    fn latin_text_sharing_thai_bytes_stays_latin() {
+        // £, °, ©, « and the capitals below sit where Windows-874 has Thai consonants.
+        for text in
+            ["£5,£10,£250", "Temp °C,Max °F\n21°,70°", "© 2024 Contoso", "«\u{a0}Ça\u{a0}»,«\u{a0}Où\u{a0}»", "AÑO,CANCIÓN,ÉTÉ", "ÉCOLE,ÂGE,ÎLE"]
+        {
+            let bytes: Vec<u8> = text.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
+            assert_eq!(decode_text(&bytes), text);
+        }
     }
 
     #[test]

@@ -11,4 +11,5 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-codepage = { workspace = true }
 thiserror = { workspace = true }
