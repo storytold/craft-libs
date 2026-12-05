@@ -4,6 +4,17 @@
 //! `f3b70e347a77324a5649b166ef16c1303696173a` (Taha-Mahmoodi, MIT OR Apache-2.0).
 //! The original theme ids are retained. Applications choose, register and persist the schemes;
 //! these definitions neither change the suite default nor supply application-specific metrics.
+//!
+//! The ids keep their `vectorcraft.` prefix although this crate is shared: VectorCraft already
+//! saved them in its users' preferences, and a renamed id would reset that choice to the default.
+//! A new palette here takes a neutral prefix.
+//!
+//! The palettes are deliberately soft ([`ContrastIntent::Low`], which the theme picker labels):
+//! the pinned colours are the proposal's own and are kept as they are, and some of them fall short
+//! of the Standard contrast minimums. The control edge (`LineMark`, pinned to the button edge)
+//! reaches under 3:1 and the accent text (`AccentText`, pinned to the accent) under 4.5:1 on some
+//! tones, so a Standard-contrast resolve still reports those pairs; the tests name them. High
+//! contrast fixes every colour and is not affected.
 
 use crate::{AppSizes, ColorToken, ContrastIntent, EdgeSeed, ModePins, Pins, Rgba, Seeds, ShapeSeed, SizeValue, Status, ThemeDef, ThemeId, Variants};
 use std::sync::{Arc, LazyLock};
@@ -349,7 +360,7 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         variants: if dark { Variants::DarkOnly } else { Variants::LightOnly },
         pins: if dark { ModePins { dark: pins, ..Default::default() } } else { ModePins { light: pins, ..Default::default() } },
         high_contrast: Default::default(),
-        contrast_intent: ContrastIntent::Standard,
+        contrast_intent: ContrastIntent::Low,
         icon_pack: None,
         apps: Default::default(),
     })
