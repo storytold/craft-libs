@@ -54,9 +54,11 @@ pub struct Launch {
 
 impl Launch {
     /// Returns `true` when the passthrough arguments are a `--version` or `-V` query
-    /// (both for plain invocations and after `--` in launcher invocations).
+    /// A launcher header followed directly by the flag is also a query; after the explicit
+    /// literal-file separator `--`, option-looking filenames remain files.
     pub fn is_version_query(&self) -> bool {
-        self.passthrough_args.len() == 1
+        !self.has_launcher_separator
+            && self.passthrough_args.len() == 1
             && self.passthrough_args.first().and_then(|arg| arg.to_str()).is_some_and(|arg| matches!(arg, "--version" | "-V"))
     }
 
@@ -489,11 +491,27 @@ mod tests {
         let short = parse_startup_with_env(BuildFlavor::Stable, &spec, [OsString::from("-V")], &StartupOptions::default(), &env).expect("plain -V");
         assert!(short.is_version_query());
 
-        let via_launcher_args = launch_arguments(Path::new("/tmp/ver-prof"), &[OsString::from("--version")]);
+        let mut via_launcher_args = launch_arguments(Path::new("/tmp/ver-prof"), &[]);
+        assert_eq!(via_launcher_args.pop(), Some(OsString::from("--")));
+        via_launcher_args.push(OsString::from("--version"));
         let via_launcher =
             parse_startup_with_env(BuildFlavor::NightlyV1, &spec, via_launcher_args, &StartupOptions::default(), &env).expect("launcher --version");
         assert!(via_launcher.is_version_query());
         assert_eq!(via_launcher.passthrough_args, vec![OsString::from("--version")]);
+
+        for name in ["--version", "-V"] {
+            let literal = parse_startup_with_env(
+                BuildFlavor::NightlyV1,
+                &spec,
+                launch_arguments(Path::new("/tmp/ver-prof"), &[OsString::from(name)]),
+                &StartupOptions::default(),
+                &env,
+            )
+            .expect("literal filename");
+            assert!(!literal.is_version_query());
+            assert_eq!(literal.passthrough_args, vec![OsString::from(name)]);
+            assert_eq!(literal.passthrough_args_with_launcher_separator(), vec![OsString::from("--"), OsString::from(name)]);
+        }
     }
 
     #[test]

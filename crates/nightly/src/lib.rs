@@ -101,7 +101,9 @@ mod tests {
             extra_forbidden_roots: Vec::new(),
         };
 
-        let version_args = launch_arguments(&root, &[OsString::from("--version")]);
+        let mut version_args = launch_arguments(&root, &[]);
+        assert_eq!(version_args.pop(), Some(OsString::from("--")));
+        version_args.push(OsString::from("--version"));
         let version = prepare_launch(BuildFlavor::NightlyV1, &spec, version_args, &StartupOptions::default()).expect("version query");
         assert!(version.is_version_query());
         assert!(current().is_none());
