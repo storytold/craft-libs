@@ -784,6 +784,17 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
+/// The events `viewport` holds for its next frame.
+pub(crate) fn held_waiting(ctx: &Context, viewport: ViewportId) -> Vec<egui::Event> {
+    PerViewport::<ViewportRecord>::with_existing(ctx, viewport, |record| record.held.waiting()).unwrap_or_default()
+}
+
+/// Removes the last run that `same` matches with `events` from what `viewport` holds for its next frame, and says
+/// whether there was one: an injected step held back and then cancelled never arrives.
+pub(crate) fn drop_held(ctx: &Context, viewport: ViewportId, events: &[egui::Event], same: fn(&egui::Event, &egui::Event) -> bool) -> bool {
+    PerViewport::<ViewportRecord>::with_existing(ctx, viewport, |record| record.held.remove_last_run(events, same)).unwrap_or(false)
+}
+
 /// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
 /// `owner` or one of its text runs.
 pub(crate) fn discard_held_text_edits(ctx: &Context, viewport: ViewportId, owner: egui::Id) {
@@ -849,6 +860,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
+    // H0e: an injected step that H0 or the key stage held back whole does not act in this pass: the pass's input is the
+    // user's alone, and the step's pass is the next frame's.
+    let waiting = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.waiting());
+    crate::runtime::egui::injected::note_held_back(ctx, viewport, &waiting);
     Arrived::into_input(events, input);
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     let absorbed = overlay::absorb_presses(ctx, input);

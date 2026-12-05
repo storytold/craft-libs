@@ -91,6 +91,25 @@ impl HeldInput {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
     }
 
+    /// The events that wait for the next frame.
+    pub(crate) fn waiting(&self) -> Vec<Event> {
+        self.events.iter().map(|arrived| arrived.event.clone()).collect()
+    }
+
+    /// Removes the last contiguous run of waiting events that `same` matches with `run`, and says whether there was
+    /// one. An injected step joins the end of its frame's input, so the last run is its own, not a user's equal events.
+    pub(crate) fn remove_last_run(&mut self, run: &[Event], same: impl Fn(&Event, &Event) -> bool) -> bool {
+        if run.is_empty() || run.len() > self.events.len() {
+            return false;
+        }
+        let Some(at) = self.events.windows(run.len()).rposition(|window| window.iter().zip(run).all(|(arrived, event)| same(&arrived.event, event)))
+        else {
+            return false;
+        };
+        self.events.drain(at..at + run.len());
+        true
+    }
+
     /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
     /// accepts: they were issued for an edit target the owner no longer has.
     pub(crate) fn discard_reportless_text_edits(&mut self, mut is_owner: impl FnMut(u64) -> bool) {
