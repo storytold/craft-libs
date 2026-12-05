@@ -219,7 +219,11 @@ fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId
         color,
         shape,
         space: preset.space,
-        size: SizeTokens { length: preset.size.length.text_scaled(text_factor), ..preset.size },
+        size: SizeTokens {
+            length: preset.size.length.text_scaled(text_factor),
+            tag: preset.size.tag.text_scaled(text_factor, values::TYPE_ROUNDING),
+            ..preset.size
+        },
         stroke: preset.stroke,
         typography,
         elevation,
