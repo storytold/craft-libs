@@ -677,6 +677,25 @@ fn color_hud_markers_show_the_picked_and_the_opening_colour() {
     assert!(!close(at(away), grey), "the strip away from the marker is no grey ring");
 }
 
+/// At full brightness the saturation and brightness marker stands on the area's top edge, and the upper half of its
+/// ring, the opening colour, still shows above the area.
+#[trial]
+fn color_hud_marker_shows_the_opening_colour_at_full_brightness() {
+    // Hue 210, saturation 50, brightness 80.
+    let start = Srgba::rgb(0.4, 0.6, 0.8);
+    let mut rig = HudRig::new(start);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    rig.move_to(pos2(area.center().x, area.top() + 0.1));
+    let [_, _, brightness] = rig.hsb();
+    assert!(brightness > 99.0, "the pointer picked full brightness: {brightness}");
+    let start32 = Color32::from(start);
+    assert!(!close(Color32::from(rig.color.get()), start32), "the pointer picked another colour");
+
+    let shapes = rig.fixture.frame_clipped_shapes();
+    let above = (1..=60).map(|k| pos2(area.center().x, area.top() - k as f32 * 0.5));
+    assert!(above.filter_map(|point| painted_at(&shapes, point)).any(|c| close(c, start32)), "the ring's upper half shows above the area");
+}
+
 /// A colour as a host that keeps 8-bit colours stores it.
 fn eight_bit(color: Srgba) -> Srgba {
     let [r, g, b, _] = color.to_rgba().0;
