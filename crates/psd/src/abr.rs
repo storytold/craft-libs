@@ -341,10 +341,21 @@ pub(super) const MAX_FOLDER_NAME: usize = 255;
 /// with 20-character names take about 3 MB.
 pub(super) const MAX_FOLDER_BYTES: usize = 16 << 20;
 
+/// Retains one folder path per brush with the ABR reader's existing allocation accounting.
+fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
+    read_phry_bounded(data, presets, presets, size_of::<String>(), warnings)
+}
+
 /// Reads the `phry` token stream in preset order. Count every marker against `presets`
 /// but retain at most `retained` paths, charging each name and its `name_overhead`
 /// against [`MAX_FOLDER_BYTES`]. Returns `None` with a warning for an unreadable section.
-pub(super) fn read_phry(data: &[u8], presets: usize, retained: usize, name_overhead: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
+pub(super) fn read_phry_bounded(
+    data: &[u8],
+    presets: usize,
+    retained: usize,
+    name_overhead: usize,
+    warnings: &mut Vec<String>,
+) -> Option<Vec<Vec<String>>> {
     let vd = match VersionedDescriptor::parse_prefix(data) {
         Ok((vd, _)) => vd,
         Err(e) => {
@@ -424,8 +435,7 @@ pub(super) fn read_phry(data: &[u8], presets: usize, retained: usize, name_overh
 /// Pairs the `phry` section's preset tokens with the presets read from `desc`, in order.
 fn apply_hierarchy(out: &mut AbrFile, phry: Option<&[u8]>) {
     let Some(data) = phry else { return };
-    let count = out.presets.len();
-    let Some(folders) = read_phry(data, count, count, size_of::<String>(), &mut out.warnings) else { return };
+    let Some(folders) = read_phry(data, out.presets.len(), &mut out.warnings) else { return };
     if folders.iter().any(|f| !f.is_empty()) {
         out.folders = folders;
     }

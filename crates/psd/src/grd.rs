@@ -7,7 +7,7 @@
 //! `Trns` transparency stops (`Opct` %, `Lctn`, `Mdpn`). Older (version 3) files are rejected.
 //! Colours are returned in the model they were stored in; converting them is the caller's job.
 
-use crate::abr::{MAX_FOLDER_BYTES, MAX_FOLDER_DEPTH, MAX_FOLDER_NAME, hierarchy_descriptor, read_phry};
+use crate::abr::{MAX_FOLDER_BYTES, MAX_FOLDER_DEPTH, MAX_FOLDER_NAME, hierarchy_descriptor, read_phry_bounded};
 use crate::descriptor::{Descriptor, Value, VersionedDescriptor};
 use crate::error::{PsdError, Result};
 
@@ -217,7 +217,7 @@ pub fn parse_with_folders(data: &[u8]) -> Result<GrdFile> {
         let size = u32::from_be_bytes(*size) as usize;
         let body = body.get(..size).ok_or_else(|| PsdError::invalid("truncated gradient folder section"))?;
         let mut warnings = Vec::new();
-        let paths = read_phry(body, items.len(), slots, FOLDER_NAME_OVERHEAD, &mut warnings)
+        let paths = read_phry_bounded(body, items.len(), slots, FOLDER_NAME_OVERHEAD, &mut warnings)
             .filter(|_| warnings.is_empty())
             .ok_or_else(|| PsdError::invalid("invalid gradient preset hierarchy"))?;
         for (item, path) in items.iter().zip(paths) {
