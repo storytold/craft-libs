@@ -463,7 +463,8 @@ pub fn plane(size: f32, subdivisions: usize) -> Mesh {
 }
 
 /// Two planes side by side on UV tiles 1001 and 1002 (UDIM): one material, 4 × 2 units.
-pub fn udim_plane() -> Mesh {
+/// Fails only when memory for the second plane cannot be reserved.
+pub fn udim_plane() -> Result<Mesh> {
     let mut m = plane(2.0, 16);
     let mut right = m.clone();
     for p in &mut m.positions {
@@ -477,16 +478,17 @@ pub fn udim_plane() -> Mesh {
     }
     right.materials.clear();
     right.submeshes.clear();
-    m.append(&right);
+    m.append(&right)?;
     let count = m.indices.len() as u32;
     if let Some(s) = m.submeshes.first_mut() {
         s.count = count;
     }
-    m
+    Ok(m)
 }
 
 /// The default project mesh: a ball on a beveled pedestal, two materials ("Ball", "Base").
-pub fn material_ball() -> Mesh {
+/// Fails only when memory for the pedestal cannot be reserved.
+pub fn material_ball() -> Result<Mesh> {
     let mut ball = Builder::default();
     sphere_into(&mut ball, Vec3::new(0.0, 1.32, 0.0), 1.0, 128, 64, UvRect::FULL);
     let mut ball = ball.finish("Ball");
@@ -513,19 +515,20 @@ pub fn material_ball() -> Mesh {
     disk_into(&mut base, Vec3::new(0.0, top + 0.06, 0.0), 0.42, true, 128, UvRect { o: Vec2::new(0.0, 0.5), s: Vec2::splat(0.5) }.inset(0.01));
     disk_into(&mut base, Vec3::new(0.0, bot, 0.0), r - bev, false, 128, UvRect { o: Vec2::new(0.5, 0.5), s: Vec2::splat(0.5) }.inset(0.01));
     let base = base.finish("Base");
-    ball.append(&base);
-    ball
+    ball.append(&base)?;
+    Ok(ball)
 }
 
 /// A small showcase scene: a beveled crate with a rounded lid and a cylinder handle, in three
-/// materials (used for demo projects and tests of multiple texture sets).
-pub fn crate_scene() -> Mesh {
+/// materials (used for demo projects and tests of multiple texture sets). Fails only when memory
+/// for the lid or the handle cannot be reserved.
+pub fn crate_scene() -> Result<Mesh> {
     let mut body = Builder::default();
     rounded_box_into(&mut body, Vec3::new(0.0, 0.8, 0.0), Vec3::new(1.2, 0.8, 0.8), 0.12, UvRect::FULL);
     let mut m = body.finish("Crate");
     let mut lid = Builder::default();
     rounded_box_into(&mut lid, Vec3::new(0.0, 1.72, 0.0), Vec3::new(1.28, 0.12, 0.88), 0.08, UvRect::FULL);
-    m.append(&lid.finish("Lid"));
+    m.append(&lid.finish("Lid"))?;
     let mut handle = torus(0.32, 0.07, 64, 24);
     for p in &mut handle.positions {
         *p = Vec3::new(p.x, p.z, -p.y) + Vec3::new(0.0, 1.84, 0.0);
@@ -538,22 +541,22 @@ pub fn crate_scene() -> Mesh {
         s.name = "Handle".into();
     }
     handle.compute_tangents();
-    m.append(&handle);
-    m
+    m.append(&handle)?;
+    Ok(m)
 }
 
 /// Built-in mesh by id (`builtin:<id>` in project files).
 pub fn builtin(id: &str) -> Option<Mesh> {
     Some(match id {
-        "material_ball" | "materialball" | "ball" => material_ball(),
+        "material_ball" | "materialball" | "ball" => material_ball().ok()?,
         "sphere" => sphere(1.0, 128, 64),
         "cube" => cube(2.0).ok()?,
         "rounded_cube" | "roundedcube" | "box" => rounded_box(Vec3::ONE, 0.15).ok()?,
         "cylinder" => cylinder(1.0, 2.0, 96),
         "torus" => torus(1.0, 0.35, 128, 48),
         "plane" => plane(2.0, 16),
-        "crate" => crate_scene(),
-        "udim_plane" | "udimplane" => udim_plane(),
+        "crate" => crate_scene().ok()?,
+        "udim_plane" | "udimplane" => udim_plane().ok()?,
         // Not offered for new projects (not in BUILTINS): the smart mask preview session's mesh
         "preview_orb" => preview_orb(),
         _ => return None,
@@ -873,7 +876,7 @@ mod tests {
             check(&m, if id == "udim_plane" { 2.0 } else { 1.0 });
         }
         assert!(builtin("nope").is_none());
-        assert_eq!(udim_plane().uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0), (1, 0)]);
+        assert_eq!(udim_plane().unwrap().uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0), (1, 0)]);
     }
 
     #[test]
@@ -986,7 +989,7 @@ mod tests {
 
     #[test]
     fn material_ball_has_two_materials() {
-        let m = material_ball();
+        let m = material_ball().unwrap();
         assert_eq!(m.materials, vec!["Ball".to_string(), "Base".to_string()]);
         assert!(m.triangles_of(0).count() > 0 && m.triangles_of(1).count() > 0);
     }
