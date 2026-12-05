@@ -421,7 +421,9 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
             let row_end_only = info.ttp && p.para.text.is_empty() && cell.is_empty() && !info.edges.is_empty() && cells.len() + 1 >= info.edges.len();
             // ...but a row-end mark with no cells before it still makes a (one-cell) row.
             let row_end_only = row_end_only && !cells.is_empty();
-            if !p.para.text.is_empty() {
+            // The mark ends the cell's last paragraph, empty or not: an empty one is a line of the cell.
+            // A row-end mark is a paragraph only when it has text of its own.
+            if !p.para.text.is_empty() || !info.ttp {
                 cell.push(para_block(p.para));
             }
             if !row_end_only {
