@@ -95,6 +95,12 @@ impl ListRow<'_> {
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
                 ToggleFace::Icons { on, off } => {
+                    if toggle.off_box && toggle.state == ToggleState::Off {
+                        let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
+                        let draw = ui.draw();
+                        draw.fill(&r, cx.style.toggle_box_fill);
+                        draw.stroke(&r, StrokeWidth::Thin, cx.style.toggle_box);
+                    }
                     let shown = match toggle.state {
                         ToggleState::On | ToggleState::Mixed => Some(on),
                         ToggleState::Off if toggle.shows_off(cx.part(part).hovered && !self.toggle_closed(toggle)) => Some(off),

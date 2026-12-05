@@ -83,6 +83,9 @@ pub struct ToggleCell {
     /// The off icon never shows, also under the pointer: an off cell stays empty (a hidden layer's eye box). Wins
     /// over `always_visible`. No effect on a check face.
     pub empty_off: bool,
+    /// An off cell draws an empty square box, also under the pointer, so it still reads as a control (a hidden
+    /// layer's eye box). Implies `empty_off`. No effect on a check face.
+    pub off_box: bool,
     /// A screen reader announces a check box instead of a toggle button: for a setting the row carries rather than
     /// an action on the row.
     pub check_box: bool,
@@ -103,6 +106,7 @@ impl ToggleCell {
             fill: None,
             always_visible: false,
             empty_off: false,
+            off_box: false,
             check_box: false,
             row_press: false,
         }
@@ -170,6 +174,14 @@ impl ToggleCell {
     #[must_use]
     pub fn empty_off(mut self) -> Self {
         self.empty_off = true;
+        self
+    }
+
+    /// An off cell draws an empty square box and never its off icon, also under the pointer.
+    #[must_use]
+    pub fn off_box(mut self) -> Self {
+        self.empty_off = true;
+        self.off_box = true;
         self
     }
 

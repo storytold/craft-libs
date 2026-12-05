@@ -278,6 +278,11 @@ carbon = "locked"
 tabler = "lock"
 
 [[icon]]
+name = "lock_filled"
+directional = false
+phosphor = "lock-filled"
+
+[[icon]]
 name = "lock_open"
 directional = false
 lucide = "lock-open"

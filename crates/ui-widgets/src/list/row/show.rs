@@ -120,6 +120,8 @@ impl Component for ListRow<'_> {
             cell: TextLook::new(role, ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
+            toggle_box: c(colors.line.control_edge),
+            toggle_box_fill: c(colors.surface.sunken),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
             sizes,
