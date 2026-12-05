@@ -142,6 +142,9 @@ pub(crate) struct Writer<'d> {
     para_ids: HashMap<usize, String>,
     /// A note reference mark to put at the start of the next paragraph.
     pending_mark: Option<&'static str>,
+    /// The mark for the note being written, when its text holds a reference to the note itself
+    /// (then none is pending): its first such reference is written as the mark.
+    own_mark: Option<&'static str>,
     /// The note being written (is footnote, part id): its reference to itself is the mark above.
     current_note: Option<(bool, u32)>,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
@@ -282,11 +285,24 @@ impl Writer<'_> {
         })
     }
 
-    /// Note stories: the first paragraph starts with the note's own reference mark.
+    /// Note stories. A note's number is its reference mark, written once: where the note's text
+    /// holds a reference to the note itself (notes read from a file, or made by
+    /// references.footnote), in whichever paragraph that is, else at the start of its first
+    /// paragraph.
     fn note_blocks(&mut self, w: &mut W, blocks: &Blocks, rels: &mut PartRels, foot: bool, part: u32) {
-        self.pending_mark = Some(if foot { "w:footnoteRef" } else { "w:endnoteRef" });
+        let mark = Some(if foot { "w:footnoteRef" } else { "w:endnoteRef" });
         self.current_note = Some((foot, part));
+        let mut own = false;
+        for b in blocks {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| own |= self.holds_own_ref(p));
+        }
+        if own {
+            self.own_mark = mark;
+        } else {
+            self.pending_mark = mark;
+        }
         self.blocks(w, blocks, rels, false, 0);
+        self.own_mark = None;
         self.current_note = None;
         self.pending_mark = None;
     }

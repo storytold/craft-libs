@@ -45,6 +45,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         pending_watermark: None,
         para_ids: HashMap::new(),
         pending_mark: None,
+        own_mark: None,
         current_note: None,
         toc_hold_end: false,
         toc_field: None,
