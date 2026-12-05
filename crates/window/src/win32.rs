@@ -120,21 +120,26 @@ pub(crate) fn keep_borderless(hwnd: Hwnd, fullscreen: bool) -> bool {
     (!fullscreen && keep_clear_of_the_taskbar(&window)) || stripped
 }
 
-/// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. Returns whether the window
-/// had them.
+/// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. When the recalculation
+/// fails, it restores the old style so that the next pass tries again. Returns whether the window had them.
 fn strip_caption(window: &w::HWND) -> bool {
     let style = window.style();
     if crate::borderless::without_caption(style.raw()).is_none() {
         return false;
     }
     window.set_style(style & !(co::WS::CAPTION | co::WS::BORDER));
-    // A failed recalculation leaves the old frame until the next style change, which the next pass makes again.
-    let _ = window.SetWindowPos(
-        w::HwndPlace::None,
-        w::POINT::new(),
-        w::SIZE::new(),
-        co::SWP::FRAMECHANGED | co::SWP::NOCOPYBITS | co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
-    );
+    let recalculated = window
+        .SetWindowPos(
+            w::HwndPlace::None,
+            w::POINT::new(),
+            w::SIZE::new(),
+            co::SWP::FRAMECHANGED | co::SWP::NOCOPYBITS | co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
+        )
+        .is_ok();
+    if !recalculated {
+        // The caption goes back on, so the next pass finds it and makes the style change and the recalculation again.
+        window.set_style(style);
+    }
     true
 }
 
