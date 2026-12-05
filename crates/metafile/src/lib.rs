@@ -1,5 +1,6 @@
-//! Windows metafiles: reads Windows Metafiles (WMF), Enhanced Metafiles (EMF) and EMF+ into a
-//! neutral vector model, and (feature `write`) writes EMF and WMF.
+//! Metafiles: reads Windows Metafiles (WMF), Enhanced Metafiles (EMF), EMF+, QuickDraw PICT and
+//! binary Computer Graphics Metafiles (CGM) into a neutral vector model, and (feature `write`)
+//! writes EMF and WMF.
 //!
 //! [`parse`] plays a file's records on a model of the device context and returns a [`Picture`]:
 //! filled and stroked paths with their line styles, pattern fills, RGBA bitmaps and text strings,
@@ -14,10 +15,10 @@
 //!
 //! The reader is pure Rust over byte slices (no file system), so it builds for wasm. Every read is
 //! bounds-checked and every count is capped; hostile input yields a shorter picture or an [`Error`],
-//! never a panic. Records follow MS-WMF, MS-EMF and MS-EMFPLUS; the README lists the records read
-//! and the limits. Records of a type the reader does not know are counted in
-//! [`Picture::skipped_records`]; a parse stopped at a limit, images left out, clips not applied and
-//! raster operations not played are reported in the other `Picture` fields.
+//! never a panic. Records follow MS-WMF, MS-EMF and MS-EMFPLUS, and CGM elements ISO/IEC 8632-3;
+//! the README lists the records read and the limits. Records of a type the reader does not know
+//! are counted in [`Picture::skipped_records`]; a parse stopped at a limit, images left out, clips
+//! not applied and raster operations not played are reported in the other `Picture` fields.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -76,8 +77,8 @@ pub(crate) const MAX_NESTED_DEPTH: u8 = 3;
 /// A parsed metafile. Items use coordinates in `0..width` and `0..height`, y down.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Picture {
-    /// Size of the drawing in its own units: points for placeable WMF and EMF (from the frame), device
-    /// or logical units otherwise.
+    /// Size of the drawing in its own units: points for placeable WMF, EMF and CGM (from the frame),
+    /// device or logical units otherwise.
     pub width: f32,
     pub height: f32,
     pub items: Vec<Item>,

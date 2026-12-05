@@ -29,6 +29,7 @@ What each part of the reader takes from them:
 | Colors in the alpha models, the font list limit | W | to confirm |
 
 Choices the reader makes where the file leaves a value to the device (a nominal line width of
-1/1000 of the picture's longer side, a nominal marker of 1/100, the colors 0 to 7 of the default
-table, the cap height at 0.7 of the type size) and the limits in `README.md` are this crate's own
+1/1000 of the picture's longer side, a nominal marker and a character height of 1/100, the colors
+0 to 7 of the default table (color 0 is the background color when the file sets one), the cap
+height at 0.7 of the type size) and the limits in `README.md` are this crate's own
 and do not come from either source.

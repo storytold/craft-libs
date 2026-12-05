@@ -5,7 +5,7 @@
 
 use kurbo::{Rect, Shape};
 
-use craft_metafile::{Cap, CgmError, Item, Join, VAlign, bez_path, is_cgm, parse_cgm};
+use craft_metafile::{Cap, CgmError, Item, Join, Seg, VAlign, bez_path, is_cgm, parse_cgm};
 
 /// Big-endian 16-bit words.
 fn be(v: &[i16]) -> Vec<u8> {
@@ -621,29 +621,30 @@ fn cell_rows_start_on_a_word_of_the_file() {
     }
 }
 
-/// A run-length cell array of one row of `cells` cells of one color: a few dozen bytes that
-/// decode to `4 * cells` bytes. The integer precision is 32 bits so that one run can be that long.
-fn long_run(cells: u32) -> Vec<u8> {
-    let (nx, ny, local, mode) = (cells.to_be_bytes(), 1u32.to_be_bytes(), 0u32.to_be_bytes(), be(&[0]));
-    el(4, 9, &[be(&[0, 0, 200, 100, 200, 0]), nx.to_vec(), ny.to_vec(), local.to_vec(), mode, nx.to_vec(), vec![255, 0, 0]].concat())
+/// A run-length cell array of `ny` rows of `nx` cells of one color: eight bytes a row that
+/// decode to `4 * nx` bytes. The integer precision is 32 bits so that one run can be that long.
+fn long_run(nx: u32, ny: u32) -> Vec<u8> {
+    let (x, y, local, mode) = (nx.to_be_bytes(), ny.to_be_bytes(), 0u32.to_be_bytes(), be(&[0]));
+    // A count and a cell, then the pad to a word.
+    let row = [x.to_vec(), vec![255, 0, 0, 0]].concat();
+    el(4, 9, &[be(&[0, 0, 200, 100, 200, 0]), x.to_vec(), y.to_vec(), local.to_vec(), mode, row.repeat(ny as usize)].concat())
 }
 
 #[test]
 fn a_run_length_cell_array_that_decodes_to_far_more_than_its_bytes_is_dropped() {
     let wide = [el(1, 4, &be(&[32]))];
-    let at_limit = 1u32 << 24;
-    let one = |cells: u32| read(&cgm(&wide, &[extent(), direct()], &[long_run(cells)])).picture;
-    // 40 bytes of cells decode to 64 MiB: left out and counted, without being decoded.
-    let element = long_run(at_limit);
-    assert!(element.len() < 64, "{}", element.len());
-    let p = one(at_limit);
+    let one = |nx: u32, ny: u32| read(&cgm(&wide, &[extent(), direct()], &[long_run(nx, ny)])).picture;
+    // 8 KiB of cells decode to 64 MiB: left out and counted, without being decoded.
+    let element = long_run(1 << 14, 1 << 10);
+    assert!(element.len() < 10_000, "{}", element.len());
+    let p = one(1 << 14, 1 << 10);
     assert!(p.items.is_empty() && p.dropped_images == 1 && !p.truncated, "{p:?}");
     // The same array at a size a small file is allowed is a bitmap.
-    let p = one(1 << 20);
-    assert!(matches!(&p.items[..], [Item::Bitmap { width, height: 1, rgba, .. }] if *width == 1 << 20 && rgba.len() == 4 << 20), "{p:?}");
+    let p = one(30_000, 1);
+    assert!(matches!(&p.items[..], [Item::Bitmap { width: 30_000, height: 1, rgba, .. }] if rgba.len() == 4 * 30_000), "{p:?}");
     assert_eq!(p.dropped_images, 0);
     // The allowance is shared by all the arrays of a file: two of 8 MiB fit, a third does not.
-    let p = read(&cgm(&wide, &[extent(), direct()], &[long_run(1 << 21), long_run(1 << 21), long_run(1 << 21)])).picture;
+    let p = read(&cgm(&wide, &[extent(), direct()], &[long_run(30_000, 70), long_run(30_000, 70), long_run(30_000, 70)])).picture;
     assert_eq!((p.items.len(), p.dropped_images), (2, 1), "{p:?}");
 }
 
@@ -1070,6 +1071,192 @@ fn only_the_first_picture_is_read_and_unread_primitives_are_counted() {
     assert_eq!(c.picture.items.len(), 1);
     assert_eq!(c.picture.skipped_records, 1);
     assert!(c.notes.more_pictures);
+}
+
+#[test]
+fn cell_arrays_the_reader_cannot_draw_are_counted_as_dropped() {
+    let wide = [el(1, 4, &be(&[32]))];
+    let dropped = |nx: u32, ny: u32| read(&cgm(&wide, &[extent(), direct()], &[long_run(nx, ny)])).picture;
+    // A side past 30,000 is never drawn, so the array is left out before it is decoded.
+    let p = dropped(30_001, 1);
+    assert!(p.items.is_empty() && p.dropped_images == 1 && !p.truncated, "{p:?}");
+    let p = dropped(1, 30_001);
+    assert!(p.items.is_empty() && p.dropped_images == 1, "{p:?}");
+    // A representation mode that is neither run-length (0) nor packed (1) decodes to nothing.
+    let corners = be(&[0, 0, 200, 100, 200, 0]);
+    let packed = |mode: i16| el(4, 9, &[corners.clone(), be(&[1, 1, 8, mode]), vec![9, 9, 9, 0]].concat());
+    let c = read(&cgm(&[], &[extent(), direct()], &[packed(1)]));
+    assert_eq!((c.picture.items.len(), c.picture.dropped_images), (1, 0));
+    for mode in [2, -1] {
+        let c = read(&cgm(&[], &[extent(), direct()], &[packed(mode)]));
+        assert_eq!((c.picture.items.len(), c.picture.dropped_images), (0, 1), "mode {mode}");
+    }
+}
+
+#[test]
+fn a_cell_array_at_another_precision_scales_to_the_color_value_extent() {
+    // 16-bit colors whose white is 32768; a cell of 8-bit components of 64 is a quarter of the
+    // range of its precision, half of the extent.
+    let descriptor = [el(1, 7, &be(&[16])), el(1, 10, &[0, 0, 0, 0, 0, 0, 0x80, 0, 0x80, 0, 0x80, 0])];
+    let cell = el(4, 9, &[be(&[0, 0, 200, 100, 200, 0, 1, 1, 8, 1]), vec![64, 64, 64, 0]].concat());
+    let items = read(&cgm(&descriptor, &[extent(), direct()], &[cell])).picture.items;
+    let [Item::Bitmap { rgba, .. }] = &items[..] else { panic!("one bitmap: {items:?}") };
+    assert!((i32::from(rgba[0]) - 128).abs() <= 1, "{rgba:?}");
+}
+
+#[test]
+fn text_set_in_a_way_the_reader_cannot_follow_is_noted() {
+    let text = el(4, 4, &[be(&[100, 100, 1]), s("x")].concat());
+    let alignment = |h: i16, v: i16| read(&cgm(&[], &[extent()], &[el(5, 18, &be(&[h, v, 0, 0, 0, 0])), text.clone()])).notes.text_alignment;
+    assert!(alignment(4, 0) && alignment(0, 6) && alignment(4, 6));
+    assert!(!alignment(0, 0) && !alignment(3, 3) && !alignment(2, 5));
+    let marker = |kind: i16| read(&cgm(&[], &[extent()], &[el(5, 6, &be(&[kind])), el(4, 3, &be(&[100, 100]))])).notes.marker_types;
+    assert!(marker(0) && marker(6) && marker(-3));
+    assert!((1..=5).all(|kind| !marker(kind)));
+}
+
+#[test]
+fn appended_text_after_a_change_of_path_alignment_or_orientation_is_noted() {
+    let first = el(4, 4, &[be(&[100, 100, 0]), s("a")].concat());
+    let more = el(4, 6, &[be(&[1]), s("b")].concat());
+    let noted = |change: Option<Vec<u8>>| {
+        let body = [vec![first.clone()], change.into_iter().collect(), vec![more.clone()]].concat();
+        let c = read(&cgm(&[], &[extent()], &body));
+        assert!(matches!(&c.picture.items[..], [Item::Text(t)] if t.text == "ab"));
+        c.notes.append_attributes
+    };
+    assert!(!noted(None));
+    assert!(noted(Some(el(5, 17, &be(&[1])))));
+    assert!(noted(Some(el(5, 18, &be(&[3, 1, 0, 0, 0, 0])))));
+    assert!(noted(Some(el(5, 16, &be(&[1, 0, 0, 1])))));
+    assert!(noted(Some(el(5, 12, &be(&[2, 0])))));
+}
+
+#[test]
+fn appended_text_without_text_before_it_adds_no_notes() {
+    // Bytes that a Latin-1 string would note (an escape) and 16,385 characters.
+    let long = vec![255u8, 0x40, 0x01, 0x00].into_iter().chain(std::iter::repeat_n(b'a', 16_385)).chain([0, 0]).collect::<Vec<u8>>();
+    for string in [vec![1, 0x1B], long] {
+        let c = read(&cgm(&[], &[extent()], &[el(4, 6, &[be(&[1]), string].concat())]));
+        assert_eq!(c.notes.damaged_elements, 1);
+        assert!(!c.notes.unsupported_char_set && !c.notes.text_cut);
+    }
+}
+
+#[test]
+fn a_color_table_past_the_last_index_does_not_wrap_to_entry_zero() {
+    // Color indices are 32 bits wide. The table starts at the last index and has a second color.
+    let wide = el(1, 8, &be(&[32]));
+    let table = el(5, 34, &[0xFF, 0xFF, 0xFF, 0xFF, 255, 0, 0, 0, 255, 0]);
+    let fill = |index: u8| [el(5, 22, &be(&[1])), el(5, 23, &[0, 0, 0, index]), el(4, 11, &be(&[0, 0, 10, 10]))];
+    let body = [vec![table], fill(0).to_vec()].concat();
+    let c = read(&cgm(std::slice::from_ref(&wide), &[extent()], &body));
+    let [Item::Path { fill: Some(zero), .. }] = &c.picture.items[..] else { panic!("one fill: {:?}", c.picture.items) };
+    assert_eq!(*zero, [255, 255, 255, 255], "entry 0 is the default white");
+    assert_eq!(c.notes.damaged_elements, 1);
+    // The color at the last index was kept.
+    let last = el(5, 23, &[0xFF, 0xFF, 0xFF, 0xFF]);
+    let body = [el(5, 34, &[0xFF, 0xFF, 0xFF, 0xFF, 255, 0, 0]), el(5, 22, &be(&[1])), last, el(4, 11, &be(&[0, 0, 10, 10]))];
+    let c = read(&cgm(&[wide], &[extent()], &body));
+    let [Item::Path { fill: Some(red), .. }] = &c.picture.items[..] else { panic!("one fill: {:?}", c.picture.items) };
+    assert_eq!(*red, [255, 0, 0, 255]);
+    assert_eq!(c.notes.damaged_elements, 0);
+}
+
+#[test]
+fn clear_text_files_are_recognized_past_underscores_and_comments() {
+    for text in ["BEG_MF 'a';", "beg_mf 'a';", "% a comment %\n  BEGMF 'a';", "%a%%b% BEGMF;"] {
+        assert_eq!(parse_cgm(text.as_bytes(), 576.0), Err(CgmError::NotBinary), "{text}");
+    }
+    for text in ["%PDF-1.4", "% never closed BEGMF", "BEGIN 'a';", "%%%"] {
+        assert_eq!(parse_cgm(text.as_bytes(), 576.0), Err(CgmError::NotCgm), "{text}");
+    }
+}
+
+#[test]
+fn a_closed_shape_in_a_figure_closes_the_line_before_it() {
+    let edges = el(5, 30, &be(&[1]));
+    let body = [solid(), edges, el(0, 8, &[]), el(4, 1, &be(&[0, 0, 100, 0])), el(4, 7, &be(&[200, 0, 300, 0, 300, 100])), el(0, 9, &[])];
+    let items = read(&cgm(&[], &[extent()], &body)).picture.items;
+    let [Item::Path { segs, stroke: Some(_), .. }] = &items[..] else { panic!("one outlined figure: {items:?}") };
+    // The run of the line ends in a close before the polygon's move, so its closing edge shows.
+    assert!(segs.windows(2).any(|w| matches!(w, [Seg::Close, Seg::Move(..)])), "{segs:?}");
+    assert_eq!(segs.iter().filter(|s| matches!(s, Seg::Close)).count(), 2, "{segs:?}");
+}
+
+#[test]
+fn a_defined_line_type_repeats_in_the_width_mode_it_was_defined_in() {
+    // Line type -1 repeats every 10 line widths when it is defined. LINE WIDTH SPECIFICATION
+    // MODE then becomes abstract and the line is 100 VDC units (57.6 pt) wide.
+    let define = el(2, 17, &be(&[-1, 10, 0, 20, 30]));
+    let body = [el(5, 2, &be(&[-1])), el(5, 3, &be(&[100])), el(4, 1, &be(&[0, 0, 500, 0]))];
+    let c = read(&cgm(&[], &[extent(), define, el(2, 3, &be(&[0]))], &body));
+    let [Item::Path { line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    let period: f32 = line.dash.iter().sum();
+    assert!((period - 576.0).abs() < 1.0, "{line:?}");
+}
+
+#[test]
+fn a_defined_line_type_that_repeats_too_finely_draws_solid() {
+    // A repeat length of 1/65536 line widths cuts a line into millions of dashes.
+    let body = [el(5, 2, &be(&[-1])), el(4, 1, &be(&[0, 0, 500, 0]))];
+    for (repeat, dashes) in [([0, 1], 0), ([10, 0], 2)] {
+        let define = el(2, 17, &be(&[-1, repeat[0], repeat[1], 20, 30]));
+        let c = read(&cgm(&[], &[extent(), define], &body));
+        let [Item::Path { line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+        assert_eq!(line.dash.len(), dashes, "{repeat:?}");
+    }
+}
+
+#[test]
+fn line_types_and_dash_lengths_past_their_limits_are_dropped() {
+    // 257 line types in the picture descriptor: the 257th is not kept and draws solid.
+    let kinds: Vec<i16> = (100..357).collect();
+    let defines: Vec<Vec<u8>> = std::iter::once(extent()).chain(kinds.iter().map(|k| el(2, 17, &be(&[*k, 10, 0, 20, 30])))).collect();
+    let dashes = |kind: i16| {
+        let body = [el(5, 2, &be(&[kind])), el(4, 1, &be(&[0, 0, 500, 0]))];
+        let c = read(&cgm(&[], &defines, &body));
+        let [Item::Path { line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+        line.dash.len()
+    };
+    assert_eq!((dashes(100), dashes(355), dashes(356)), (2, 2, 0));
+    // A definition of 65 dash lengths keeps 64.
+    let mut many = vec![-1i16, 10, 0];
+    many.extend([1i16; 65]);
+    let c = read(&cgm(&[], &[extent(), el(2, 17, &be(&many))], &[el(5, 2, &be(&[-1])), el(4, 1, &be(&[0, 0, 500, 0]))]));
+    let [Item::Path { line, .. }] = &c.picture.items[..] else { panic!("one line: {:?}", c.picture.items) };
+    assert_eq!(line.dash.len(), 64);
+}
+
+#[test]
+fn a_file_of_more_than_2_pow_24_elements_stops_there() {
+    // No-ops (two zero bytes each) before END PICTURE.
+    let full = cgm(&[], &[extent()], &[solid(), el(4, 11, &be(&[0, 0, 100, 100]))]);
+    let end = full.len() - 4;
+    let bytes = [&full[..end], &vec![0u8; 2 << 24], &full[end..]].concat();
+    let p = read(&bytes).picture;
+    assert_eq!(p.items.len(), 1);
+    assert!(p.truncated);
+    assert_eq!(p.truncation_reason, Some(craft_metafile::TruncationReason::OpcodeLimitExceeded));
+}
+
+#[test]
+fn random_bytes_after_a_valid_start_never_panic() {
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as u32
+    };
+    // BEGIN METAFILE, METAFILE VERSION, BEGIN PICTURE, VDC EXTENT and BEGIN PICTURE BODY, so that
+    // the random elements after them are played.
+    let head = [el(0, 1, &s("test")), el(1, 1, &be(&[1])), el(0, 3, &s("p1")), extent(), el(0, 4, &[])].concat();
+    for i in 0..3000 {
+        let len = (next() % 400) as usize;
+        let tail: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        let bytes = if i % 3 == 0 { tail } else { [head.clone(), tail].concat() };
+        let _ = parse_cgm(&bytes, 576.0);
+        let _ = is_cgm(&bytes);
+    }
 }
 
 #[test]

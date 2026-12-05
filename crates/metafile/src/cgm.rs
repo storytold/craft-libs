@@ -16,16 +16,20 @@
 //! - The clip rectangle clips what follows it while the clip indicator is on.
 //!
 //! Where the file leaves a value to the device, the reader uses its own: a nominal line or edge is
-//! 1/1000 of the picture's longer side and a nominal marker 1/100 of it, colors 0 to 7 of the
-//! default table are white, black, red, green, blue, yellow, cyan and magenta, and line types 2 to
-//! 5 repeat at multiples of the line's width.
+//! 1/1000 of the picture's longer side, a nominal marker and the character height 1/100 of it,
+//! colors 0 to 7 of the default table are white (the background color when the file sets one),
+//! black, red, green, blue, yellow, cyan and magenta, and line types 2 to 5 repeat at multiples of
+//! the line's width or of the nominal width, whichever is larger.
+//!
+//! A polygon set inside a figure adds its boundary to the figure, which is outlined as one shape:
+//! the edges the polygon set flags hidden are outlined with the rest.
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use crate::text::{Font, HAlign, Text, VAlign};
-use crate::{Cap, Item, Join, LineStyle, MAX_BYTES, Picture, Seg, TruncationReason};
+use crate::{Cap, Item, Join, LineStyle, MAX_BITMAP_SIDE, MAX_BYTES, Picture, Seg, TruncationReason};
 
 /// Why a file is not read.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -58,9 +62,14 @@ pub struct CgmNotes {
     /// Font names past the first 256 of the font list were not read; text in those fonts uses
     /// the default font.
     pub fonts_cut: bool,
-    /// APPEND TEXT that followed a change to the text's color, font, height, expansion or
-    /// spacing was set in the attributes its text began with.
+    /// APPEND TEXT that followed a change to the text's color, font, height, expansion, spacing,
+    /// path, alignment or orientation was set in the attributes its text began with.
     pub append_attributes: bool,
+    /// Text with continuous horizontal or vertical alignment was aligned left or on its baseline.
+    pub text_alignment: bool,
+    /// Markers of a type other than dot, plus, asterisk, circle and cross were drawn as plus
+    /// signs.
+    pub marker_types: bool,
     /// Text in a selected or alternate character set other than ASCII, Latin-1, UTF-8 and UTF-16,
     /// or text with SHIFT OUT or an escape sequence, was read as Latin-1.
     pub unsupported_char_set: bool,
@@ -72,8 +81,8 @@ pub struct CgmNotes {
 /// A CGM's first picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cgm {
-    /// In points, y down. `skipped_records` counts the drawing elements not played (B-splines,
-    /// hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies).
+    /// In points, y down. `skipped_records` counts the drawing elements not played (connecting
+    /// edges, B-splines, hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies).
     pub picture: Picture,
     pub notes: CgmNotes,
 }
@@ -113,6 +122,9 @@ const MAX_TABLE: usize = 1 << 16;
 /// Most line types one picture defines, and most dash lengths in one.
 const MAX_LINE_TYPES: usize = 256;
 const MAX_DASHES: usize = 64;
+/// The shortest length a defined line type may repeat at, as a fraction of the picture's longer
+/// side: a shorter one draws solid.
+const MIN_DASH_PERIOD: f64 = 1e-5;
 /// Points a millimeter.
 const PT_PER_MM: f64 = 72.0 / 25.4;
 /// The cap height as a fraction of the type size.
@@ -134,6 +146,17 @@ pub fn is_cgm(bytes: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// Does `bytes` begin like a clear text CGM: BEGMF (or BEG_MF) after any white space and
+/// `%`-delimited comments, in either case?
+fn is_clear_text(bytes: &[u8]) -> bool {
+    let mut rest = bytes.trim_ascii_start();
+    while let Some(comment) = rest.strip_prefix(b"%") {
+        let Some(end) = comment.iter().position(|b| *b == b'%') else { return false };
+        rest = comment.get(end + 1..).unwrap_or_default().trim_ascii_start();
+    }
+    rest.iter().filter(|b| **b != b'_').take(5).map(u8::to_ascii_uppercase).eq(*b"BEGMF")
 }
 
 /// The class and id of the element at `at`, moving `at` past it without reading its
@@ -191,9 +214,8 @@ pub(crate) fn parse_with(bytes: &[u8], abstract_side: f64, max_element: usize) -
     match els.next() {
         Some(Ok(e)) if (e.class, e.id) == (0, 1) => {}
         _ => {
-            let text = bytes.iter().skip_while(|b| b.is_ascii_whitespace()).take(5).map(u8::to_ascii_uppercase).collect::<Vec<u8>>();
             // The character encoding's BEGIN METAFILE is the bytes 3/0 2/0.
-            return Err(if text == b"BEGMF" || bytes.starts_with(&[0x30, 0x20]) { CgmError::NotBinary } else { CgmError::NotCgm });
+            return Err(if is_clear_text(bytes) || bytes.starts_with(&[0x30, 0x20]) { CgmError::NotBinary } else { CgmError::NotCgm });
         }
     }
     let side = if abstract_side.is_finite() && abstract_side > 0.0 { abstract_side } else { 72.0 };
@@ -414,6 +436,15 @@ impl State {
     }
 }
 
+/// A defined line type: its repeat length, the width mode it was read in, and its dash and gap
+/// lengths.
+#[derive(Clone, Debug)]
+struct Dashes {
+    repeat: f64,
+    spec: Spec,
+    parts: Vec<f64>,
+}
+
 /// A color as the file gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Color {
@@ -489,9 +520,10 @@ struct State {
     edge_join: Join,
     // The collections are shared between copies of the state until one of them changes.
     table: Arc<HashMap<u32, [u8; 4]>>,
-    /// LINE AND EDGE TYPE DEFINITION: each line type's repeat length (as the line width is
-    /// given) and its dash and gap lengths, relative to their sum.
-    dashes: Arc<HashMap<i64, (f64, Vec<f64>)>>,
+    /// LINE AND EDGE TYPE DEFINITION: each line type's repeat length, the mode in which it was
+    /// read (the line width specification mode then in force), and its dash and gap lengths,
+    /// relative to their sum.
+    dashes: Arc<HashMap<i64, Dashes>>,
 }
 
 impl State {
@@ -740,11 +772,15 @@ impl<'a> Params<'a> {
 /// color value extent, with the alpha component of the alpha models, opaque otherwise.
 fn to_rgba(st: &State, v: [f64; 4], bits: u8) -> [u8; 4] {
     let top = ((1u64 << bits.min(32)) - 1) as f64;
-    let (lo, hi) = match st.extent {
+    let (lo, hi, v) = match st.extent {
         // The extent is given at the color precision; a cell array's local precision scales
         // to it.
-        Some((lo, hi)) if bits == st.color => (lo, hi),
-        _ => ([0.0; 4], [top; 4]),
+        Some((lo, hi)) if bits == st.color => (lo, hi, v),
+        Some((lo, hi)) => {
+            let full = ((1u64 << st.color.min(32)) - 1) as f64;
+            (lo, hi, v.map(|c| c / top * full))
+        }
+        None => ([0.0; 4], [top; 4], v),
     };
     let unit = |i: usize| {
         let span = hi[i] - lo[i];
@@ -1173,7 +1209,7 @@ impl Player {
                 // pattern.
                 let usable = parts.len() >= 2 && parts.iter().any(|v| *v != 0.0) && repeat > 0.0;
                 if (whole || usable) && (st.dashes.len() < MAX_LINE_TYPES || st.dashes.contains_key(&kind)) {
-                    Arc::make_mut(&mut st.dashes).insert(kind, (repeat, parts));
+                    Arc::make_mut(&mut st.dashes).insert(kind, Dashes { repeat, spec: st.line_spec, parts });
                 }
                 whole.then_some(())?;
             }
@@ -1189,12 +1225,14 @@ impl Player {
 
     // ---------- drawing ----------
 
-    fn push(&mut self, item: Item) {
+    /// Keep `item`. `false` when it is not kept: its stroke width or a dash length overflows, or
+    /// the picture's limits stop it.
+    fn push(&mut self, item: Item) -> bool {
         if let Item::Path { stroke: Some((_, width)), line, .. } = &item
             && (!width.is_finite() || line.dash.iter().any(|v| !v.is_finite()))
         {
             self.notes.damaged_elements = self.notes.damaged_elements.saturating_add(1);
-            return;
+            return false;
         }
         let region_bytes = |r: &Option<Vec<[f32; 4]>>| r.as_ref().map_or(0, |r| r.len().saturating_mul(std::mem::size_of::<[f32; 4]>()));
         let held = std::mem::size_of::<Item>();
@@ -1221,11 +1259,12 @@ impl Player {
         };
         if self.pic.items.len() >= MAX_ITEMS || self.segs + n > MAX_SEGS || self.kept.saturating_add(bytes) > MAX_BYTES {
             self.cut(TruncationReason::OpcodeLimitExceeded);
-            return;
+            return false;
         }
         self.segs += n;
         self.kept += bytes;
         self.pic.items.push(item);
+        true
     }
 
     /// Segments still available, including the bytes they take (and the items that hold them) and
@@ -1290,7 +1329,7 @@ impl Player {
     fn style(&self, kind: i64, width: f64, cap: Cap, join: Join) -> LineStyle {
         let u = width.max(self.nominal()) as f32;
         let dash = match (kind, self.st.dashes.get(&kind)) {
-            (_, Some((repeat, parts))) => self.defined_dash(*repeat, parts, width),
+            (_, Some(d)) => self.defined_dash(d.repeat, d.spec, &d.parts, width),
             (2, _) => vec![6.0 * u, 3.0 * u],
             (3, _) => vec![u, 3.0 * u],
             (4, _) => vec![6.0 * u, 3.0 * u, u, 3.0 * u],
@@ -1301,17 +1340,25 @@ impl Player {
         LineStyle { cap, join, miter_limit: if mitre.is_finite() && mitre >= 1.0 { mitre } else { 10.0 }, dash }
     }
 
-    /// The dashes of a line type the file defines: `parts` share `repeat` (VDC units when widths
-    /// are, else a multiple of the line's `width` points). Solid when they don't add up to a
-    /// length.
-    fn defined_dash(&self, repeat: f64, parts: &[f64], width: f64) -> Vec<f32> {
+    /// The dashes of a line type the file defines: `parts` share `repeat`, which was read in the
+    /// width mode `spec` (VDC units when that mode is abstract, else a multiple of the line's
+    /// `width` points). Solid when they don't add up to a length, or to one so short that it
+    /// would cut a line into more dashes than any picture shows. A length that overflows `f32`
+    /// is left in for [`Player::push`] to count.
+    fn defined_dash(&self, repeat: f64, spec: Spec, parts: &[f64], width: f64) -> Vec<f32> {
         let Some(map) = self.map else { return Vec::new() };
         let total: f64 = parts.iter().map(|v| v.abs()).sum();
-        let length = if self.st.line_spec == Spec::Abstract { repeat * map.k } else { repeat * width };
+        let length = if spec == Spec::Abstract { repeat * map.k } else { repeat * width };
         if !(total > 0.0 && length.is_finite() && length > 0.0) || parts.len() < 2 {
             return Vec::new();
         }
-        parts.iter().map(|v| (v.abs() / total * length) as f32).collect()
+        let dash: Vec<f32> = parts.iter().map(|v| (v.abs() / total * length) as f32).collect();
+        if dash.iter().any(|d| !d.is_finite()) {
+            return dash;
+        }
+        // The pattern is judged as stored: its lengths after the cast to f32.
+        let period: f64 = dash.iter().map(|d| f64::from(*d)).sum();
+        if period >= map.side * MIN_DASH_PERIOD { dash } else { Vec::new() }
     }
 
     /// Stroke `segs` with the line attributes.
@@ -1372,15 +1419,22 @@ impl Player {
     }
 
     /// Add `segs` to the figure being built (a line going on from where its boundary is with
-    /// `join`). The figure counts against the segments a picture may keep: past them the parse
+    /// `join`; a closed shape, with none, after the boundary open before it is closed). The
+    /// figure counts against the segments a picture may keep: past them the parse
     /// stops and the figure is dropped. Does nothing when no figure is being built.
     fn add_to_figure(&mut self, segs: Vec<Seg>, join: bool) {
         if self.figure.is_none() {
             return;
         }
-        if segs.len() > self.remaining_segs() {
+        // A closed shape is a region of its own: the boundary open before it is closed, as
+        // NEW REGION closes it, so its closing edge is outlined too.
+        let closes = !join && self.figure.as_ref().is_some_and(|f| f.segs.last().is_some_and(|s| !matches!(s, Seg::Close)));
+        if segs.len() + usize::from(closes) > self.remaining_segs() {
             self.segment_limit();
             return;
+        }
+        if closes {
+            self.new_region();
         }
         let Some(fig) = self.figure.as_mut() else { return };
         let joined = join && fig.segs.last().is_some_and(|s| !matches!(s, Seg::Close));
@@ -1765,8 +1819,10 @@ impl Player {
                 circle(&mut path, r);
                 (None, Some((c, w)))
             }
-            // A plus (2 and types the reader doesn't know), an asterisk (3) or a cross (5).
+            // A plus (2 and types the reader doesn't know, which are noted), an asterisk (3) or a
+            // cross (5).
             _ => {
+                self.notes.marker_types |= !matches!(kind, 2 | 3 | 5);
                 if kind != 5 {
                     path.move_to([q[0] - r, q[1]]);
                     path.line_to([q[0] + r, q[1]]);
@@ -1804,6 +1860,10 @@ impl Player {
             _ => None,
         };
         let last = p.e()?;
+        // Its string is not decoded, and so adds no note, when there is no text to append it to.
+        if id == 6 && self.text.is_none() {
+            return None;
+        }
         let s = p.text(&mut self.notes, st.encoding())?;
         match at {
             Some(at) => {
@@ -1817,7 +1877,11 @@ impl Player {
                     || t.font != st.font
                     || t.char_height != st.char_height
                     || t.expansion != st.expansion
-                    || t.spacing != st.spacing;
+                    || t.spacing != st.spacing
+                    || t.path != st.text_path
+                    || t.align != st.align
+                    || t.up != st.up
+                    || t.base != st.base;
                 let room = MAX_CHARS.saturating_sub(t.chars);
                 let mut added = s.chars();
                 for c in added.by_ref().take(room) {
@@ -1856,6 +1920,8 @@ impl Player {
         // Text space: x along the base vector, y down against the up vector, in points.
         let (bx, by) = (base[0] / bl * t.expansion, base[1] / bl * t.expansion);
         let (dx, dy) = (-up[0] / ul, -up[1] / ul);
+        // Continuous alignment (4 horizontally, 6 vertically) is drawn as left and baseline.
+        self.notes.text_alignment |= t.align.0 == 4 || t.align.1 == 6;
         let h_align = match t.align.0 {
             2 => HAlign::Center,
             3 => HAlign::Right,
@@ -1895,8 +1961,9 @@ impl Player {
         })));
     }
 
-    /// CELL ARRAY. One past the item, cell or byte limits, a run-length one that decodes to more
-    /// than its share of the file, or whose cells can't be read, is counted in `dropped_images`;
+    /// CELL ARRAY. One past the item, cell, side or byte limits, with a representation mode or a
+    /// local precision the reader doesn't know, a run-length one that decodes to more than its
+    /// share of the file, or whose cells can't be read, is counted in `dropped_images`;
     /// one without its parameters is `None`. The first row starts on a word of the file: `pads`
     /// (the element's [`Element::pads`]) turn an offset in the joined parameters into one there.
     fn cell_array(&mut self, p: &mut Params, st: &State, map: Map, pads: &[usize]) -> Option<()> {
@@ -1907,7 +1974,8 @@ impl Player {
             return None;
         }
         let n = u64::from(nx) * u64::from(ny);
-        if n > MAX_CELLS || self.kept.saturating_add(n as usize * 4) > MAX_BYTES {
+        // A side past the one renderers draw is left out before it is decoded.
+        if n > MAX_CELLS || nx > MAX_BITMAP_SIDE || ny > MAX_BITMAP_SIDE || self.kept.saturating_add(n as usize * 4) > MAX_BYTES {
             self.pic.dropped_images += 1;
             return Some(());
         }
@@ -1927,6 +1995,11 @@ impl Player {
                 return Some(());
             }
         };
+        // Mode 0 is run-length and 1 packed; any other is no encoding the reader knows.
+        if !matches!(mode, 0 | 1) {
+            self.pic.dropped_images += 1;
+            return Some(());
+        }
         // Run-length rows can decode to far more than their bytes. Past a share of the file's
         // size the array is dropped, and every array that is decoded counts, so a file of many
         // small arrays that end early can't keep the reader writing either.
@@ -1960,7 +2033,10 @@ impl Player {
             return None;
         }
         let region = self.region();
-        self.push(Item::Bitmap { rect, transform, width: nx, height: ny, rgba: rgba_px, region, clips: Vec::new() });
+        // A bitmap the picture's limits refuse is not read either.
+        if !self.push(Item::Bitmap { rect, transform, width: nx, height: ny, rgba: rgba_px, region, clips: Vec::new() }) {
+            self.pic.dropped_images += 1;
+        }
         Some(())
     }
 }
@@ -2142,7 +2218,12 @@ fn attribute(st: &mut State, id: u8, p: &mut Params) -> Option<()> {
                 // The colors before a cut-short entry are kept.
                 let c = p.cd(st, st.color)?;
                 Arc::make_mut(&mut st.table).insert(i, c);
-                i = i.wrapping_add(1);
+                match i.checked_add(1) {
+                    Some(next) => i = next,
+                    // The colors past the last index are out of range.
+                    None if p.left() > 0 => return None,
+                    None => {}
+                }
             }
         }
         37 => st.line_cap = cap(p.ix(st)?),
@@ -2465,15 +2546,18 @@ mod tests {
                     0 => player.segs = MAX_SEGS - budget,
                     1 => player.kept = MAX_BYTES - budget * std::mem::size_of::<Seg>() - ITEM_RESERVE,
                     _ => {
-                        player.segs = MAX_SEGS - budget - 1;
+                        // A closed region, so that a closed shape added to the figure does not
+                        // close it first.
+                        player.segs = MAX_SEGS - budget - 2;
                         let mut figure = Path::default();
                         figure.move_to([0.0, 0.0]);
+                        figure.close();
                         player.figure = Some(figure);
                     }
                 }
                 // In a figure the polygon set only keeps the fill, four segments.
                 if id == 8 && counter == 2 {
-                    player.segs = MAX_SEGS - 5;
+                    player.segs = MAX_SEGS - 6;
                 }
                 let mut params: Vec<u8> = words.iter().flat_map(|v| v.to_be_bytes()).collect();
                 // The complete list fits, including closing segments and visible edges.
@@ -2487,10 +2571,10 @@ mod tests {
                     0 => player.segs = MAX_SEGS - budget,
                     1 => player.kept = MAX_BYTES - budget * std::mem::size_of::<Seg>() - ITEM_RESERVE,
                     _ => {
-                        player.segs = MAX_SEGS - budget - 1;
-                        player.figure.as_mut().unwrap().segs.truncate(1);
+                        player.segs = MAX_SEGS - budget - 2;
+                        player.figure.as_mut().unwrap().segs.truncate(2);
                         if id == 8 {
-                            player.segs = MAX_SEGS - 5;
+                            player.segs = MAX_SEGS - 6;
                         }
                     }
                 }
@@ -2512,6 +2596,26 @@ mod tests {
         player.primitive(1, &params, &[]);
         assert_eq!(player.pic.truncation_reason, Some(TruncationReason::OpcodeLimitExceeded));
         assert_eq!(player.notes.damaged_elements, 0);
+    }
+
+    #[test]
+    fn a_cell_array_the_byte_budget_refuses_is_counted_as_dropped() {
+        // One 1 × 1 packed indexed cell. Its four pixel bytes fit before the array is decoded, but
+        // the item that holds them does not.
+        let params: Vec<u8> = [0i16, 0, 10, 10, 10, 0, 1, 1, 8, 1, 0x0100].iter().flat_map(|v| v.to_be_bytes()).collect();
+        let run = |kept: usize| {
+            let mut player = Player::new(576.0);
+            player.seen_picture = true;
+            player.begin_body();
+            player.kept = kept;
+            player.primitive(9, &params, &[]);
+            player
+        };
+        let room = run(0).kept;
+        let player = run(MAX_BYTES - room);
+        assert_eq!((player.pic.items.len(), player.pic.dropped_images, player.pic.truncated), (1, 0, false));
+        let player = run(MAX_BYTES - room + 1);
+        assert_eq!((player.pic.items.len(), player.pic.dropped_images, player.pic.truncated), (0, 1, true));
     }
 
     #[test]

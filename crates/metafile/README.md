@@ -1,6 +1,7 @@
 # craft-metafile
 
-Windows metafiles for the Craft apps: one reader for WMF, EMF and EMF+, and writers for EMF and WMF.
+Metafiles for the Craft apps: one reader for WMF, EMF and EMF+, readers for QuickDraw PICT and binary
+CGM, and writers for EMF and WMF.
 
 - `parse(bytes) -> Picture` plays a file's records on a model of the GDI device context and
   returns what was drawn: paths, pattern fills, bitmaps and text, each with its clip.
@@ -21,8 +22,8 @@ and no application.
 
 ## The model
 
-A `Picture` has a size (points when the file states one: the EMF frame, the placeable WMF box;
-device or logical units otherwise) and `items` in paint order, in `0..width` by `0..height`, y down:
+A `Picture` has a size (points when the file states one: the EMF frame, the placeable WMF box, a
+CGM picture's frame; device or logical units otherwise) and `items` in paint order, in `0..width` by `0..height`, y down:
 
 | Item | What it holds |
 |---|---|
@@ -142,28 +143,36 @@ VERSION.
 - The frame is the VDC extent, its first corner at the bottom left: at the picture's metric scale,
   or scaled so its longer side is `abstract_side` points.
 - Polylines, disjoint polylines, polybeziers and open arcs are stroked with the line attributes;
-  line types 2 to 5 repeat at multiples of the line's width, and LINE AND EDGE TYPE DEFINITION
-  defines others.
+  line types 2 to 5 repeat at multiples of the line's width or of the nominal width, whichever is
+  larger, and LINE AND EDGE TYPE DEFINITION defines others (one whose repeat length is shorter than
+  1/100,000 of the picture's longer side is drawn solid).
 - Polygons, polygon sets (without their hidden edges), rectangles, circles, ellipses, closed arcs
   and figures are filled by the interior style with the odd-even rule and outlined with the edge
-  attributes while edges are visible.
+  attributes while edges are visible. A polygon set inside a figure adds its boundary to the
+  figure, which is outlined as one shape: its hidden edges are outlined with the rest.
 - Markers are small paths, text, restricted text and appended text are `Text` items (the
   character height is the cap height, 0.7 of the type size), and cell arrays are bitmaps.
 - The clip rectangle is each item's `region` while the clip indicator is on.
 
 Where the file leaves a value to the device, the reader uses its own: a nominal line or edge is
-1/1000 of the picture's longer side, a nominal marker 1/100 of it, and colors 0 to 7 of the
-default table are white, black, red, green, blue, yellow, cyan and magenta.
+1/1000 of the picture's longer side, a nominal marker and the character height when none is set
+1/100 of it, and colors 0 to 7 of the default table are white (the background color when the file
+sets one), black, red, green, blue, yellow, cyan and magenta.
 
 `Cgm::notes` reports hatch, pattern and interpolated fills drawn in their fill color, a second
 picture that was not read, CIE colors read as RGB, text paths other than right, restricted text
-not fitted to its box, character spacing not applied, text cut at the character limit (`text_cut`),
-text in a character set other than ASCII, Latin-1, UTF-8 and UTF-16, or with SHIFT OUT or an
-escape sequence, read as Latin-1 (`unsupported_char_set`), and the drawing elements left out because their parameters are cut short, describe no shape, or
-overflow a stroke width or dash length.
-`Picture::skipped_records` counts the primitives not played (B-splines, hyperbolic and parabolic
-arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut short or past a limit, and
-`dropped_images` the cell arrays not read. A frame whose size in points does not fit an `f32` stops
+not fitted to its box, character spacing not applied, continuous text alignment drawn as left and
+baseline (`text_alignment`), markers of a type the reader does not know drawn as plus signs
+(`marker_types`), text cut at the character limit (`text_cut`), APPEND TEXT that followed a change
+of the text's attributes and was set in the attributes its text began with (`append_attributes`),
+font names past the first 256 of the font list (`fonts_cut`), text in a character set other than
+ASCII, Latin-1, UTF-8 and UTF-16, or with SHIFT OUT or an escape sequence, read as Latin-1
+(`unsupported_char_set`), and the drawing elements left out because their parameters are cut
+short, describe no shape, or overflow a stroke width or dash length, and the descriptor, control
+and attribute elements cut short or out of range (`damaged_elements`).
+`Picture::skipped_records` counts the primitives not played (connecting edges, B-splines,
+hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut
+short or past a limit, and `dropped_images` the cell arrays not read. A frame whose size in points does not fit an `f32` stops
 the parse with `truncated` and `TruncationReason::OpcodeLimitExceeded`. Clear text and character
 encoded files are refused with `CgmError::NotBinary`.
 The specifications the reader follows are listed in [PROVENANCE.md](PROVENANCE.md).
@@ -174,9 +183,10 @@ The specifications the reader follows are listed in [PROVENANCE.md](PROVENANCE.m
 | Bytes in one element, partitions joined | 256 MiB | The parse stops. |
 | Items in a picture; path segments, a figure's included | 2^20; 2^23 | The parse stops. |
 | Bytes of items kept (segments, pixels, text, and the items, dashes and clip regions that hold them) | 256 MiB | The parse stops; a cell array that would pass it is left out. |
-| Cells in one cell array | 2^24 | The cell array is left out. |
+| Cells in one cell array; cells along one side | 2^24; 30,000 | The cell array is left out, and counted in `dropped_images`. |
 | Bytes that run-length cell arrays decode to in one file | 16 MiB, and 4096 for each byte of the file | The cell array is left out before it is decoded, and counted in `dropped_images`. |
 | Colors in the color table; defined line types; dashes in one | 65,536; 256; 64 | Further ones are dropped. |
+| Names in the font list; entries in the character set list | 256 | Further names are not read (`fonts_cut`), and text in those fonts uses the default font; further sets are read as unsupported. |
 | Characters in one string of text | 16,384 | The string is cut and `Cgm::notes.text_cut` is set, including for appended text. |
 
 ## Limits
@@ -187,7 +197,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 
 | Limit | Value | Past it |
 |---|---|---|
-| Items in a picture | 200,000 | The parse stops. |
+| Items in a picture (CGM: 2^20, see its table) | 200,000 | The parse stops. |
 | Bytes of path points and pixels kept (pattern brushes, clip paths, EMF+ objects with the nested pictures they hold, and EMF+ clips included) | 256 MiB | The parse stops; an EMF+ object past it is not stored. |
 | Points in one path bracket; points in one record | 2,000,000 | The bracket stops growing; the record is left out. |
 | Object table slots | 4,096 | The object is not stored. |
@@ -243,6 +253,7 @@ The tests parse every prefix of sample files, files with each byte replaced, and
 | EMF+ (`emfplus`), clip regions (`clip`, `cliprect`), text (`text`), pattern and hatch brushes | DeckCraft. |
 | The cropped, depth-once DIB decoder (`dib`), the bitmap side cap, `size`, `crop_window`, the free-slot object table, capacity-based budget charging, the exact reservation for poly-polygon groups | WordCraft `crates/metafile` at `639b8133`, merged three ways over the common ancestor. |
 | `LineStyle`, clip paths, `Item::Bitmap::transform`, `skipped_records`, the records behind them (`EXTCREATEPEN` entries, `SETMITERLIMIT`, `SETARCDIRECTION`, `SCALEVIEWPORTEXTEX`, `SCALEWINDOWEXTEX`, `SELECTCLIPPATH`, `ABORTPATH`), closing figures in `STROKEANDFILLPATH`, the micrometre device size, core-header, JPEG and PNG bitmaps, the per-file decode budget | VectorCraft `crates/metafile` at `3deafc24` (its reader's behaviour, written anew on this model). |
+| The CGM reader (`cgm`) | Written anew for this crate from the specifications listed in [PROVENANCE.md](PROVENANCE.md). |
 | The writers (`write`) | VectorCraft `crates/metafile` (`emf.rs`, `wmf.rs`, the encoding half of `dib.rs`, `vectorcraft_geom::flatten`). |
 
 All three sources are MIT OR Apache-2.0. The tests build every file they read in code; the crate
