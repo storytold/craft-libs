@@ -4,6 +4,7 @@
 mod common;
 
 mod comments;
+mod extensions;
 mod notes;
 mod read;
 mod timing;
