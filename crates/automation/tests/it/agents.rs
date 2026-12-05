@@ -438,6 +438,47 @@ fn recovery_checks_an_unchanged_token_file_once() {
     assert_eq!(link.token_checks(), 1, "a changed token file is checked once");
 }
 
+/// A settings change that keeps the server running still runs a due connection check, so a removed connection file is
+/// published again without waiting for a later redraw.
+#[trial]
+fn a_settings_change_that_keeps_the_server_runs_a_due_connection_check() {
+    let dir = temp_dir("link-change-check");
+    let host = host();
+    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    let port = link.status().port.expect("listening");
+    std::fs::remove_file(dir.path().join(CONNECTION_FILE)).unwrap();
+    let mut changed = on(0);
+    changed.read_root = dir.path().display().to_string();
+    let update = link.sync(Some(&changed), &host);
+    assert!(update.requests.is_none() && !update.stopped);
+    assert_eq!(read_connection(dir.path()).unwrap().expect("republished").port, port);
+}
+
+/// A retry of a taken port reuses its token without reading the token file, so recovery does not trust that file
+/// until it has checked it: a file opened to others meanwhile is refused and no connection names it.
+#[cfg(unix)]
+#[trial]
+fn recovery_checks_a_token_file_that_a_retry_did_not_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = temp_dir("link-retry-token");
+    let host = host();
+    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = u32::from(taken.local_addr().unwrap().port());
+    assert!(link.sync(Some(&on(port)), &host).requests.is_none());
+    let token_file = dir.path().join(TOKEN_FILE);
+    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    drop(taken);
+    assert!(link.sync(Some(&on(port)), &host).requests.is_some(), "{:?}", link.status());
+
+    std::fs::remove_file(dir.path().join(CONNECTION_FILE)).unwrap();
+    link.sync(Some(&on(port)), &host);
+    assert!(matches!(link.status().problem, Some(LinkProblem::Publish(_))), "{:?}", link.status());
+    assert!(read_connection(dir.path()).unwrap().is_none(), "no connection names a refused token file");
+    assert_eq!(link.token_checks(), 1);
+}
+
 /// Creates `path` holding `bytes`, readable by its owner only, as the app creates a token file.
 fn write_private(path: &std::path::Path, bytes: &[u8]) {
     #[cfg(windows)]

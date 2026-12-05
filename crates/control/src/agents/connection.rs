@@ -124,14 +124,15 @@ fn being_published(path: &Path, now: SystemTime) -> bool {
 /// damaged) with `c`. The file is first renamed aside, so a connection another instance publishes
 /// in the meantime is not overwritten: one found aside is put back, and `c` is published only if
 /// the destination is still absent. A connection found aside whose port no longer answers (its
-/// window closed meanwhile) is dropped. An empty file created in the last 5 seconds is another
+/// window closed meanwhile, before or after it is put back) is dropped. An empty file created in the last 5 seconds is another
 /// instance publishing without hard links, and is left alone. Returns whether `c` was published.
 pub fn replace_unreadable_connection(dir: &Path, c: &Connection) -> std::io::Result<bool> {
-    replace_unreadable_at(dir, c, SystemTime::now())
+    replace_unreadable_at(dir, c, SystemTime::now(), |port| probe(port, PROBE_TIMEOUT))
 }
 
-/// [`replace_unreadable_connection`] with `now` as the current time.
-fn replace_unreadable_at(dir: &Path, c: &Connection, now: SystemTime) -> std::io::Result<bool> {
+/// [`replace_unreadable_connection`] with `now` as the current time and `alive` in place of
+/// [`probe`].
+fn replace_unreadable_at(dir: &Path, c: &Connection, now: SystemTime, alive: impl Fn(u16) -> bool) -> std::io::Result<bool> {
     let path = dir.join(CONNECTION_FILE);
     if being_published(&path, now) {
         return Ok(false);
@@ -142,7 +143,7 @@ fn replace_unreadable_at(dir: &Path, c: &Connection, now: SystemTime) -> std::io
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return publish_connection_if_absent(dir, c),
         Err(e) => return Err(io_error(&path, e)),
     }
-    if read_aside(&aside).is_some_and(|found| probe(found.port, PROBE_TIMEOUT)) {
+    if let Some(found) = read_aside(&aside).filter(|found| alive(found.port)) {
         // Another instance published between the check and the rename: its file goes back, and is
         // kept aside on any error rather than deleted.
         let restored = match std::fs::hard_link(&aside, &path) {
@@ -153,7 +154,30 @@ fn replace_unreadable_at(dir: &Path, c: &Connection, now: SystemTime) -> std::io
         };
         restored.map_err(|e| io_error(&path, e))?;
         let _ = std::fs::remove_file(&aside);
-        return Ok(false);
+        // Its window may have closed after the probe and found no file to remove: a restored record
+        // whose port no longer answers is taken aside again and removed, and `c` is published in its
+        // place. A record another instance published since is put back instead.
+        if alive(found.port) {
+            return Ok(false);
+        }
+        match std::fs::rename(&path, &aside) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return publish_connection_if_absent(dir, c),
+            Err(e) => return Err(io_error(&path, e)),
+        }
+        if read_aside(&aside).as_ref() != Some(&found) {
+            let restored = match std::fs::hard_link(&aside, &path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(_) if std::fs::symlink_metadata(&path).is_ok() => Ok(()),
+                Err(_) => std::fs::rename(&aside, &path),
+            };
+            restored.map_err(|e| io_error(&path, e))?;
+            let _ = std::fs::remove_file(&aside);
+            return Ok(false);
+        }
+        std::fs::remove_file(&aside).map_err(|e| io_error(&aside, e))?;
+        return publish_connection_if_absent(dir, c);
     }
     let _ = std::fs::remove_file(&aside);
     publish_connection_if_absent(dir, c)
@@ -285,11 +309,30 @@ mod tests {
         let mine = Connection::new(7878, dir.path().join(TOKEN_FILE), "mine");
         std::fs::File::create(&path).unwrap();
         let created = std::fs::metadata(&path).unwrap().modified().unwrap();
-        assert!(!replace_unreadable_at(dir.path(), &mine, created + PUBLISHING / 2).unwrap());
+        let never = |_: u16| false;
+        assert!(!replace_unreadable_at(dir.path(), &mine, created + PUBLISHING / 2, never).unwrap());
         assert_eq!(std::fs::read(&path).unwrap(), b"", "the empty file is left in place");
 
-        assert!(replace_unreadable_at(dir.path(), &mine, created + PUBLISHING * 2).unwrap());
+        assert!(replace_unreadable_at(dir.path(), &mine, created + PUBLISHING * 2, never).unwrap());
         assert_eq!(read_connection(dir.path()).unwrap(), Some(mine));
+    }
+
+    /// A connection found aside whose window closes after it answered, before it is put back, is
+    /// not left in place: the restored record is removed and `c` is published.
+    #[test]
+    fn a_connection_whose_window_closes_during_the_restore_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = Connection::new(7878, dir.path().join(TOKEN_FILE), "mine");
+        let closing = Connection { pid: mine.pid.wrapping_add(1), ..Connection::new(7979, dir.path().join(TOKEN_FILE), "closing") };
+        write_connection(dir.path(), &closing).unwrap();
+        let probes = std::cell::Cell::new(0);
+        let answers_once = |_: u16| {
+            probes.set(probes.get() + 1);
+            probes.get() == 1
+        };
+        assert!(replace_unreadable_at(dir.path(), &mine, SystemTime::now(), answers_once).unwrap());
+        assert_eq!(read_connection(dir.path()).unwrap(), Some(mine));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing stays aside");
     }
 
     /// Without hard links, a dangling link at the connection path counts as a published file and

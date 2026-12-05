@@ -230,6 +230,9 @@ impl AgentLink {
             self.status.problem = Some(problem);
         } else if update.requests.is_some() || self.running.is_none() {
             self.status.problem = None;
+        } else {
+            // The server kept running: a connection check that is due runs now, and the next one stays scheduled.
+            self.republish(now, host);
         }
         self.status.port = self.running.as_ref().map(|r| r.server.addr.port());
         update.changed = self.status != before.0 || want != before.1.as_ref();
@@ -287,9 +290,13 @@ impl AgentLink {
     /// [`fresh_token`]).
     fn start(&mut self, dir: &Path, port: u16, port_pref: u32, host: &WindowHost) -> Result<(Running, Receiver<ControlRequest>), LinkProblem> {
         let token_file = dir.join(TOKEN_FILE);
-        let token = match self.checked_token.clone() {
-            Some(token) => token,
-            None => fresh_token(&token_file)?,
+        // A retry does not read the token file again, so recovery checks that file before trusting it.
+        let (token, checked) = match self.checked_token.clone() {
+            Some(token) => (token, None),
+            None => {
+                let token = fresh_token(&token_file)?;
+                (token, token_stamp(&token_file))
+            }
         };
         self.checked_token = Some(token.clone());
         let (requests, server) = server::listen(port, token.clone(), host.clone()).map_err(|e| LinkProblem::Listen { port, error: e.to_string() })?;
@@ -297,9 +304,8 @@ impl AgentLink {
         let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
         write_connection(dir, &connection).map_err(|e| LinkProblem::Publish(e.to_string()))?;
         self.checked_token = None;
-        // The start just checked this token file; recovery checks it again only once it changes.
-        self.token_verified =
-            token_stamp(&dir.join(TOKEN_FILE)).filter(|stamp| String::from_utf8_lossy(&stamp.bytes).trim().to_ascii_lowercase() == running.token);
+        // A start that read the token file checked it; recovery checks it again only once it changes.
+        self.token_verified = checked.filter(|stamp| String::from_utf8_lossy(&stamp.bytes).trim().to_ascii_lowercase() == running.token);
         Ok((running, requests))
     }
 
@@ -340,7 +346,7 @@ impl AgentLink {
                     let published = publish_connection_if_absent(&running.dir, &connection)?
                         // A file that does not read as a connection (another version, damaged) is replaced, and one
                         // that vanished is published again, without overwriting a connection published since.
-                        || (matches!(read_connection(&running.dir), Ok(None)) && replace_unreadable_connection(&running.dir, &connection)?);
+                        || (read_connection(&running.dir)?.is_none() && replace_unreadable_connection(&running.dir, &connection)?);
                     if published {
                         log::info!("agent connection on {} published again", running.server.addr);
                     }
