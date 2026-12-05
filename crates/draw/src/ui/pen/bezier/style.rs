@@ -51,4 +51,12 @@ impl BezierStyle {
             reach: tokens.size.hit.target,
         }
     }
+
+    /// How far outside the overlay a handle's end may lie and still paint into it: the reach, or the half side and
+    /// stroke of the largest handle end when that is further.
+    pub(super) fn handle_reach(&self) -> f32 {
+        let side = self.control.side.max(self.close.side);
+        let stroke = self.control.stroke_width.max(self.close.stroke_width);
+        self.reach.max(side / 2.0 + stroke)
+    }
 }

@@ -9,12 +9,18 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
+#[cfg(feature = "testing")]
+use crate::runtime::egui::memory;
+use crate::runtime::frame::PerViewport;
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
 use egui::epaint::{CircleShape, RectShape};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2};
+use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
 const NONE_DIAGONAL_INSET: f32 = 0.15;
@@ -866,6 +872,14 @@ impl<'a> Draw<'a> {
     }
 
     fn paint_placed(&self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>, place: StrokePlace) {
+        self.shapes_placed(shape, fill, stroke, place, |shape| {
+            self.painter.add(shape);
+        });
+    }
+
+    /// The egui shapes of `shape` with its stroke `place`d, in paint order, each passed to `out`: what `paint_placed`
+    /// adds to the painter and what [`MeshShapes`] collects.
+    fn shapes_placed(&self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>, place: StrokePlace, mut out: impl FnMut(Shape)) {
         let fill_color = fill.unwrap_or(Color32::TRANSPARENT);
         let stroke = stroke.unwrap_or(Stroke::NONE);
         let kind = match place {
@@ -884,7 +898,7 @@ impl<'a> Draw<'a> {
                     StrokePlace::Outside => 0.0,
                 };
                 if offset != 0.0 && fill.is_some() {
-                    self.painter.add(Shape::Circle(CircleShape { center: *center, radius: *radius, fill: fill_color, stroke: Stroke::NONE }));
+                    out(Shape::Circle(CircleShape { center: *center, radius: *radius, fill: fill_color, stroke: Stroke::NONE }));
                 }
                 let fill_color = if offset == 0.0 { fill_color } else { Color32::TRANSPARENT };
                 let radius = (*radius + offset).max(0.0);
@@ -892,12 +906,14 @@ impl<'a> Draw<'a> {
             }
             PaintShape::Polygon(points) => {
                 if fill.is_some() {
-                    let feather = self.painter.ctx().tessellation_options(|options| {
-                        if options.feathering { options.feathering_size_in_pixels / self.painter.pixels_per_point() } else { 0.0 }
-                    });
+                    let pixels_per_point = self.layer_pixels_per_point();
+                    let feather = self
+                        .painter
+                        .ctx()
+                        .tessellation_options(|options| if options.feathering { options.feathering_size_in_pixels / pixels_per_point } else { 0.0 });
                     let mesh = super::kit::fill_polygon(points, fill_color, feather);
                     if !mesh.is_empty() {
-                        self.painter.add(Shape::mesh(mesh));
+                        out(Shape::mesh(mesh));
                     }
                 }
                 if stroke.is_empty() {
@@ -909,8 +925,230 @@ impl<'a> Draw<'a> {
             }
             PaintShape::Path(points) => Shape::line(points.clone(), stroke),
         };
-        self.painter.add(shape);
+        out(shape);
     }
+
+    /// The device pixels in one point of the painter's layer: the display's pixels per point times the layer's zoom.
+    /// egui transforms a shape with its layer before tessellating it but a mesh after, so a mesh made here is
+    /// tessellated at this many pixels per point to keep its feather one device pixel wide.
+    fn layer_pixels_per_point(&self) -> f32 {
+        let scale = crate::runtime::egui::areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.painter.pixels_per_point() * scale
+    }
+
+    /// Paints the shapes `build` adds as one mesh, which the context keeps under `id` with `key`. A later call with the
+    /// same `id` and an equal `key` paints the kept mesh without calling `build` while the pixels per point, the
+    /// tessellation options, the theme's stroke widths and the way this `Draw` paints data colors stay the same. Use it
+    /// for many small marks that rarely change (the anchors and handles of thousands of paths): `key` must stand for
+    /// everything `build` reads. The context keeps one mesh for each `id` in each viewport, and drops it once no call in
+    /// that viewport has painted it for a few passes, or when the viewport closes.
+    ///
+    /// On a zoomed layer the shapes are tessellated at the display's pixels per point times the layer's zoom, so the
+    /// mesh's edges stay one device pixel wide, and a new zoom tessellates the mesh again.
+    ///
+    /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
+    /// than a disc from the font atlas, and they are not culled one by one against the clip. A fill of a circle or a
+    /// rectangle followed straight away by an opaque stroke of the same shape is tessellated as one shape with both,
+    /// which shares one ring of vertices between the fill's edge and the stroke, but only while the painter's opacity is
+    /// 1: under a fade below that they stay two shapes. A kept mesh is tessellated again, calling `build`, whenever the
+    /// painter's opacity moves between 1 and below 1.
+    pub fn kept_mesh<K>(&self, id: egui::Id, key: &K, build: impl FnOnce(&mut MeshShapes<'_, 'a>))
+    where
+        K: Clone + PartialEq + Send + Sync + 'static,
+    {
+        let ctx = self.painter.ctx();
+        let pixels_per_point = self.layer_pixels_per_point();
+        let options = ctx.tessellation_options(|options| *options);
+        let widths =
+            [StrokeWidth::Hairline, StrokeWidth::Thin, StrokeWidth::Medium, StrokeWidth::Thick, StrokeWidth::Heavy].map(|width| self.width(width));
+        let inactive = crate::style::rgba_color(self.env.tokens.color.state.disabled_fill);
+        // The painter multiplies its opacity into the finished mesh, so under a fade an opaque stroke turns
+        // translucent and a fill joined into it would no longer show through.
+        let join_fills = self.painter.opacity() >= 1.0;
+        let made = KeptMeshFor { pixels_per_point, options, widths, data: self.data, inactive, join_fills };
+        // Each viewport counts its own passes, so each keeps its own meshes and drops the ones its passes stopped painting.
+        let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        let pass = ctx.cumulative_pass_nr();
+        let (found, register) = PerViewport::<KeptMeshes>::with(ctx, viewport, |meshes| {
+            let register = !std::mem::replace(&mut meshes.sweep_registered, true);
+            meshes.forget_unpainted(pass);
+            let found = meshes.slots.get_mut(&id).and_then(|slot| {
+                let mesh = slot
+                    .mesh
+                    .downcast_ref::<KeptMesh<K>>()
+                    .filter(|kept| kept.made == made && kept.key == *key)
+                    .map(|kept| Arc::clone(&kept.mesh))?;
+                slot.pass = pass;
+                Some(mesh)
+            });
+            (found, register)
+        });
+        if register {
+            crate::runtime::frame::register_end_sweep(ctx, std::any::TypeId::of::<KeptMeshes>(), sweep_kept_meshes);
+        }
+        let mesh = match found {
+            Some(mesh) => mesh,
+            None => {
+                let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None, join_fills };
+                build(&mut shapes);
+                // Without the font atlas's prepared discs a small filled circle is tessellated as a polygon, so the
+                // mesh holds no texture coordinates that a later change to the atlas would leave wrong.
+                let mut tessellator = egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+                let mut mesh = egui::Mesh::default();
+                for shape in shapes.shapes {
+                    tessellator.tessellate_shape(shape, &mut mesh);
+                }
+                let mesh = Arc::new(mesh);
+                #[cfg(feature = "testing")]
+                memory::with(ctx, |builds: &mut KeptMeshBuilds| builds.0 += 1);
+                let kept = Box::new(KeptMesh { key: key.clone(), made, mesh: Arc::clone(&mesh) });
+                PerViewport::<KeptMeshes>::with(ctx, viewport, |meshes| meshes.slots.insert(id, KeptSlot { pass, mesh: kept }));
+                mesh
+            }
+        };
+        if !mesh.is_empty() {
+            self.painter.add(Shape::Mesh(mesh));
+        }
+    }
+}
+
+/// The shapes [`Draw::kept_mesh`] tessellates into one mesh, added in paint order with the widths and colors the
+/// `Draw` methods of the same names give them.
+pub struct MeshShapes<'d, 'a> {
+    draw: &'d Draw<'a>,
+    shapes: Vec<Shape>,
+    /// The circle or rectangle the last call filled, its fill color and the index of its first shape, which an opaque
+    /// stroke of the same shape straight after joins.
+    last_fill: Option<(PaintShape, Color32, usize)>,
+    /// Whether a fill and an opaque stroke may join: only while the painter paints at full opacity.
+    join_fills: bool,
+}
+
+impl MeshShapes<'_, '_> {
+    /// Fills `shape`, as [`Draw::fill`] does.
+    pub fn fill(&mut self, shape: &PaintShape, color: StyleColor) {
+        self.add(shape, Some(color.egui()), None);
+    }
+
+    /// Fills `shape` with a color from data, as [`Draw::data_fill`] does.
+    pub fn data_fill(&mut self, shape: &PaintShape, color: DataColor) {
+        let fill = self.draw.data_color(color);
+        self.add(shape, Some(fill), None);
+    }
+
+    /// Strokes `shape`, as [`Draw::stroke`] does.
+    pub fn stroke(&mut self, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        let line = self.draw.line(width.into(), color.into());
+        self.add(shape, None, Some(line));
+    }
+
+    fn add(&mut self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>) {
+        // An opaque stroke of the shape the last call filled replaces that fill's shapes with one shape holding both. A
+        // translucent stroke stays apart, so the fill still shows through it.
+        let opaque = self.join_fills && stroke.is_some_and(|stroke| stroke.color.is_opaque());
+        let (fill, start) = match self.last_fill.take() {
+            Some((filled, color, start)) if fill.is_none() && opaque && filled == *shape => (Some(color), start),
+            _ => (fill, self.shapes.len()),
+        };
+        self.shapes.truncate(start);
+        let shapes = &mut self.shapes;
+        self.draw.shapes_placed(shape, fill, stroke, shape.stroke_place(), |shape| shapes.push(shape));
+        if stroke.is_none() && matches!(shape, PaintShape::Circle(..) | PaintShape::Rect(..)) {
+            self.last_fill = fill.map(|color| (shape.clone(), color, start));
+        }
+    }
+}
+
+/// What a kept mesh was tessellated under besides its key.
+#[derive(Clone, Copy, PartialEq)]
+struct KeptMeshFor {
+    pixels_per_point: f32,
+    options: egui::epaint::TessellationOptions,
+    widths: [f32; 5],
+    data: DataMode,
+    /// The theme's disabled fill, which an inactive part paints its data colors in.
+    inactive: Color32,
+    /// Whether fills and opaque strokes of the same shape were joined, which only a painter at full opacity does.
+    join_fills: bool,
+}
+
+/// The mesh [`Draw::kept_mesh`] keeps in the context's memory from frame to frame, with its key and the conditions it
+/// was made for.
+struct KeptMesh<K> {
+    key: K,
+    made: KeptMeshFor,
+    mesh: Arc<egui::Mesh>,
+}
+
+/// The passes a kept mesh stays in the context after the last pass that painted it.
+const KEPT_MESH_PASSES: u64 = 3;
+
+/// The meshes [`Draw::kept_mesh`] keeps in one viewport, by id. The runtime drops a viewport's record when the viewport
+/// closes.
+#[derive(Default)]
+struct KeptMeshes {
+    slots: HashMap<egui::Id, KeptSlot>,
+    /// The pass the unpainted meshes were last dropped in.
+    swept: u64,
+    /// The end sweep is registered.
+    sweep_registered: bool,
+}
+
+impl crate::runtime::frame::Stored for KeptMeshes {
+    /// Drops the meshes of `viewport`, whose passes egui counts from zero again.
+    fn forget_restarted(ctx: &egui::Context, viewport: egui::ViewportId) {
+        PerViewport::<Self>::with_existing(ctx, viewport, |meshes| {
+            meshes.slots.clear();
+            meshes.swept = 0;
+        });
+    }
+}
+
+/// Drops, at the end of each pass, the running viewport's meshes that no call painted in the last
+/// [`KEPT_MESH_PASSES`] passes, also when no call painted a kept mesh in this pass.
+fn sweep_kept_meshes(ctx: &egui::Context) {
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    PerViewport::<KeptMeshes>::with_existing(ctx, viewport, |meshes| meshes.forget_unpainted(pass));
+}
+
+/// One kept mesh, a `KeptMesh` of its key's type, and the last pass that painted it.
+struct KeptSlot {
+    pass: u64,
+    mesh: Box<dyn Any + Send>,
+}
+
+impl KeptMeshes {
+    /// Drops, once in each pass, the meshes no call painted in the last [`KEPT_MESH_PASSES`] passes, such as those of a
+    /// closed overlay.
+    fn forget_unpainted(&mut self, pass: u64) {
+        if self.swept != pass {
+            self.swept = pass;
+            self.slots.retain(|_, slot| pass.saturating_sub(slot.pass) <= KEPT_MESH_PASSES);
+        }
+    }
+}
+
+/// How many meshes [`Draw::kept_mesh`] keeps in `ctx`.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn kept_mesh_count(ctx: &egui::Context) -> usize {
+    let mut count = 0;
+    PerViewport::<KeptMeshes>::each(ctx, |meshes| count += meshes.slots.len());
+    count
+}
+
+/// How many meshes [`Draw::kept_mesh`] has tessellated in a context.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+struct KeptMeshBuilds(usize);
+
+/// The meshes [`Draw::kept_mesh`] tessellated in `ctx` since the last call, for tests that check a kept mesh is reused.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn take_kept_mesh_builds(ctx: &egui::Context) -> usize {
+    memory::with(ctx, |builds: &mut KeptMeshBuilds| std::mem::take(&mut builds.0))
 }
 
 /// Paints the part `uv` of `texture` into `rect` with corners `radius` as data in `mode`: tinted as `mode` maps a
