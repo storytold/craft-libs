@@ -17,6 +17,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
   `craft_ui::dialog`.
 
+### craft-cdr
+
+- Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on
+  `Object` that lists every variant needs a `Object::Text` arm.
+- `Limits::text` caps the paragraphs, characters and character styles of all text in a read. A text in a clipped group
+  is charged again for each container that names the group, together with the frames of its record. A `Limits`
+  written as a struct literal adds `text`, or ends with `..Limits::default()`.
+- `Drawing::left_out` (`LeftOut`) counts the objects left out by kind (text, bitmaps, linked groups, other) and the clipping containers
+  that lost what they clip. A `Drawing` written as a struct literal adds `left_out: LeftOut::default()`.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
