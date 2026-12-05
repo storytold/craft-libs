@@ -56,7 +56,11 @@ pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, sho
 pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
+#[cfg(not(target_arch = "wasm32"))]
 const FLUSH_SECONDS: f64 = 1.0;
+/// How soon a pass looks again whether the placement write in flight has finished.
+#[cfg(not(target_arch = "wasm32"))]
+const SAVE_POLL_SECONDS: f64 = 0.1;
 
 /// Seconds after an app-modal layer opens until its window takes the keyboard from a window it blocks: an OS dialog
 /// the app opens with the modal (a file dialog) takes the focus a little later, and a focus request sent before then
@@ -93,7 +97,12 @@ pub(crate) struct Shared {
     close_requests: Vec<Id>,
     /// Where a root close that found a text field in focus stands.
     close_commit: CloseCommit,
+    /// When the placement store was last written ([`flush_store`]).
+    #[cfg(not(target_arch = "wasm32"))]
     last_flush: f64,
+    /// The placement store's write in flight, if any ([`flush_store`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    saving: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
     layouts: Option<LayoutWatch>,
@@ -116,14 +125,14 @@ pub(crate) struct Shared {
     raise: Raise,
     /// The pass time at which the modal's window takes the keyboard from a window it blocks, until then.
     modal_focus: Option<f64>,
-    /// Whether the root window showed an app-modal or popup layer in the last root pass: palette windows are hidden
-    /// meanwhile, and one that opens meanwhile opens hidden.
-    palettes_yield: bool,
+    /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
+    /// ([`PalettesYield::hides`]).
+    palettes_yield: PalettesYield,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
     /// overlapping windows.
     stacking: Vec<ViewportId>,
-    /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
-    presses: Vec<(ViewportId, u64)>,
+    /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
+    presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
@@ -148,7 +157,7 @@ pub(crate) struct Record {
     /// The level the window was opened with or last set to; a palette's egui level follows the app's state.
     level: Option<WindowLevel>,
     /// Whether the window is hidden because the app's state hides it (a palette while the main window is minimized or
-    /// the root window shows an app-modal or popup layer).
+    /// the root window shows an app-modal layer or a popup over it).
     hidden: bool,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
@@ -430,14 +439,24 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     if handed_off && tracked == Some(viewport) {
         shared(ctx, |shared| shared.tracked_move = None);
     }
-    let pressed =
-        input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }));
-    if pressed {
-        let frame = pass::root_frame_nr(ctx);
+    let buttons: Vec<_> = input
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            egui::Event::PointerButton { button, pressed: true, .. } => Some(*button),
+            _ => None,
+        })
+        .collect();
+    if !buttons.is_empty() {
+        let at = (pass::root_frame_nr(ctx), pass::pass_nr(ctx, ViewportId::ROOT));
         shared(ctx, |shared| {
-            shared.presses.retain(|(_, at)| at + 1 >= frame);
-            shared.presses.push((viewport, frame));
+            shared.presses.retain(|(_, _, (frame, _))| frame + 1 >= at.0);
+            shared.presses.extend(buttons.into_iter().map(|button| (viewport, button, at)));
         });
+        if viewport != ViewportId::ROOT {
+            crate::runtime::inputs::bump_in(ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Press);
+            repaint::request_of(ctx, ViewportId::ROOT);
+        }
     }
     released || located
 }
@@ -588,19 +607,39 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     Some(PopupRoom { origin, room })
 }
 
-/// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `popup` `appeared`
-/// in this one), in a window of the app other than the running viewport (the popup's opener, whose own presses its
-/// layer stack judges) and the popup window and the popup windows opened from it.
-pub(crate) fn pressed_elsewhere(ctx: &Context, popup: ViewportId, appeared: bool) -> bool {
+/// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `appeared` in
+/// this one), in a window of the app other than the running viewport (the popup's opener, whose own presses its layer
+/// stack judges), the windows in `family` (the popup window and the windows of the layers in its family) and the popup
+/// windows opened from any of them.
+pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: bool) -> bool {
     let opener = pass::current_viewport(ctx);
     let frame = pass::root_frame_nr(ctx);
     let presses = shared(ctx, |shared| shared.presses.clone());
-    presses.into_iter().filter(|(_, at)| *at == frame || (!appeared && at + 1 == frame)).any(|(viewport, _)| {
-        if viewport == opener {
-            return false;
-        }
-        // A press in a popup window opened from the popup is inside its family.
-        !in_family(ctx, viewport, popup)
+    presses
+        .into_iter()
+        .filter(|(_, button, (at, _))| *button == egui::PointerButton::Primary && (*at == frame || (!appeared && at + 1 == frame)))
+        .any(|(viewport, _, _)| {
+            if viewport == opener {
+                return false;
+            }
+            // A press in a popup window opened from the popup, or in the window of a layer its family adopted, is
+            // inside its family.
+            !family.iter().any(|window| in_family(ctx, viewport, *window))
+        })
+}
+
+/// Whether a press after the root layer `id` opens lands outside the root window and its popup windows.
+/// `any_button` includes secondary and middle presses.
+pub(crate) fn pressed_outside_root(ctx: &Context, id: Id, any_button: bool) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
+    let Some(opened) = overlay::appeared_at(ctx, id) else { return false };
+    let frame = pass::root_frame_nr(ctx);
+    let presses = shared(ctx, |shared| shared.presses.clone());
+    presses.into_iter().any(|(viewport, button, at)| {
+        at > opened
+            && (at.0 == frame || at.0 + 1 == frame)
+            && (any_button || button == egui::PointerButton::Primary)
+            && !in_family(ctx, viewport, ViewportId::ROOT)
     })
 }
 
@@ -674,15 +713,22 @@ pub(crate) fn end(ctx: &Context) {
 }
 
 /// A root close the focused field's typed text has to reach the app before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum CloseCommit {
     #[default]
     None,
-    /// The close was put off while the draft commits in this frame's pass; the next root frame asks again.
-    Deferred,
+    /// The close was put off while the drafts commit in the passes of these viewports, which held them; the next root
+    /// frame asks again.
+    Deferred(Vec<ViewportId>),
     /// The close was asked again with the draft committed: the OS close an app's `Close` sends asks without a delay.
     Asked,
+    /// The app let the close asked again go, and [`let_close`] asked the window to close in the root frame with this
+    /// number: the OS close that follows has been decided already, so the app's close decision does not run again.
+    Let(u64),
 }
+
+/// The root frames after [`let_close`] within which the OS close it asks for counts as the one the app let go.
+const LET_FRAMES: u64 = 2;
 
 /// Whether the root window was asked to close and nothing has cancelled it yet. Valid in the app's `logic`, which
 /// eframe runs while the window is minimized or hidden too. A close that finds a text field in focus is put off by one
@@ -694,10 +740,10 @@ pub fn root_close_requested(ctx: &Context) -> bool {
         return false;
     }
     let asked = root_close_asked(ctx);
-    match shared(ctx, |shared| shared.close_commit) {
-        // No pass has applied the commit yet (a hidden window runs only `logic`): the document lacks the draft.
-        CloseCommit::Deferred if crate::runtime::focus::commit_pending(ctx) => false,
-        CloseCommit::Deferred => {
+    match shared(ctx, |shared| shared.close_commit.clone()) {
+        // No pass has applied a commit yet (a hidden window runs only `logic`): the document lacks the draft.
+        CloseCommit::Deferred(held) if held.iter().any(|&viewport| crate::runtime::focus::commit_pending_in(ctx, viewport)) => false,
+        CloseCommit::Deferred(_) => {
             shared(ctx, |shared| shared.close_commit = CloseCommit::Asked);
             true
         }
@@ -705,21 +751,56 @@ pub fn root_close_requested(ctx: &Context) -> bool {
             shared(ctx, |shared| shared.close_commit = CloseCommit::None);
             true
         }
-        _ if asked && crate::runtime::focus::draft_held(ctx) => {
-            crate::runtime::focus::commit_focused(ctx);
+        // The close `let_close` asked for: the app already decided on it, so it goes on without a second decision.
+        CloseCommit::Let(at) if asked && ctx.cumulative_frame_nr() <= at + LET_FRAMES => {
+            shared(ctx, |shared| shared.close_commit = CloseCommit::None);
+            false
+        }
+        _ if asked && !draft_holders(ctx).is_empty() => {
+            let holders = draft_holders(ctx);
+            for &holder in &holders {
+                crate::runtime::focus::commit_focused_in(ctx, holder);
+            }
             viewports::cancel_close(ctx);
-            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred);
             // A hidden or minimized window runs no pass to commit the draft in: it is shown for one. A windowless root
-            // never shows: the document that has the focus runs the pass.
-            if root::windowless(ctx) || viewports::current(ctx).visible {
-                repaint::request_of(ctx, root::target(ctx, ViewportId::ROOT));
+            // never shows: each document window that holds a draft runs the pass.
+            if root::windowless(ctx) {
+                // A minimized or hidden document window runs no pass either: it is shown for one.
+                let reported = viewports::reported(ctx);
+                for &holder in &holders {
+                    let hidden = reported.iter().any(|(viewport, facts)| *viewport == holder && (facts.minimized || !facts.visible));
+                    if hidden {
+                        viewports::raise(ctx, holder);
+                    } else {
+                        repaint::request_of(ctx, holder);
+                    }
+                }
+            } else if viewports::current(ctx).visible {
+                for &holder in &holders {
+                    repaint::request_of(ctx, holder);
+                }
             } else {
                 viewports::raise(ctx, ViewportId::ROOT);
             }
+            shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred(holders));
             false
         }
         _ => asked,
     }
+}
+
+/// The viewports whose focus holds typed text a root close has to commit first: the root's own, or for a windowless
+/// root every document window that holds a draft, the ones a deactivation left it in included.
+fn draft_holders(ctx: &Context) -> Vec<ViewportId> {
+    if !root::windowless(ctx) {
+        let holder = root::target(ctx, ViewportId::ROOT);
+        return if crate::runtime::focus::draft_held_in(ctx, holder) { vec![holder] } else { Vec::new() };
+    }
+    viewports::reported(ctx)
+        .into_iter()
+        .map(|(viewport, _)| viewport)
+        .filter(|&viewport| crate::runtime::focus::draft_held_in(ctx, viewport))
+        .collect()
 }
 
 /// Closes the root window for a close [`root_close_requested`] asked again after its delay, which no OS request
@@ -727,6 +808,8 @@ pub fn root_close_requested(ctx: &Context) -> bool {
 #[doc(hidden)]
 pub fn let_close(ctx: &Context) {
     if !root_close_asked(ctx) && shared(ctx, |shared| shared.close_commit == CloseCommit::Asked) {
+        let frame = ctx.cumulative_frame_nr();
+        shared(ctx, |shared| shared.close_commit = CloseCommit::Let(frame));
         viewports::close(ctx, ViewportId::ROOT);
     }
 }
@@ -743,7 +826,12 @@ fn root_close_asked(ctx: &Context) -> bool {
 pub fn hold_close(ctx: &Context) {
     // A close asked again after its delay already committed the draft
     if shared(ctx, |shared| std::mem::take(&mut shared.close_commit)) != CloseCommit::Asked {
-        crate::runtime::focus::commit_focused(ctx);
+        let target = root::target(ctx, ViewportId::ROOT);
+        crate::runtime::focus::commit_focused_in(ctx, target);
+        for holder in draft_holders(ctx).into_iter().filter(|&holder| holder != target) {
+            crate::runtime::focus::commit_focused_in(ctx, holder);
+            repaint::request_of(ctx, holder);
+        }
     }
     viewports::cancel_close(ctx);
     viewports::raise(ctx, ViewportId::ROOT);
@@ -800,24 +888,94 @@ fn sync_movable(ctx: &Context) {
     });
 }
 
+/// Writes a changed placement store to its file at most every [`FLUSH_SECONDS`], on a thread of its own: the write
+/// syncs the file to the disk, which held a pass 10-400 ms once a second while the window was being resized
+/// (photocraft#20682). One write is in flight at a time; once it has finished, the store learns which change reached
+/// the disk, so a change made meanwhile is written next.
+#[cfg(not(target_arch = "wasm32"))]
 fn flush_store(ctx: &Context) {
     let now = pass::now(ctx);
-    let store = shared(ctx, |shared| {
-        if now - shared.last_flush < FLUSH_SECONDS {
-            return None;
+    let Some(store) = shared(ctx, |shared| shared.store.clone()) else {
+        return;
+    };
+    // A second writer would race the one in flight for the file.
+    let in_flight = shared(ctx, |shared| shared.saving.as_ref().is_some_and(|saving| !saving.is_finished()));
+    if !in_flight {
+        join_write(ctx, &store);
+    }
+    let (due, wait) = shared(ctx, |shared| {
+        let wait = shared.last_flush + FLUSH_SECONDS - now;
+        if in_flight || wait > 0.0 {
+            return (false, wait);
         }
         shared.last_flush = now;
-        shared.store.clone()
+        (true, wait)
     });
-    if let Some(store) = store {
-        let mut store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if store.is_dirty()
-            && let Err(error) = store.save()
-        {
+    if !due {
+        // An idle app runs no further pass on its own: one is asked for when the change can be written, so it reaches
+        // the file without waiting for the next input.
+        let unsaved = {
+            let store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            store.path().is_some() && store.read_only().is_none() && store.is_dirty()
+        };
+        if unsaved {
+            repaint::request_after(ctx, ViewportId::ROOT, wait.max(SAVE_POLL_SECONDS));
+        }
+        return;
+    }
+    let Some(pending) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_pending() else {
+        return;
+    };
+    let generation = pending.generation;
+    let write = move || craft_window::restore::write_pending(&pending).map(|()| generation);
+    // A later pass learns how the write ended, or starts it again when its thread could not start, idle or not.
+    match std::thread::Builder::new().name("craft-placement-save".into()).spawn(write) {
+        Ok(saving) => {
+            shared(ctx, |shared| shared.saving = Some(saving));
+            repaint::request_after(ctx, ViewportId::ROOT, SAVE_POLL_SECONDS);
+        }
+        Err(error) => {
             log::warn!("window placement not saved: {error}");
+            repaint::request_after(ctx, ViewportId::ROOT, FLUSH_SECONDS);
         }
     }
 }
+
+/// Waits for the placement write in flight, if any, and lets the store learn whether its change reached the disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn join_write(ctx: &Context, store: &Mutex<Store>) {
+    let Some(saving) = shared(ctx, |shared| shared.saving.take()) else {
+        return;
+    };
+    match saving.join() {
+        Ok(Ok(generation)) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mark_saved(generation),
+        Ok(Err(error)) => log::warn!("window placement not saved: {error}"),
+        Err(_) => log::warn!("window placement not saved: the write panicked"),
+    }
+}
+
+/// Brings the placement file up to date before the app leaves: waits for the write in flight, then writes on the
+/// calling thread a change the write interval still held back. The process ending would otherwise cut the write
+/// thread off and the next start would restore an older placement. The app calls it once, from its exit hook; the
+/// frames' writes stay on their thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish_placement_writes(ctx: &Context) {
+    let Some(store) = shared(ctx, |shared| shared.store.clone()) else {
+        return;
+    };
+    join_write(ctx, &store);
+    if let Err(error) = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save() {
+        log::warn!("window placement not saved: {error}");
+    }
+}
+
+/// On the web there is no file to write.
+#[cfg(target_arch = "wasm32")]
+pub fn finish_placement_writes(_ctx: &Context) {}
+
+/// On the web there is no file to write.
+#[cfg(target_arch = "wasm32")]
+fn flush_store(_ctx: &Context) {}
 
 /// Keeps the app's state and the stacking order of its windows current from the windows' facts. A palette's window
 /// level and visibility follow the state: the mounts build their viewports with the state of the moment, and a change
@@ -925,14 +1083,44 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
     }
 }
 
-/// Records whether the root window shows an app-modal or popup layer: palette windows hide meanwhile, so a click on a
-/// palette cannot bring it over the layer, and the palettes' mounts hide and show them as they do for the app's state
-/// ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end of the root pass, where the
-/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it. A floating
-/// layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so the palettes stay.
+/// The app-modal and popup layers of the root window that palette windows yield to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PalettesYield {
+    /// An app-modal layer shows, or a popup whose place on the desktop is unknown: every palette hides.
+    all: bool,
+    /// The desktop rects of the popup layers, in the space the app's windows share ([`host::desktop_scale_of`]): a palette whose window overlaps one hides.
+    popups: Vec<Rect>,
+}
+
+impl PalettesYield {
+    /// Whether a palette window at `window` (its outer rect in the same desktop space; `None` while unknown) hides.
+    pub(crate) fn hides(&self, window: Option<Rect>) -> bool {
+        self.all || (!self.popups.is_empty() && window.is_none_or(|window| self.popups.iter().any(|popup| popup.intersects(window))))
+    }
+}
+
+/// Records the root window's app-modal and popup layers: every palette window hides while a modal shows, and a palette
+/// whose window overlaps a popup hides while the popup shows, so a click on a palette cannot bring it over the layer.
+/// A palette away from every popup stays shown while the user opens a menu or a flyout. The palettes' mounts hide and
+/// show them as they do for the app's state ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end
+/// of the root pass, where the layers of the running viewport are the root's. Focus moving between the app's windows
+/// does not touch it. A floating layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so
+/// the palettes stay.
 fn follow_overlays(ctx: &Context) {
-    let shows = overlay::popup_or_modal_open(ctx);
-    if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows) != shows) {
+    let (modal, popups) = overlay::popups_and_modal(ctx);
+    let root = viewports::current(ctx);
+    let origin = root.inner.map(|inner| inner.min.to_vec2());
+    let scale = host::desktop_scale_of(ctx, &root);
+    let placed = |rect: Rect| {
+        let desktop = rect.translate(origin.filter(|_| rect.is_positive() && rect.is_finite())?);
+        Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
+    };
+    let rects: Option<Vec<Rect>> = popups.into_iter().map(placed).collect();
+    let shows = match rects {
+        Some(popups) if !modal => PalettesYield { all: false, popups },
+        _ => PalettesYield { all: true, popups: Vec::new() },
+    };
+    if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows) {
         ctx.request_repaint();
     }
 }
