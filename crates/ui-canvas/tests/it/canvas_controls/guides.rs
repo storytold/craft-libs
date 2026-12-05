@@ -652,13 +652,21 @@ fn a_distance_label_sits_beside_the_middle_and_a_dotted_extension_alternates_dot
         let mut fixture = ToolFixture::with_view("Document", Measured, view_at(1.0), |_, _| {});
         fixture.fixture().pixels_per_point(ppp);
         let shapes = fixture.fixture().frame_shapes();
-        let labels: Vec<Rect> = shapes
+        // A label is a few rects that touch, one band across it and a shorter one above and below, so each corner is notched.
+        let parts: Vec<Rect> = shapes
             .iter()
             .filter_map(|shape| match shape {
                 egui::Shape::Rect(rect) if rect.fill == MEASURED => Some(rect.rect),
                 _ => None,
             })
             .collect();
+        let mut labels: Vec<Rect> = Vec::new();
+        for part in parts {
+            match labels.iter_mut().find(|label| label.expand(0.01).intersects(part)) {
+                Some(label) => *label = label.union(part),
+                None => labels.push(part),
+            }
+        }
         let [level, upright] = labels[..] else { panic!("two labels at {ppp}: {labels:?}") };
         // A line through y (points) covers this physical pixel row or column; a line `ppp` pixels wide is centred on a
         // pixel's middle when that is odd and on a pixel edge when even.
