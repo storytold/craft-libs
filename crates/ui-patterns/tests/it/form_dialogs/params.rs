@@ -1904,3 +1904,83 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }
+
+fn choice_enter_policy_dialog(submit: bool) -> (Fixture, Rc<RefCell<DialogHost>>, craft_ui::dialog::DialogId) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "choice-enter-policy", DialogFields::new(), move |fields| {
+        let choices = [("zero", "Unavailable"), ("one", "One"), ("two", "Two"), ("three", "Three")]
+            .into_iter()
+            .map(|(key, label)| (key.to_owned(), label.into()))
+            .collect();
+        let rows = vec![
+            Param::new("preset", "Preset", ParamKind::choice(choices, Some("one".into()))).disabled_options(["zero"]).choice_submits_on_enter(submit),
+        ];
+        ParamDialog::new("choice-enter-policy", "Choose a preset", rows)
+            .values(Bind::bound(fields))
+            .shaped(|dialog| dialog.initial_focus(craft_ui::runtime::focus::Initial::First))
+    }));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the Preset field").node;
+    assert_eq!(fixture.tree().focused_key(), field, "the choice owns real focus");
+    (fixture, host, id)
+}
+
+#[trial]
+fn choice_enter_policy_default_keeps_enter_on_the_list() {
+    let (mut fixture, host, id) = choice_enter_policy_dialog(false);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "a default choice still opens its list on Enter");
+    assert!(host.borrow().is_open::<HostedParamDialog>());
+    assert!(host.borrow_mut().take_by_id::<HostedParamDialog>(id).is_none(), "the dialog has not submitted");
+}
+
+#[trial]
+fn choice_enter_policy_closed_enter_submits_once_after_a_popup_pick() {
+    let (mut fixture, host, id) = choice_enter_policy_dialog(true);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().text("preset"), Some("two"));
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().text("preset"), Some("three"));
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "popup Enter picks its row");
+    assert!(host.borrow().is_open::<HostedParamDialog>(), "popup Enter does not submit the dialog");
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().text("preset"), Some("two"));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<HostedParamDialog>(), "closed-field Enter submits its enclosing dialog");
+    let accepted = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(craft_ui::dialog::DialogResult::ok).expect("accepted once");
+    assert_eq!(accepted.fields.text("preset"), Some("two"));
+    assert!(host.borrow_mut().take_by_id::<HostedParamDialog>(id).is_none(), "the same Enter has only one completion");
+}
+
+#[trial]
+fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
+    let mut cancelled = Vec::new();
+    for submit in [false, true] {
+        let (mut fixture, host, id) = choice_enter_policy_dialog(submit);
+        fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_role(Role::LIST_BOX).is_empty());
+        assert!(host.borrow().is_open::<HostedParamDialog>(), "popup Escape does not submit the form");
+        let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+        cancelled.push(fields.clone());
+        if submit {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            let accepted = host
+                .borrow_mut()
+                .take_by_id::<HostedParamDialog>(id)
+                .and_then(craft_ui::dialog::DialogResult::ok)
+                .expect("closed Enter accepts after the popup has cancelled");
+            assert_eq!(accepted.fields, fields, "the submit changes no fields");
+            assert!(host.borrow_mut().take_by_id::<HostedParamDialog>(id).is_none(), "there is one completion");
+        }
+    }
+    // The new activation policy must preserve the form row's existing Escape writeback semantics.
+    assert_eq!(cancelled[0], cancelled[1]);
+}

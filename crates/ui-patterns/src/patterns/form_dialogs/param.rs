@@ -642,6 +642,8 @@ pub(crate) struct RowOptions {
     option_icons: Vec<(String, IconSpec<'static>)>,
     /// The row's select has a search field.
     searchable: bool,
+    /// A choice row leaves closed-field Enter to the enclosing form.
+    choice_submits_on_enter: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
     /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
@@ -1026,6 +1028,15 @@ impl Param {
     #[must_use]
     pub fn searchable(mut self) -> Self {
         self.options.get_or_insert_default().searchable = true;
+        self
+    }
+
+    /// Leaves Enter on a closed `Choice` row to the enclosing form's default action. Off by
+    /// default: Enter opens the list. Space and Alt+Down still open it; Enter in the open popup
+    /// chooses its highlighted entry without submitting the form. Other row kinds are unchanged.
+    #[must_use]
+    pub fn choice_submits_on_enter(mut self, on: bool) -> Self {
+        self.options.get_or_insert_default().choice_submits_on_enter = on;
         self
     }
 
@@ -1786,6 +1797,11 @@ impl RowOptions {
     /// Whether a choice row's select has a search field.
     pub(crate) fn searchable(&self) -> bool {
         self.searchable
+    }
+
+    /// Whether closed-field Enter belongs to the enclosing form.
+    pub(crate) fn choice_submits_on_enter(&self) -> bool {
+        self.choice_submits_on_enter
     }
 
     /// Whether a choice row's list has a separator before the option at `index`.
