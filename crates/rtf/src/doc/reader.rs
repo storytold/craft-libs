@@ -520,6 +520,11 @@ impl Reader {
                 && let Some(prev) = out.last_mut()
             {
                 prev.colspan = (prev.colspan + 1).min(63);
+                // What the merged-away cell holds stays, after what the cell it joins holds.
+                if !holds_content(&c) {
+                    continue;
+                }
+                prev.blocks.append(&mut c.blocks);
                 continue;
             }
             out.push(c);
@@ -543,8 +548,69 @@ impl Reader {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
+            // Text in a cell merged into the one above it stays in that cell, which is picked by the grid
+            // column the two share (the cells of two rows need not line up by position).
+            let starts: Vec<Vec<usize>> = rows
+                .iter()
+                .map(|r| {
+                    let mut at = 0;
+                    r.iter()
+                        .map(|c| {
+                            let start = at;
+                            at += c.colspan.max(1) as usize;
+                            start
+                        })
+                        .collect()
+                })
+                .collect();
+            // The cell edges as written, in twips: the owner is chosen from these, as the grid above is
+            // coarser and can shift which cell starts at a column.
+            let raw = |r: usize, i: usize| -> Option<(i32, i32)> {
+                let x = rights.get(r)?;
+                let right = *x.get(i)?;
+                let left = if i == 0 { 0 } else { *x.get(i - 1)? };
+                (right > left && left >= 0).then_some((left, right))
+            };
+            for r in 1..rows.len() {
+                for ci in 0..rows[r].len() {
+                    if !rows[r][ci].covered || !holds_content(&rows[r][ci]) {
+                        continue;
+                    }
+                    let col = starts[r][ci];
+                    let mid = raw(r, ci).map(|(l, h)| l + (h - l) / 2);
+                    // Up the column to the cell that starts the merge: the cell of each row above that
+                    // holds the column, while those are continuations too.
+                    let mut top = None;
+                    for up in (0..r).rev() {
+                        // By the edges as written first, and by the grid only where none of them hold it.
+                        let by_edges = mid.and_then(|m| (0..rows[up].len()).find(|&k| raw(up, k).is_some_and(|(l, h)| (l..h).contains(&m))));
+                        let by_grid =
+                            || (0..rows[up].len()).find(|&k| (starts[up][k]..starts[up][k] + rows[up][k].colspan.max(1) as usize).contains(&col));
+                        let Some(k) = by_edges.or_else(by_grid) else {
+                            break;
+                        };
+                        if !rows[up][k].covered {
+                            top = Some((up, k));
+                            break;
+                        }
+                    }
+                    if let Some((up, k)) = top {
+                        let mut moved = std::mem::take(&mut rows[r][ci].blocks);
+                        rows[up][k].blocks.append(&mut moved);
+                    }
+                }
+            }
             // Word draws only the borders the cells name: no grid style, each cell its own.
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
         }
     }
+}
+
+/// A cell holds something beyond empty paragraphs: text, a field such as `\chpgn`, a picture, a
+/// table.
+fn holds_content(c: &Cell) -> bool {
+    c.blocks.iter().any(|b| match b {
+        FBlock::Para(p) => p.inlines.iter().any(|i| !matches!(i, Inline::Text(s, _) if s.is_empty())),
+        FBlock::Table(_) => true,
+    })
 }
