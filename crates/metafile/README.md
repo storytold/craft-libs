@@ -206,9 +206,10 @@ The tests parse every prefix of sample files, files with each byte replaced, and
 | EMF+ (`emfplus`), clip regions (`clip`, `cliprect`), text (`text`), pattern and hatch brushes | DeckCraft. |
 | The cropped, depth-once DIB decoder (`dib`), the bitmap side cap, `size`, `crop_window`, the free-slot object table, capacity-based budget charging, the exact reservation for poly-polygon groups | WordCraft `crates/metafile` at `639b8133`, merged three ways over the common ancestor. |
 | `LineStyle`, clip paths, `Item::Bitmap::transform`, `skipped_records`, the records behind them (`EXTCREATEPEN` entries, `SETMITERLIMIT`, `SETARCDIRECTION`, `SCALEVIEWPORTEXTEX`, `SCALEWINDOWEXTEX`, `SELECTCLIPPATH`, `ABORTPATH`), closing figures in `STROKEANDFILLPATH`, the micrometre device size, core-header, JPEG and PNG bitmaps, the per-file decode budget | VectorCraft `crates/metafile` at `3deafc24` (its reader's behaviour, written anew on this model). |
-| The writers (`write`) | VectorCraft `crates/metafile` (`emf.rs`, `wmf.rs`, the encoding half of `dib.rs`, `vectorcraft_geom::flatten`). |
+| The EMF and WMF writers (`write::emf`, `write::wmf`) | VectorCraft `crates/metafile` (`emf.rs`, `wmf.rs`, the encoding half of `dib.rs`, `vectorcraft_geom::flatten`). |
+| The PICT writer (`write::PictWriter`, `write/pict.rs`) | Written for this crate from the opcodes and data layouts of *Imaging With QuickDraw*, appendix A. |
 
-All three sources are MIT OR Apache-2.0. The tests build every file they read in code; the crate
+The three code sources (DeckCraft, WordCraft and VectorCraft) are MIT OR Apache-2.0. The tests build every file they read in code; the crate
 bundles no sample files.
 
 ## Migration

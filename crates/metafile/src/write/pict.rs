@@ -7,7 +7,9 @@
 //! The picture frame is in points at 72 dpi; the header gives the device resolution and the frame
 //! in device units, the frame in points times the units a point, so a reader that maps one onto
 //! the other scales the drawing exactly. Polygons are painted in the foreground color with a solid
-//! pattern; pixel maps are 24-bit `DirectBitsRect` records, packed by rows with PackBits.
+//! pattern; pixel maps take 24-bit RGB and are written as `DirectBitsRect` records of 32 bits a
+//! pixel (three 8-bit components), packed by rows with PackBits. A pixel map narrower than two
+//! pixels has unpacked rows of `0RGB` pixels, with no byte count before each row.
 
 /// The application data before the picture in a PICT file.
 const FILE_HEADER: usize = 512;
