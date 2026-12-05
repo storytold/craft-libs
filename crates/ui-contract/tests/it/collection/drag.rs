@@ -333,3 +333,42 @@ fn a_drag_that_shows_its_rows_carries_a_copy_of_the_row_under_the_pointer() {
     let_go(&mut frames, from + second, &mut show);
     assert!(copy_of(&frames).is_empty(), "the copy goes with the drag");
 }
+
+/// Rows that scroll under a held drag that shows them leave the copy where the pointer holds it: it keeps the offset
+/// from the pointer it was grabbed at, not the rows' new place.
+#[trial]
+fn a_copy_of_the_dragged_rows_keeps_its_grab_offset_when_the_rows_scroll() {
+    const WORDS: [&str; 30] = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliett", "kilo", "lima", "mike", "november", "oscar",
+        "papa", "quebec", "romeo", "sierra", "tango", "uniform", "victor", "whiskey", "xray", "yankee", "zulu", "one", "two", "three", "four",
+    ];
+    let words = Words::flat(&WORDS);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, PANEL), |ui| {
+            List::new(SelectMode::None)
+                .reorder()
+                .drag_preview(RowPreview::Rows)
+                .show_items(ui, &words, &mut |key, _| Row::new().text(words.words[*key]));
+        });
+    };
+    let runs = |frames: &Frames, word: &str| -> Vec<Rect> { frames.texts().iter().filter(|run| run.text == word).map(|run| run.rect).collect() };
+    frames.idle(3, &mut show);
+    let home = runs(&frames, "charlie")[0];
+    let marker = runs(&frames, "golf")[0];
+
+    let from = home.center() + Vec2::new(5.0, 0.0);
+    let held = from + Vec2::new(40.0, 30.0);
+    pull(&mut frames, from, held, &mut show);
+    frames.frame(vec![pointer::wheel(-2.0 * ROW_H)], &mut show);
+    frames.idle(3, &mut show);
+    let scrolled = runs(&frames, "golf")[0].min.y - marker.min.y;
+    assert!(scrolled.abs() > ROW_H / 2.0, "the wheel scrolls the rows under the held drag: moved {scrolled}");
+    let want = home.min + (held - from);
+    let copies = runs(&frames, "charlie");
+    assert!(
+        copies.iter().any(|rect| rect.min.distance(want) < 1.0),
+        "the copy stays at its grab offset from the pointer, at {want:?}, not drifted with the rows: {copies:?}"
+    );
+    let_go(&mut frames, held, &mut show);
+}
