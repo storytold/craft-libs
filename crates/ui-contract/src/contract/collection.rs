@@ -12,7 +12,7 @@ pub use events::{
     CollectionEvent, ColumnEvent, ColumnRequest, ContextMenuRequest, HeaderMenuRequest, ListDrag, OpenChange, Rename, ReorderMove, ToggleEdit,
 };
 pub use props::{
-    ActivateOn, CollectionProps, DeleteTarget, DragPayload, DragScope, DragSelection, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ReorderRule,
+    ActivateOn, CollectionProps, DragPayload, DragScope, DragSelection, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ReorderRule,
     RowHeight, RowPressed, RowPreview, RowState, SelectMode, SpaceAction,
 };
 pub(crate) use response::Gestures;
