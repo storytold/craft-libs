@@ -320,8 +320,9 @@ skrifa
 
 skrifa 0.44.0 (https://crates.io/crates/skrifa/0.44.0, https://github.com/googlefonts/fontations),
 MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files. Its LICENSE-MIT reads
-"Copyright (c) 2019 Fontations Developers". See vendor/skrifa/README.craft.md and
-vendor/skrifa/SOURCE.json for provenance.
+"Copyright (c) 2019 Fontations Developers". It carries one local patch, to
+src/outline/autohint/metrics/blues.rs. See vendor/skrifa/README.craft.md and vendor/skrifa/SOURCE.json
+for provenance and the local patch.
 
 Platform lifecycle source provenance
 

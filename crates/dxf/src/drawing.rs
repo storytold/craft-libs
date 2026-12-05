@@ -245,6 +245,12 @@ impl Codes {
 
 /// A block definition: entities written once, which INSERT entities place ([`Codes::insert`]).
 /// Its base point is the origin.
+///
+/// The writer does not check `name`. The caller passes a name that is not empty, does not start
+/// with `*` (the reserved `*Model_Space` and `*Paper_Space` blocks start with it), is valid for the
+/// target format, and differs from every other block's name after encoding (a tab and a space are
+/// written the same way) and in more than letter case, since DXF readers compare block names without
+/// case.
 #[derive(Clone, Debug)]
 pub struct Block {
     pub name: String,
@@ -840,7 +846,18 @@ mod tests {
                 assert_eq!(block.entities[0].record().owner(), Some(u64::from(record)), "{v:?}");
                 assert!(doc.block_records().iter().any(|r| r.name == "Group_1" && r.handle == Some(u64::from(record))), "{v:?}");
                 assert!(doc.blocks.iter().any(|b| b.name == "*Model_Space"), "{v:?}");
-                assert!(bytes.contains("  0\nTABLE\n  2\nBLOCK_RECORD\n  5\n9\n330\n0\n100\nAcDbSymbolTable\n 70\n3\n"), "{v:?}");
+                let header = tags
+                    .windows(2)
+                    .position(|w| w[0].code == 0 && w[0].str() == "TABLE" && w[1].code == 2 && w[1].str() == "BLOCK_RECORD")
+                    .unwrap_or_else(|| panic!("{v:?}: no BLOCK_RECORD table"));
+                let fields = &tags[header..];
+                let end = fields.iter().position(|t| t.code == 70).unwrap_or_else(|| panic!("{v:?}: no count"));
+                let group = |code: i32| fields[..end].iter().find(|t| t.code == code).map(crate::Tag::str);
+                assert_eq!(group(5), Some(format!("{:X}", fixed::BLOCK_RECORD_TABLE.0)), "{v:?}: the table's handle");
+                assert_eq!(group(330).as_deref(), Some("0"), "{v:?}: the table's owner");
+                assert_eq!(group(100).as_deref(), Some("AcDbSymbolTable"), "{v:?}: the table's subclass");
+                let count = fields[end].i64();
+                assert_eq!(usize::try_from(count).ok(), Some(doc.block_records().len()), "{v:?}: the table count includes the user blocks");
             } else {
                 assert_eq!(doc.blocks.len(), 1, "{v:?}");
             }
