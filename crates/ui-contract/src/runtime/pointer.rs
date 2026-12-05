@@ -117,6 +117,9 @@ pub struct PassPointer {
     pub gesture: bool,
 }
 
+/// Ends the open press an owner holds in a viewport with a reason, and returns whether the owner holds one there.
+type PressCanceller = fn(&Context, ViewportId, Id, PressCancel) -> bool;
+
 #[derive(Default)]
 pub(crate) struct Memory {
     /// The latest press of any button, until it moves past slop: where, when, its place in the click run and the
@@ -129,6 +132,9 @@ pub(crate) struct Memory {
     requested: Option<(u64, PressCancel)>,
     /// Whether any arena of the viewport holds an open press; sensing registers it, as the layer above.
     press_probe: Option<fn(&Context, ViewportId) -> bool>,
+    /// Marks the open press an owner holds in the viewport for an end at its arena's next lifecycle run, and returns
+    /// whether the owner holds one; sensing registers it with the probe.
+    press_cancel: Option<PressCanceller>,
     /// The pass in which a container last held a press on its own surface (`hold_surface_press`); the end sweep
     /// drops it after a pass with none.
     surface_held: Option<u64>,
@@ -710,6 +716,18 @@ fn withheld_roots(ctx: &Context, viewport: ViewportId) -> SmallVec<[Id; 2]> {
 /// Registers how the viewport tells that a press is captured. Sensing owns the arenas' machines.
 pub(crate) fn register_press_probe(ctx: &Context, probe: fn(&Context, ViewportId) -> bool) {
     PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.press_probe = Some(probe));
+}
+
+/// Registers how the viewport ends the open press one owner holds. Sensing owns the arenas' machines.
+pub(crate) fn register_press_cancel(ctx: &Context, cancel: PressCanceller) {
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.press_cancel = Some(cancel));
+}
+
+/// Marks the press `owner` holds open in `viewport` for an end with `reason` at its arena's next lifecycle run.
+/// Returns whether `owner` holds one there; `false` when no arena of `viewport` has run.
+pub(crate) fn cancel_open_press_of(ctx: &Context, viewport: ViewportId, owner: Id, reason: PressCancel) -> bool {
+    let cancel = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.press_cancel);
+    cancel.is_some_and(|cancel| cancel(ctx, viewport, owner, reason))
 }
 
 /// Whether a press of the running viewport is open, in an arena or on a container's own surface: Escape cancels it
