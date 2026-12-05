@@ -50,6 +50,7 @@ use toc::{is_toc, toc_control_to_toc, toc_field_to_heading, unstyle_toc_links};
 
 use chunk::ChunkState;
 pub use chunk::{AltChunk, ChunkImporter, ReadOptions};
+pub use props::lang_script;
 
 /// Most fonts read from a font table, and the longest name (hostile files).
 const MAX_TABLE_FONTS: usize = 2000;

@@ -4515,6 +4515,31 @@ fn bidi_theme_slots_follow_the_theme_font_language() {
     }
 }
 
+#[test]
+fn east_asian_theme_script_follows_theme_font_language() {
+    let cases = [
+        (None, None),
+        (Some(r#"w:val="en-US""#), None),
+        (Some(r#"w:eastAsia="en-US""#), None),
+        (Some(r#"w:eastAsia="   ""#), None),
+        (Some(r#"w:eastAsia="zh-CN""#), Some("Hans")),
+        (Some(r#"w:eastAsia="zh-TW""#), Some("Hant")),
+        (Some(r#"w:eastAsia="zh-Hant-CN""#), Some("Hant")),
+        (Some(r#"w:eastAsia="ja-JP""#), Some("Jpan")),
+        (Some(r#"w:eastAsia="ko-KR""#), Some("Hang")),
+    ];
+    for (lang, want) in cases {
+        let font_lang = lang.map(|l| format!("<w:themeFontLang {l}/>")).unwrap_or_default();
+        let settings = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS}>{font_lang}</w:settings>"#);
+        let rels = [("rId7", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings", "settings.xml")];
+        let parts = [("word/settings.xml", settings.as_str())];
+        let d = craft_docx::read(&docx("<w:p/>", &rels, &parts)).unwrap();
+        assert_eq!(d.settings.theme_ea_script.as_deref(), want, "lang={lang:?}");
+    }
+    assert_eq!(craft_docx::lang_script("zh-Hant-CN"), "Hant");
+    assert_eq!(craft_docx::lang_script("ja-JP"), "Jpan");
+}
+
 /// A `w:rFonts` fallback list longer than the reader keeps is cut at the last complete family
 /// within the bound, so the family a real list would pick survives while a hostile list cannot
 /// cost its whole length in every piece of text drawn in it.
