@@ -4,7 +4,7 @@ use craft_behavior::edit_history::Step;
 use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerKind, LayerPart, LayerSelection};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection};
 use craft_ui::contract::{MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::AccessActionKind;
@@ -228,6 +228,32 @@ fn drop_zones_into_before_and_after_the_last_row() {
     let last = row(&fixture, "Background");
     let below = Pos2::new(last.rect.center().x, last.rect.bottom() + 20.0);
     assert_eq!(dropped(&mut fixture, &app, from, below), Some((vec![8], 9, LayerPosition::After, false)), "the space below the last row");
+}
+
+#[trial]
+fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Layer", LayerKind::Layer), true);
+    let empty = tree.add(Some(layer), LayerInfo::new("Empty sublayer", LayerKind::Layer), false);
+    let group = tree.add(Some(layer), LayerInfo::new("Empty group", LayerKind::Group), false);
+    let populated = tree.add(Some(layer), LayerInfo::new("Populated sublayer", LayerKind::Layer), true);
+    tree.add(Some(populated), LayerInfo::new("Resident", LayerKind::Shape), false);
+    let source = tree.add(Some(layer), LayerInfo::new("Dragged artwork", LayerKind::Shape), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged artwork").center();
+
+    for (name, share, target, position) in [
+        ("Populated sublayer", 0.5, populated, LayerPosition::Into),
+        ("Empty sublayer", 0.5, empty, LayerPosition::Into),
+        // The gap above the first child is the parent's first slot.
+        ("Empty sublayer", 0.1, layer, LayerPosition::Into),
+        ("Empty sublayer", 0.9, group, LayerPosition::Before),
+        ("Empty group", 0.1, group, LayerPosition::Before),
+        ("Empty group", 0.5, populated, LayerPosition::Before),
+    ] {
+        let to = at(&row(&fixture, name), share);
+        assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], target, position, false)), "{name} at {share}");
+    }
 }
 
 /// With the rows focused on a layer that has effects, Shift+Right opens its effects and Shift+Left closes them.

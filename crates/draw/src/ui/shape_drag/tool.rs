@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use crate::ui::pen::PathOptionsSettings;
-use craft_behavior::geometry::axis_or_diagonal;
+use craft_behavior::geometry::{SnapKind, SnapKinds, axis_or_diagonal};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::canvas_controls::path_runs;
+use craft_ui::canvas_controls::{line_run, path_runs};
 use craft_ui::primitives::{DataWidth, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
@@ -57,6 +57,8 @@ const OUTLINE_TOLERANCE: f32 = 0.25;
 pub struct ShapeDragTool {
     options: ShapeDragOptions,
     rules: ShapeDragRules,
+    /// What the press and the pointer snap to.
+    snap: SnapKinds,
     preview: bool,
     path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
@@ -70,6 +72,7 @@ impl Default for ShapeDragTool {
         ShapeDragTool {
             options: ShapeDragOptions::default(),
             rules: ShapeDragRules::default(),
+            snap: SnapKinds::ALL,
             preview: true,
             path_options: None,
             events: Vec::new(),
@@ -121,6 +124,17 @@ impl ShapeDragTool {
     /// Which product's rules the drag follows; Photoshop's by default.
     pub fn rules(&mut self, rules: ShapeDragRules) -> &mut Self {
         self.rules = rules;
+        self
+    }
+
+    /// The View > Snap To kinds Photoshop's shape tools snap a drawn shape to: every kind but other layers' edges and
+    /// centres.
+    pub const PHOTOSHOP_SNAP: SnapKinds = SnapKinds::ALL.without(SnapKind::LayerEdge).without(SnapKind::LayerCenter);
+
+    /// The View > Snap To kinds the press and the pointer snap to; every kind by default,
+    /// [`PHOTOSHOP_SNAP`](Self::PHOTOSHOP_SNAP) for Photoshop's.
+    pub fn snapping(&mut self, kinds: SnapKinds) -> &mut Self {
+        self.snap = kinds;
         self
     }
 
@@ -220,7 +234,7 @@ impl ShapeDragTool {
             self.drag = Some(drag);
             return;
         };
-        let at = cx.snap(space.view.to_doc(pos));
+        let at = cx.snap_to(space.view.to_doc(pos), self.snap);
         if !at.is_finite() {
             self.drag = Some(drag);
             return;
@@ -285,7 +299,7 @@ impl CanvasTool for ShapeDragTool {
         // `shape_dialog::is_click` opens the dialog).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let options = self.options;
-        let origin = cx.snap(space.view.to_doc(pointer.pos));
+        let origin = cx.snap_to(space.view.to_doc(pointer.pos), self.snap);
         // pc: crates/ui-egui/src/dialogs/shape_dialog.rs `is_tool_click` (#13340).
         let click_slop = if options.kind == ShapeKind::Rectangle && options.mode == VectorMode::Shape { 1.0 } else { cx.slop };
         self.next = self.next.next();
@@ -371,7 +385,7 @@ impl CanvasTool for ShapeDragTool {
         let overlay = &style.tokens.color.overlay;
         let (halo, line) = (style.color(overlay.halo), style.color(overlay.line));
         let tolerance = space.view.doc_len(OUTLINE_TOLERANCE);
-        let runs = path_runs(&space.view, &shape.to_path(tolerance));
+        let runs: Vec<_> = path_runs(&space.view, &shape.to_path(tolerance)).into_iter().map(|(points, closed)| line_run(points, closed)).collect();
         let options = self.path_options;
         // Preferences can be hand-edited: keep nonfinite or unbounded widths out of tessellation.
         let width = options
