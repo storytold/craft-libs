@@ -34,7 +34,11 @@ struct Shown {
 }
 
 fn shown() -> Shown {
-    let value = Rc::new(RefCell::new(gradient()));
+    shown_with(gradient(), None)
+}
+
+fn shown_with(initial: LineGradient, tear_off_distance: Option<f32>) -> Shown {
+    let value = Rc::new(RefCell::new(initial));
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
     let (held, chosen, asked) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested));
@@ -44,14 +48,57 @@ fn shown() -> Shown {
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
-            let out =
-                GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection)).show_at(ui, body.rect);
+            let mut overlay = GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection));
+            if let Some(distance) = tear_off_distance {
+                overlay = overlay.tear_off_distance(distance);
+            }
+            let out = overlay.show_at(ui, body.rect);
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
             out
         });
     });
     fixture.settle();
     Shown { fixture, value, selected, requested }
+}
+
+#[trial]
+fn an_overridden_tear_off_distance_includes_the_boundary_and_both_ends() {
+    let mut initial = gradient();
+    let shift = craft_behavior::kurbo::Vec2::new(120.0, 40.0);
+    initial.line.start += shift;
+    initial.line.end += shift;
+    for (delta, left, moved) in [
+        (egui::vec2(0.0, 99.0), 3, Some(0.5)),
+        (egui::vec2(0.0, -100.0), 2, None),
+        (egui::vec2(195.0, 0.0), 3, Some(1.0)),
+        (egui::vec2(-195.0, 0.0), 3, Some(0.0)),
+        (egui::vec2(200.0, 0.0), 2, None),
+        (egui::vec2(-200.0, 0.0), 2, None),
+    ] {
+        let mut s = shown_with(initial.clone(), Some(100.0));
+        let stop = s.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+        s.fixture.drag(&stop, delta).settle();
+        let value = s.value.borrow();
+        assert_eq!(value.stops.color.len(), left, "drag {delta:?}");
+        if let Some(location) = moved {
+            assert_eq!(value.stops.color[1].location, location, "drag {delta:?} clamps to the line");
+        }
+    }
+}
+
+#[trial]
+fn the_default_tear_off_and_two_stop_minimum_still_apply() {
+    let mut default = shown();
+    let middle = default.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+    default.fixture.drag(&middle, egui::vec2(0.0, 37.0)).settle();
+    assert_eq!(default.value.borrow().stops.color.len(), 2);
+
+    let mut initial = gradient();
+    initial.stops.color.remove(0);
+    let mut minimum = shown_with(initial, Some(100.0));
+    let stop = minimum.fixture.by_label("Color stop 1 of 2").expect("the interior stop");
+    minimum.fixture.drag(&stop, egui::vec2(0.0, 101.0)).settle();
+    assert_eq!(minimum.value.borrow().stops.color.len(), 2);
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
