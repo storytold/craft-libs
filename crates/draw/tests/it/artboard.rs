@@ -192,7 +192,7 @@ fn a_board_moves_by_its_label_and_a_press_off_its_content_hands_over() {
     let empty = Point::new(260.0, 120.0);
     let events = rig.drag(rig.screen(empty), by);
     assert!(
-        events.iter().any(|event| matches!(event, ArtboardEvent::HandOff { index: 0, at } if at.distance(empty) < 1.0)),
+        events.iter().any(|event| matches!(event, ArtboardEvent::HandOff { index: 0, at, .. } if at.distance(empty) < 1.0)),
         "a press off the content hands over at the press: {events:?}"
     );
     assert!(moved_by(&events).is_none() && !events.iter().any(|e| matches!(e, ArtboardEvent::Select { .. })), "{events:?}");
