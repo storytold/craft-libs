@@ -835,7 +835,7 @@ pub struct SimplifiedPart {
 /// The other segments and anchors stay exactly as they are. A subpath whose every segment is in
 /// `segments` is simplified whole, as [`simplify_with`] does. A run whose refit would have more
 /// segments than it had is left as it is (except with Convert to Straight Lines). A closed subpath
-/// starts where it did, as [`simplify_with`] starts one ([`keep_start`]), on the run that held its
+/// starts where it did, as [`simplify_with`] starts one (`keep_start`), on the run that held its
 /// first anchor when that anchor goes.
 pub fn simplify_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts: &SimplifyOptions) -> SimplifiedPart {
     let opts = &SimplifyOptions { free_start: false, free_end: false, ..*opts };

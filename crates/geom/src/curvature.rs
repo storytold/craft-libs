@@ -93,7 +93,7 @@ pub fn curvature_circle_with(c: CubicBez, t: f64, convex: bool, arcs: bool) -> R
 /// between the two are passed over, and a closed subpath with one segment of length meets itself.
 /// The anchor is smooth when it is marked smooth, with both handles pulled out and no segment of no
 /// length passed over to reach it, and the path turns there by less than 90°, or when
-/// the two segments leave it within [`SMOOTH_TURN`] of one direction.
+/// the two segments leave it within `SMOOTH_TURN` of one direction.
 pub fn curvature_circle_on(sp: &SubPath, seg: usize, t: f64, convex: bool) -> Result<CurvatureCircle, NoCircle> {
     curvature_circle_on_with(sp, seg, t, convex, true)
 }
