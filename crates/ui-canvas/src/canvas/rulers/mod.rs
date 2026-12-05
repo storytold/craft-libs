@@ -502,11 +502,12 @@ impl Component for Rulers<'_> {
             cx.set(round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step)));
         }
 
-        // Without the corner's menu the corner still senses the secondary click, so it reaches nothing beneath.
+        // Without the corner's menu the corner still senses the secondary click and takes the Menu key and Shift+F10,
+        // then opens nothing, so neither reaches anything beneath or around it.
         let opened = [RulerPart::Horizontal, RulerPart::Vertical, RulerPart::Corner]
             .into_iter()
-            .filter(|&part| part != RulerPart::Corner || self.corner_menu)
-            .find_map(|part| context_menu(cx, part.part()).map(|at| (part, at)));
+            .find_map(|part| context_menu(cx, part.part()).map(|at| (part, at)))
+            .filter(|&(part, _)| part != RulerPart::Corner || self.corner_menu);
         if let Some((part, at)) = opened.filter(|_| self.interactive) {
             self.context = Some(part);
             if self.units.is_some() {
