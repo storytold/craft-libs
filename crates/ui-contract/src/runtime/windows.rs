@@ -355,15 +355,19 @@ fn held_of(button: egui::PointerButton) -> HeldButtons {
 
 /// Follows in `contact` the touch contact that egui turns into the pointer, from `events`: egui makes the contact that
 /// starts while no other one is the pointer into the pointer, and the pointer contact ends when that contact ends or
-/// is canceled. Returns whether the pointer contact is down.
+/// is canceled, or when the primary press is released. Returns whether the pointer contact is down.
 fn follow_touch<'a>(events: impl IntoIterator<Item = &'a egui::Event>, contact: &mut Option<egui::TouchId>) -> bool {
     for event in events {
-        if let egui::Event::Touch { id, phase, .. } = event {
-            match phase {
+        match event {
+            egui::Event::Touch { id, phase, .. } => match phase {
                 egui::TouchPhase::Start if contact.is_none() => *contact = Some(*id),
                 egui::TouchPhase::End | egui::TouchPhase::Cancel if *contact == Some(*id) => *contact = None,
                 _ => {}
-            }
+            },
+            // The release of the contact's press ends the contact where its end did not arrive, before a mouse press
+            // later in the same input.
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => *contact = None,
+            _ => {}
         }
     }
     contact.is_some()
@@ -422,7 +426,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
-    let touching = PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(&input.events, &mut record.touch));
+    // Under a modal in another viewport the contact was followed before the key stage, on every event of the input.
+    let modal_elsewhere = overlay::modal_elsewhere(ctx, viewport);
+    let touching = PerViewport::<Record>::with(ctx, viewport, |record| {
+        if modal_elsewhere { record.touch.is_some() } else { follow_touch(&input.events, &mut record.touch) }
+    });
     let lost: Vec<egui::PointerButton> = match buttons {
         Some(held) if no_button_event => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());

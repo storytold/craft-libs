@@ -2069,6 +2069,17 @@ fn a_touch_contacts_press_stays_down_while_the_platform_reports_the_mouse_button
     frame(vec![touch_of(8, egui::TouchPhase::Move, Pos2::new(100.0, 20.0))]);
     assert!(!down.get(), "the canceled pointer contact's press is let go while another contact stays down");
     assert_eq!(releases.get(), 5);
+
+    // A contact whose release arrives without its end, followed by a mouse press in the same frame: the release ends
+    // the contact, so the contact does not hold the mouse press the platform later reports up.
+    frame(vec![touch(egui::TouchPhase::Start, at), moved(at), button(at, true)]);
+    frame(vec![button(at, false), Event::PointerGone, moved(at), button(at, true)]);
+    assert!(down.get(), "the mouse press is down");
+    assert_eq!(releases.get(), 6);
+    frame(vec![moved(Pos2::new(40.0, 20.0))]);
+    frame(vec![moved(Pos2::new(50.0, 20.0))]);
+    assert!(!down.get(), "a contact released in the frame of a mouse press does not hold that press");
+    assert_eq!(releases.get(), 7);
 }
 
 /// A contact that starts before an app-modal layer opens in another window, and is canceled while the modal blocks
