@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: audio level meter
+
+- New `craft_ui::meter` module (crate `craft-ui-widgets`): `LevelMeter` paints one bar from a level in dBFS on a
+  `MeterScale`, in three theme-coloured zones with optional RMS and held-peak marks, horizontal or vertical. `PeakHold`
+  holds a peak per channel against the caller's clock, then lets it fall. `amplitude_to_db` and `db_to_amplitude`
+  convert between amplitude and dB.
+- `Role::METER` and `Access::orientation` (the axis along which a value increases) let a component report an
+  AccessKit meter role and orientation; faces and collection members forward the orientation.
+
 ### craft-ui-contract: inert components
 
 - New `Component::inert` method (default `false`, so existing components are unchanged). A component that returns `true`

@@ -305,6 +305,7 @@ pub struct Access {
     pub(crate) unit: Option<String>,
     pub(crate) color: Option<Srgba>,
     pub(crate) numeric: Option<Numeric>,
+    pub(crate) orientation: Option<craft_behavior::Axis>,
     pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
     pub(crate) has_popup: Option<PopupKind>,
@@ -327,6 +328,12 @@ pub struct Access {
 }
 
 impl Access {
+    /// The axis along which the value increases.
+    pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self {
+        self.orientation = Some(axis);
+        self
+    }
+
     /// The role of this instance, one of the component's `ALT_ROLES`.
     pub fn role(&mut self, role: Role) -> &mut Self {
         self.role = Some(role);
@@ -546,6 +553,7 @@ pub struct SubNode {
     pub(crate) value: Option<String>,
     /// The colour value of a colour well.
     pub(crate) color: Option<Srgba>,
+    pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
     /// The place in a closed set.
@@ -588,6 +596,7 @@ impl SubNode {
             numeric: None,
             value: None,
             color: None,
+            orientation: None,
             expanded: None,
             position: None,
             grid: GridPlace::default(),
