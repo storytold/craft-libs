@@ -38,6 +38,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   schema: readers reject version 1 and other unsupported versions. Builds predating this change
   cannot open version 2 files.
 
+### craft-font-manager: closed-field stepping
+
+- The font picker's closed field (its arrows and its wheel) queues its input and replays it in the next pass, for every
+  picker, with or without filters. Each wheel gesture and each arrow is its own edit: an arrow, or a new gesture that
+  arrives while a wheel gesture is open, commits that gesture (one pick for it), and the rest of the queue replays in the
+  next frame. A host that changes the family or the host row before the replay drops the queued steps; a gesture that
+  the device cancels drops its queued notches; a picker that becomes read-only or disabled drops its queued steps. A
+  wheel step takes at most one pass over the stops, and a non-finite delta takes no step. The queue holds at most 64
+  passes of input.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
