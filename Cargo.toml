@@ -71,6 +71,7 @@ thiserror = "2"
 craft-gzip = { path = "crates/gzip" }
 craft-gridcraft-format = { path = "crates/gridcraft-format" }
 craft-aaf = { path = "crates/aaf" }
+craft-avid-media-composer = { path = "crates/avid-media-composer" }
 craft-behavior = { path = "crates/behavior" }
 craft-atomic = { path = "crates/atomic" }
 # The ArtCraft Launcher's app list for AI agents (storytold/craft-ai-integrations, crates/app/ai-agents).

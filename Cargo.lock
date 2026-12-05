@@ -1747,6 +1747,7 @@ dependencies = [
  "craft-audio",
  "craft-audio-dsp",
  "craft-automation",
+ "craft-avid-media-composer",
  "craft-behavior",
  "craft-ber",
  "craft-browse",
@@ -2118,6 +2119,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "web-time",
+]
+
+[[package]]
+name = "craft-avid-media-composer"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

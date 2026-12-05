@@ -65,6 +65,7 @@ craft-web-host = { workspace = true, optional = true }
 craft-window = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 craft-aaf = { workspace = true, optional = true }
+craft-avid-media-composer = { workspace = true, optional = true }
 craft-aep = { workspace = true, optional = true }
 craft-affinity = { workspace = true, optional = true }
 craft-android-res = { workspace = true, optional = true }
@@ -374,6 +375,8 @@ audio-dsp = ["dep:craft-audio-dsp"]
 
 automation = ["dep:craft-automation", "keymap"]
 automation-agents = ["automation", "craft-automation/agents"]
+
+avid-media-composer = ["dep:craft-avid-media-composer"]
 
 ber = ["dep:craft-ber"]
 
