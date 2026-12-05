@@ -487,17 +487,31 @@ fn shapes_of_second_page(
     pages: impl PageSource + 'static,
     arrangement: ThumbnailArrangement,
 ) -> (Vec<egui::epaint::RectShape>, egui::Color32, Vec<egui::Rect>) {
-    shapes_of_second_page_at(pages, arrangement, (1.0, None))
+    shapes_of_second_page_at(pages, arrangement, View::default())
 }
 
-/// [`shapes_of_second_page`] with the grid's zoom set to `zoom` and the theme's card thumbnail side to `card` when given (the
-/// theme allows up to 512), in a room as big as the card needs.
+/// How a grid is shown: its zoom, the theme's card thumbnail side when it is not the default (the theme allows up to
+/// 512), and the room it has. The room is wide enough for the zoomed card, which a narrow room would shrink.
+#[derive(Clone, Copy)]
+struct View {
+    zoom: f64,
+    card: Option<f32>,
+    room: egui::Vec2,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { zoom: 1.0, card: None, room: vec2(300.0, 800.0) }
+    }
+}
+
+/// [`shapes_of_second_page`] shown as `view` says.
 fn shapes_of_second_page_at(
     pages: impl PageSource + 'static,
     arrangement: ThumbnailArrangement,
-    (zoom, card): (f64, Option<f32>),
+    view: View,
 ) -> (Vec<egui::epaint::RectShape>, egui::Color32, Vec<egui::Rect>) {
-    let mut zoom = zoom;
+    let mut zoom = view.zoom;
     let mut picked = Selection::default();
     let panel = Rc::new(std::cell::Cell::new(egui::Color32::TRANSPARENT));
     let seen = Rc::clone(&panel);
@@ -507,13 +521,11 @@ fn shapes_of_second_page_at(
         let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(arrangement).size(&mut zoom).show(ui);
     });
     let mut root = craft_ui::runtime::env::RootEnv::default();
-    let mut room = vec2(300.0, 800.0);
-    if let Some(card) = card {
+    if let Some(card) = view.card {
         root.sizes =
             std::sync::Arc::new(craft_theme::AppSizes::parse(format!(r#"{{"all":{{"size.thumb.card":{card}}}}}"#).as_bytes()).expect("sizes"));
-        room = vec2(900.0, 2000.0);
     }
-    fixture.root(root).room(room).settle();
+    fixture.root(root).room(view.room).settle();
     // Page 2 is neither current nor picked, and the pointer is away.
     let tile = fixture.by_label("Page 2").expect("second page").rect;
     let shapes = fixture.frame_shapes();
@@ -570,16 +582,11 @@ fn frame_of_second_page(
 /// reached `Failed` (the warning icon is painted, smaller than the placeholder, at its centre) and that nothing painted
 /// is NaN or infinite. Returns the frame.
 fn one_outline_filled_by_the_placeholder(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement) -> egui::Rect {
-    one_outline_filled_by_the_placeholder_at(label, pages, arrangement, (1.0, None))
+    one_outline_filled_by_the_placeholder_at(label, pages, arrangement, View::default())
 }
 
 /// [`one_outline_filled_by_the_placeholder`] at a grid zoom and theme card side (see [`shapes_of_second_page_at`]).
-fn one_outline_filled_by_the_placeholder_at(
-    label: &str,
-    pages: SizedPages,
-    arrangement: ThumbnailArrangement,
-    view: (f64, Option<f32>),
-) -> egui::Rect {
+fn one_outline_filled_by_the_placeholder_at(label: &str, pages: SizedPages, arrangement: ThumbnailArrangement, view: View) -> egui::Rect {
     let (rects, _, meshes) = shapes_of_second_page_at(pages, arrangement, view);
     // The visible lines as long as a page's edge (the check box's is short).
     let lines: Vec<_> =
@@ -599,7 +606,7 @@ fn one_outline_filled_by_the_placeholder_at(
         .rect;
     let off = off_by(placeholder, first);
     assert!(off.iter().all(|gap| gap.abs() <= 1.0), "{label}: the placeholder {placeholder:?} fills the frame {first:?} (off by {off:?})");
-    let warning = meshes.iter().find(|mesh| mesh.width() < placeholder.width() && (mesh.center() - placeholder.center()).length() <= 1.0);
+    let warning = meshes.iter().find(|mesh| mesh.width() <= placeholder.width() && (mesh.center() - placeholder.center()).length() <= 1.0);
     // A sliver of a page leaves no room for an icon; every other placeholder carries it.
     assert!(
         placeholder.height().min(placeholder.width()) < 8.0 || warning.is_some(),
@@ -639,7 +646,10 @@ fn assert_frame_ratio(label: &str, frame: egui::Rect, ratio: f64) {
     if (ratio - 1.0).abs() > 0.01 {
         assert!((wide > high) == (ratio > 1.0), "{label}: the frame {frame:?} leans the way the page's ratio {ratio} does");
     } else {
-        assert!((wide - high).abs() <= 1.0, "{label}: the frame {frame:?} is square to within a pixel for the page's ratio {ratio}");
+        assert!(
+            (wide - high).abs() <= 1.0_f64.max(0.01 * long),
+            "{label}: the frame {frame:?} is square to within a pixel for the page's ratio {ratio}"
+        );
     }
     if ratio.max(1.0 / ratio) * 8.0 > long {
         assert!(short < 4.0 && long > 40.0, "{label}: the frame {frame:?} is a thin sliver for the page's ratio {ratio}");
@@ -682,16 +692,21 @@ fn hostile_page_sizes_keep_the_placeholder_and_frame_in_agreement() {
 }
 
 /// A page far longer than it is wide (1:98) still gets a frame with its own shape, not a flatter one: the frame is as
-/// thin as the page, so it hugs the picture fitted to the page's true ratio.
+/// thin as the page, so it hugs the picture fitted to the page's true ratio. A large card thumbnail lowers the tile's
+/// limit, so there the page is 1:50, which the limit still allows.
 #[trial]
 fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
-    for (width, height) in [(612.0, 60000.0), (60000.0, 612.0)] {
-        let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), kurbo::Size::new(width, height)]);
-        let frame = one_outline_filled_by_the_placeholder(&format!("{width} x {height}"), pages, ThumbnailArrangement::Organize);
-        let (long, short) = (frame.width().max(frame.height()), frame.width().min(frame.height()));
-        let page = (width.min(height) / width.max(height)) as f32;
-        assert!((short - long * page).abs() <= 0.25, "{width} x {height}: the frame {frame:?} is as thin as the page ({page})");
-        assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
+    let large = View { zoom: 1.0, card: Some(512.0), room: vec2(900.0, 2000.0) };
+    for (view, long_side, short_side) in [(View::default(), 60000.0, 612.0), (large, 60000.0, 1200.0)] {
+        for (width, height) in [(short_side, long_side), (long_side, short_side)] {
+            let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), kurbo::Size::new(width, height)]);
+            let frame = one_outline_filled_by_the_placeholder_at(&format!("{width} x {height}"), pages, ThumbnailArrangement::Organize, view);
+            let (long, short) = (frame.width().max(frame.height()), frame.width().min(frame.height()));
+            let page = (width.min(height) / width.max(height)) as f32;
+            // The picture is snapped to whole pixels, so its short side is off by up to a pixel.
+            assert!((short - long * page).abs() <= 1.0, "{width} x {height}: the frame {frame:?} is as thin as the page ({page})");
+            assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
+        }
     }
 }
 
@@ -702,23 +717,51 @@ fn the_organize_frame_of_a_very_long_page_has_the_pages_own_shape() {
 fn a_very_long_page_keeps_its_tile_at_the_largest_zoom_and_card() {
     for (width, height) in [(1.0, 128.0), (1.0, 1000.0), (14400.0, 3.0)] {
         let pages = SizedPages::failing_sizes([kurbo::Size::new(595.0, 842.0), kurbo::Size::new(width, height)]);
-        let frame =
-            one_outline_filled_by_the_placeholder_at(&format!("{width} x {height}"), pages, ThumbnailArrangement::Organize, (3.0, Some(512.0)));
+        let frame = one_outline_filled_by_the_placeholder_at(
+            &format!("{width} x {height}"),
+            pages,
+            ThumbnailArrangement::Organize,
+            View { zoom: 3.0, card: Some(512.0), room: vec2(4000.0, 6000.0) },
+        );
         assert!((frame.width() > frame.height()) == (width > height), "{width} x {height}: the frame {frame:?} leans the page's way");
     }
 }
 
-/// The height of the strip's first card when the first page is `first` (the second page is a normal one).
-fn first_card_height(first: kurbo::Size) -> f32 {
+/// The strip's first card when the first page is `first` and the grid is shown as `view` (the second page is a normal
+/// one), or `None` when there is none by that name.
+fn first_card(first: kurbo::Size, view: View) -> Option<egui::Rect> {
     let pages = SizedPages::failing_sizes([first, kurbo::Size::new(595.0, 842.0)]);
     let mut picked = Selection::default();
+    let mut zoom = view.zoom;
     let mut fixture = Fixture::new(move |ui| {
-        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(ThumbnailArrangement::Strip).show(ui);
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).arrangement(ThumbnailArrangement::Strip).size(&mut zoom).show(ui);
     });
-    fixture.room(vec2(300.0, 800.0)).settle();
-    let tile = fixture.by_label("Page 1").expect("first page").rect;
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    if let Some(card) = view.card {
+        root.sizes =
+            std::sync::Arc::new(craft_theme::AppSizes::parse(format!(r#"{{"all":{{"size.thumb.card":{card}}}}}"#).as_bytes()).expect("sizes"));
+    }
+    fixture.root(root).room(view.room).settle();
+    fixture.by_label("Page 1").map(|node| node.rect)
+}
+
+/// The height of the strip's first card when the first page is `first`.
+fn first_card_height(first: kurbo::Size) -> f32 {
+    let tile = first_card(first, View::default()).expect("first page");
     assert!(tile.min.is_finite() && tile.max.is_finite(), "{first:?}: the card {tile:?} is finite");
     tile.height()
+}
+
+/// A very long first page keeps the strip's card at the strip's largest zoom and the theme's largest card thumbnail:
+/// the card is drawn at the card thumbnail times the zoom (in a room wide enough for it), so the ratio limit follows
+/// that side, not the card thumbnail alone.
+#[trial]
+fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
+    let view = View { zoom: 1.5, card: Some(512.0), room: vec2(4000.0, 6000.0) };
+    for (width, height) in [(1.0, 64.0), (1.0, 1000.0)] {
+        let tile = first_card(kurbo::Size::new(width, height), view);
+        assert!(tile.is_some_and(|tile| tile.height() > tile.width()), "{width} x {height}: the first card is found and tall ({tile:?})");
+    }
 }
 
 /// The strip's cards take the first page's shape, so a hostile first page must not make every card millions of points

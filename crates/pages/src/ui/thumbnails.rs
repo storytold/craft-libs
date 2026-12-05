@@ -433,6 +433,11 @@ impl<'a> PageThumbnails<'a> {
         if !organize && let Some(zoom) = zoom.as_deref_mut() {
             ThumbnailSlider::new(words.size.clone(), Bind::bound(zoom), THUMBNAIL_ZOOM).show(ui);
         }
+        // The side a tile's picture is measured at: Organize's tiles take the card thumbnail (their cells are the grid's
+        // portrait frame), the strip's cards are drawn at the card thumbnail times the zoom.
+        let factor = zoom.as_deref().copied().filter(|zoom| zoom.is_finite() && *zoom > 0.0).unwrap_or(1.0) as f32;
+        let side = env.tokens.tokens().size.thumb.card * if organize { 1.0 } else { factor };
+        let limit = ratio_limit(side);
         let range = if organize { ORGANIZE_ZOOM } else { THUMBNAIL_ZOOM };
         let grid_zoom = match zoom {
             Some(zoom) => GridZoom::Bound(Bind::bound(zoom), range),
@@ -455,7 +460,6 @@ impl<'a> PageThumbnails<'a> {
         // The New Slide row's key comes after the pages' and the section headers'.
         let new_page = count + groups.len();
         let tail: Vec<TailRow<usize>> = if new_page_row { vec![TailRow::new(new_page, words.new_page.clone())] } else { Vec::new() };
-        let limit = ratio_limit(env.tokens.tokens().size.thumb.card);
         let aspect = grid_aspect(source, organize, limit);
         let mut grid = TileGrid::<usize>::new(label)
             .id_source(id)
@@ -588,7 +592,7 @@ fn grid_aspect(source: &dyn PageSource, organize: bool, limit: f64) -> f32 {
     } else if source.page_count() == 0 {
         1.0
     } else {
-        aspect_of(source, 0, limit.min(MAX_CARD_RATIO)).clamp((1.0 / MAX_CARD_RATIO) as f32, MAX_CARD_RATIO as f32)
+        aspect_of(source, 0, limit.min(MAX_CARD_RATIO))
     }
 }
 
@@ -620,23 +624,22 @@ fn editing<'g>(
 /// banners stay within 64:1.
 const MAX_CARD_RATIO: f64 = 64.0;
 
-/// The widest a page's tile is over its height (and the narrowest is one over it), however narrow the tile is. A tile
-/// measures its height from its shape, and the contract leaves a tile taller than `MAX_EXTENT` empty and unnamed, so
-/// [`ratio_limit`] lowers this for a wide tile. A page more extreme than the limit (PDF allows 14400 x 3 pt, 4800:1)
+/// The widest a page's tile is over its height (and the narrowest is one over it), however small its picture is. A
+/// tile is `side / ratio + caption` tall, and the contract leaves a tile taller than `MAX_EXTENT` empty and unnamed, so
+/// [`ratio_limit`] lowers this for a large `side`. A page more extreme than the limit (PDF allows 14400 x 3 pt, 4800:1)
 /// gets a tile of the limit's shape: Organize's frame is then no thinner than this and no longer hugs the page's
 /// picture, which is fitted at the page's true shape.
 const MAX_TILE_RATIO: f64 = 128.0;
 
-/// The widest a tile may be (the card thumbnail plus the caption column, which a control's height bounds) is the card
-/// thumbnail plus this; the tile's height is at most its width times the ratio, which must stay within seven eighths
-/// of the contract's `MAX_EXTENT` (the caption and padding take the rest).
-const COLUMN_ALLOWANCE: f64 = 48.0;
+/// The share of `MAX_EXTENT` a tile's picture may take; the rest is for the caption and padding around it (the
+/// caption is a few lines of text, well under an eighth of 32768 pt).
+const PICTURE_SHARE: f64 = 0.875;
 
-/// The most a tile may be tall over wide for a theme whose card thumbnail is `card` points: [`MAX_TILE_RATIO`], or less
-/// where the tile's width (up to the theme's 512 pt card) would make it taller than seven eighths of `MAX_EXTENT`.
-fn ratio_limit(card: f32) -> f64 {
-    let width = (f64::from(card) + COLUMN_ALLOWANCE).max(1.0);
-    (f64::from(craft_ui::contract::MAX_EXTENT) * 0.875 / width).clamp(1.0, MAX_TILE_RATIO)
+/// The most a tile may be tall over wide when its picture is `side` points wide (the card thumbnail, times the zoom
+/// where the grid draws its cards at it): [`MAX_TILE_RATIO`], or less where `side / ratio` would pass
+/// [`PICTURE_SHARE`] of `MAX_EXTENT`. The caption column sits beside the picture, so it does not add to the height.
+fn ratio_limit(side: f32) -> f64 {
+    (f64::from(craft_ui::contract::MAX_EXTENT) * PICTURE_SHARE / f64::from(side).max(1.0)).clamp(1.0, MAX_TILE_RATIO)
 }
 
 /// Page `at`'s true width over its height: the one shape the tile's frame and the placeholder are both drawn from, so
