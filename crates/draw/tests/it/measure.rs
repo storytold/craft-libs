@@ -50,8 +50,9 @@ fn apart_overlapping_diagonal_and_inside() {
 }
 
 /// A box beside the first on one axis, its span on the other within the first box's (photocraft#19835): only the gap
-/// is measured, through the shared span; the second box's first edge continues to the first box's far edge and its
-/// near edge back to the first box's first edge. A box whose span sticks out keeps its like-edge distances.
+/// is measured, through the shared span. Centred there, the second box's first edge continues to the first box's far
+/// edge and its near edge back to the first box's first edge; off-centre, both edges continue to the far edge as before.
+/// A touching box or one whose span sticks out keeps its like-edge distances.
 #[trial]
 fn one_axis_neighbour_measures_only_the_gap() {
     let run = |a: Rect, b: Rect| {
@@ -68,14 +69,18 @@ fn one_axis_neighbour_measures_only_the_gap() {
     let (m, e) = run(selected, Rect::new(650.0, 150.0, 700.0, 250.0));
     assert_eq!(m, vec![(p(675.0, 250.0), p(675.0, 400.0), "150".into())]);
     assert_eq!(e, vec![(p(650.0, 250.0), p(650.0, 520.0)), (p(650.0, 250.0), p(600.0, 250.0))]);
-    // The same layout turned: a box left of B, its y range inside B's.
-    let (m, e) = run(selected, Rect::new(450.0, 420.0, 500.0, 480.0));
-    assert_eq!(m, vec![(p(500.0, 450.0), p(600.0, 450.0), "100".into())]);
-    assert_eq!(e, vec![(p(500.0, 420.0), p(500.0, 400.0)), (p(500.0, 420.0), p(750.0, 420.0))]);
-    // Below B and sharing B's left edge: nothing to continue back to.
+    // The same layout turned: a box left of B, its y range inside B's and centred on it.
+    let (m, e) = run(selected, Rect::new(450.0, 430.0, 500.0, 490.0));
+    assert_eq!(m, vec![(p(500.0, 460.0), p(600.0, 460.0), "100".into())]);
+    assert_eq!(e, vec![(p(500.0, 430.0), p(500.0, 400.0)), (p(500.0, 430.0), p(750.0, 430.0))]);
+    // Below B, sharing B's left edge (off-centre): that edge has no distance, so only the right edge continues.
     let (m, e) = run(selected, Rect::new(600.0, 600.0, 700.0, 650.0));
     assert_eq!(m.len(), 1);
-    assert_eq!(e, vec![(p(600.0, 600.0), p(600.0, 400.0))]);
+    assert_eq!(e, vec![(p(700.0, 600.0), p(700.0, 400.0))]);
+    // Left of B's centre (not measured): one gap, both edges continued to B's far edge as before, nothing back.
+    let (m, e) = run(selected, Rect::new(610.0, 150.0, 660.0, 250.0));
+    assert_eq!(m, vec![(p(635.0, 250.0), p(635.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(610.0, 250.0), p(610.0, 520.0)), (p(660.0, 250.0), p(660.0, 520.0))]);
     // Touching B's top: no gap to measure, so the like-edge distances stay.
     let (m, _) = run(selected, Rect::new(650.0, 300.0, 700.0, 400.0));
     assert_eq!(m.len(), 2);

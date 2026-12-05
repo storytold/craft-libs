@@ -13,8 +13,8 @@ use craft_ui::canvas_controls::{Measure, SmartLine};
 /// the other axis, else through `a`'s centre; where it ends beside `b`, a dotted extension
 /// ([`SmartLine::dotted`]) continues `b`'s edge across the line to `a`'s far edge. A box `b` apart from `a` by a gap on one axis
 /// whose span on the other axis lies within `a`'s (a narrower layer above `a`) gets only the gap (touching boxes don't): no like-edge
-/// distances, `b`'s first edge continued to `a`'s far edge, and `b`'s near edge continued back to `a`'s first edge
-/// when that lies outside `b`. `label` formats a length in document units along an axis ([`Axis::X`]: a distance
+/// distances, its edges still continued to `a`'s far edge. Centred on `a` there, only `b`'s first edge is, and `b`'s
+/// near edge continues back to `a`'s first edge when that lies outside `b`. `label` formats a length in document units along an axis ([`Axis::X`]: a distance
 /// along x) in the app's ruler unit.
 ///
 /// ```
@@ -42,6 +42,9 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
     let within = |k: usize| a[k] <= b[k] && b[k + 2] <= a[k + 2];
     // `b` lies beside `a` on one axis only, its span on the other within `a`'s.
     let one_axis = (apart(1) && !apart(0) && within(0)) || (apart(0) && !apart(1) && within(1));
+    // Centred on `a` along the shared span: the measured layout, with its own extensions.
+    let shared = if apart(1) { 0 } else { 1 };
+    let centred = one_axis && (a[shared] + a[shared + 2] - b[shared] - b[shared + 2]).abs() < 1e-9;
     for horizontal in [true, false] {
         // Spans along the measured axis (`sa`, `sb`) and across it (`oa`, `ob`).
         let (k, o) = if horizontal { (0, 1) } else { (1, 0) };
@@ -61,9 +64,11 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
         let point = |s: f64, across: f64| if horizontal { Point::new(s, across) } else { Point::new(across, s) };
         let axis = if horizontal { Axis::X } else { Axis::Y };
         if one_axis && !apart(k) {
-            // No like-edge distances along the shared span: only `b`'s first edge, continued to `a`'s far edge.
+            // No like-edge distances along the shared span, only the extensions of `b`'s edges to `a`'s far edge:
+            // the first edge when `b` is centred on `a`, else both, as before.
             let (near, far) = if at < ob[0] { (ob[0], oa[0]) } else { (ob[1], oa[1]) };
-            lines.push(SmartLine::new(point(sb[0], near), point(sb[0], far)).dotted());
+            let edges = pairs.iter().filter(|(from, to, _)| to - from > 0.0).map(|(_, _, edge)| *edge).take(if centred { 1 } else { 2 });
+            lines.extend(edges.map(|edge| SmartLine::new(point(edge, near), point(edge, far)).dotted()));
             continue;
         }
         for (from, to, edge) in pairs {
@@ -76,8 +81,8 @@ pub fn box_distances(a: Rect, b: Rect, label: impl Fn(f64, Axis) -> String) -> (
                 let (near, far) = if at < ob[0] { (ob[0], oa[0]) } else { (ob[1], oa[1]) };
                 lines.push(SmartLine::new(point(edge, near), point(edge, far)).dotted());
             }
-            // The gap of a one-axis neighbour: its near edge continues back to `a`'s first edge.
-            if one_axis && oa[0] < ob[0] {
+            // The gap of a centred one-axis neighbour: its near edge continues back to `a`'s first edge.
+            if centred && oa[0] < ob[0] {
                 lines.push(SmartLine::new(point(edge, ob[0]), point(edge, oa[0])).dotted());
             }
         }
