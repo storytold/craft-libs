@@ -1518,9 +1518,12 @@ pub fn join(paths: &[PathData], tolerance: f64) -> PathData {
     PathData::new(closed)
 }
 
+/// Most cells [`split_into_grid`] makes: VectorCraft's engine allows 500 rows by 500 columns.
+pub const MAX_GRID_CELLS: usize = 500 * 500;
+
 /// Object → Path → Split Into Grid: `rows × cols` rectangles filling `rect` with a gutter between
 /// the rows and one between the columns (row-major, top-left first). No cells when they would have
-/// no size.
+/// no size, and none past [`MAX_GRID_CELLS`] cells.
 pub fn split_into_grid(rect: Rect, rows: usize, cols: usize, (row_gutter, col_gutter): (f64, f64)) -> Vec<PathData> {
     if rows == 0 || cols == 0 {
         return Vec::new();
@@ -1531,7 +1534,10 @@ pub fn split_into_grid(rect: Rect, rows: usize, cols: usize, (row_gutter, col_gu
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
         return Vec::new();
     }
-    let mut out = Vec::with_capacity(rows * cols);
+    let Some(cells) = rows.checked_mul(cols).filter(|&n| n <= MAX_GRID_CELLS) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(cells);
     for r in 0..rows {
         for c in 0..cols {
             let x = rect.x0 + c as f64 * (w + col_gutter);

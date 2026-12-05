@@ -898,7 +898,8 @@ fn snap_points(raw: &BezPath, tol: f64) -> (BezPath, bool) {
     // Each contour's pieces, each with the segment it was and the indices of the two points it runs
     // between.
     let mut contours: Vec<Vec<(PathSeg, PathSeg, [usize; 2])>> = Vec::new();
-    for (range, closed) in craft_geom::bez::subpaths(raw) {
+    let raw = craft_geom::bez::explicit_moves(raw);
+    for (range, closed) in craft_geom::bez::subpaths(&raw) {
         let Some(els) = raw.elements().get(range) else { continue };
         let mut pieces = Vec::new();
         for s in craft_geom::bez::segments(els) {
@@ -1211,7 +1212,7 @@ fn mid_point(c: &[Seg]) -> Point {
     let mut acc = 0.0;
     for (s, l) in c.iter().zip(&lens) {
         if acc + l >= total / 2.0 && *l > 0.0 {
-            let t = kurbo::ParamCurveArclen::inv_arclen(&s.c, total / 2.0 - acc, 1e-6);
+            let t = crate::addons::pathtools::inv_arclen(&s.c, total / 2.0 - acc, *l);
             return s.c.eval(t);
         }
         acc += l;

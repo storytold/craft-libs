@@ -567,7 +567,8 @@ fn interior_point_within(path: &PathData, tolerance: f64) -> Option<Point> {
     let bp = path.to_bezpath();
     let mut edges: Vec<(Point, Point)> = vec![];
     let (mut first, mut last) = (Point::ZERO, Point::ZERO);
-    kurbo::flatten(bp.iter(), tolerance, |el| match el {
+    // The kernel's flatten caps each curve's pieces: kurbo's sizes a buffer from far-out handles.
+    craft_geom::flatten(bp.iter(), tolerance, |el| match el {
         kurbo::PathEl::MoveTo(p) => {
             if last != first {
                 edges.push((last, first));

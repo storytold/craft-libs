@@ -103,7 +103,7 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
                         } else if d >= l {
                             1.0
                         } else {
-                            c.inv_arclen(d, ACCURACY)
+                            super::inv_arclen(c, d, l)
                         }
                     };
                     piece.push(c.subsegment(at(t0)..at(t1)));

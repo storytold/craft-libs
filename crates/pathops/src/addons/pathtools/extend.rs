@@ -125,7 +125,7 @@ fn trim_end(sp: &SubPath, cut: f64) -> Option<SubPath> {
             }
             continue;
         }
-        let part = c.subsegment(0.0..c.inv_arclen(len - left, ACCURACY));
+        let part = c.subsegment(0.0..super::inv_arclen(&c, len - left, len));
         let k = s.anchors.len();
         if let Some(a) = s.anchors.get_mut(k - 2).filter(|_| !line) {
             a.h_out = part.p1;

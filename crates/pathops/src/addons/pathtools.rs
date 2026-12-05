@@ -64,6 +64,14 @@ const ACCURACY: f64 = 1e-6;
 /// Shorter than this (pt) is no handle and no distance.
 const TINY: f64 = 1e-9;
 
+/// The parameter at distance `s` along `c`, whose length is `len`. kurbo makes the solver's
+/// accuracy relative to the length, and on a curve longer than about 1.8e10 an absolute
+/// [`ACCURACY`] is narrower than two adjacent floats, so the solver would never end: a long curve
+/// is solved to the same relative precision instead, as `craft_geom::arc::ArcPath::at` does.
+pub(crate) fn inv_arclen(c: &CubicBez, s: f64, len: f64) -> f64 {
+    c.inv_arclen(s, ACCURACY.max(len * 1e-9))
+}
+
 fn unit(v: Vec2) -> Option<Vec2> {
     let l = v.hypot();
     (l > TINY && l.is_finite()).then(|| v / l)
@@ -175,7 +183,7 @@ pub fn add_points(sp: &SubPath, segments: Option<&BTreeSet<usize>>, count: usize
         if !(len > TINY && len.is_finite()) {
             continue;
         }
-        hits.extend((1..=count).map(|k| (seg, c.inv_arclen(len * k as f64 / (count + 1) as f64, ACCURACY))));
+        hits.extend((1..=count).map(|k| (seg, inv_arclen(&c, len * k as f64 / (count + 1) as f64, len))));
     }
     insert_at(sp, &hits)
 }
@@ -219,7 +227,7 @@ pub fn add_anchors(sp: &SubPath, which: SegmentKind, spacing: AnchorSpacing, cap
         };
         let count = count.min(cap);
         room = room.checked_sub(count)?;
-        hits.extend((1..=count).map(|k| (seg, c.inv_arclen(step * k as f64, ACCURACY))));
+        hits.extend((1..=count).map(|k| (seg, inv_arclen(&c, step * k as f64, len))));
     }
     Some(insert_at(sp, &hits).0)
 }

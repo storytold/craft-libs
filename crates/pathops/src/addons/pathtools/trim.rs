@@ -90,11 +90,12 @@ pub fn span_at(sp: &SubPath, stretches: &[Span], seg: usize, t: f64) -> Option<u
 }
 
 /// The stretch `(from, to)` of `sp` as an open subpath of its own: the anchors it runs through keep
-/// their kind and handles, and its ends are corners. Empty when the stretch has no length.
+/// their kind and handles, and its ends are corners. Empty when the stretch has no length, or starts
+/// past twice the segment count (a closed subpath's stretch can run past its end once).
 pub fn slice(sp: &SubPath, (from, to): Span) -> SubPath {
     let n = sp.segment_count();
     let mut anchors: Vec<Anchor> = vec![];
-    if n == 0 || !(from.is_finite() && to.is_finite()) || from < 0.0 || to <= from {
+    if n == 0 || !(from.is_finite() && to.is_finite()) || from < 0.0 || to <= from || from >= 2.0 * n as f64 {
         return SubPath::new(anchors, false);
     }
     let to = to.min(from + n as f64);

@@ -903,8 +903,9 @@ pub fn drawn_curve_bounds(path: &BezPath, dots: bool) -> Option<Rect> {
     if !dots {
         return bbox;
     }
+    let path = crate::bez::explicit_moves(path);
     let els = path.elements();
-    for (r, closed) in crate::bez::subpaths(path) {
+    for (r, closed) in crate::bez::subpaths(&path) {
         if closed
             && kurbo::segments(els[r.clone()].iter().copied()).next().is_none()
             && let Some(p) = els[r.start].end_point()

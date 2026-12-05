@@ -315,7 +315,7 @@ fn cut(chain: &[CubicBez], mut at: Vec<f64>) -> Vec<CubicBez> {
         while let Some(along) = next.peek().map(|f| f * total - run).filter(|d| *d < len - AT_END) {
             next.next();
             if along > AT_END {
-                ts.push(c.inv_arclen(along, ACCURACY));
+                ts.push(super::inv_arclen(c, along, len));
             }
         }
         ts.push(1.0);
