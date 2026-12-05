@@ -26,3 +26,4 @@ pub(crate) mod properties;
 pub(crate) mod save_for_web;
 pub(crate) mod section_list;
 pub(crate) mod size_model;
+pub(crate) mod text_edit_menu;

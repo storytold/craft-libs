@@ -133,20 +133,25 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
 }
 
 /// `keys`, the text part's, with the edits its widget `widget` cannot run now inactive: with no selection Cut, Copy
-/// and Delete, and Undo and Redo while the widget has no step for them, so their keys and menu picks still reach the
-/// part and the edit menu shows them disabled. Cut, Copy and Delete then do nothing and never reach the app; an Undo
-/// or Redo with no step goes on to the app command (`commands::fall_through`), which the board resolves it to. The
-/// board reads the keys the stop registered, which reads them after the part applied the pass's edits, so a Select All
-/// of the pass makes Copy active. The selection is the one the part acts on: `held`, the one it kept while its edit
-/// menu or a menu bar has the focus (egui collapses the selection of a widget without focus), else its widget's.
+/// and Delete, with all the text selected already Select All, and Undo and Redo while the widget has no step for them,
+/// so their keys and menu picks still reach the part and the edit menu shows them disabled. Cut, Copy, Delete and
+/// Select All then do nothing and never reach the app; an Undo or Redo with no step goes on to the app command
+/// (`commands::fall_through`), which the board resolves it to. The board reads the keys the stop registered, which
+/// reads them after the part applied the pass's edits, so a Select All of the pass makes Copy active. The selection is
+/// the one the part acts on: `held`, the one it kept while its edit menu or a menu bar has the focus (egui collapses
+/// the selection of a widget without focus), else its widget's.
 /// `text` is the part's current text, which the widget's undo steps are judged against.
 pub(crate) fn with_idle(ctx: &Context, widget: Id, held: Option<(usize, usize)>, text: &str, keys: KeyUse) -> KeyUse {
-    let selected = held.or_else(|| selection(ctx, widget)).is_some_and(|(caret, anchor)| caret != anchor);
+    let range = held.or_else(|| selection(ctx, widget));
+    let selected = range.is_some_and(|(caret, anchor)| caret != anchor);
+    let all = (0, text.chars().count());
+    let all_selected = range.is_some_and(|(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == all);
     let (undo, redo) = text_edit::history(ctx, widget, text);
     let idle = [
         (EditCommand::Cut, !selected),
         (EditCommand::Copy, !selected),
         (EditCommand::Delete, !selected),
+        (EditCommand::SelectAll, all_selected),
         (EditCommand::Undo, !undo),
         (EditCommand::Redo, !redo),
     ]
