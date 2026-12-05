@@ -351,7 +351,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     windows::show_popup(ctx, &open, |ui| {
         let at = unplaced.at.to_vec2();
         overlay::note_parent_space(ui.ctx(), layer.id, egui::emath::TSTransform::from_translation(-at) * to_parent);
-        shown = Some(show_in_popup(ui, layer, &unplaced, min_width, scope, adopted, &mut memory, &mut *body));
+        shown = Some(show_in_popup(ui, layer, &unplaced, PopupFacts { min_width, scope, adopted }, &mut memory, &mut *body));
     });
     let (size, dismissed) = shown.unwrap_or((measured.unwrap_or_default(), None));
     let placed = if known.is_some() { unplaced } else { placement(ctx, layer, covers, Some(size), bounds, anchor) };
@@ -381,20 +381,26 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     LayerOut { dismissed }
 }
 
+/// What [`host_in_popup`] settled before the popup window's pass and hands to [`show_in_popup`]: the least width of the
+/// layer, its focus scope, and `adopted`, the layer a host's dialog was opened from, whose scope the layer's scope sits in.
+struct PopupFacts {
+    min_width: f32,
+    scope: Option<FocusPolicy>,
+    adopted: Option<Id>,
+}
+
 /// The popup window's pass of [`host_in_popup`]: the layer at the window's origin, offered the room `placed` leaves,
 /// its entry in the popup's stack and the dismissal the popup's own input decides. Returns the size the layer took
-/// and that dismissal. `adopted` is the layer a host's dialog was opened from, whose scope the layer's scope sits in.
-#[allow(clippy::too_many_arguments, reason = "the adopted parent beside the placement, scope and memory `host_in_popup` hands over")]
+/// and that dismissal.
 fn show_in_popup(
     ui: &mut Ui,
     layer: &Layer<'_>,
     placed: &super::placement::Placed,
-    min_width: f32,
-    scope: Option<FocusPolicy>,
-    adopted: Option<Id>,
+    facts: PopupFacts,
     memory: &mut LayerMemory,
     body: &mut dyn FnMut(&mut Ui),
 ) -> (Vec2, Option<CloseReason>) {
+    let PopupFacts { min_width, scope, adopted } = facts;
     let ctx = ui.ctx().clone();
     let overlay = layer.overlay;
     let window = ctx.content_rect();
