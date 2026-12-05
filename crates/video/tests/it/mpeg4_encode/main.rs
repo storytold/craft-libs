@@ -106,17 +106,31 @@ struct Encoded {
     src: Vec<Vec<u8>>,
 }
 
-/// Encode `n` frames, keeping the encoder's reconstruction of each.
+/// Encode `n` frames, keeping the encoder's reconstruction of each in display order.
 fn encode(cfg: EncoderConfig, n: usize) -> Encoded {
     let (w, h) = (cfg.width as usize, cfg.height as usize);
+    let b_frames = cfg.b_frames;
     let mut enc = Encoder::new(cfg).expect("encoder");
     let (mut packets, mut recon, mut src) = (Vec::new(), Vec::new(), Vec::new());
     for t in 0..n {
         let pic = synth(w, h, t);
-        packets.push(enc.encode(&pic.frame()).expect("encode"));
-        let r = enc.reconstruction().expect("reconstruction");
-        recon.push([r.y, r.u, r.v].concat());
+        if b_frames == 0 {
+            packets.push(enc.encode(&pic.frame()).expect("encode"));
+            let r = enc.reconstruction().expect("reconstruction");
+            recon.push([r.y, r.u, r.v].concat());
+        } else {
+            packets.extend(enc.encode_packets(&pic.frame()).expect("encode_packets"));
+            for r in enc.reconstructions() {
+                recon.push([r.y.clone(), r.u.clone(), r.v.clone()].concat());
+            }
+        }
         src.push(planes(&pic));
+    }
+    if b_frames > 0 {
+        packets.extend(enc.flush());
+        for r in enc.reconstructions() {
+            recon.push([r.y.clone(), r.u.clone(), r.v.clone()].concat());
+        }
     }
     Encoded { enc, packets, recon, src }
 }
@@ -250,11 +264,41 @@ fn keyframes_follow_keyint_and_requests() {
 }
 
 #[test]
+fn b_frame_gop_closes_before_the_next_keyframe() {
+    let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+    cfg.keyint = 3;
+    cfg.b_frames = 1;
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    let frames: Vec<_> = (0..5).map(|t| synth(32, 32, t)).collect();
+    let mut packets = Vec::new();
+    for frame in &frames {
+        packets.extend(enc.encode_packets(&frame.frame()).expect("encode"));
+    }
+    packets.extend(enc.flush());
+
+    assert_eq!(packets.iter().map(|p| (p.pts, p.keyframe)).collect::<Vec<_>>(), [(0, true), (2, false), (1, false), (3, true), (4, false)]);
+
+    let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+    cfg.keyint = 1;
+    cfg.b_frames = 1;
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    for (pts, frame) in frames.iter().enumerate() {
+        let packets = enc.encode_packets(&frame.frame()).expect("encode");
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].keyframe);
+        assert_eq!(packets[0].pts, pts as i64);
+    }
+    assert!(enc.flush().is_empty());
+}
+
+#[test]
 fn bad_configurations_and_frames_are_errors() {
     let new = |w, h| Encoder::new(EncoderConfig::new(w, h, 25, 1)).err();
     assert_eq!(new(0, 16), Some(Error::InvalidDimensions(0, 16)));
     assert_eq!(new(17, 16), Some(Error::InvalidDimensions(17, 16)));
     assert_eq!(new(8192, 16), Some(Error::InvalidDimensions(8192, 16)));
+    assert_eq!(new(976, 960), Some(Error::InvalidDimensions(976, 960)));
+    assert!(Encoder::new(EncoderConfig::new(960, 960, 25, 1)).is_ok());
     assert!(matches!(Encoder::new(EncoderConfig::new(16, 16, 0, 1)), Err(Error::InvalidFrameRate(0, 1))));
     assert!(matches!(Encoder::new(EncoderConfig::new(16, 16, 70000, 1)), Err(Error::InvalidFrameRate(..))));
     assert!(Encoder::new(EncoderConfig::new(16, 16, 140000, 2)).is_err());
@@ -323,6 +367,55 @@ fn extreme_content_at_the_finest_quantiser() {
     }
 }
 
+#[test]
+fn ac_prediction_uses_reconstructed_coefficients_after_clipping() {
+    let Some(ff) = ffmpeg() else { return };
+    let (w, h) = (16usize, 32usize);
+    let mut cfg = EncoderConfig::new(w as u32, h as u32, 25, 1);
+    cfg.rate = RateControl::Quant(1);
+    cfg.ac_prediction = true;
+    cfg.mpeg_quant = true;
+    let mut intra_matrix = [255u8; 64];
+    intra_matrix[0] = 8;
+    intra_matrix[1] = 1;
+    cfg.intra_matrix = Some(intra_matrix);
+
+    let mut y = vec![128u8; w * h];
+    for by in 0..4 {
+        for bx in 0..2 {
+            let mean = match (bx, by) {
+                (1, 1..=3) => 64i32,
+                _ => 192,
+            };
+            let vertical = 0.0;
+            let horizontal = if (bx, by) == (1, 2) { -3.0 } else { 63.0 };
+            for yy in 0..8 {
+                for xx in 0..8 {
+                    let wave_y = (((2 * yy + 1) as f64) * std::f64::consts::PI / 16.0).cos();
+                    let wave_x = (((2 * xx + 1) as f64) * std::f64::consts::PI / 16.0).cos();
+                    let sample = (f64::from(mean) + vertical * wave_y + horizontal * wave_x).round() as u8;
+                    y[(by * 8 + yy) * w + bx * 8 + xx] = sample;
+                }
+            }
+        }
+    }
+    let c = vec![128u8; w * h / 4];
+    let frame = YuvFrame { y: &y, u: &c, v: &c, y_stride: w, uv_stride: w / 2 };
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    let packet = enc.encode(&frame).expect("encode");
+    let recon = enc.reconstruction().expect("reconstruction");
+    let want = [recon.y, recon.u, recon.v].concat();
+    let path = out_dir("clipped_ac_predictor").join("stream.m4v");
+    write_stream(&path, &[packet]);
+    let (diag, decoded) = ffmpeg_decode(&ff, &path);
+
+    assert!(diag.trim().is_empty(), "{diag}");
+    let consumer: Vec<_> = (24..32).flat_map(|y| (y * w + 8)..(y * w + 16)).collect();
+    let consumer_want: Vec<_> = consumer.iter().map(|&i| want[i]).collect();
+    let consumer_decoded: Vec<_> = consumer.iter().map(|&i| decoded[i]).collect();
+    assert!(psnr(&consumer_want, &consumer_decoded) >= 70.0, "clipped AC prediction drifted from the reconstruction");
+}
+
 /// The encoder's packets in an AVI (the track description through `VideoSpec::for_codec`) decode
 /// in ffmpeg to exactly what the raw stream decodes to. Tagged `XVID` they would not: ffmpeg then
 /// decodes with Xvid's IDCT.
@@ -355,4 +448,123 @@ fn packets_play_from_an_avi_file() {
     assert!(out.status.success() && diag.trim().is_empty(), "{diag}");
     assert_eq!(out.stdout.len(), 160 * 96 * 3 / 2 * 30);
     assert!(out.stdout == want, "the AVI decodes differently from the raw stream");
+}
+
+#[test]
+fn ffmpeg_decodes_ac_prediction_and_four_mv() {
+    let mut cfg = EncoderConfig::new(176, 144, 25, 1);
+    cfg.rate = RateControl::Quant(3);
+    cfg.keyint = 10;
+    cfg.ac_prediction = true;
+    cfg.four_mv = true;
+    check_against_ffmpeg("ac_pred_4mv", cfg, 24, 34.0);
+}
+
+#[test]
+fn ffmpeg_decodes_mpeg_quant_default_and_custom_matrices() {
+    let mut cfg = EncoderConfig::new(160, 120, 25, 1);
+    cfg.rate = RateControl::Quant(3);
+    cfg.keyint = 8;
+    cfg.mpeg_quant = true;
+    check_against_ffmpeg("mpeg_quant_default", cfg.clone(), 20, 33.0);
+
+    let mut intra = [16u8; 64];
+    intra[0] = 8;
+    for (i, slot) in intra.iter_mut().enumerate().skip(1) {
+        *slot = (12 + (i as u8 % 20)).max(1);
+    }
+    let non_intra: [u8; 64] = std::array::from_fn(|i| 16 + (i as u8 % 16));
+    cfg.intra_matrix = Some(intra);
+    cfg.non_intra_matrix = Some(non_intra);
+    check_against_ffmpeg("mpeg_quant_custom", cfg, 20, 33.0);
+}
+
+#[test]
+fn ffmpeg_decodes_quarter_sample_and_video_packets() {
+    let mut cfg = EncoderConfig::new(176, 144, 25, 1);
+    cfg.rate = RateControl::Quant(3);
+    cfg.keyint = 10;
+    cfg.quarter_sample = true;
+    cfg.four_mv = true;
+    cfg.ac_prediction = true;
+    cfg.slice_mbs = Some(15);
+    check_against_ffmpeg("qpel_slices", cfg, 20, 34.0);
+}
+
+#[test]
+fn ffmpeg_decodes_b_frames_and_packed_b_frames() {
+    // In-tree ASP roundtrip coverage depends on the MPEG-4 decoder work tracked by #3192/#3188.
+    let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    cfg.rate = RateControl::Quant(3);
+    cfg.keyint = 12;
+    cfg.b_frames = 2;
+    cfg.ac_prediction = true;
+    cfg.four_mv = true;
+    cfg.mpeg_quant = true;
+    cfg.quarter_sample = true;
+    cfg.slice_mbs = Some(14);
+    check_against_ffmpeg("asp_b_frames", cfg.clone(), 19, 32.0);
+
+    cfg.b_frames = 1;
+    let Encoded { packets: unpacked_pkts, recon: unpacked_recon, .. } = encode(cfg.clone(), 19);
+    assert!(unpacked_pkts.iter().all(|p| p.quant == 3), "fixed quantiser applies to B-VOPs too");
+    cfg.packed_b_frames = true;
+    let Encoded { packets: packed_pkts, recon: packed_recon, .. } = encode(cfg, 19);
+    assert_eq!(packed_pkts.len(), 19, "packed B-frames with b_frames=1 produce one packet per input frame");
+    assert_eq!(unpacked_pkts.len(), 19);
+    assert_eq!(packed_recon.len(), unpacked_recon.len());
+    for (a, b) in packed_recon.iter().zip(&unpacked_recon) {
+        assert_eq!(a, b, "packed and unpacked reconstructions are identical");
+    }
+    // In a packed group (e.g. frames 1 and 2), packet[1] carries the P-VOP and B-VOP back to back,
+    // and packet[2] is the non-coded N-VOP placeholder (`00 00 01 B6`).
+    let vop_starts = packed_pkts[1].data.windows(4).filter(|w| *w == [0, 0, 1, 0xB6]).count();
+    assert_eq!(vop_starts, 2, "packed packet carries P-VOP + B-VOP");
+    assert!(packed_pkts[2].data.starts_with(&[0, 0, 1, 0xB6]));
+    assert!(packed_pkts[2].data.len() <= 8, "N-VOP placeholder is compact");
+
+    let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    cfg.rate = RateControl::Quant(3);
+    cfg.keyint = 12;
+    cfg.b_frames = 2;
+    cfg.packed_b_frames = true;
+    check_against_ffmpeg("asp_packed_two_b_frames", cfg, 20, 32.0);
+}
+
+#[test]
+fn asp_config_validation() {
+    let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+    cfg.b_frames = 9;
+    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
+    cfg.b_frames = 0;
+    cfg.slice_mbs = Some(0);
+    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
+    cfg.slice_mbs = None;
+    cfg.intra_matrix = Some([16u8; 64]); // DC entry != 8
+    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
+    let mut bad_mat = [16u8; 64];
+    bad_mat[0] = 8;
+    bad_mat[10] = 0;
+    cfg.intra_matrix = Some(bad_mat);
+    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
+
+    cfg.b_frames = 1;
+    cfg.intra_matrix = None;
+    cfg.width = 736;
+    cfg.height = 576;
+    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidDimensions(..))));
+    cfg.width = 720;
+    assert!(Encoder::new(cfg).is_ok());
+}
+
+#[test]
+fn packed_bitrate_groups_keep_the_same_rate_control_as_unpackaged_groups() {
+    let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    cfg.rate = RateControl::Bitrate { kbps: 500 };
+    cfg.keyint = 30;
+    cfg.b_frames = 2;
+    let Encoded { recon: unpacked, .. } = encode(cfg.clone(), 20);
+    cfg.packed_b_frames = true;
+    let Encoded { recon: packed, .. } = encode(cfg, 20);
+    assert_eq!(packed, unpacked, "packing must not change coded-picture rate accounting");
 }
