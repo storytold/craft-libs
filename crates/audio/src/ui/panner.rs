@@ -73,7 +73,7 @@ impl<'a> SurroundPanner<'a> {
                     let ink = style.ink(Ink::Muted);
                     for (x, y) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
                         let at = pos2(egui::lerp(plot.x_range(), x), egui::lerp(plot.y_range(), y));
-                        painter.with_draw(|draw| draw.fill(&PaintShape::Circle(at, radius), ink.clone()));
+                        painter.with_draw(|draw| draw.fill(&PaintShape::Circle(at, radius), ink));
                     }
                 });
             if let Some(key) = &self.key {
