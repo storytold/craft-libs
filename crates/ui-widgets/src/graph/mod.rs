@@ -21,7 +21,7 @@ pub use node::{Node, NodeOutput, NodeStyle};
 
 use crate::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, NoValue, Outcome, PaintUi,
-    PartsCx, Pointer as _, Role, RowState, SelectMode, Sizing, Styled as _,
+    PartsCx, Pointer as _, Remember as _, Role, RowState, SelectMode, Sizing,
 };
 use crate::primitives::{DataWidth, PaintShape, StrokeWidth};
 use crate::runtime::focus::{KeepKeys, KeyUse};
@@ -92,6 +92,34 @@ fn edit_selection<T: Value + Clone + Default + PartialEq, C: Component>(mut bind
     if after != before {
         let label = cx.label_arc();
         let _ = bind.write(cx, &EditEvent::set(Mixed::Same(before), after, label, None));
+    }
+}
+
+/// The one value `bind` holds, read through `cx` so a kept binding reads what its memory holds; `None` without a
+/// binding, for a mixed value, and for a kept binding that holds nothing yet.
+fn read_held<T: Value + Clone, C: Component>(bind: Option<&mut Bind<'_, T>>, cx: &mut Cx<'_, C>) -> Option<T> {
+    match bind?.reborrow().read(cx) {
+        Some(Mixed::Same(held)) => Some(held),
+        _ => None,
+    }
+}
+
+/// The selections the graph's bindings hold this pass. `update` reads them, kept bindings included, and leaves a copy
+/// in the graph's shown slot, where `parts`, which runs before `update` and cannot read a kept binding, finds them.
+/// The node selection is not among them: the collection reads and writes it only where the caller holds it.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    wires: Option<Selection<u64>>,
+    annotation: Option<AnnotationKey>,
+}
+
+/// The one value `bind` holds when the caller holds it, else `kept`: what `update` last read from a kept binding.
+/// `None` without a binding and for a mixed value.
+fn shown<T: Value + Clone>(bind: Option<&mut Bind<'_, T>>, kept: Option<T>) -> Option<T> {
+    match bind?.reborrow().get() {
+        Some(Mixed::Same(held)) => Some(held),
+        Some(Mixed::Mixed) => None,
+        None => kept,
     }
 }
 
@@ -178,6 +206,8 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     annotation_events: Vec<AnnotationEvent>,
     /// Where the annotations' parts lie this pass, as `parts` declared them.
     annotation_rects: Vec<AnnotationRect>,
+    /// The selections the bindings hold, as `parts` and then `update` read them this pass.
+    held: Held,
 }
 
 /// What a `NodeGraph` reports: each family's events, in order.
@@ -277,6 +307,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             wire_events: Vec::new(),
             annotation_events: Vec::new(),
             annotation_rects: Vec::new(),
+            held: Held::default(),
         }
     }
 
@@ -331,7 +362,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
     /// secondary press selects an unselected wire alone and keeps a selected one's selection. The nodes are cleared
     /// unless Shift or Cmd is held or the secondary press keeps the selection.
     fn press_wire(&mut self, cx: &mut Cx<'_, Self>, id: u64, mods: Mods, secondary: bool) {
-        let held = self.wire_selection.as_ref().and_then(Bind::value).is_some_and(|wires| wires.contains(&id));
+        let held = read_held(self.wire_selection.as_mut(), cx).is_some_and(|wires| wires.contains(&id));
         let (adds, toggles) = (!secondary && mods.shift, !secondary && mods.cmd);
         if let Some(bind) = self.wire_selection.as_mut() {
             edit_selection(bind.reborrow(), cx, |wires: &mut Selection<u64>| {
@@ -386,6 +417,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
     /// on look.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let origin = rect.min;
+        let kept = cx.recall::<Held>();
+        self.held = Held {
+            wires: shown(self.wire_selection.as_mut(), kept.wires),
+            annotation: shown(self.annotation_selection.as_mut(), Some(kept.annotation)).flatten(),
+        };
         let shown = self.layers().parts(origin, cx);
         self.annotation_rects = shown
             .into_iter()
@@ -395,7 +431,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
                 screen: Rect::from_two_pos(self.to_layer(origin, body.min), self.to_layer(origin, body.max)),
             })
             .collect();
-        let selected = self.wire_selection.as_ref().and_then(Bind::value);
+        let selected = self.held.wires.as_ref();
         for wire in self.wires {
             let Some(points) = self.wire_curve(rect.min, wire) else { continue };
             let flags = if selected.is_some_and(|wires| wires.contains(&wire.id)) { Flags::SELECTED } else { Flags::empty() };
@@ -448,6 +484,9 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         }
         let layers = self.layers();
         self.annotation_events = layers.update(self.zoom, origin, cx, self.annotation_selection.as_mut(), self.selection.as_mut());
+        self.held =
+            Held { wires: read_held(self.wire_selection.as_mut(), cx), annotation: read_held(self.annotation_selection.as_mut(), cx).flatten() };
+        *cx.memory::<Held>() = self.held.clone();
     }
 
     /// The loose wire from the port a drag started on to the pointer, in the graph's layer. Its free end enters by the
@@ -512,7 +551,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     fn paint_body_under(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         self.layers().paint_under(cx.rect.min, ui, cx);
         let detached = cx.dragging::<WireDrag>().and_then(|(drag, _)| drag.detached);
-        let selected = self.wire_selection.as_ref().and_then(Bind::value);
+        let selected = self.held.wires.as_ref();
         let nodes = self.selection.as_ref().and_then(Bind::value);
         let draw = ui.draw();
         for wire in self.wires.iter().filter(|wire| Some(wire.id) != detached) {
@@ -521,7 +560,10 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
             let hovered = cx.part(WIRE.at(wire.id)).hovered;
             let hot = !picked && !hovered && nodes.is_some_and(|nodes| nodes.contains(&wire.from.node) || nodes.contains(&wire.to.node));
             let width = draw.width(if picked || hovered { StrokeWidth::Thick } else { StrokeWidth::Medium });
-            let color = if hot { cx.style.hot } else { cx.resolve_part(WIRE.at(wire.id), &cx.style.wire) };
+            // `parts` declared the wire's flags before `update` changed the selection, so the look reads it as it is now.
+            let mut state = cx.part_state(WIRE.at(wire.id));
+            state.flags.set(Flags::SELECTED, picked);
+            let color = if hot { cx.style.hot } else { state.resolve(&cx.style.wire) };
             // The zoom scales the stroke with the nodes; zoomed out, a wire still keeps one device pixel.
             let width = width.max(draw.width(StrokeWidth::Hairline) / self.zoom.scale.max(f32::EPSILON));
             draw.stroke(&PaintShape::Path(points), DataWidth::points(width), color);

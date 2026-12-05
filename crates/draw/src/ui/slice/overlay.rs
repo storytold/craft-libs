@@ -4,6 +4,7 @@
 
 use super::{Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, cancel_reason, handle_point, snapped_move, whole};
 use crate::geometry::slice::{HANDLES, resized_rect};
+use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
     Axis, CursorIcon, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving,
@@ -16,7 +17,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{Dashes, PaintShape, StrokeWidth, TextRun, dashed};
+use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, TextRun, dashed};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
@@ -30,6 +31,75 @@ const HANDLE: PartKey = PartKey::new("handle");
 
 /// A layer slice's mark after its number, as a share of the number's height.
 const LAYER_MARK: f32 = 0.45;
+
+/// Dash only the visible part of each edge. Keep axis-aligned dots on fixed screen pixels,
+/// and preserve the perimeter phase on rotated outlines when they are partly clipped.
+fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: f32, color: DataColor) {
+    if !clip.is_positive() {
+        return;
+    }
+    let pixels_per_point = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
+    let pixel = pixels_per_point.recip();
+    let clip = clip.expand(pixel);
+    let point = |p: Pos2| Point::new(f64::from(p.x), f64::from(p.y));
+    let clip = DocRect::from_points(point(clip.min), point(clip.max));
+    let screen = |p: Point| Pos2::new(p.x as f32, p.y as f32);
+    let period = f64::from(pixel) * 2.0;
+    let ppp = f64::from(pixels_per_point);
+    let edges = || quad.iter().copied().zip(quad.iter().copied().cycle().skip(1));
+    let axis_aligned = edges().all(|(a, b)| a.x == b.x || a.y == b.y);
+    let mut traversed = 0.0;
+    for (a, b) in edges() {
+        let (a, b) = (point(a), point(b));
+        let level = a.y == b.y;
+        let along = |p: Point| if level { p.x } else { p.y };
+        let at = |p| (along(p) * ppp).round() as i64;
+        if let Some((start, end)) = clip_segment(a, b, clip) {
+            if a.x == b.x || level {
+                // An antialiased one-pixel line segment can vanish at its ends. Solid quads
+                // placed on device-pixel boundaries keep both the color and the gap exact.
+                let across = if level { a.y } else { a.x };
+                let across = (across * ppp).floor() as f32 * pixel;
+                let (start, end) = (at(start), at(end));
+                let (lo, hi) = (start.min(end), start.max(end));
+                let reversed = if along(a) > along(b) { 1 } else { 0 };
+                let phase = if axis_aligned {
+                    // A corner can snap to the next pixel while the adjacent edge stays put.
+                    // Anchor each edge along its own screen axis so its dots do not shift.
+                    i64::from(!level)
+                } else {
+                    at(a) - reversed - (traversed * ppp).round() as i64
+                };
+                let first = lo + (phase - lo).rem_euclid(2);
+                let dots = (first..hi)
+                    .step_by(2)
+                    .map(|i| {
+                        let along = i as f32 * pixel;
+                        let min = if level { Pos2::new(along, across) } else { Pos2::new(across, along) };
+                        let rect = Rect::from_min_size(min, Vec2::splat(pixel));
+                        vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()]
+                    })
+                    .collect::<Vec<_>>();
+                draw.data_fill_tiled(&dots, color);
+            } else {
+                let phase = (traversed + a.distance(start)).rem_euclid(period);
+                let dash = f64::from(pixel);
+                if phase > 0.0 && phase < dash && start != end {
+                    // The clip starts inside a dash. Paint its visible remainder up to the next gap.
+                    let fraction = ((dash - phase) / start.distance(end)).min(1.0);
+                    let fragment = start.lerp(end, fraction);
+                    draw.dashed(&[screen(start), screen(fragment)], Dashes::even(pixel), StrokeWidth::Hairline, color);
+                }
+                // The dash API takes the distance to the next start, measured from the clipped point.
+                let offset = (-phase).rem_euclid(period) as f32;
+                draw.dashed(&[screen(start), screen(end)], Dashes::even(pixel).phase(offset), StrokeWidth::Hairline, color);
+            }
+        }
+        if !axis_aligned {
+            traversed += a.distance(b);
+        }
+    }
+}
 
 /// The style of the slice overlay.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -124,6 +194,12 @@ pub struct SliceOverlay<'a> {
     /// The slice colour preference (Guides, Grid & Slices); the theme's when not set.
     #[prop]
     color: Option<Srgba>,
+    /// Stored user outlines alternate one device pixel on and off.
+    #[prop]
+    dotted_user_lines: bool,
+    /// The selected user slice's frame colour. Its badge still uses the theme.
+    #[prop]
+    selected_user_color: Option<Srgba>,
     /// Show Slice Numbers.
     #[prop]
     numbers: bool,
@@ -152,6 +228,8 @@ impl<'a> SliceOverlay<'a> {
             selected: None,
             pick: false,
             color: None,
+            dotted_user_lines: false,
+            selected_user_color: None,
             numbers: true,
             hide_auto: false,
             locked: false,
@@ -429,11 +507,20 @@ impl Component for SliceOverlay<'_> {
                             }
                         }
                     });
+                } else if item.origin == SliceOrigin::User && self.dotted_user_lines {
+                    dotted_outline(&draw, &quad, cx.rect.intersect(view.rect), space.pixels_per_point, line);
                 } else {
                     draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, line);
                 }
                 if selected {
-                    draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Medium, style.selected);
+                    let frame = PaintShape::Polygon(quad.clone());
+                    if item.origin == SliceOrigin::User
+                        && let Some(color) = self.selected_user_color
+                    {
+                        draw.stroke(&frame, StrokeWidth::Medium, DataColor::new(Color32::from(color)));
+                    } else {
+                        draw.stroke(&frame, StrokeWidth::Medium, style.selected);
+                    }
                 }
                 if !self.numbers {
                     continue;
@@ -513,4 +600,132 @@ impl Component for SliceOverlay<'_> {
 fn number_text(format: &craft_i18n::Format, number: usize) -> String {
     let text = format.number_ungrouped(number as f64, 0);
     if number < 10 { format!("{}{text}", format.number_ungrouped(0.0, 0)) } else { text }
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod tests {
+    use super::*;
+    use craft_behavior::CanvasView;
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::canvas::with_canvas_space;
+    use craft_ui::contract::Show as _;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::Ink;
+    use craft_ui::testing::style::{paint_frame, tokens};
+    use craft_ui::testing::{Frames, trial};
+    use egui::{RawInput, Shape};
+
+    fn colored_dots<'a>(shapes: impl IntoIterator<Item = &'a Shape>, color: Color32) -> Vec<Rect> {
+        let mut pending: Vec<_> = shapes.into_iter().collect();
+        let mut dots = Vec::new();
+        while let Some(shape) = pending.pop() {
+            match shape {
+                Shape::Vec(children) => pending.extend(children),
+                Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
+                Shape::Mesh(mesh) => {
+                    let quads = mesh.vertices.as_chunks::<4>().0.iter().filter(|quad| quad.iter().all(|v| v.color == color));
+                    dots.extend(quads.map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())));
+                }
+                _ => {}
+            }
+        }
+        dots
+    }
+
+    // An original fixture: a single user slice on an unrotated synthetic 2× canvas.
+    #[trial]
+    fn the_opted_in_slice_border_alternates_device_pixels_at_2x() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(64.0, 48.0));
+        let view = CanvasView::new(rect, Point::new(32.0, 24.0), 1.0);
+        let items = [SliceItem::new(1, Some(1), DocRect::new(10.0, 10.0, 30.0, 20.0), SliceOrigin::User)];
+        let color = Srgba::rgb(0.2, 0.4, 0.6);
+        let color32 = Color32::from(color);
+        let top = view.to_screen(Point::new(10.0, 10.0));
+
+        for dotted in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(2.0);
+            let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                with_canvas_space(ui, CanvasSpace::new(view, 2.0), |ui| {
+                    SliceOverlay::new("Slices", &items).color(color).numbers(false).dotted_user_lines(dotted).show_at(ui, rect);
+                });
+            });
+            output.textures_delta.clear();
+            let mut dots = colored_dots(output.shapes.iter().map(|entry| &entry.shape), color32);
+            dots.retain(|dot| dot.top() == top.y && dot.left() >= top.x && dot.left() < top.x + 20.0);
+            dots.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            assert_eq!(dots.len(), if dotted { 20 } else { 0 });
+            for (index, dot) in dots.into_iter().enumerate() {
+                assert_eq!(dot.left(), top.x + index as f32);
+                assert_eq!(dot.size(), Vec2::splat(0.5));
+            }
+        }
+    }
+
+    #[trial]
+    fn a_subpixel_pan_preserves_axis_aligned_slice_dot_phase_at_2x() {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(2.0);
+        let tokens = tokens(Mode::Light, Contrast::Standard);
+        let color = Color32::from(Srgba::rgb(0.2, 0.4, 0.6));
+        let dot_color = DataColor::new(color);
+        for clip_top in [0.0, 10.0] {
+            // With the second clip the top edge is entirely offscreen.
+            let clip = Rect::from_min_max(Pos2::new(0.0, clip_top), Pos2::new(24.0, 24.0));
+            let expected: Vec<_> = (0..10).map(|i| 8.5 + i as f32).filter(|&y| y >= clip_top).collect();
+            for (left, right) in [(0.1, 20.35), (0.13, 20.38), (0.24, 20.35), (0.26, 20.37)] {
+                // The last pair snaps the left edge's endpoint by one pixel while the right edge stays put.
+                let quad = [Pos2::new(left, 8.0), Pos2::new(right, 8.0), Pos2::new(right, 18.0), Pos2::new(left, 18.0)];
+                let paint = |draw: &Draw<'_>| dotted_outline(draw, &quad, clip, 2.0, dot_color);
+                let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::OnPanel, paint);
+                let mut right_dots: Vec<_> = colored_dots(&shapes, color)
+                    .into_iter()
+                    .filter(|dot| dot.left() == 20.0 && dot.top() > 8.0 && dot.top() >= clip_top && dot.top() < 18.0)
+                    .map(|dot| {
+                        assert_eq!(dot.size(), Vec2::splat(0.5));
+                        dot.top()
+                    })
+                    .collect();
+                right_dots.sort_by(f32::total_cmp);
+                assert_eq!(right_dots, expected, "left={left}, right={right}, clip top={clip_top}");
+            }
+        }
+    }
+
+    #[trial]
+    fn clipping_a_diagonal_slice_preserves_its_first_fragment_and_dash_phase() {
+        // An original 6–8–10 edge, offset by half a device pixel from the grid at 2×.
+        let (a, b) = (Pos2::new(-1.25, 8.0), Pos2::new(4.75, 16.0));
+        let down = Vec2::new(0.0, 10.0);
+        let quad = [a, b, b + down, a + down];
+        let axis = (b - a) / 10.0;
+        let on_edge = |p: Pos2| ((p.x - a.x) * axis.y - (p.y - a.y) * axis.x).abs() < 1e-4;
+        let along = |p: Pos2| (p - a).dot(axis);
+        let mut frames = Frames::new();
+        frames.pixels_per_point(2.0);
+        let tokens = tokens(Mode::Light, Contrast::Standard);
+        let color = DataColor::new(Color32::from(Srgba::rgb(0.2, 0.4, 0.6)));
+        let cases = [(0.0, &[(1.25, 1.5), (2.0, 2.5), (3.0, 3.5)][..]), (0.375, &[(2.0, 2.5), (3.0, 3.5)][..])];
+        for (left, expected) in cases {
+            let clip = Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(8.0, 32.0));
+            let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::OnPanel, |draw| dotted_outline(draw, &quad, clip, 2.0, color));
+            let mut pending: Vec<_> = shapes.iter().collect();
+            let mut segments = Vec::new();
+            while let Some(shape) = pending.pop() {
+                match shape {
+                    Shape::Vec(children) => pending.extend(children),
+                    Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
+                    Shape::LineSegment { points: [start, end], .. } if on_edge(*start) && on_edge(*end) => {
+                        segments.push((along(*start), along(*end)));
+                    }
+                    _ => {}
+                }
+            }
+            segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(segments.len() >= expected.len());
+            for (&(start, end), &(expected_start, expected_end)) in segments.iter().zip(expected) {
+                assert!((start - expected_start).abs() < 1e-4 && (end - expected_end).abs() < 1e-4, "{segments:?}");
+            }
+        }
+    }
 }
