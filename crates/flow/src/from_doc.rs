@@ -500,7 +500,11 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
     let mut li = list?;
     if !opts.lists {
         (li.list, li.label) = (0, None);
-    } else if matches!(kind, Kind::Heading(_)) && li.level < 6 && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li)) {
+    } else if !opts.numbered_headings
+        && matches!(kind, Kind::Heading(_))
+        && li.level < 6
+        && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li))
+    {
         return None;
     }
     Some(li)
