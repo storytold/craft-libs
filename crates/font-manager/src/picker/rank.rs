@@ -117,11 +117,10 @@ impl ReadKind {
         }
     }
 
-    /// The read of `face`, or nothing when the face cannot be loaded or parsed.
-    fn read(self, catalog: &Catalog, face: &FaceInfo) -> Option<FontRead> {
+    fn read(self, catalog: &Catalog, face: &FaceInfo) -> FontRead {
         match self {
-            Self::Shape => read_shape(catalog, face).map(FontRead::Shape),
-            Self::Scripts => read_scripts(catalog, face).map(FontRead::Scripts),
+            Self::Shape => FontRead::Shape(read_shape(catalog, face).unwrap_or_default()),
+            Self::Scripts => FontRead::Scripts(read_scripts(catalog, face).unwrap_or_default()),
         }
     }
 }
@@ -149,6 +148,36 @@ struct Reads {
     /// Set by each pass while reads are waiting and cleared once none are, so the queue holds the context only
     /// while it has reads to report.
     waker: Waker,
+}
+
+impl Reads {
+    /// The reads in `slot`, replaced with new ones on `jobs` when they run on another jobs provider. The replaced reads
+    /// are dropped here.
+    fn follow(slot: &mut Option<Reads>, jobs: Arc<dyn craft_host::Jobs>) -> Option<&mut Reads> {
+        if slot.as_ref().is_none_or(|reads| !Arc::ptr_eq(&reads.jobs, &jobs)) {
+            let waker: Waker = Arc::new(Mutex::new(None));
+            let calls = Arc::clone(&waker);
+            let wake = Wake::new(move || {
+                // The first completion takes the repaint, so the queue drops the context; the pass it starts sets
+                // the repaint again while reads still wait.
+                let wake = lock(&calls).take();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+            *slot = Some(Reads {
+                jobs: Arc::clone(&jobs),
+                queue: JobQueue::new(jobs, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
+                waiting: HashSet::new(),
+                needed: HashSet::new(),
+                inline_frame: None,
+                listed_frame: None,
+                submitted: 0,
+                waker,
+            });
+        }
+        slot.as_mut()
+    }
 }
 
 impl Drop for Reads {
@@ -250,7 +279,7 @@ impl FamilyInfos {
     }
 
     /// The candidates for `listing`, the best match first and ties in the interface language's order, and whether this
-    /// call ranked them; a call for the same catalog, query, names and stars reuses the last ranking.
+    /// call ranked them; a call for the same catalog, query, names, stars and served families reuses the last ranking.
     fn ranked(&self, catalog: &Arc<Catalog>, listing: &Listing<'_>, language: &Language<'_>, english: bool) -> (Vec<FamilyRow>, bool) {
         let settings = listing.settings;
         let key = RankKey {
@@ -309,29 +338,7 @@ impl FamilyInfos {
     fn collect_reads(&self, cx: &Cx<'_, FontPicker<'_>>) {
         let mut reads = lock(&self.reads);
         let jobs = cx.env.host().map_or_else(|| Arc::clone(&self.fallback_jobs), |host| host.jobs_shared().clone());
-        if reads.as_ref().is_none_or(|reads| !Arc::ptr_eq(&reads.jobs, &jobs)) {
-            let waker: Waker = Arc::new(Mutex::new(None));
-            let calls = Arc::clone(&waker);
-            let wake = Wake::new(move || {
-                // The first completion takes the repaint, so the queue drops the context; the pass it starts sets
-                // the repaint again while reads still wait.
-                let wake = lock(&calls).take();
-                if let Some(wake) = wake {
-                    wake();
-                }
-            });
-            *reads = Some(Reads {
-                jobs: Arc::clone(&jobs),
-                queue: JobQueue::new(jobs, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
-                waiting: HashSet::new(),
-                needed: HashSet::new(),
-                inline_frame: None,
-                listed_frame: None,
-                submitted: 0,
-                waker,
-            });
-        }
-        let Some(reads) = reads.as_mut() else { return };
+        let Some(reads) = Reads::follow(&mut reads, jobs) else { return };
         reads.needed.clear();
         reads.submitted = 0;
         reads.listed_frame = Some(cx.response.ctx.cumulative_frame_nr());
@@ -343,27 +350,13 @@ impl FamilyInfos {
         while let Some(finished) = reads.queue.try_recv() {
             reads.waiting.remove(&finished.key);
             let (family, _) = finished.key;
-            self.store(family, finished.result);
-        }
-        // A job that panics on its lane delivers nothing: the queue contains the panic and drops the result. Once the
-        // queue holds no job and no result, the keys still waiting are such jobs, and they count as unreadable instead of
-        // keeping the list pending.
-        let counts = reads.queue.counts();
-        if counts.queued == 0 && counts.running == 0 && counts.finished == 0 {
-            for (family, kind) in reads.waiting.drain() {
-                self.store(family, kind.empty());
-            }
-        }
-    }
-
-    /// Keeps a finished read for `family`.
-    fn store(&self, family: String, read: FontRead) {
-        match read {
-            FontRead::Shape(shape) => {
-                lock(&self.shapes).insert(family, shape);
-            }
-            FontRead::Scripts(scripts) => {
-                lock(&self.scripts).insert(family, scripts);
+            match finished.result {
+                FontRead::Shape(shape) => {
+                    lock(&self.shapes).insert(family, shape);
+                }
+                FontRead::Scripts(scripts) => {
+                    lock(&self.scripts).insert(family, scripts);
+                }
             }
         }
     }
@@ -405,8 +398,12 @@ impl FamilyInfos {
                 if cancel.is_cancelled() {
                     return kind.empty();
                 }
-                // A face that cannot be read delivers the empty read, which stays cached for this catalog generation.
-                kind.read(&catalog, &face).unwrap_or_else(|| kind.empty())
+                // This wrapper is kept on purpose. The job queue contains a panic on its lane but drops the job's result, so
+                // a read that panicked would stay in `waiting` for ever and the list would stay on "Font information is
+                // loading." until the next input. The wrapper turns it into the empty read (the family counts as
+                // unreadable) so the key leaves `waiting` like any other. The panic itself is not hidden: the panic hook
+                // still reports it. On WebAssembly a panic aborts, and no wrapper changes that.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kind.read(&catalog, &face))).unwrap_or_else(|_| kind.empty())
             });
         }
         None
@@ -1097,37 +1094,24 @@ pub(super) fn host_rows(groups: &[HostFontGroup<'_>], query: &str, folder: &Fold
         .collect()
 }
 
-/// Builds reads whose repaint holds a stand-in for the context, submits a read that `jobs` keeps unrun, and drops the
-/// reads as a jobs-provider replacement does. Returns the stand-in's strong count before and after the drop.
+/// Makes reads on `jobs` as a pass does, sets a repaint that holds a stand-in for the context, submits a read that
+/// `jobs` keeps unrun, and replaces the reads with ones on another jobs provider as a pass does after the host's jobs
+/// change. Returns the stand-in's strong count before and after the replacement.
 #[doc(hidden)]
 #[cfg(feature = "screen-testing")]
 pub fn replaced_reads_hold(jobs: &Arc<craft_host::ManualJobs>) -> (usize, usize) {
     let context = Arc::new(());
-    let waker: Waker = Arc::new(Mutex::new(None));
-    let calls = Arc::clone(&waker);
-    let wake = Wake::new(move || {
-        let wake = lock(&calls).take();
-        if let Some(wake) = wake {
-            wake();
-        }
-    });
+    let mut slot = None;
     let shared: Arc<dyn craft_host::Jobs> = jobs.clone();
-    let reads = Reads {
-        jobs: Arc::clone(&shared),
-        queue: JobQueue::new(shared, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
-        waiting: HashSet::new(),
-        needed: HashSet::new(),
-        inline_frame: None,
-        listed_frame: None,
-        submitted: 0,
-        waker,
-    };
-    let held = Arc::clone(&context);
-    *lock(&reads.waker) = Some(Box::new(move || {
-        let _ = &held;
-    }));
-    reads.queue.submit(("Book".to_owned(), ReadKind::Shape), Priority::BACKGROUND, |_| ReadKind::Shape.empty());
+    if let Some(reads) = Reads::follow(&mut slot, shared) {
+        let held = Arc::clone(&context);
+        *lock(&reads.waker) = Some(Box::new(move || {
+            let _ = &held;
+        }));
+        reads.queue.submit(("Book".to_owned(), ReadKind::Shape), Priority::BACKGROUND, |_| ReadKind::Shape.empty());
+    }
     let before = Arc::strong_count(&context);
-    drop(reads);
+    let replacement: Arc<dyn craft_host::Jobs> = Arc::new(craft_host::ManualJobs::new());
+    let _ = Reads::follow(&mut slot, replacement);
     (before, Arc::strong_count(&context))
 }

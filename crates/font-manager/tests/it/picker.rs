@@ -1810,6 +1810,10 @@ fn the_toolbar_script_select_filters_by_script() {
             .scripts(&[FontScript::Latin, FontScript::Devanagari])
             .show(ui);
     });
+    // The script reads run as host jobs; the trial runs them itself, so the list is read when it is checked.
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
     fx.in_room(Room::Window);
     fx.settle();
     open(&mut fx);
@@ -1822,6 +1826,10 @@ fn the_toolbar_script_select_filters_by_script() {
     fx.click(&devanagari);
     fx.settle();
     assert_eq!(picked.borrow().script, Some(FontScript::Devanagari), "the pick is the filters' script");
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
+    assert!(present(&fx, "Test Devanagari"), "the Devanagari family is listed once the reads finished");
     assert!(inters(&fx) < before, "a Latin-only family leaves the list ({} of {before} left)", inters(&fx));
 }
 

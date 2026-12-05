@@ -899,6 +899,7 @@ fn drop_steps(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String>) {
     let typing = cx.memory::<Typing>();
     let had_steps = !typing.steps.is_empty();
     typing.steps.clear();
+    typing.steps_ready = false;
     let family_written = std::mem::take(&mut typing.steps_origin_family);
     let before = typing.steps_origin.take();
     if had_steps && cx.in_wheel_run() {
@@ -1011,8 +1012,9 @@ pub struct FontPicker<'a> {
     /// clears them when turned off. Off: no dropdowns, and only properties already in the bound filters narrow the list.
     /// Outline properties load through the host's jobs. The list shows a loading message until those reads finish.
     /// On WebAssembly each picker runs at most one queued family read per frame on the UI thread.
-    /// Closed-field arrows and wheel steps wait until the filtered family order is ready.
-    /// Moving focus away cancels pending steps.
+    /// Closed-field arrows and wheel steps wait until the filtered family order is ready. Moving the focus away drops the
+    /// steps that wait for it (steps queued only to keep two edits apart still replay), and opening the list drops every
+    /// queued step. Every picker queues and replays its closed-field steps the same way, with or without this option.
     #[prop]
     properties: bool,
     /// Picks the layout of the filter area.
@@ -1147,7 +1149,8 @@ impl<'a> FontPicker<'a> {
     }
 
     /// What the closed field's arrows and wheel step through: the host face and action rows in group order, then the
-    /// families in the list's narrowed order. A notice takes no step.
+    /// families in the list's narrowed order. A notice takes no step. `None` while that order still waits on font
+    /// information reads.
     fn stops(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<Stop>> {
         #[cfg(feature = "screen-testing")]
         craft_ui::runtime::memory::with_session::<StopBuilds, _>(&cx.response.ctx, stop_builds_id(), |builds| builds.0 += 1);
@@ -1161,8 +1164,8 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The stop that `along` wheel steps reach from `from`: one stop per whole step, forward (as the down arrow) for a
-    /// negative `along` and backward for a positive one, and at most one pass over `stops`, so a huge or non-finite
-    /// delta takes bounded time.
+    /// negative `along` and backward for a positive one, and
+    /// at most one pass over `stops`, so a huge or non-finite delta takes bounded time.
     fn wheel_stop(stops: &[usize], from: Option<usize>, along: f64) -> Option<usize> {
         Self::wheel_walk(stops.len(), from, along, |stop, forward| step_stop(stops, stop, forward))
     }
@@ -1320,7 +1323,8 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group, which the arrows and the wheel step through.
+    /// group, which the arrows and the wheel step through. `None` while that order still waits on font information
+    /// reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
@@ -1478,7 +1482,7 @@ impl Component for FontPicker<'_> {
         let focused = cx.is_focused();
         let was_focused = std::mem::replace(&mut cx.memory::<Typing>().focused, focused);
         if was_focused && !focused && !cx.memory::<Typing>().steps_ready {
-            cx.memory::<Typing>().steps.clear();
+            drop_steps(cx, self.current_host.as_ref());
         }
         let list = cx.popup(POPUP);
         let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());

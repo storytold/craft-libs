@@ -400,17 +400,6 @@ fn a_narrower_search_prioritizes_its_pending_reads() {
 #[trial]
 fn outline_properties_resume_after_the_host_drops_a_lane() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    struct Refusing {
-        ready: AtomicBool,
-        jobs: craft_host::ManualJobs,
-    }
-    impl craft_host::Jobs for Refusing {
-        fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
-            if self.ready.load(Ordering::Relaxed) {
-                craft_host::Jobs::spawn(&self.jobs, name, job);
-            }
-        }
-    }
     let jobs = Arc::new(Refusing { ready: AtomicBool::new(false), jobs: craft_host::ManualJobs::new() });
     let filters = Rc::new(RefCell::new(FontFilters::default()));
     filters.borrow_mut().properties.height = Some(Grade::Medium);
@@ -569,8 +558,8 @@ fn a_keyboard_preview_ends_when_its_family_leaves_the_list() {
     assert_eq!(*preview.borrow(), None, "Book left the list, so its preview ends");
 }
 
-/// Reads replaced with the jobs provider release the context their repaint holds, though the old provider keeps a lane
-/// it never runs.
+/// Reads that the pass's replacement (`Reads::follow`) swaps for another jobs provider release the context their repaint
+/// holds, though the old provider keeps a lane it never runs.
 #[trial]
 fn replaced_reads_release_the_repaint_an_unrun_lane_holds() {
     let jobs = Arc::new(craft_host::ManualJobs::new());
@@ -900,6 +889,119 @@ fn closed_field_discards_pending_steps_after_focus_leaves() {
     jobs.run_all();
     fx.settle();
     assert_eq!(family.borrow().as_str(), "Book", "leaving the field cancels the pending arrow");
+}
+
+#[trial]
+fn opening_the_list_commits_a_wheel_gesture_whose_end_was_queued() {
+    queued_wheel_end_dropped(true, false);
+}
+
+#[trial]
+fn leaving_the_field_commits_a_wheel_gesture_whose_end_was_queued() {
+    queued_wheel_end_dropped(false, false);
+}
+
+#[trial]
+fn dropped_steps_cancel_a_wheel_gesture_after_the_host_changes_the_family() {
+    queued_wheel_end_dropped(true, true);
+    queued_wheel_end_dropped(false, true);
+}
+
+/// A wheel gesture whose end waits on outline reads commits nothing when the host selects a host row and the list
+/// opens before the reads finish.
+#[trial]
+fn dropped_steps_cancel_a_wheel_gesture_after_the_host_row_changes() {
+    use craft_font_manager::picker::{HostFontGroup, HostFontRow};
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let current = Rc::new(RefCell::new(None::<String>));
+    let shown = Rc::clone(&current);
+    let family = Rc::new(RefCell::new("Book".to_owned()));
+    let bound = Rc::clone(&family);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let filtered = Rc::clone(&filters);
+    let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = Rc::clone(&picks);
+    let catalog = catalog_of(&[face("Book"), face("Middle"), face("Poster")]);
+    let rows = [HostFontRow::face("a", "A", None), HostFontRow::face("b", "B", None)];
+    let mut fx = Fixture::new(move |ui| {
+        let groups = [HostFontGroup::new(None, &rows)];
+        let mut filters = filtered.borrow_mut();
+        let mut family = bound.borrow_mut();
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).host(&groups);
+        if let Some(key) = shown.borrow().clone() {
+            picker = picker.current_host(key);
+        }
+        seen.borrow_mut().extend(picker.show(ui).picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.frame(vec![moved(field.center()), wheel_lines(-1.0)]);
+    assert_eq!(family.borrow().as_str(), "Middle", "the wheel run proposes a family");
+    filters.borrow_mut().properties.height = Some(Grade::Medium);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert!(jobs.waiting() > 0, "the next notch waits on outline reads");
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(1);
+    *current.borrow_mut() = Some("a".to_owned());
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.settle();
+    assert!(picks.borrow().is_empty(), "the host row cancels the open wheel run");
+}
+
+/// A wheel gesture that began before outline reads were needed, and whose later notches and end wait on them, is
+/// committed when opening the list (`open`) or moving the focus away drops those steps. With `host_changed`, the host
+/// replaces the family first, and the gesture commits nothing.
+fn queued_wheel_end_dropped(open: bool, host_changed: bool) {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let family = Rc::new(RefCell::new("Book".to_owned()));
+    let bound = Rc::clone(&family);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let filtered = Rc::clone(&filters);
+    let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = Rc::clone(&picks);
+    let catalog = catalog_of(&[face("Book"), face("Middle"), face("Poster")]);
+    let mut fx = Fixture::new(move |ui| {
+        let mut filters = filtered.borrow_mut();
+        let mut family = bound.borrow_mut();
+        let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+        seen.borrow_mut().extend(out.picked);
+        craft_ui::buttons::Button::new("Next").show(ui);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.frame(vec![moved(field.center()), wheel_lines(-1.0)]);
+    assert_eq!(family.borrow().as_str(), "Middle", "the wheel run proposes a family");
+    assert!(picks.borrow().is_empty(), "the wheel run is still open");
+    filters.borrow_mut().properties.height = Some(Grade::Medium);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert!(jobs.waiting() > 0, "the next notch waits on outline reads");
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(1);
+    assert!(picks.borrow().is_empty(), "the gesture's end waits with the notch");
+    if host_changed {
+        *family.borrow_mut() = "Poster".to_owned();
+    }
+    if open {
+        fx.key(Key::ArrowDown, Modifiers::ALT);
+    } else {
+        let next = fx.by_label("Next").expect("another control");
+        fx.click(&next);
+    }
+    fx.settle();
+    if host_changed {
+        assert!(picks.borrow().is_empty(), "the host's family cancels the open wheel run (open: {open})");
+        assert_eq!(family.borrow().as_str(), "Poster", "the host's family stays (open: {open})");
+    } else {
+        assert_eq!(*picks.borrow(), ["Middle"], "dropping the queued end commits the open wheel run (open: {open})");
+    }
 }
 
 #[trial]

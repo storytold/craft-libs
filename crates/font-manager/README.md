@@ -111,10 +111,10 @@ adds is an index at an https URL; its families are never curated.
 
 ## Font picker filters
 
-`FontPicker::properties(true)` adds the Appearance filter: a dropdown each for weight, width, height, contrast, case
-and figures, under the toggle row in the `Toolbar` layout and behind an Appearance chip in the `Chips` layout.
-`FontFilters::properties` keeps the families that have every chosen property. Weight and width come from the
-scan's records of every face of the family.
+With `properties` on, a bound `filters` value and a kind other than `Plain`, the font picker offers the Appearance
+dropdowns (weight, width, height, contrast, case and figures): under the toggle row in the `Toolbar` layout, and behind
+an Appearance chip after Font Technology in the `Chips` layout. `FontFilters::properties` keeps the families that have
+every chosen property. Weight and width come from the scan's records of every face of the family.
 
 The font picker reads outline properties (height, contrast, case and figures) and script coverage through the host's
 jobs, from the family's regular face. While those reads are pending, the list shows "Font information is loading."
@@ -126,7 +126,13 @@ unreadable for the catalog generation, so it is left out while a read-based filt
 again.
 
 Closed-field arrow and wheel inputs wait for the complete filtered order before changing the family, in a queue of at
-most 64 passes of input. Moving focus away cancels steps that wait for that order.
+most 64 passes of input. Moving focus away drops the steps that wait for that order (steps queued only to keep two
+edits apart still replay), and opening the list drops every queued step. Either one commits a wheel gesture that an
+earlier replay began, unless the host changed the selection since, which cancels it. Every font picker queues its
+closed-field steps: an arrow or a new wheel gesture that arrives while a wheel gesture is open commits that gesture,
+and the remaining steps replay in the next frame, so each gesture and each arrow is a separate edit. A wheel gesture
+that the device cancels drops its queued notches, and a picker that becomes read-only or disabled drops its queued
+steps. A host that changes the family before the replay drops the queued steps.
 
 ## Strings
 
