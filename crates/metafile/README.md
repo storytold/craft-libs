@@ -166,14 +166,16 @@ arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut short or 
 `dropped_images` the cell arrays not read. A frame whose size in points does not fit an `f32` stops
 the parse with `truncated` and `TruncationReason::OpcodeLimitExceeded`. Clear text and character
 encoded files are refused with `CgmError::NotBinary`.
+The specifications the reader follows are listed in [PROVENANCE.md](PROVENANCE.md).
 
 | Limit | Value | Past it |
 |---|---|---|
 | Elements in a file | 2^24 | The parse stops. |
 | Bytes in one element, partitions joined | 256 MiB | The parse stops. |
 | Items in a picture; path segments, a figure's included | 2^20; 2^23 | The parse stops. |
-| Bytes of path segments, pixels and text kept | 256 MiB | The parse stops; a cell array that would pass it is left out. |
+| Bytes of items kept (segments, pixels, text, and the items, dashes and clip regions that hold them) | 256 MiB | The parse stops; a cell array that would pass it is left out. |
 | Cells in one cell array | 2^24 | The cell array is left out. |
+| Bytes that run-length cell arrays decode to in one file | 16 MiB, and 4096 for each byte of the file | The cell array is left out before it is decoded, and counted in `dropped_images`. |
 | Colors in the color table; defined line types; dashes in one | 65,536; 256; 64 | Further ones are dropped. |
 | Characters in one string of text | 16,384 | The string is cut and `Cgm::notes.text_cut` is set, including for appended text. |
 

@@ -154,7 +154,7 @@ fn all_viewports() -> egui::ViewportIdMap<ViewportInfo> {
     CHILDREN.with(|children| {
         for id in children.borrow().iter() {
             let listed = LISTED.with(|listed| listed.borrow().clone());
-            all.insert(*id, listed.unwrap_or_else(|| with_facts(*id, |info| info.clone())));
+            all.insert(*id, listed.unwrap_or_else(|| facts_of(*id)));
         }
     });
     all
@@ -337,6 +337,8 @@ pub struct Out {
     pub trees: Vec<(ViewportId, AccessTree)>,
     /// The shapes each viewport's pass painted, nested shapes flattened, in the order of `trees`.
     pub shapes: Vec<(ViewportId, Vec<egui::Shape>)>,
+    /// How soon the root window asked for its next pass; `Duration::MAX` when it asked for none.
+    pub root_repaint: std::time::Duration,
 }
 
 /// A context with the runtime installed whose child viewports are OS windows.
@@ -533,11 +535,13 @@ impl Windows {
         keep_commands(&output);
         keep_tree(&mut output, ViewportId::ROOT);
         let builders = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport.builder.clone())).collect();
+        let root_repaint = output.viewport_output.get(&ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
         Out {
             commands: COMMANDS.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
             builders,
             trees: TREES.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
             shapes: SHAPES.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
+            root_repaint,
         }
     }
 }
