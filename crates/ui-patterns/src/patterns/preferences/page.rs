@@ -136,7 +136,7 @@ impl<'a> PreferencesPage<'a> {
             if cx.appeared() {
                 work.search.clear();
                 work.error = None;
-                work.suggestions_closed = None;
+                work.suggestions = SuggestionMemory::default();
             }
             let matcher = Matcher::new(&env.folder(), work.search.trim());
             let mut out = BodyOut::default();
@@ -334,7 +334,9 @@ fn show_body<H: PreferencesModel + ?Sized>(
     let words = look.words;
     let list_id = ui.scope_id().with("pages");
     let classic = look.layout == PreferencesLayout::Classic;
-    // While the suggestion list is open its popup takes the field's list keys; otherwise the field drives the page list.
+    if classic {
+        state.suggestions.follow(&state.search);
+    }
     // While the suggestion list is open the field drives it, else the page list. The field keeps the key focus either way.
     let suggestions_id = ui.scope_id().with("suggestions");
     let driven = if classic && suggesting(state) { suggestions_id } else { list_id };
@@ -344,6 +346,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
         .show(ui)
         .response;
     if classic {
+        state.suggestions.follow(&state.search);
         show_suggestions(ui, &field, suggestions_id, snap, state, words);
     }
     let Some(page) = &snap.shown else {
@@ -369,10 +372,39 @@ fn show_body<H: PreferencesModel + ?Sized>(
     }
 }
 
-/// Whether the suggestion list under the search field is open: there is search text, and the list was not closed at
-/// this text.
+/// What the suggestion list under the search field keeps between passes, all for one query: the exact search text it
+/// last saw. Any edit of that text, clearing included, forgets the rest, so the list opens again with the see-all row
+/// highlighted; passes with no edit keep both.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SuggestionMemory {
+    /// The search text the list last saw.
+    query: String,
+    /// Whether the list was closed (a pick, a press outside, focus leaving) at `query`.
+    closed: bool,
+    /// The highlighted row, which is the list's selected option.
+    highlight: usize,
+}
+
+impl SuggestionMemory {
+    /// Forgets the dismissal and the highlight when `search` is not the text the list last saw.
+    fn follow(&mut self, search: &str) {
+        if self.query != search {
+            *self = Self { query: search.to_owned(), ..Self::default() };
+        }
+    }
+
+    /// A stamp of the query, so the list's own keyboard lead resets with the highlight.
+    fn stamp(&self) -> u64 {
+        let mut stamp = DefaultHasher::new();
+        self.query.hash(&mut stamp);
+        stamp.finish()
+    }
+}
+
+/// Whether the suggestion list under the search field is open: there is search text, and the list was not closed
+/// since the text last changed. The memory follows the search text first.
 fn suggesting(state: &PreferencesState) -> bool {
-    !state.search.trim().is_empty() && state.suggestions_closed.as_deref() != Some(state.search.as_str())
+    !state.search.trim().is_empty() && !state.suggestions.closed
 }
 
 /// A row of the suggestion list.
@@ -435,8 +467,8 @@ fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Sna
     }
     let name = words.suggestions_label.clone();
     // The highlighted row is the list's selected option: the see-all row when the list opens or the text changes.
-    let memory = list_id.with("highlight");
-    let mut highlight = ui.data(|data| data.get_temp::<(String, usize)>(memory)).filter(|(at, _)| *at == typed).map_or(0, |(_, row)| row);
+    let mut highlight = state.suggestions.highlight.min(labels.len().saturating_sub(1));
+    let stamp = state.suggestions.stamp();
     let mut picked = None;
     PopupList::new(name.clone(), Bind::bound(&mut open))
         .opened_by(field)
@@ -447,12 +479,10 @@ fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Sna
             overlay
         })
         .show(ui, |ui, _| {
-            let mut stamp = DefaultHasher::new();
-            typed.hash(&mut stamp);
             let shown = List::<usize>::options(name.clone())
                 .id(list_id)
                 .selection(Bind::given(Selection::single(highlight)))
-                .rows_stamp(stamp.finish())
+                .rows_stamp(stamp)
                 .show_items(ui, &Offers(&labels), &mut |at, _| ListRow::new(labels[*at].clone()).option());
             for event in shown.events {
                 match event {
@@ -462,7 +492,7 @@ fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Sna
                 }
             }
         });
-    ui.data_mut(|data| data.insert_temp(memory, (typed.clone(), highlight)));
+    state.suggestions.highlight = highlight;
     if let Some(Offer::Setting(at)) = picked.and_then(|at| offers.get(at))
         && let Some((offered, page)) = snap.suggestions.get(*at)
     {
@@ -471,7 +501,7 @@ fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Sna
         announce(ui.ctx(), words.page_shown.fill(&[("setting", &offered.label), ("page", page.as_str())]), Politeness::Polite);
     }
     if !open {
-        state.suggestions_closed = Some(state.search.clone());
+        state.suggestions.closed = true;
     }
 }
 

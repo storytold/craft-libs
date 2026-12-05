@@ -7,7 +7,7 @@ pub(crate) mod stories;
 #[cfg(doc)]
 use super::model::PreferencesModel;
 use super::model::{Closed, PreferencesDraft, PreferencesOutput};
-use super::page::{PreferencesLayout, PreferencesPage};
+use super::page::{PreferencesLayout, PreferencesPage, SuggestionMemory};
 use super::words::PreferencesWords;
 use crate::buttons::Button;
 use crate::contract::{Bind, Props as _, SaveKey, Show as _, ShowContainer as _, clicked};
@@ -64,9 +64,9 @@ pub struct PreferencesState {
     pub scrolled_to: String,
     /// The message of a failed Apply, shown in the footer until the next edit or Apply.
     pub error: Option<String>,
-    /// The search text the suggestion list under the field was closed at (a pick, a press outside, focus leaving):
-    /// it opens again when the text changes. Only [`PreferencesLayout::Classic`] has the list.
-    pub suggestions_closed: Option<String>,
+    /// The suggestion list under the field, keyed by the search text it last saw. Only
+    /// [`PreferencesLayout::Classic`] has the list.
+    pub(super) suggestions: SuggestionMemory,
 }
 
 /// The preferences window: a search field over a page list and the shown page, with OK, Cancel and Apply under them.

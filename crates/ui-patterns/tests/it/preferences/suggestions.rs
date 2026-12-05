@@ -202,3 +202,88 @@ fn the_paged_layout_keeps_the_page_list_keys() {
     key(&mut fixture, Key::ArrowDown);
     assert_eq!(state.borrow().selected, "transparency", "Down in the field moves through the page list as before");
 }
+
+/// A step of a [`QueryCase`]: typing, a key, or idle passes with no input.
+#[derive(Clone, Copy)]
+enum Step {
+    Type(&'static str),
+    Press(Key),
+    Idle,
+}
+
+/// A run of steps from the focused, empty search field, and what the suggestion list shows after it.
+struct QueryCase {
+    name: &'static str,
+    steps: &'static [Step],
+    open: bool,
+    /// The highlighted option once the steps ran, when the list is open.
+    highlight: Option<&'static str>,
+}
+
+#[trial]
+fn the_search_text_alone_decides_the_dismissal_and_the_highlight() {
+    use Step::{Idle, Press, Type};
+    const PICK: [Step; 2] = [Press(Key::ArrowDown), Press(Key::Enter)];
+    let cases = [
+        QueryCase {
+            name: "dismiss, edit, then return to the same text",
+            steps: &[Type("grid"), PICK[0], PICK[1], Press(Key::Backspace), Press(Key::Backspace), Type("id")],
+            open: true,
+            highlight: Some("grid - see all results"),
+        },
+        QueryCase {
+            name: "dismiss, clear the field, then retype",
+            steps: &[
+                Type("grid"),
+                PICK[0],
+                PICK[1],
+                Press(Key::Backspace),
+                Press(Key::Backspace),
+                Press(Key::Backspace),
+                Press(Key::Backspace),
+                Type("grid"),
+            ],
+            open: true,
+            highlight: Some("grid - see all results"),
+        },
+        QueryCase {
+            name: "pick Grid Colors, add a space, then Enter",
+            steps: &[Type("grid"), Press(Key::ArrowDown), Press(Key::ArrowDown), Press(Key::Enter), Type(" "), Press(Key::Enter)],
+            open: true,
+            highlight: Some("grid - see all results"),
+        },
+        QueryCase {
+            name: "Down twice with no edit",
+            steps: &[Type("grid"), Press(Key::ArrowDown), Press(Key::ArrowDown), Idle, Idle],
+            open: true,
+            highlight: Some("Grid Colors"),
+        },
+        QueryCase { name: "a dismissal with no edit", steps: &[Type("grid"), PICK[0], PICK[1], Idle, Idle], open: false, highlight: None },
+    ];
+    let mut wrong = Vec::new();
+    for case in cases {
+        let (mut fixture, _, _) = window(PreferencesLayout::Classic);
+        let field = fixture.by_label("Search settings").expect("the search field");
+        fixture.click(&field).settle();
+        for step in case.steps {
+            match *step {
+                Type(text) => {
+                    fixture.type_text(text).settle();
+                }
+                Press(pressed) => key(&mut fixture, pressed),
+                Idle => {
+                    fixture.frame(Vec::new()).settle();
+                }
+            }
+        }
+        let open = listing(&fixture);
+        if open != case.open {
+            wrong.push(format!("{}: the list is open: {open}", case.name));
+        }
+        let highlight = options(&fixture).1;
+        if case.highlight.is_some() && highlight.as_deref() != case.highlight {
+            wrong.push(format!("{}: the highlighted option: {highlight:?}", case.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
