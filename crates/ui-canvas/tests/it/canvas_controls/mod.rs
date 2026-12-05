@@ -16,4 +16,6 @@ pub(crate) mod outline;
 
 pub(crate) mod precise_painting_crosshair;
 
+pub(crate) mod smart_guide_label;
+
 pub(crate) mod task_bar;
