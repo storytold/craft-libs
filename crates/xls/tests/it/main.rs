@@ -7,3 +7,4 @@ mod objects;
 mod read;
 mod styles;
 mod validation;
+mod view;

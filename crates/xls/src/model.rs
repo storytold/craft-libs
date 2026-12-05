@@ -55,7 +55,7 @@ pub struct Row {
     pub format: Option<u16>,
 }
 
-/// The display flags of a sheet's Window2 record ([MS-XLS] 2.4.346).
+/// The display flags of a sheet's Window2 record ([MS-XLS] 2.4.346), with its zoom and frozen panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
     pub show_formulas: bool,
@@ -63,6 +63,11 @@ pub struct View {
     pub show_headings: bool,
     pub show_zeros: bool,
     pub right_to_left: bool,
+    /// Zoom in percent (Scl, [MS-XLS] 2.4.247), 10 to 400, when it is not 100.
+    pub zoom: Option<u16>,
+    /// The frozen pane as (rows, columns): Window2's `fFrozen` with the split of the Pane record ([MS-XLS] 2.4.169).
+    /// `None` when the panes are not frozen (a split sheet is not read).
+    pub freeze: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
