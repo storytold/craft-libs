@@ -45,14 +45,17 @@ pub mod ty {
     pub const VEC4I: u8 = 30;
     pub const TOKEN_LIST_OP: u8 = 32;
     pub const PATH_LIST_OP: u8 = 34;
+    pub const STRING_LIST_OP: u8 = 33;
     pub const REFERENCE_LIST_OP: u8 = 35;
     pub const PATH_VECTOR: u8 = 40;
     pub const TOKEN_VECTOR: u8 = 41;
     pub const SPECIFIER: u8 = 42;
     pub const PERMISSION: u8 = 43;
     pub const VARIABILITY: u8 = 44;
+    pub const VARIANT_SELECTION_MAP: u8 = 45;
     pub const TIME_SAMPLES: u8 = 46;
     pub const DOUBLE_VECTOR: u8 = 48;
+    pub const PAYLOAD_LIST_OP: u8 = 55;
 }
 
 /// Scalar kind of numeric Crate types.

@@ -439,10 +439,18 @@ impl<'a> Crate<'a> {
                 _ => {}
             }
         }
-        if prop.value.is_none()
-            && let Some(rep) = samples
-        {
-            prop.value = self.value(rep, budget)?;
+        if let Some(rep) = samples {
+            prop.samples = self.time_samples(rep, budget)?;
+            if prop.value.is_none() {
+                // The first retained sample (value blocks are dropped), as the .usda reader does.
+                prop.value = match prop.samples.first() {
+                    Some((_, v)) => {
+                        budget.take(heap_size(v))?;
+                        Some(v.clone())
+                    }
+                    None => self.value(rep, budget)?,
+                };
+            }
         }
         if let Some(spec) = layer.prims.get_mut(owner) {
             spec.props.insert(el.name.clone(), prop);
@@ -575,9 +583,13 @@ impl<'a> Crate<'a> {
                 return self.value_at_depth(c.u64()?, budget, 1);
             }
             _ => match codec::numeric(t) {
-                Some((s, comps)) if inlined => Val::Num(inline_numeric(t, s, comps, payload)),
+                Some((s, comps)) if inlined => {
+                    budget.take(8 * comps)?;
+                    Val::Num(inline_numeric(t, s, comps, payload))
+                }
                 Some((s, comps)) if array => self.numeric_array(t, s, comps, payload, compressed, budget)?,
                 Some((s, comps)) => {
+                    budget.take(8 * comps)?;
                     let mut c = self.at(payload)?;
                     let raw = c.bytes(s.size() * comps)?;
                     let mut v: Vec<f64> = raw.chunks_exact(s.size()).map(|b| scalar(s, b)).collect();
@@ -587,6 +599,32 @@ impl<'a> Crate<'a> {
                 None => return Ok(None),
             },
         }))
+    }
+
+    /// Every `(time, value)` of a time samples rep; empty for any other rep.
+    fn time_samples(&self, rep: u64, budget: &mut Budget) -> Result<Vec<(f64, Val)>> {
+        if ((rep >> 48) & 0xFF) as u8 != ty::TIME_SAMPLES || rep & (codec::IS_INLINED | codec::IS_ARRAY) != 0 {
+            return Ok(Vec::new());
+        }
+        let mut c = self.at(rep & codec::PAYLOAD_MASK)?;
+        c.jump()?;
+        let times = match self.value_at_depth(c.u64()?, budget, 1)? {
+            Some(Val::Num(t)) => t,
+            _ => return Err(SceneError::Malformed("time samples without their times".into())),
+        };
+        c.jump()?;
+        let n = c.count(8)?;
+        if n != times.len() {
+            return Err(SceneError::Malformed(format!("{} sample times for {n} values", times.len())));
+        }
+        budget.take(n.saturating_mul(std::mem::size_of::<(f64, Val)>()))?;
+        let mut out = Vec::with_capacity(n);
+        for t in times {
+            if let Some(v) = self.value_at_depth(c.u64()?, budget, 1)? {
+                out.push((t, v));
+            }
+        }
+        Ok(out)
     }
 
     /// Element count of an array at `c` (`elem` bytes each), past the pre-0.5 shape word.
@@ -679,7 +717,14 @@ impl<'a> Crate<'a> {
             let n = c.count(28)?;
             for _ in 0..n {
                 let asset = self.string(c.u32()?)?.to_string();
-                let prim = self.path(c.u32()?)?.text.clone();
+                // The empty path (an arc to a layer's default prim) has an index the path table
+                // counts but does not store.
+                let index = c.u32()?;
+                let prim = match self.paths.get(index as usize) {
+                    Some(Some(p)) => p.text.clone(),
+                    Some(None) => String::new(),
+                    None => return Err(SceneError::Malformed(format!("path index {index} out of range"))),
+                };
                 c.f64()?;
                 c.f64()?;
                 Self::skip_custom_data(&mut c)?;
@@ -698,6 +743,14 @@ impl<'a> Crate<'a> {
 
 /// A numeric value stored in the rep itself: 32-bit scalars (doubles as floats, 64-bit ints as
 /// 32-bit), vectors as int8 components and matrices as int8 diagonals.
+/// Heap bytes of a decoded value, charged as the decoders charge them.
+fn heap_size(v: &Val) -> usize {
+    match v {
+        Val::Num(n) => 8 * n.len(),
+        Val::Tok(x) | Val::Path(x) => x.iter().map(|s| s.len() + 24).sum(),
+    }
+}
+
 fn inline_numeric(t: u8, s: Scalar, comps: usize, payload: u64) -> Vec<f64> {
     let bytes = payload.to_le_bytes();
     let i8s = |n: usize| bytes.iter().take(n).map(|b| f64::from(*b as i8)).collect::<Vec<f64>>();
