@@ -234,11 +234,14 @@ pub struct TwoPass {
     inflight: std::collections::VecDeque<(usize, f64)>,
 }
 
-/// How much each coded frame's weight in the size fit decays per frame (a memory of about two seconds at 24 fps), and
-/// the weights, in mean frames, of the prior a = 0 and alpha = 1.
-const FIT_DECAY: f64 = 0.98;
-const PRIOR_A: f64 = 1.0;
-const PRIOR_ALPHA: f64 = 0.5;
+/// How much each coded frame's weight in the size fit decays per frame (a memory of about ten frames), and the weights,
+/// in mean frames, of the prior a = 0 and alpha = 1 (scaled with the memory: the same share of it as with fifty
+/// frames). With a memory of two seconds (0.98), the fit learnt from a busy scene kept pricing the calm, finely detailed
+/// scene after it, which costs several times more for each step of the quantiser below its first-pass one, at half of
+/// what it took for a second and more.
+const FIT_DECAY: f64 = 0.9;
+const PRIOR_A: f64 = 0.2;
+const PRIOR_ALPHA: f64 = 0.1;
 
 impl TwoPass {
     /// The fitted size model (a, alpha).
@@ -550,7 +553,10 @@ impl RateControl {
                 let budget = (target_total - self.total_bits - inflight).max(0.05 * remaining.max(1.0));
                 // A tenth of a second of bits (at least a frame's) on both sides keeps the last frames from taking
                 // whatever the stream is under or over its budget, coded far finer or coarser than the rest.
-                let pad = bpf * (self.fps * 0.1).max(1.0);
+                // No more than half of what the frames still to code are expected to take, though: a constant pad
+                // took over from the budget as the stream ran out and let its last frames spend what was not left
+                // (on a clip that turns calm, 1.6% over its target).
+                let pad = (bpf * (self.fps * 0.1).max(1.0)).min(0.5 * remaining);
                 let f = ((remaining + pad) / (budget + pad)).powf(1.0 / alpha).clamp(0.25, 4.0);
                 let q = tp.plan.get(i).map_or(1.0, |p| p * f);
                 let predicted = a.exp() * tp.bits1.get(i).zip(tp.q1.get(i)).map_or(0.0, |(b, q1)| b * (q1 / q).powf(alpha));
@@ -680,6 +686,55 @@ impl RateControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second pass over `n` frames of a busy scene and then `n` of a calm one whose sizes follow the quantiser as
+    /// `size ∝ qscale^-alpha`, alpha 1 and 2.5 (fine still detail), from first-pass statistics at one quantiser: the
+    /// bits it spends against its budget.
+    fn second_pass_spend(n: usize) -> f64 {
+        let fps = 24.0;
+        let kind = |i: usize| match i % 24 {
+            0 => SliceType::I,
+            k if k % 3 == 0 => SliceType::P,
+            _ => SliceType::B,
+        };
+        let q1 = qp2qscale(34.0);
+        let bits1 = |i: usize| -> f64 {
+            let busy = i < n;
+            match kind(i) {
+                SliceType::I => 900_000.0,
+                SliceType::P if busy => 500_000.0,
+                SliceType::P => 150_000.0,
+                _ if busy => 150_000.0,
+                _ => 20_000.0,
+            }
+        };
+        let frames: Vec<FrameStat> =
+            (0..2 * n).map(|i| FrameStat { slice_type: kind(i), qscale: q1, bits: bits1(i) as u64, cplx: bits1(i) * q1 / 1000.0 }).collect();
+        let first: f64 = (0..2 * n).map(bits1).sum();
+        // aim at a third more than the first pass took: the calm scene comes out finer than in the first pass
+        let kbps = (first * 4.0 / 3.0 * fps / (2 * n) as f64 / 1000.0) as u32;
+        let stats = PassStats { fps, frames };
+        let kind_rc = RateControl::plan_two_pass(&stats, kbps, TypeFactors::new(true));
+        let mut rc = RateControl::new(kind_rc, fps, None, None, 24, 2, TypeFactors::new(true));
+        for i in 0..2 * n {
+            let qp = rc.frame_qp(kind(i), false, 1.0, 1.0, i, 1.0);
+            let alpha = if i < n { 1.0 } else { 2.5 };
+            let bits = bits1(i) * (q1 / qp2qscale(qp)).powf(alpha);
+            rc.update(kind(i), false, qp, 1.0, bits as u64, 1.0);
+        }
+        rc.total_bits / (f64::from(kbps) * 1000.0 * (2 * n) as f64 / fps)
+    }
+
+    /// A second pass lands on its target when a scene after the first costs more for each step of the quantiser than
+    /// the scenes before taught its size model: the model learns the new scene's sizes within a few frames, and the
+    /// last frames do not spend what is not left.
+    #[test]
+    fn second_pass_lands_on_target_when_a_calm_scene_follows_a_busy_one() {
+        for n in [48, 72] {
+            let spend = second_pass_spend(n);
+            assert!((spend - 1.0).abs() < 0.01, "{n} + {n} frames: {spend:.4} of the budget");
+        }
+    }
 
     /// The QP a one-pass VBR plans for a P frame after a second of like I, P and B frames coded at their budgets, with
     /// the lookahead's frames `ahead` times as complex (against the frame before them) as those.

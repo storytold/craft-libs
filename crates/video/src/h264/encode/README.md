@@ -95,7 +95,7 @@ Results on the synthetic content (moving gradient, grain noise, text-like edges,
 | 1080p, High, Speed, CRF 20, 2 B | mean luma PSNR 43.0 dB (IDR 39.1, P/B 43.2–44.5) |
 | 640x360 CBR 1500 kbit/s | 1518 kbit/s (+1.2%) |
 | 640x360 1-pass VBR 1000 kbit/s | 981 kbit/s (−1.9%) |
-| 640x360 2-pass VBR 800 kbit/s | 799 kbit/s (−0.2%) |
+| 640x360 2-pass VBR 800 kbit/s | 800 kbit/s (0.0%) |
 
 ## Limitations / not yet implemented
 
