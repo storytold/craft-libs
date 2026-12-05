@@ -78,6 +78,7 @@ use craft_ui::runtime::pending::{Job, Pending};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::text::RangeAlert;
 
 use crate::ui::wide_angle::PreviewDone;
 
@@ -180,6 +181,8 @@ pub enum FillEvent {
     PickColor(ColorRequest),
     /// A fill setting changed.
     SettingsChanged(FillSettings),
+    /// Opacity was typed past its range and clamped: the app shows `Alert::range` on its dialog host once.
+    OutOfRange(RangeAlert),
 }
 
 /// An edit the control requests make of the workspace through [`ContentAwareFillWorkspace::perform`]. Each carries what
@@ -573,6 +576,9 @@ impl ContentAwareFillWorkspace {
 
     /// What the panel reported: a slider's gesture, a sampling option, a Reset, the colour request.
     fn absorb_panel(&mut self, panel: FillPanelOutput) {
+        if let Some(alert) = panel.out_of_range {
+            self.events.push(FillEvent::OutOfRange(alert));
+        }
         match panel.edit.last() {
             Some(EditEvent::Begin { .. } | EditEvent::Update { .. }) => self.settings_gesture = true,
             Some(_) => self.settings_gesture = false,

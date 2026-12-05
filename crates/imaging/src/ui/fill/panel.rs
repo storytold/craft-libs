@@ -20,6 +20,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::Section;
 use craft_ui::style::TypeRole;
+use craft_ui::text::RangeAlert;
 
 use super::OVERLAY_COLOR_KEY;
 use super::session::{ColorAdaptation, FillOutputTo, FillReset, FillSettings, RotationAdaptation, SamplingMode};
@@ -42,6 +43,8 @@ pub struct FillPanelOutput {
     /// The Color swatch pressed: the app opens its color picker (key [`OVERLAY_COLOR_KEY`]) and
     /// answers with `ContentAwareFillWorkspace::set_color`.
     pub pick_color: Option<ColorRequest>,
+    /// A typed Opacity clamped to its range; the host shows it with `Alert::range` once.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for FillPanelOutput {
@@ -79,6 +82,7 @@ struct Pass {
     sampling: Option<SamplingMode>,
     reset: Option<FillReset>,
     pick_color: Option<ColorRequest>,
+    out_of_range: Option<RangeAlert>,
 }
 
 /// Where a control writes its value in the settings.
@@ -154,7 +158,14 @@ impl<'a> FillPanel<'a> {
             }
             done = rows.pass;
         });
-        FillPanelOutput { response: shown.output, edit: done.edit, sampling: done.sampling, reset: done.reset, pick_color: done.pick_color }
+        FillPanelOutput {
+            response: shown.output,
+            edit: done.edit,
+            sampling: done.sampling,
+            reset: done.reset,
+            pick_color: done.pick_color,
+            out_of_range: done.out_of_range,
+        }
     }
 }
 
@@ -227,7 +238,9 @@ impl Rows<'_> {
     /// The Opacity slider (0..=100 %, whole numbers); its edit is the pass's edit.
     fn slider(&mut self, ui: &mut Ui, label: &Label, value: f64, range: RangeInclusive<f64>, set: Write<f64>) {
         let field = SliderField::new(label.clone(), Bind::given(value), range).step(1.0).unit_kind(UnitKind::Percent);
-        self.pass.edit.extend(lift(field.show(ui).edit.events, self.base, set));
+        let shown = field.show(ui);
+        self.pass.edit.extend(lift(shown.edit.events, self.base, set));
+        self.pass.out_of_range = shown.out_of_range;
     }
 
     /// A check box over `value`; its edit is the pass's edit.
