@@ -73,12 +73,12 @@ fn the_rendered_summary_is_below_the_icons_and_clear_all_removes_it() {
 #[trial]
 fn hiding_classes_keeps_the_active_class_in_the_summary() {
     let mut fixture = bar(FontFilters { class: Some(FontClass::Serif), ..FontFilters::default() }, false, false);
-    let collapse = fixture.by_label("Hide Font Classes");
-    assert!(collapse.is_some(), "the class column toggle is visible");
-    let Some(collapse) = collapse else { return };
+    let collapse = fixture.by_label("Collapse Class and Tag List").expect("the class column toggle is visible");
+    assert_eq!(fixture.tree().toggled_of(collapse.node), Some(craft_behavior::Mixed::Same(false)));
     fixture.click(&collapse).settle();
     assert!(shown(&fixture, "Filtering Serif"));
-    assert!(fixture.by_label("Show Font Classes").is_some());
+    let collapse = fixture.by_label("Collapse Class and Tag List").expect("the collapsed toggle keeps its accessible name");
+    assert_eq!(fixture.tree().toggled_of(collapse.node), Some(craft_behavior::Mixed::Same(true)));
 }
 
 #[trial]
