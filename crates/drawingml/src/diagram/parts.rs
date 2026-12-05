@@ -276,21 +276,82 @@ fn guid(seed: u32, n: usize) -> String {
     format!("{{{seed:08X}-D1A6-4C0A-9E5B-{n:012X}}}")
 }
 
-fn text(w: &mut Writer, t: &str) {
+/// A point's text. `d` is the diagram for a node's own text, whose runs carry the size set for
+/// every node (`Diagram::font_size`); None for the other points.
+fn text(w: &mut Writer, t: &str, d: Option<&Diagram>) {
     w.open("dgm:t", &[]);
     w.empty("a:bodyPr", &[]);
     w.empty("a:lstStyle", &[]);
     w.open("a:p", &[]);
+    // ST_TextFontSize: hundredths of a point, 1 to 4000 pt.
+    let sz = d.and_then(|d| d.font_size).filter(|v| v.is_finite()).map(|v| (v * 100.0).round().clamp(100.0, 400_000.0));
     if t.is_empty() {
-        w.tag("a:endParaRPr").attr("lang", "en-US").empty();
+        w.tag("a:endParaRPr").attr("lang", "en-US").attr_opt("sz", sz).empty();
     } else {
         w.open("a:r", &[]);
-        w.tag("a:rPr").attr("lang", "en-US").empty();
+        w.tag("a:rPr").attr("lang", "en-US").attr_opt("sz", sz).empty();
         w.leaf("a:t", &[], t);
         w.close();
     }
     w.close();
     w.close();
+}
+
+/// The runs and fields of a paragraph that carry text: what [`outline`] reads (line breaks and
+/// empty runs carry none).
+fn text_carriers(p: &El) -> Vec<&El> {
+    p.elements().filter(|e| (e.is(Local("r")) || e.is(Local("fld"))) && e.child(Local("t")).is_some_and(|t| !t.text().is_empty())).collect()
+}
+
+/// The size (points) set for every node's text in a data part, as [`data_xml`] writes it: from
+/// every run and field that carries text in the paragraphs [`outline`] keeps, or from the paragraph
+/// ends of a node with no text, and only when all of them agree. Line breaks and the end marks of
+/// paragraphs with text do not count. Sizes that agree are a set size only where the text is marked
+/// customised (`custT` on the node's own properties, ECMA-376 21.4.3.4, where PowerPoint writes it):
+/// without the mark, layout still sizes the text, so the graphic stays automatic. The mark on a
+/// presentation point is about that shape's own text, so it does not count.
+pub fn text_size(data: &El) -> Option<f64> {
+    let pts = data.child(Local("ptLst"))?;
+    let custom = |pr: Option<&El>| pr.and_then(|p| p.attr_local("custT")).is_some_and(|v| v == "1" || v == "true");
+    let mut sizes = vec![];
+    for pt in pts.children(Local("pt")).take(MAX_NODES * 4) {
+        if !matches!(pt.attr_local("type").unwrap_or("node"), "node" | "asst") {
+            continue;
+        }
+        let t = pt.child(Local("t"))?;
+        let paras: Vec<&El> = t.children(Local("p")).collect();
+        if paras.is_empty() {
+            return None;
+        }
+        if !custom(pt.child(Local("prSet"))) {
+            return None;
+        }
+        // `outline` drops paragraphs whose text is blank.
+        let kept: Vec<&El> = paras
+            .iter()
+            .copied()
+            .filter(|p| !text_carriers(p).iter().filter_map(|r| r.child(Local("t"))).map(|t| t.text()).collect::<String>().trim().is_empty())
+            .collect();
+        // A run without `a:rPr` inherits its size, so it counts as unsized like one without `sz`.
+        let rprs: Vec<Option<&El>> = if kept.is_empty() {
+            // A whitespace-only node is styled runs with no paragraph end mark, and every one of
+            // them counts; a paragraph with no run at all has only its end mark.
+            paras
+                .iter()
+                .flat_map(|p| match text_carriers(p) {
+                    runs if runs.is_empty() => vec![p.child(Local("endParaRPr"))],
+                    runs => runs.into_iter().map(|r| r.child(Local("rPr"))).collect(),
+                })
+                .collect()
+        } else {
+            kept.iter().flat_map(|p| text_carriers(p)).map(|r| r.child(Local("rPr"))).collect()
+        };
+        for r in rprs {
+            sizes.push(r.and_then(|r| r.attr_f64("sz")).map(|v| v / 100.0).filter(|v| (1.0..=4000.0).contains(v)));
+        }
+    }
+    let first = (*sizes.first()?)?;
+    sizes.iter().all(|x| *x == Some(first)).then_some(first)
 }
 
 /// `ppt/diagrams/dataN.xml` for the outline. `drawing_rel` is the slide's relationship id of the
@@ -312,26 +373,29 @@ pub fn data_xml(d: &Diagram, seed: u32, drawing_rel: &str, pics: &[(usize, Strin
         .attr("phldr", "1")
         .empty();
     w.empty("dgm:spPr", &[]);
-    text(&mut w, "");
+    text(&mut w, "", None);
     w.close();
     // Node k: model id 1 + 3k; its link's parent and sibling transitions 2 + 3k and 3 + 3k.
     let node = |k: usize| guid(seed, 1 + 3 * k);
+    let sized = d.font_size.is_some_and(|v| v.is_finite());
     for (k, n) in d.nodes.iter().enumerate() {
         let mut a = A::new().a("modelId", node(k));
         if n.assistant {
             a = a.a("type", "asst");
         }
         w.tag("dgm:pt").list(a).open();
-        w.tag("dgm:prSet").attr("phldrT", "[Text]").empty();
+        // A set size is customised text (`custT`, ECMA-376 21.4.3.4): the mark that tells a size the
+        // user chose from sizes that merely agree.
+        w.tag("dgm:prSet").attr("phldrT", "[Text]").attr_opt("custT", sized.then_some("1")).empty();
         w.empty("dgm:spPr", &[]);
-        text(&mut w, &n.text);
+        text(&mut w, &n.text, Some(d));
         w.close();
         let cxn = guid(seed, 0x10_0000 + k);
         for (i, ty) in [(2, "parTrans"), (3, "sibTrans")] {
             w.tag("dgm:pt").attr("modelId", guid(seed, i + 3 * k)).attr("type", ty).attr("cxnId", &cxn).open();
             w.empty("dgm:prSet", &[]);
             w.empty("dgm:spPr", &[]);
-            text(&mut w, "");
+            text(&mut w, "", None);
             w.close();
         }
     }
@@ -345,7 +409,7 @@ pub fn data_xml(d: &Diagram, seed: u32, drawing_rel: &str, pics: &[(usize, Strin
         w.tag("dgm:pt").attr("modelId", guid(seed, 0x30_0000 + k)).attr("type", "pres").open();
         w.tag("dgm:prSet").attr("presAssocID", node(k)).attr("presName", "titleText1").attr("presStyleLbl", "fgAcc1").attr("custT", "1").empty();
         w.empty("dgm:spPr", &[]);
-        text(&mut w, &n.title);
+        text(&mut w, &n.title, None);
         w.close();
     }
     for (k, rid) in pics {
@@ -836,6 +900,70 @@ mod tests {
         assert!(String::from_utf8(xml.clone()).unwrap().contains("type=\"asst\""));
         let doc = crate::xmlx::parse(&xml).unwrap();
         assert_eq!(outline(&doc), d.nodes);
+    }
+
+    /// The size set for every node is on each node's runs (the paragraph end for an empty node)
+    /// and read back only when all the nodes agree.
+    #[test]
+    fn a_size_for_every_node_survives_the_data_model() {
+        let size = |xml: &str| text_size(&crate::xmlx::parse(xml.as_bytes()).unwrap());
+        let mut d = Diagram { kind: "process".into(), nodes: nodes(&[("A", 0), ("B", 0), ("", 0)]), ..Default::default() };
+        assert_eq!(size(&String::from_utf8(data_xml(&d, 4, "rId1", &[])).unwrap()), None, "automatic");
+        d.font_size = Some(18.5);
+        let xml = String::from_utf8(data_xml(&d, 4, "rId1", &[])).unwrap();
+        assert_eq!(xml.matches("sz=\"1850\"").count(), 3, "{xml}");
+        assert_eq!(size(&xml), d.font_size);
+        assert_eq!(outline(&crate::xmlx::parse(xml.as_bytes()).unwrap()), d.nodes);
+        // The size is marked as customised text; sizes that merely agree, without the mark, leave
+        // the graphic automatic.
+        assert_eq!(xml.matches("custT=\"1\"").count(), 3, "{xml}");
+        let unmarked = xml.replace(" custT=\"1\"", "");
+        assert_eq!(size(&unmarked), None);
+        assert_eq!(size(&xml.replacen(" custT=\"1\"", "", 1)), None);
+        // The mark on a presentation point of a node is about that shape, not the node's text.
+        let ids: Vec<&str> = unmarked
+            .split("<dgm:pt modelId=\"")
+            .skip(1)
+            .filter(|p| p.contains("phldrT") && !p.starts_with('<'))
+            .filter_map(|p| p.split('"').next())
+            .collect();
+        let marked: Vec<&str> = ids.iter().copied().filter(|id| unmarked.contains(&format!("<dgm:pt modelId=\"{id}\"><dgm:prSet phldrT"))).collect();
+        assert_eq!(marked.len(), 3, "{unmarked}");
+        let pres: String = marked
+            .iter()
+            .map(|id| format!("<dgm:pt modelId=\"{{pres-{id}}}\" type=\"pres\"><dgm:prSet presAssocID=\"{id}\" presName=\"node\" custT=\"1\"/><dgm:spPr/></dgm:pt>"))
+            .collect();
+        assert_eq!(size(&unmarked.replacen("</dgm:ptLst>", &format!("{pres}</dgm:ptLst>"), 1)), None);
+        // Nodes that differ have no size for the whole graphic.
+        assert_eq!(size(&xml.replacen("sz=\"1850\"", "sz=\"2000\"", 1)), None);
+        // So do runs of one node: a later run at another size is not skipped.
+        assert_eq!(size(&xml.replacen("</a:r>", "</a:r><a:r><a:rPr lang=\"en-US\" sz=\"2000\"/><a:t>x</a:t></a:r>", 1)), None);
+        // A run with no `a:rPr` inherits its size, so it is unsized too.
+        assert_eq!(size(&xml.replacen("</a:r>", "</a:r><a:r><a:t>x</a:t></a:r>", 1)), None);
+        // A field counts like a run: unsized, or at another size, it is no shared size.
+        let sized = |extra: &str| size(&xml.replacen("</a:r>", &format!("</a:r>{extra}"), 1));
+        assert_eq!(sized("<a:fld id=\"{1}\" type=\"x\"><a:t>1</a:t></a:fld>"), None);
+        assert_eq!(sized("<a:fld id=\"{1}\" type=\"x\"><a:rPr sz=\"2000\"/><a:t>1</a:t></a:fld>"), None);
+        assert_eq!(sized("<a:fld id=\"{1}\" type=\"x\"><a:rPr sz=\"1850\"/><a:t>1</a:t></a:fld>"), Some(18.5));
+        // Line breaks, runs with no text and blank paragraphs carry no text (the outline drops
+        // them), and the end mark of a paragraph with text is not text: none of them count.
+        assert_eq!(sized("<a:br><a:rPr sz=\"2000\"/></a:br>"), Some(18.5));
+        assert_eq!(sized("<a:r><a:rPr sz=\"2000\"/><a:t></a:t></a:r>"), Some(18.5));
+        assert_eq!(sized("<a:endParaRPr sz=\"2000\"/>"), Some(18.5));
+        assert_eq!(sized("</a:p><a:p><a:r><a:rPr sz=\"2000\"/><a:t> </a:t></a:r><a:endParaRPr sz=\"2000\"/>"), Some(18.5));
+        // A node of only whitespace keeps its size on its run, with no paragraph end mark.
+        let blank = xml.replacen("<a:t>A</a:t>", "<a:t> </a:t>", 1);
+        assert_eq!(size(&blank), Some(18.5));
+        assert_eq!(size(&blank.replacen("sz=\"1850\"", "sz=\"2000\"", 1)), None);
+        // Every run of such a node counts: a second one at another size, or unsized, is no shared size.
+        let second = |rpr: &str| size(&blank.replacen("<a:t> </a:t></a:r>", &format!("<a:t> </a:t></a:r><a:r>{rpr}<a:t> </a:t></a:r>"), 1));
+        assert_eq!(second("<a:rPr lang=\"en-US\" sz=\"1850\"/>"), Some(18.5));
+        assert_eq!(second("<a:rPr lang=\"en-US\" sz=\"2000\"/>"), None);
+        assert_eq!(second(""), None);
+        // A field alone is the node's text, so its size is the node's.
+        let only_field = xml.replacen("<a:r>", "<a:fld id=\"{1}\" type=\"x\">", 1).replacen("</a:r>", "</a:fld>", 1);
+        assert_eq!(size(&only_field), Some(18.5));
+        assert_eq!(size(&only_field.replacen("sz=\"1850\"", "sz=\"2000\"", 1)), None);
     }
 
     #[test]
