@@ -1,10 +1,11 @@
 //! The mixer channel strip and the row of strips.
 
+use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{BodyCx, Gap, Lazy, LeastHeight, LeastWidth, Pattern, Props, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::SurfaceKind;
 use egui::{Response, Ui};
 
@@ -50,7 +51,7 @@ impl<'a> ChannelStrip<'a> {
         }
     }
 
-    /// Sets the inserts region.
+    /// Sets the inserts region: its buttons stand in a rack (`ControlPlace::Rack`).
     pub fn slots(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.slots = Some(Box::new(region));
         self
@@ -119,7 +120,14 @@ impl<'a> ChannelStrip<'a> {
                 column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, _| {
                     let track = self.kind == StripKind::Track;
                     if track {
-                        section(ui, "slots", self.slots.as_deref_mut());
+                        // The inserts and sends are a rack of dense rows: their buttons stand a caption line high.
+                        with_env(
+                            ui,
+                            |overrides| {
+                                overrides.values.set(ControlPlace::Rack);
+                            },
+                            |ui| section(ui, "slots", self.slots.as_deref_mut()),
+                        );
                         section(ui, "routing", self.routing.as_deref_mut());
                     }
                     // A clip's strip heads with its automation mode, over the pan; a track's mode sits under its pan.

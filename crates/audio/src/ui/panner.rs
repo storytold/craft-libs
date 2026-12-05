@@ -3,11 +3,13 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::Mixed;
-use craft_ui::contract::{Bind, EditResponse, Pattern, Props, Show as _, ShowContainer as _};
-use craft_ui::display::Text;
+use craft_ui::buttons::ControlPlace;
+use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{ContentPainterCx, PaintShape};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::TypeRole;
 use craft_ui::text::{FieldLook, NumberField};
 use craft_ui::value_drag::{PointDrag, PointMark, PointPicker};
 use egui::{CornerRadius, Rect, Ui, Vec2, pos2};
@@ -56,6 +58,8 @@ impl<'a> SurroundPanner<'a> {
                 .label(self.label.clone())
                 .ltr_axis()
                 .aspect(1.0)
+                // The square takes the width the fields leave, at most a plot's.
+                .sizing(Sizing::FillWidth)
                 .drag(PointDrag::Relative)
                 .mark(PointMark::Puck)
                 .backdrop(|painter: &ContentPainterCx<'_>, plot: Rect| {
@@ -76,38 +80,49 @@ impl<'a> SurroundPanner<'a> {
                 picker = picker.automation_key(key.clone());
             }
             let point = picker.show(ui);
-            let fields = Stack::new().show(ui, |ui, _| {
-                let center = center.as_mut().and_then(|bind| {
-                    Text::new("Center").show(ui);
-                    let mut field = NumberField::named("Center", bind.reborrowed())
-                        .range(0.0..=100.0)
-                        .unit("%")
-                        .look(FieldLook::Inline)
-                        .step(1.0)
-                        .commit_decimals(0)
-                        .max_decimals(0);
-                    if let Some(key) = &self.key {
-                        field = field.automation_key(craft_ui::runtime::access::part_key(key, "center"));
-                    }
-                    field.show(ui).edit.events.committed().copied()
-                });
-                let lfe = lfe.as_mut().and_then(|bind| {
-                    Text::new("LFE").show(ui);
-                    let mut field = NumberField::named("LFE", bind.reborrowed())
-                        .floor_text("−∞")
-                        .range(self.lfe_range.clone())
-                        .unit("dB")
-                        .look(FieldLook::Inline)
-                        .step(1.0)
-                        .commit_decimals(0)
-                        .max_decimals(0);
-                    if let Some(key) = &self.key {
-                        field = field.automation_key(craft_ui::runtime::access::part_key(key, "lfe"));
-                    }
-                    field.show(ui).edit.events.committed().copied()
-                });
-                (center, lfe)
-            });
+            // The fields stand beside the square, each under its small dim name and a text line high, as a rack's rows,
+            // so both fit beside it.
+            let mut column = |ui: &mut Ui| {
+                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    let center = center.as_mut().and_then(|bind| {
+                        Text::new("Center").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        let mut field = NumberField::named("Center", bind.reborrowed())
+                            .range(0.0..=100.0)
+                            .unit("%")
+                            .look(FieldLook::Inline)
+                            .step(1.0)
+                            .commit_decimals(0)
+                            .max_decimals(0);
+                        if let Some(key) = &self.key {
+                            field = field.automation_key(craft_ui::runtime::access::part_key(key, "center"));
+                        }
+                        field.show(ui).edit.events.committed().copied()
+                    });
+                    let lfe = lfe.as_mut().and_then(|bind| {
+                        Text::new("LFE").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        let mut field = NumberField::named("LFE", bind.reborrowed())
+                            .floor_text("−∞")
+                            .range(self.lfe_range.clone())
+                            .unit("dB")
+                            .look(FieldLook::Inline)
+                            .step(1.0)
+                            .commit_decimals(0)
+                            .max_decimals(0);
+                        if let Some(key) = &self.key {
+                            field = field.automation_key(craft_ui::runtime::access::part_key(key, "lfe"));
+                        }
+                        field.show(ui).edit.events.committed().copied()
+                    });
+                    (center, lfe)
+                })
+            };
+            let fields = with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ControlPlace::Rack);
+                },
+                |ui| column(ui),
+            );
             let (center, lfe) = fields.inner.unwrap_or_default();
             SurroundPannerOutput { point, center, lfe }
         });

@@ -603,6 +603,31 @@ fn toggle_button_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// Dropdown buttons in a rack of dense rows, as a mixer strip's effect slots: a caption line high, an empty slot's
+/// box as tall as a named one.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "In a rack")]
+fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ControlPlace::Rack);
+        },
+        |ui| {
+            Stack::new().gap(crate::contract::Gap::Tight).show(ui, |ui, _| {
+                for (at, name) in ["Reverb", "Compressor", ""].into_iter().enumerate() {
+                    Button::new(name.to_owned())
+                        .frame(super::ButtonFrame::Dropdown)
+                        .sizing(Sizing::FillWidth)
+                        .trailing_icon(IconId::new("chevron_down"))
+                        .id_salt(at)
+                        .show(ui);
+                }
+            })
+        },
+    );
+    shown.into()
+}
+
 /// Stacked buttons in a ribbon group: flat at rest, one height for a one-line label and a label that names its break
 /// (`"Page\nNumber"`, its chevron on the second line), icons on one line, and toggles flat off and on the plate on.
 #[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Stacked in a ribbon")]
