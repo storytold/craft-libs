@@ -1,4 +1,4 @@
-//! `craft_dialogs::save`, with a scripted `Files` and an inline `FileWatch`.
+//! `craft_dialogs::save`, with a scripted `Files` and a `FileWatch` that takes digests and compares on threads (no `Wake`).
 
 use craft_ui::testing::trial;
 use std::collections::HashMap;

@@ -1,4 +1,5 @@
-//! `craft_platform::watch`, inline (no worker thread).
+//! `craft_platform::watch`: an inline `FileWatch` (no worker thread) for most tests; the digest and
+//! comparison tests build a threaded one, which takes digests and compares on threads of its own.
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
 use std::path::PathBuf;

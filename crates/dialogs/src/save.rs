@@ -20,6 +20,10 @@
 //!   client set attributes on it, or put the same bytes back as a new file) does not ask. The
 //!   comparison runs on a thread ([`FileWatch::check_disk`]); meanwhile the step is
 //!   [`SaveStep::Picking`] and [`SaveFlow::take_pick`] gives the next one.
+//!   The thread calls the [`FileWatch`]'s `Wake` when it is done; an app whose watcher was made
+//!   with `Wake::none` gets no frame from it, so the save goes on only at its next pass (an input
+//!   event), unless it calls [`SaveFlow::wait_check`]. Such an app passes a real `Wake` to
+//!   [`FileWatch::new`].
 //!
 //! It is egui-free: the questions are steps the app answers, as with craft-quit's `CloseGuard`,
 //! which hands its `GuardStep::Save(doc)` to [`SaveFlow::start`] and hears back through

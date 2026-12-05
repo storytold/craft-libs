@@ -17,7 +17,9 @@ craft-platform's `FileWatch`. It has no egui dependency: `SaveFlow::start` takes
 and a `SaveTarget` (`InPlace`, `As`, `Copy`) and answers a `SaveStep` the app acts on: `Picking`,
 `AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Picking`
 also covers the comparison of the document's own file with its disk copy; `take_pick` (or
-`wait_check`) gives the next step once the comparison ends. `Write`
+`wait_check`) gives the next step once the comparison ends; the comparison's thread calls the
+watcher's `Wake`, so an app that only asks at Save time passes a real `Wake` to `FileWatch::new`
+(not `Wake::none`) or the save waits for the next input event. `Write`
 carries the index of the file type picked in the panel (`file_type`, `None` for the document's own
 file). The app serializes and writes, then reports with `written` (which records the new file
 version unless the target is a copy) or `failed`.
