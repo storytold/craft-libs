@@ -5,7 +5,7 @@
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::{Plan, Primary, arboard_write, trim_padding, wrap_cf_html};
+use super::{Plan, Primary, arboard_write, read_padded, wrap_cf_html};
 use crate::clipboard::types::{ClipboardError, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
@@ -113,25 +113,16 @@ pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Cli
     read_registered(RTF_FORMAT, limit)
 }
 
-/// A clipboard block can be larger than the bytes put in it, so the block is read with up to
-/// [`BLOCK_PADDING`] bytes past `limit`, the padding after the markup or the picture is dropped
-/// ([`trim_padding`]), and what is left must fit `limit`.
+/// A clipboard block can be larger than the bytes put in it, so the block is read as
+/// [`read_padded`] says.
 pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    let padded = limit.saturating_add(BLOCK_PADDING);
-    let read = match mime {
-        SVG => read_registered(SVG_FORMAT, padded)?,
-        PNG => read_registered(PNG_FORMAT, padded)?,
-        _ => None,
+    let name = match mime {
+        SVG => SVG_FORMAT,
+        PNG => PNG_FORMAT,
+        _ => return Ok(None),
     };
-    let Some(bytes) = read.map(|bytes| trim_padding(mime, bytes)) else { return Ok(None) };
-    if bytes.len() as u64 > limit {
-        return Err(ClipboardError::TooLarge { limit });
-    }
-    Ok(Some(bytes))
+    read_padded(mime, limit, |padded| read_registered(name, padded))
 }
-
-/// Most bytes a clipboard block holds past what was put in it that a read of SVG or PNG allows for.
-const BLOCK_PADDING: u64 = 4096;
 
 /// The bytes of the registered format `name`, at most `limit` of them.
 fn read_registered(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {

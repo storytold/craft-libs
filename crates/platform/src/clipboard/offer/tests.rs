@@ -140,6 +140,22 @@ fn padding_after_a_png_or_svg_is_dropped() {
     assert_eq!(trim_padding(TEXT, b"a\0".to_vec()), b"a\0".to_vec(), "other types are kept");
 }
 
+// A padded block read over the caller's limit answers that limit, not the padded one the read was given; the padding
+// is dropped before the limit applies.
+#[test]
+fn a_padded_read_over_the_limit_names_the_callers_limit() {
+    use super::read_padded;
+    use crate::clipboard::types::{ClipboardError, SVG};
+
+    let too_large = read_padded(SVG, 100, |padded| Err(ClipboardError::TooLarge { limit: padded }));
+    assert!(matches!(too_large, Err(ClipboardError::TooLarge { limit: 100 })), "{too_large:?}");
+    let over = read_padded(SVG, 3, |_| Ok(Some(b"<svg/>".to_vec())));
+    assert!(matches!(over, Err(ClipboardError::TooLarge { limit: 3 })), "{over:?}");
+    let padded = read_padded(SVG, 6, |_| Ok(Some(b"<svg/>\0\0".to_vec())));
+    assert_eq!(padded.unwrap(), Some(b"<svg/>".to_vec()));
+    assert!(matches!(read_padded(SVG, 6, |_| Err(ClipboardError::Busy)), Err(ClipboardError::Busy)));
+}
+
 // SVG, PDF and the encoded PNG on offer are found by their MIME types on Linux and the BSDs, as
 // a read takes them.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -154,6 +170,22 @@ fn svg_and_pdf_are_found_on_offer() {
     assert!(!offered_has(&offered, PNG));
     assert!(offered_has(&names(&["application/pdf"]), PDF));
     assert!(offered_has(&names(&["image/png"]), PNG));
+}
+
+// A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_read_finds_the_offered_spelling_of_a_type() {
+    use super::unix::{offered_has, offered_name};
+    use crate::clipboard::types::{PDF, PNG, SVG};
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let offered = names(&["TARGETS", "IMAGE/SVG+XML", "Image/PNG"]);
+    for mime in [SVG, PNG] {
+        assert!(offered_has(&offered, mime));
+    }
+    assert_eq!(offered_name(&offered, SVG), Some("IMAGE/SVG+XML"));
+    assert_eq!(offered_name(&offered, PNG), Some("Image/PNG"));
+    assert_eq!(offered_name(&offered, PDF), None);
 }
 
 /// Ported from WordCraft (#7317). An X11 property read is taken only when it came whole and within the cap: over the

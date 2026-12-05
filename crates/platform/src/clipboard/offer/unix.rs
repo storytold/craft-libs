@@ -172,20 +172,26 @@ pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Clip
     }
 }
 
-/// The bytes of `mime` on offer. On X11 they are read by that target name; a copy from this
-/// process there holds only arboard's targets.
+/// The name in `offered` that matches `mime` in any letter case, as [`offered_has`] matches it,
+/// spelled as the source offers it.
+pub(super) fn offered_name<'a>(offered: &'a [String], mime: &str) -> Option<&'a str> {
+    offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime)).map(String::as_str)
+}
+
+/// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
+/// target name; a copy from this process there holds only arboard's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     if let Some(types) = wayland_types() {
-        if !types.iter().any(|offered| offered == mime) {
-            return Ok(None);
-        }
-        return wayland_read(mime, limit);
+        return match offered_name(&types, mime) {
+            Some(name) => wayland_read(name, limit),
+            None => Ok(None),
+        };
     }
     let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
-    if !offered.iter().any(|target| target == mime) {
-        return Ok(None);
+    match offered_name(&offered, mime) {
+        Some(target) => x11::read(target, limit),
+        None => Ok(None),
     }
-    x11::read(mime, limit)
 }
 
 pub(super) fn formats(state: &mut State) -> Vec<String> {

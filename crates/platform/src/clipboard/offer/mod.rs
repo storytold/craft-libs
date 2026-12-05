@@ -237,6 +237,27 @@ fn named_has(offered: &[String], mime: &str) -> bool {
     offered.iter().any(|name| name == mime)
 }
 
+/// Most bytes a clipboard block holds past what was put in it that a read of SVG or PNG allows for.
+#[cfg(any(windows, test))]
+const BLOCK_PADDING: u64 = 4096;
+
+/// The bytes of `mime` from a clipboard block that can be larger than the bytes put in it. `read`
+/// takes up to [`BLOCK_PADDING`] bytes past `limit`, the padding after the markup or the picture
+/// is dropped ([`trim_padding`]), and what is left must fit `limit`. A block too large for the
+/// padded read is `TooLarge` with `limit`, the caller's, as is what is left over `limit`.
+#[cfg(any(windows, test))]
+fn read_padded(mime: &str, limit: u64, read: impl FnOnce(u64) -> Result<Option<Vec<u8>>, ClipboardError>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let read = match read(limit.saturating_add(BLOCK_PADDING)) {
+        Err(ClipboardError::TooLarge { .. }) => return Err(ClipboardError::TooLarge { limit }),
+        read => read?,
+    };
+    let Some(bytes) = read.map(|bytes| trim_padding(mime, bytes)) else { return Ok(None) };
+    if bytes.len() as u64 > limit {
+        return Err(ClipboardError::TooLarge { limit });
+    }
+    Ok(Some(bytes))
+}
+
 /// `bytes` of `mime` read from a clipboard block that may be longer than what was put in it: a PNG
 /// ends at its `IEND` chunk, and SVG markup at its last character that is not NUL. UTF-16LE markup
 /// (a byte order mark, or a NUL after its first byte) loses only whole NUL code units. A PNG whose
