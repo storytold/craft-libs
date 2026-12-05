@@ -2740,6 +2740,7 @@ dependencies = [
  "craft-dxf",
  "craft-eps",
  "craft-file-formats",
+ "craft-heif",
  "craft-image-codecs",
  "craft-pdf 0.1.0",
  "craft-raster-codecs",

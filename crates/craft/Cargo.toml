@@ -509,6 +509,7 @@ file-formats-svg = ["file-formats", "craft-file-formats/svg"]
 file-formats-xcf = ["file-formats", "craft-file-formats/xcf"]
 
 file-import = ["dep:craft-file-import"]
+file-import-heif = ["file-import", "craft-file-import/heif"]
 
 flags = ["dep:craft-flags"]
 

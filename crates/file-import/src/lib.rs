@@ -94,10 +94,40 @@ pub const CAPABILITIES: &[Capability] = &[
             craft_file_formats::Format::Gif,
             craft_file_formats::Format::Tiff,
             craft_file_formats::Format::WebP,
+            #[cfg(feature = "heif")]
+            craft_file_formats::Format::Heif,
         ],
-        extensions: &["png", "jpg", "jpeg", "jls", "bmp", "gif", "tif", "tiff", "webp"],
+        extensions: &[
+            "png",
+            "jpg",
+            "jpeg",
+            "jls",
+            "bmp",
+            "gif",
+            "tif",
+            "tiff",
+            "webp",
+            #[cfg(feature = "heif")]
+            "heic",
+            #[cfg(feature = "heif")]
+            "heif",
+            #[cfg(feature = "heif")]
+            "hif",
+        ],
         write_extensions: &["png", "jpg", "jpeg"],
-        mime_types: &["image/png", "image/jpeg", "image/jls", "image/bmp", "image/gif", "image/tiff", "image/webp"],
+        mime_types: &[
+            "image/png",
+            "image/jpeg",
+            "image/jls",
+            "image/bmp",
+            "image/gif",
+            "image/tiff",
+            "image/webp",
+            #[cfg(feature = "heif")]
+            "image/heic",
+            #[cfg(feature = "heif")]
+            "image/heif",
+        ],
         raster: true,
         vector: false,
     },
@@ -199,6 +229,8 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
         F::Illustrator if bytes.starts_with(b"%PDF-") => Some(ImportFormat::Pdf),
         F::Eps | F::PostScript | F::Illustrator => Some(ImportFormat::Eps),
         F::Png | F::Jpeg | F::JpegLs | F::Bmp | F::Gif | F::Tiff | F::WebP => Some(ImportFormat::Raster),
+        #[cfg(feature = "heif")]
+        F::Heif => Some(ImportFormat::Raster),
         _ => None,
     }
 }
@@ -494,5 +526,42 @@ mod format_tests {
         }
         assert!(supported_formats(ImportFormat::Raster).contains(&craft_file_formats::Format::JpegLs));
         assert!(supported_extensions().contains(&"jls"));
+    }
+
+    #[test]
+    fn heif_artwork_is_advertised_and_imported_only_with_the_decoder() {
+        use craft_heif::testdata::{Prop, Spec, build};
+        let sample = |x, _| [if x < 16 { 30 } else { 210 }, 128, 128];
+        let spec = Spec { props: vec![Prop::Nclx(1, 13, 6, true)], ..Spec::new(32, 32, &sample) };
+        let bytes = build(&spec);
+        for name in ["artwork.heic", "artwork.heif", "artwork.hif", "artwork"] {
+            #[cfg(feature = "heif")]
+            {
+                assert_eq!(format_for(name, &bytes), Some(ImportFormat::Raster));
+                let Ok(Imported::Raster(raster)) = import(name, &bytes, Limits::default()) else {
+                    panic!("{name} imports as a raster image");
+                };
+                assert_eq!((raster.width, raster.height), (32, 32));
+                let (rows, remainder) = raster.rgba.as_chunks::<{ 32 * 4 }>();
+                assert!(remainder.is_empty());
+                assert_eq!(rows.len(), 32);
+                for row in rows {
+                    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                        let level = if x < 16 { 30 } else { 210 };
+                        assert_eq!(*pixel, [level, level, level, 255]);
+                    }
+                }
+            }
+            #[cfg(not(feature = "heif"))]
+            {
+                assert_eq!(format_for(name, &bytes), None);
+                assert!(matches!(import(name, &bytes, Limits::default()), Err(Error::Unsupported)));
+            }
+        }
+        assert_eq!(supported_formats(ImportFormat::Raster).contains(&craft_file_formats::Format::Heif), cfg!(feature = "heif"));
+        for extension in ["heic", "heif", "hif"] {
+            assert_eq!(supported_extensions().contains(&extension), cfg!(feature = "heif"));
+            assert!(!supports_write_extension(extension));
+        }
     }
 }
