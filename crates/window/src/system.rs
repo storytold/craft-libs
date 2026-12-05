@@ -230,8 +230,11 @@ pub struct ListingWindows {
 struct Listed {
     /// When the monitors were last listed, and the last listing that succeeded.
     last: Option<(Instant, Vec<Monitor>)>,
-    /// The count of listings that succeeded, which tells a failed listing whether another one succeeded while it ran.
-    stores: u64,
+    /// The count of listings started; each listing takes the next number when it starts.
+    started: u64,
+    /// The number of the listing whose monitors `last` holds (0 before any listing is stored). A listing stores its
+    /// monitors only when its number is higher, so an older listing that ends after a newer one does not replace them.
+    stored: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -283,23 +286,30 @@ impl WindowSystem for ListingWindows {
         let now = (self.now)();
         // A poisoned lock still holds consistent plain data. The listing runs with the lock released: on macOS it waits
         // for the main thread, which may be asking for the monitors at the same time.
-        let (kept, stored) = match &*self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            Listed { last: Some((at, monitors)), .. } if now.saturating_duration_since(*at) < RELIST_AFTER => return monitors.clone(),
-            Listed { last: Some((_, monitors)), stores } => (monitors.clone(), *stores),
-            Listed { last: None, stores } => (Vec::new(), *stores),
+        let (kept, stored, number) = {
+            let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let kept = match &listed.last {
+                Some((at, monitors)) if now.saturating_duration_since(*at) < RELIST_AFTER => return monitors.clone(),
+                Some((_, monitors)) => monitors.clone(),
+                None => Vec::new(),
+            };
+            listed.started += 1;
+            (kept, listed.stored, listed.started)
         };
         let listing = (self.list)();
         let mut listed = self.listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if listed.stored > number || (listing.is_none() && listed.stored != stored) {
+            // A listing that started after this one stored its monitors while this one ran (or this one failed after
+            // another caller's listing succeeded): those monitors are newer, so they stay.
+            if let Some((_, monitors)) = &listed.last {
+                return monitors.clone();
+            }
+        }
         let monitors = match listing {
             Some(monitors) => {
-                listed.stores = listed.stores.wrapping_add(1);
+                listed.stored = number;
                 monitors
             }
-            // A listing that failed after another caller's listing succeeded keeps that caller's monitors.
-            None if listed.stores != stored => match &listed.last {
-                Some((_, monitors)) => return monitors.clone(),
-                None => kept,
-            },
             None => kept,
         };
         listed.last = Some((now, monitors.clone()));
@@ -589,9 +599,6 @@ mod tests {
             assert_eq!(*unlocked.lock().unwrap(), [true]);
         }
 
-        /// A display whose area no longer matches the listing (the displays changed while they were listed) fails the
-        /// whole listing, so the work area of one display is never attached to another; a matching one gets its work
-        /// area.
         /// A listing that another caller's listing overtook keeps that caller's monitors: a slower listing that fails
         /// does not put back the monitors listed before both.
         #[test]
@@ -645,6 +652,34 @@ mod tests {
             assert_eq!(listings.load(Ordering::SeqCst), 2);
         }
 
+        /// An older listing that succeeds after a newer one has stored its monitors does not replace them.
+        #[test]
+        fn an_older_listing_that_ends_last_keeps_the_newer_monitors() {
+            let listing: Arc<std::sync::OnceLock<std::sync::Weak<ListingWindows>>> = Arc::default();
+            let listings = Arc::new(AtomicUsize::new(0));
+            let (seen, count) = (Arc::clone(&listing), Arc::clone(&listings));
+            let (_, now) = clock();
+            let system = Arc::new(ListingWindows::timed(
+                move || match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        // Another caller starts and finishes a newer listing while this one runs, then this one succeeds.
+                        let system = seen.get().and_then(std::sync::Weak::upgrade).unwrap();
+                        assert_eq!(names(system.monitors()), ["B"]);
+                        Some(vec![monitor("A", [0, 0], [1920, 1080], 1.0)])
+                    }
+                    _ => Some(vec![monitor("B", [0, 0], [2560, 1440], 1.0)]),
+                },
+                now,
+            ));
+            listing.set(Arc::downgrade(&system)).unwrap();
+            assert_eq!(names(system.monitors()), ["B"], "the older listing returns the newer monitors");
+            assert_eq!(names(system.monitors()), ["B"], "and leaves them listed");
+            assert_eq!(listings.load(Ordering::SeqCst), 2);
+        }
+
+        /// A display whose area no longer matches the listing (the displays changed while they were listed) fails the
+        /// whole listing, so the work area of one display is never attached to another; a matching one gets its work
+        /// area.
         #[test]
         fn a_work_area_is_kept_only_for_the_display_that_was_listed() {
             let area = ([0, 0], [1920, 1080]);
