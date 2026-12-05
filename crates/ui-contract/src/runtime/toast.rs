@@ -437,13 +437,14 @@ pub(crate) fn end_pass(ctx: &Context) {
         let elapsed = queue.last_tick.map_or(0.0, |last| (now - last).max(0.0)) as f32;
         queue.last_tick = Some(now);
         for live in queue.live() {
-            if std::mem::take(&mut live.fresh) {
-                continue;
+            // A card that still carries its first-show mark, or whose hold ended in this pass, is charged nothing here.
+            // Both marks are settled in the same pass, so a card first shown while held restarts from its leave alone.
+            let fresh = std::mem::take(&mut live.fresh);
+            let unpainted = live.first_shown.is_some();
+            if live.first_shown.is_some_and(|first| now > first) {
+                live.first_shown = None;
             }
-            if let Some(first) = live.first_shown {
-                if now > first {
-                    live.first_shown = None;
-                }
+            if fresh || unpainted {
                 continue;
             }
             if live.shown

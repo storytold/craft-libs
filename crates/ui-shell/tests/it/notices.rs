@@ -360,3 +360,56 @@ fn a_card_posted_after_an_idle_spell_gets_its_whole_delay() {
     fixture.advance(f64::from(TIMEOUT) * 0.5).frame(Vec::new());
     assert!(!queued(&fixture), "a full delay later the card is gone");
 }
+
+/// A card first shown under a resting pointer, which leaves in the next frame, counts its whole delay from the frame
+/// after the leave, as the hold-end restart does for any card: the leave counts the hold's time, and also the frame
+/// the card was first painted in, as nothing.
+#[trial]
+fn a_card_first_shown_under_the_pointer_counts_from_the_leave() {
+    use craft_ui::testing::pointer::moved;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const TIMEOUT: f32 = 2.0;
+    const MESSAGE: &str = "poster.png was saved.";
+    let window = WindowKey::new("toast-first-held");
+    let (post, discard) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (shell, asks, again) = (window.clone(), post.clone(), discard.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if asks.take() {
+            toast::post(ui.ctx(), &shell, Toast::new(MESSAGE).timeout(Some(TIMEOUT)));
+        }
+        AppShell::embedded(shell.clone()).body(|_, _, _| {}).show(ui, &mut ());
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the card's first frame runs twice, so the pointer finds it");
+        }
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0));
+    fixture.settle();
+
+    // A first card shows where the next one will, then runs out with the pointer away.
+    post.set(true);
+    fixture.frame(Vec::new());
+    let spot = fixture.texts().iter().find(|painted| painted.text == MESSAGE).map(|painted| painted.rect.center()).expect("the first card shows");
+    fixture.advance(0.1).frame(Vec::new());
+    fixture.advance(f64::from(TIMEOUT) * 2.0).frame(Vec::new());
+    assert!(toast::cards(fixture.ctx(), &window).is_empty(), "the first card ran out");
+
+    // The pointer rests on that spot, and the next card shows under it.
+    fixture.frame(vec![moved(spot)]).frame(Vec::new());
+    post.set(true);
+    discard.set(true);
+    fixture.frame(Vec::new());
+    discard.set(false);
+    assert_eq!(fixture.passes(), 2, "the card's first frame ran twice");
+    let card = toast::cards(fixture.ctx(), &window).first().map(|card| card.id).expect("the second card is queued");
+    let queued = |fixture: &Fixture| toast::cards(fixture.ctx(), &window).iter().any(|shown| shown.id == card);
+
+    // The pointer leaves in the next frame, five delays later.
+    fixture.advance(f64::from(TIMEOUT) * 5.0).frame(vec![moved(egui::Pos2::new(5.0, 5.0))]);
+    assert!(queued(&fixture), "the hover counts nothing against the card");
+    fixture.advance(f64::from(TIMEOUT) * 0.75).frame(Vec::new());
+    assert!(queued(&fixture), "the card has its whole delay from the leave");
+    fixture.advance(f64::from(TIMEOUT) * 0.5).frame(Vec::new());
+    assert!(!queued(&fixture), "a full delay after the leave the card is gone");
+}
