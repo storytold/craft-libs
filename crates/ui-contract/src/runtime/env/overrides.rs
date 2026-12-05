@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and
 /// focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme
-/// definition, mode, contrast or density. Each value left unset is inherited.
+/// definition, accent, mode, contrast or density. Each value left unset is inherited.
 ///
 /// The token cache keys a definition by its `Arc` first: a caller keeps one `Arc` per definition (a draft replaced on
 /// each committed edit) and the scope resolves it once, however many frames show it.

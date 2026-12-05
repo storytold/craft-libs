@@ -136,7 +136,13 @@ fn check_dialog_head(host: Host) -> (usize, bool) {
     let mut dialogs = DialogHost::new();
     dialogs.open(dialog);
     let (mut fixture, _) = rig_for(dialogs, host);
-    let textured = fixture
+    let textured = textured_shapes(&mut fixture);
+    (textured, fixture.texts().iter().any(|t| t.text == "P"))
+}
+
+/// How many textured shapes the frame paints: pictures, and the dialog's own chrome that is textured.
+fn textured_shapes(fixture: &mut Fixture) -> usize {
+    fixture
         .frame_shapes()
         .iter()
         .filter(|shape| match shape {
@@ -144,8 +150,7 @@ fn check_dialog_head(host: Host) -> (usize, bool) {
             egui::Shape::Rect(rect) => rect.brush.is_some(),
             _ => false,
         })
-        .count();
-    (textured, fixture.texts().iter().any(|t| t.text == "P"))
+        .count()
 }
 
 /// The app gives its icon once, to its host beside its name, and the check dialog shows it in its head, which the
@@ -464,11 +469,12 @@ fn the_updaters_prompt_shows_the_apps_icon_and_accent() {
         assert!(u.prompt_open(), "the check found a newer release");
         let initial = fixture.texts().iter().any(|t| t.text == "P");
         let chip = fixture.texts().iter().any(|t| t.text == "Update");
-        (initial, chip, red_fills(&mut fixture))
+        (initial, chip, red_fills(&mut fixture), textured_shapes(&mut fixture))
     };
-    let (initial, chip, red) = shown(branded);
-    let (plain_initial, _, plain_red) = shown(&craft_update::suite::PDFCRAFT);
+    let (initial, chip, red, pictures) = shown(branded);
+    let (plain_initial, _, plain_red, plain_pictures) = shown(&craft_update::suite::PDFCRAFT);
     assert!(!initial && plain_initial, "the updater's icon takes the initial's place");
+    assert!(pictures > plain_pictures, "the icon is drawn, not only the initial left out: {pictures} textured shapes against {plain_pictures}");
     assert!(chip, "the Update chip follows the name");
     assert!(red > plain_red, "the accent fills the default button and the chip: {red} red fills against {plain_red}");
 }

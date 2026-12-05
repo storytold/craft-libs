@@ -1,6 +1,7 @@
 //! The update dialogs on craft-ui's dialog host: [`UpdatePromptDialog`] (a release is available)
 //! and [`UpdateCheckDialog`] (the result of a manual check), on [`Dialog`], with the app's name and icon from the
-//! host (`Host::app`, `Host::icon_png`) and the words from [`UpdateWords`].
+//! host (`Host::app`, `Host::icon_png`), the developer and accent from the updater's [`App`], its icon when the host
+//! gives none, and the words from [`UpdateWords`].
 
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, OnceLock};
@@ -41,7 +42,7 @@ craft_ui::words! {
     #[non_exhaustive]
     pub struct UpdateWords {
         available_title: "updateDialog.availableTitle" = "Update available";
-        /// The chip after the app's name in the prompt's head.
+        /// The chip after the app's name in the head of the prompt and of the check dialog's available state.
         update_badge: "updateDialog.updateBadge" = "Update";
         /// The head's version line already names the running version, so the message names only the new one.
         available_message: template "updateDialog.availableWithFixes" = "{app} {version} is available with the latest features and bug fixes.";
@@ -111,7 +112,8 @@ pub fn icon_image(png: &[u8]) -> Option<ColorImage> {
 /// The app's decoded icon, kept for the life of the dialog; `None` inside when it has none or it does not decode.
 type IconCell = OnceLock<Option<ColorImage>>;
 
-/// The app the dialogs are for: the installed host's name and icon, and the suite entry that carries its developer.
+/// The app the dialogs are for: the installed host's name and icon, and the updater's app (else the suite entry) for
+/// the icon the host lacks, the developer and the accent, and for the id and name when there is no host.
 struct Subject {
     id: &'static str,
     name: &'static str,
