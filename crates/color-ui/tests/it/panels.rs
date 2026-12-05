@@ -1722,6 +1722,42 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     }
 }
 
+/// The Info panel over white and the palette index `index`, settled.
+fn info_runs(index: Option<Option<u8>>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let color = craft_color_ui::ui::InfoColor::from_parts([255, 255, 255], [0, 0, 0, 0]);
+        let readings = craft_color_ui::ui::InfoReadings::new().color(Some(color)).index(index).document(Some([640, 480]));
+        let _ = craft_color_ui::ui::InfoPanel::new("Info", &readings).show(ui);
+    });
+    fixture.settle();
+    fixture
+}
+
+/// An Indexed Color document's palette index shows as an Idx row under R, G and B, its value right of its label; a
+/// dash off the canvas.
+#[trial]
+fn the_info_panel_shows_a_palette_index_under_rgb_when_given_one() {
+    let fixture = info_runs(Some(Some(7)));
+    let [b, idx, c] = ["B", "Idx", "C"].map(|name| run(&fixture, name));
+    let value = run(&fixture, "7");
+    assert!(idx.top() > b.top(), "the Idx row sits under B: {b:?} {idx:?}");
+    assert!(idx.right() < c.left(), "the Idx row is in the RGB half: {idx:?} {c:?}");
+    assert!(value.left() > idx.right() && (value.center().y - idx.center().y).abs() < 2.0, "the index sits beside its label: {value:?}");
+    let blank = info_runs(Some(None));
+    let idx = run(&blank, "Idx");
+    let dash =
+        blank.texts().iter().any(|run| run.text == "\u{2013}" && run.rect.left() > idx.right() && (run.rect.center().y - idx.center().y).abs() < 2.0);
+    assert!(dash, "off the canvas the Idx row shows a dash");
+}
+
+/// Without a palette index the Info panel has no Idx row.
+#[trial]
+fn the_info_panel_has_no_idx_row_without_a_palette_index() {
+    let fixture = info_runs(None);
+    assert!(!fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == "Idx"), "no Idx row");
+    assert!(fixture.by_label("Idx").is_none(), "no Idx field");
+}
+
 /// A click on a harmony wheel's marker reports that marker, as the disc under it does.
 #[trial]
 fn a_click_on_a_harmony_wheel_marker_reports_it() {
