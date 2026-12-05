@@ -4,7 +4,7 @@ use super::model::{Curve, CurveRules, follow_corners};
 use super::ramp::ToneRamp;
 use super::words::CurveWords;
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramInks, HistogramLook, PlotFrame, paint_bins, paint_frame};
-use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense};
+use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Proposal, Sense};
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx,
@@ -138,9 +138,9 @@ pub struct PlotLook {
     inks: HistogramInks,
     baseline: StyleColor,
     /// The curve in each channel's colour, in `ChannelColor::ALL` order.
-    curves: [StyleColor; 7],
+    curves: [StyleColor; ChannelColor::ALL.len()],
     /// The curves of the other channels: each colour faded towards the plot.
-    others: [StyleColor; 7],
+    others: [StyleColor; ChannelColor::ALL.len()],
     /// How far in from the border the value area starts.
     pad: f32,
 }
@@ -227,6 +227,9 @@ pub struct CurveGraphStyle {
     /// The least and the greatest side of the graph, tone bars included; between them it takes the room it is given.
     least: f32,
     most: f32,
+    /// The side the graph narrows to, at the least, where it is offered less room than `least` (a narrow panel's
+    /// column): the standard plot height.
+    narrowest: f32,
     /// Thickness of the tone bars and the gap between them and the plot.
     bar: f32,
     bar_gap: f32,
@@ -241,7 +244,7 @@ pub struct CurveGraphStyle {
     chosen_fill: StyleColor,
     halo: StyleColor,
     /// The light end of the tone bars per channel, in `ChannelColor::ALL` order. Image data, so a data colour.
-    bar_ends: [DataColor; 7],
+    bar_ends: [DataColor; ChannelColor::ALL.len()],
 }
 
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {
@@ -360,6 +363,9 @@ pub struct CurveGraph<'a> {
     /// Points can be corner points.
     #[prop(flag)]
     corners: bool,
+    /// How the points' handles are drawn.
+    #[prop]
+    handles: PointHandles,
     /// Accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
@@ -398,6 +404,7 @@ impl<'a> CurveGraph<'a> {
             bars: true,
             pencil: false,
             corners: false,
+            handles: PointHandles::Square,
             percent: false,
             histogram: None,
             overlays: &[],
@@ -532,6 +539,7 @@ impl Component for CurveGraph<'_> {
             look: PlotLook::new(cx),
             least,
             most: (tokens.size.plot.width * MOST_IN_PLOTS).max(least),
+            narrowest: tokens.size.plot.height.min(least),
             bar: tokens.size.icon.sm,
             bar_gap: tokens.space.gap.inline,
             hit: tokens.size.hit.target * GRAB_TARGETS,
@@ -546,7 +554,15 @@ impl Component for CurveGraph<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.picture_size(cx.style.least, cx.style.most, |width| width)
+        let style = cx.style;
+        // Offered less room than its least side, the graph narrows to that room, down to the narrowest, rather than
+        // run past the end of the column it sits in.
+        let least = match (cx.proposal, cx.room) {
+            (Proposal::Min, _) => style.narrowest,
+            (_, Some(room)) if room < style.least => room.max(style.narrowest),
+            _ => style.least,
+        };
+        cx.picture_size(least, style.most, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -747,7 +763,7 @@ impl Component for CurveGraph<'_> {
                 paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels), frame.map, style.look.curve(color));
                 if let (true, Some(points)) = (self.points_mode(Some(curve)), curve.points()) {
                     for (i, p) in points.iter().enumerate() {
-                        let smooth = self.corners && !curve.is_corner(i);
+                        let smooth = (self.corners || self.handles == PointHandles::Round) && !curve.is_corner(i);
                         point(&draw, style, frame.map.screen(*p), smooth, self.selection == Some(i));
                     }
                 }
@@ -765,7 +781,20 @@ impl Component for CurveGraph<'_> {
     }
 }
 
-/// A point's handle: round for a smooth point when corners are on, square otherwise; the selected one filled.
+/// How a curve graph draws its points' handles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PointHandles {
+    /// Square handles, and round ones for the smooth points while corners are on: an image editor's tone curves,
+    /// where the shape tells a smooth point from a corner.
+    #[default]
+    Square,
+    /// Round handles for every smooth point, corners on or off: a value curve whose points are all smooth.
+    Round,
+}
+
+/// A point's handle: round for a smooth point when corners are on or the handles are round, square otherwise; the
+/// selected one filled.
 fn point(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, smooth: bool, selected: bool) {
     let side = Vec2::splat(style.handle);
     let shape = |grow: f32| match smooth {

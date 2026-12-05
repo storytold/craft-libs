@@ -1,10 +1,11 @@
-//! A picture that failed to load is asked for again only when its revision changes.
+//! A picture that failed to load is asked for again only when its revision changes; inline renders keep to the
+//! pass's budget.
 
-use craft_host::ManualJobs;
 use craft_host::queue::Cancel;
+use craft_host::{InlineJobs, ManualJobs};
+use craft_ui::primitives::textures::{ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStoreOptions,
-    ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails,
 };
 use craft_ui::testing::{Frames, trial};
 use egui::{Color32, ColorImage, Context};
@@ -78,6 +79,48 @@ fn a_failed_thumbnail_is_asked_again_only_after_its_revision_changes() {
     });
     jobs.run_all();
     assert_eq!(runs.load(Ordering::Relaxed), 2, "a new revision is made once");
+}
+
+/// A source whose every picture is a `Later` job that counts its run.
+struct CountingLater(Arc<AtomicUsize>);
+
+impl ThumbSource<u32> for CountingLater {
+    fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
+        Revision::new(1)
+    }
+
+    fn render(&self, _key: &u32, _request: &ThumbRequest) -> ThumbRender {
+        let runs = Arc::clone(&self.0);
+        ThumbRender::Later(Box::new(move |_| {
+            runs.fetch_add(1, Ordering::Relaxed);
+            Ok(LoadedPicture::Blank)
+        }))
+    }
+}
+
+/// On a host whose jobs run inline (on the UI thread), a `Later` render is UI-thread work: one pass that asks for
+/// many thumbnails runs no more of them than the pass's render budget, and the rest come in later passes.
+#[trial]
+fn inline_later_renders_keep_to_the_pass_render_budget() {
+    const BUDGET: usize = 4;
+    const ASKED: u32 = 40;
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let options = ThumbnailOptions::new().lanes(1).jobs(Arc::new(InlineJobs)).renders_per_pass(BUDGET);
+    let thumbs = Thumbnails::<u32>::in_context(&ctx, "inline-budget", options);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let source = CountingLater(Arc::clone(&runs));
+    let request = ThumbRequest::for_cell(32.0, 1.0);
+    let ask_all = || {
+        for key in 0..ASKED {
+            thumbs.state(&ctx, &source, &key, &request, Priority::VISIBLE);
+        }
+    };
+    frame(&mut frames, ask_all);
+    let first = runs.load(Ordering::Relaxed);
+    assert!(first > 0 && first <= BUDGET, "one pass ran {first} inline renders against a budget of {BUDGET}");
+    frame(&mut frames, ask_all);
+    assert!(runs.load(Ordering::Relaxed) > first, "the next pass renders more of the rest");
 }
 
 #[derive(Clone, Copy)]

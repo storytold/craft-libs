@@ -1,8 +1,8 @@
 //! The item step's row work beyond selection by row: rows with focusable children (17.5), cell selection with a
 //! lead column (17.7) and auto-height rows measured into `LayoutMemory` (17.3, I1).
 
+use super::ItemsHooks;
 use super::lead::PickBy;
-use super::{ItemsHooks, key_hash};
 use crate::contract::{Collection, Cx, Internal, Meta, SelectMode, Sizing};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
@@ -39,9 +39,9 @@ pub(in crate::contract) fn cell_flags(ctx: &Context, item: Id, column: u64) -> F
     flags.iter().find(|(at, _)| *at == column).map_or(Flags::empty(), |(_, flags)| *flags)
 }
 
-/// The id a row's measured height is kept under.
-pub(super) fn measured_id<K: std::hash::Hash>(collection: Id, key: &K) -> Id {
-    sub(collection, ("row_size", key_hash(key)))
+/// The id a row's measured height is kept under, `item` being the row's `members::item_hash`.
+pub(super) fn measured_id(collection: Id, item: u64) -> Id {
+    sub(collection, ("row_size", item))
 }
 
 /// Runs `f` with a reader of the heights the auto rows of the collection `collection` had in the last pass that built
@@ -57,9 +57,10 @@ pub(super) fn measured_this_pass<R>(ctx: &Context, collection: Id, f: impl FnOnc
     lazy::reading(ctx, collection, |read| f(&|id| read(id).and_then(|(size, now)| now.then_some(size))))
 }
 
-/// The id an auto-width item's measured widths (ideal, then minimum) are kept under.
-pub(super) fn measured_width_id<K: std::hash::Hash>(collection: Id, key: &K) -> Id {
-    sub(collection, ("item_width", key_hash(key)))
+/// The id an auto-width item's measured widths (ideal, then minimum) are kept under, `item` being the item's
+/// `members::item_hash`.
+pub(super) fn measured_width_id(collection: Id, item: u64) -> Id {
+    sub(collection, ("item_width", item))
 }
 
 /// Runs `f` with a reader of the `(ideal, min)` widths the auto-width items of the collection `collection` had in the

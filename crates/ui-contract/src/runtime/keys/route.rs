@@ -22,7 +22,7 @@ use std::sync::Arc;
 pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let os = crate::runtime::windows::os_of(ctx);
     let target = focus::focused_rec(ctx);
-    let (batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_deletes, scalar_rows) = current(ctx, |stage| {
+    let (batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_keys, scalar_rows) = current(ctx, |stage| {
         stage.routed.clear();
         stage.fired.clear();
         stage.intents_read = false;
@@ -42,13 +42,13 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             held_claims,
             alt_claims,
             fired,
-            std::mem::take(&mut stage.hover_deletes),
+            std::mem::take(&mut stage.hover_keys),
             std::mem::take(&mut stage.scalar_rows),
         )
     });
     let alt_tapped = alt_claims.first().copied().filter(|_| batch.alt_tap);
     let modal = overlay::any_open(ctx, overlay::OpenFilter::Modal);
-    let hover_delete = if !modal
+    let hover = if !modal
         && !ctx.text_edit_focused()
         && target.as_ref().is_none_or(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder))
     {
@@ -58,7 +58,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             }
             let under = under?;
             let owner = under.press.click.or(under.press.drag).or(under.hover_top).map(|(_, owner)| owner)?;
-            hover_deletes.contains(&owner).then_some(owner)
+            hover_keys.iter().find(|(id, _)| *id == owner).copied()
         })
     } else {
         None
@@ -99,11 +99,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         .collect();
     if let Some(rec) = &target {
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
-            *taken = if let Some(id) = hover_delete.filter(|id| Some(*id) != target.as_ref().map(|rec| rec.stop.id))
-                && press.mods.is_none()
-                && matches!(press.key, Key::Delete | Key::Backspace)
+            *taken = if let Some((id, intent)) = hover
+                .filter(|(id, _)| Some(*id) != target.as_ref().map(|rec| rec.stop.id))
+                .and_then(|(id, held)| Some((id, hover_intent(os, held, press)?)))
             {
-                push(&mut routed, Some(id), Intent::delete(press.key == Key::Delete, craft_behavior::Granularity::Unit), false);
+                push(&mut routed, Some(id), intent, false);
                 Taken::Hover
             } else if held_press(press) {
                 Taken::Yes
@@ -148,11 +148,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         // a command that runs now (`page_key_runs`).
         let declared = |mods: Mods| canvas.as_ref().is_none_or(|canvas| canvas.stop.keys.nudge_mods.contains(mods));
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
-            if let Some(id) = hover_delete
-                && press.mods.is_none()
-                && matches!(press.key, Key::Delete | Key::Backspace)
-            {
-                push(&mut routed, Some(id), Intent::delete(press.key == Key::Delete, craft_behavior::Granularity::Unit), false);
+            if let Some((id, intent)) = hover.and_then(|(id, held)| Some((id, hover_intent(os, held, press)?))) {
+                push(&mut routed, Some(id), intent, false);
                 *taken = Taken::Hover;
             } else if press.key == Key::Enter && press.mods.is_none() && !press.repeat {
                 push(&mut routed, None, Intent::Submit, false);
@@ -304,6 +301,21 @@ pub fn escape_mods(ctx: &Context) -> Option<Mods> {
 /// does while it has the focus.
 pub(super) fn unfocused_canvas(ctx: &Context) -> Option<StopRec> {
     if overlay::any_open(ctx, overlay::OpenFilter::Modal) { None } else { focus::document_canvas(ctx) }
+}
+
+/// The intent a collection under the pointer that takes `held` there reads for `press`, if it takes the press: a plain
+/// Delete or Backspace, the platform's rename key, or a fresh Enter, which activates its lead.
+fn hover_intent(os: Os, held: super::HoverKeys, press: &Press) -> Option<Intent> {
+    if !press.mods.is_none() {
+        return None;
+    }
+    let rename = || keys::intent(os, press.key, press.mods, keys::KeyRole::new().rename(true)) == Some(Intent::Rename);
+    match press.key {
+        Key::Delete | Key::Backspace if held.delete => Some(Intent::delete(press.key == Key::Delete, craft_behavior::Granularity::Unit)),
+        Key::Enter if held.activate && !press.repeat => Some(Intent::Activate),
+        _ if held.rename && rename() => Some(Intent::Rename),
+        _ => None,
+    }
 }
 
 /// Rewrites the indices of `mods`, which count the entries of a list, to count only the entries `kept` says stay.
@@ -510,7 +522,8 @@ fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: 
     let open = owner != KeyOwner::Blocked;
     let widget = open && matches!(keys.owner, OwnerClass::Widget | OwnerClass::Popup | OwnerClass::PassivePopup);
     let kept = match keys.keep {
-        focus::KeepKeys::Tab => press.key == Key::Tab,
+        // A plain Tab routing left untaken is a scoped command's (`press_route`).
+        focus::KeepKeys::Tab => press.key == Key::Tab && (taken || !press.mods.is_none()),
         focus::KeepKeys::InlineArrows => matches!(press.key, Key::Left | Key::Right),
         focus::KeepKeys::BlockArrows => matches!(press.key, Key::Left | Key::Right | Key::Up | Key::Down),
         _ => false,
@@ -1004,7 +1017,15 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         None if press.key == Key::Enter && stop.keys.activate.enter() && (plain || !commands::binds_scoped(ctx, &chord)) => PressRoute::Activate,
         None if press.key == Key::Enter && !press.mods.cmd && !press.mods.ctrl => PressRoute::Intent(Intent::Submit),
         None if press.key == Key::Space && plain && stop.keys.activate.space() => PressRoute::Activate,
-        None if press.key == Key::Tab && plain && stop.keys.keep == focus::KeepKeys::Tab => PressRoute::Intent(Intent::Tab),
+        // A control that keeps Tab from the focus order (a node graph) leaves it to a scoped command around it that binds
+        // it; a text stop's Tab is its typing.
+        None if press.key == Key::Tab && plain && stop.keys.keep == focus::KeepKeys::Tab => {
+            if stop.keys.owner != OwnerClass::Text && commands::binds_scoped(ctx, &chord) {
+                PressRoute::Free
+            } else {
+                PressRoute::Intent(Intent::Tab)
+            }
+        }
         // A document canvas's editor reads Shift+Tab itself (a word processor's outdent, the previous slot of an
         // equation). No other stop that keeps Tab gets it as an intent.
         None if press.key == Key::Tab && press.mods == Mods::SHIFT && stop.keys.keep == focus::KeepKeys::Tab && stop.keys.is_document_editor() => {
