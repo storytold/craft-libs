@@ -165,6 +165,61 @@ impl Shape {
     }
 }
 
+/// How a paragraph's lines line up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    /// No alignment set: the lines start at the left.
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+    /// Lines spread to both edges, all but the last.
+    Justify,
+    /// Every line spread to both edges, the last included.
+    ForceJustify,
+}
+
+/// A stretch of characters that look the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    /// The characters. A line break inside the paragraph is `\n`.
+    pub text: String,
+    /// The font family's name, when the file names the font. Runs in the same font share one
+    /// copy of the name.
+    pub font: Option<Arc<str>>,
+    /// The size in points, when the file gives one.
+    pub size: Option<f64>,
+    /// The weight, 100 (thin) to 900 (heavy); 400 is regular.
+    pub weight: u16,
+    pub italic: bool,
+    pub fill: Option<Color>,
+    pub outline: Option<Outline>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paragraph {
+    pub align: Align,
+    /// In reading order.
+    pub runs: Vec<Run>,
+}
+
+/// Artistic text, set from a point, or paragraph text, set in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    /// `None` for artistic text, whose first line's baseline starts at the origin. For paragraph
+    /// text, the frame's width and height: the frame spans from the origin, its top left corner,
+    /// to (`w`, -`h`).
+    pub frame: Option<(f64, f64)>,
+    /// Places the text, as [`Shape::matrix`] places a shape.
+    pub matrix: Matrix,
+    pub paragraphs: Vec<Paragraph>,
+    /// 1 opaque, 0 clear.
+    pub opacity: f32,
+    pub blend: Blend,
+    pub flags: Flags,
+}
+
 /// The pixels of a bitmap, row after row from the top, each row left to right.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pixels {
@@ -229,6 +284,7 @@ pub struct Mono {
 pub enum Object {
     Shape(Box<Shape>),
     Image(Box<Image>),
+    Text(Box<Text>),
     Group {
         objects: Vec<Object>,
         flags: Flags,
@@ -280,8 +336,12 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text, splines, bitmaps before version 6 or in color models not read, and other objects not
-    /// read yet; [`Drawing::left_out`] counts them by kind.
+    /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
+    /// read, splines and other objects not read yet; text set along a path, which is read as
+    /// straight text; and characters turned or shifted by their style, which are read in place.
+    /// Underlines, overlines, strikethrough, superscript, subscript and nonzero paragraph indents
+    /// in text are not read.
+    /// [`Drawing::left_out`] counts them by kind.
     UnsupportedObjects,
     /// Fountain, pattern, texture and PostScript fills.
     UnsupportedFills,

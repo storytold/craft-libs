@@ -24,7 +24,8 @@ pub struct Limits {
     pub coordinates: usize,
     /// Arguments of one `loda` record.
     pub arguments: usize,
-    /// Dashes of all outlines together, an outline's counted again for every shape that uses it.
+    /// Dashes of all outlines together, an outline's counted again for every shape and every run
+    /// of text that uses it.
     /// Past them a shape's outline is solid, with a warning.
     pub dashes: usize,
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
@@ -44,6 +45,10 @@ pub struct Limits {
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub bitmap_bytes: usize,
+    /// Paragraphs, characters and character styles of all text together, counted before they are
+    /// read, a text's counted again for every container that names the clipped group holding it.
+    /// Past them a text object is left out, with a warning.
+    pub text: usize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,6 +71,7 @@ impl Default for Limits {
             clipped_chunks: 2_000_000,
             image_bytes: 320 * MIB,
             bitmap_bytes: 512 * MIB,
+            text: 4_000_000,
         }
     }
 
@@ -85,6 +91,7 @@ impl Default for Limits {
             clipped_chunks: 2_000_000,
             image_bytes: 160 << 20,
             bitmap_bytes: 256 << 20,
+            text: 2_000_000,
         }
     }
 }
@@ -100,13 +107,14 @@ pub(crate) struct Budget {
     dashes: usize,
     clipped_chunks: usize,
     bitmap_bytes: usize,
+    text: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
 
 impl Budget {
     pub(crate) fn new(limits: Limits) -> Self {
-        Budget { limits, inflated: 0, chunks: 0, objects: 0, coordinates: 0, dashes: 0, clipped_chunks: 0, bitmap_bytes: 0, refused: false }
+        Budget { limits, inflated: 0, chunks: 0, objects: 0, coordinates: 0, dashes: 0, clipped_chunks: 0, bitmap_bytes: 0, text: 0, refused: false }
     }
 
     /// A bitmap that decodes to `bytes` bytes, or `false` when it is bigger than one bitmap may
@@ -183,6 +191,23 @@ impl Budget {
         match self.dashes.checked_add(n).filter(|&t| t <= self.limits.dashes) {
             Some(t) => {
                 self.dashes = t;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Paragraphs, characters and character styles of text the read may still take.
+    pub(crate) fn text_left(&self) -> usize {
+        self.limits.text.saturating_sub(self.text)
+    }
+
+    /// `n` more paragraphs, characters or character styles of text, or `false` past the limit (nothing is
+    /// taken then).
+    pub(crate) fn take_text(&mut self, n: usize) -> bool {
+        match self.text.checked_add(n).filter(|&t| t <= self.limits.text) {
+            Some(t) => {
+                self.text = t;
                 true
             }
             None => false,
