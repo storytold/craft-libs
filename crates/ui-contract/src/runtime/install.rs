@@ -107,7 +107,7 @@ impl InstallSpec {
     }
 
     /// Opens the URLs a pass asks for with `opener` on a native build, for example
-    /// `craft_platform::open::open_external`. Only `http`, `https`, `mailto` and `file` URLs reach it.
+    /// `craft_platform::open::open_external`. Only `http`, `https` and `mailto` URLs reach it.
     pub fn open_links(mut self, opener: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) -> Self {
         self.links = Some(Arc::new(opener));
         self

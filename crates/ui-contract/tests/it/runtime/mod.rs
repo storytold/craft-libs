@@ -19,6 +19,7 @@ pub(crate) mod layout_memory;
 pub(crate) mod leftover_events;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod lifetime;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod links;
 pub(crate) mod memory;
 pub(crate) mod part_request;

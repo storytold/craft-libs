@@ -39,6 +39,8 @@ fn a_link_with_another_scheme_is_dropped_unopened() {
     let (mut frames, opened) = recording();
     frames.frame(Vec::new(), |ui| {
         ask(ui, "javascript:alert(1)");
+        ask(ui, "file:///C:/Windows/System32/calc.exe");
+        ask(ui, "FILE://host/share/run.lnk");
         ask(ui, "MAILTO:team@example.com");
     });
     assert_eq!(*opened.lock().unwrap(), ["MAILTO:team@example.com"], "only the mailto link reaches the opener");

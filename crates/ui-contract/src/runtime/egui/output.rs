@@ -42,7 +42,7 @@ pub(crate) fn install_links(ctx: &Context, opener: Option<LinkOpener>) {
 }
 
 /// From the output hook, on a native build with a link opener installed: takes every URL request out of `output` and
-/// hands its URL to the opener, once per request. A request whose scheme is not `http`, `https`, `mailto` or `file`
+/// hands its URL to the opener, once per request. A request whose scheme is not `http`, `https` or `mailto`
 /// is dropped without being opened. Without an opener, and in the browser, the requests stay in `output` for the
 /// integration.
 pub(crate) fn open_requested(ctx: &Context, output: &mut egui::FullOutput) {
@@ -52,7 +52,7 @@ pub(crate) fn open_requested(ctx: &Context, output: &mut egui::FullOutput) {
         output.platform_output.commands.retain(|command| {
             let egui::OutputCommand::OpenUrl(open) = command else { return true };
             if !openable(&open.url) {
-                log::warn!("not opening {:?}: only http, https, mailto and file links open", open.url);
+                log::warn!("not opening {:?}: only http, https and mailto links open", open.url);
             } else if let Err(error) = opener(&open.url) {
                 log::warn!("could not open {:?}: {error}", open.url);
             }
@@ -63,11 +63,11 @@ pub(crate) fn open_requested(ctx: &Context, output: &mut egui::FullOutput) {
     let _ = (ctx, output);
 }
 
-/// Whether `url` has a scheme the link opener opens: `http`, `https`, `mailto` or `file`, in any letter case.
+/// Whether `url` has a scheme the link opener opens: `http`, `https` or `mailto`, in any letter case.
 #[cfg(not(target_arch = "wasm32"))]
 fn openable(url: &str) -> bool {
     let Some((scheme, _)) = url.split_once(':') else { return false };
-    ["http", "https", "mailto", "file"].iter().any(|known| scheme.eq_ignore_ascii_case(known))
+    ["http", "https", "mailto"].iter().any(|known| scheme.eq_ignore_ascii_case(known))
 }
 
 fn egui_icon(icon: CursorIcon) -> egui::CursorIcon {
