@@ -20,22 +20,37 @@ fn le32(value: u32) -> [u8; 4] {
     value.to_le_bytes()
 }
 
-/// An icon or cursor container holding one frame: `ICONDIR` (reserved, type, one image) and one
-/// `ICONDIRENTRY`, then the frame.
-fn container(kind: u16, width: u8, height: u8, frame: &[u8], hotspot: (u16, u16)) -> Vec<u8> {
-    let mut out = Vec::with_capacity(22 + frame.len());
+/// One frame in a test container: width, height, hotspot and payload.
+type Frame<'a> = (u8, u8, (u16, u16), &'a [u8]);
+
+/// An icon or cursor container holding the frames, as Windows writes it: `ICONDIR` (reserved,
+/// type, count), one `ICONDIRENTRY` per frame, then the frames.
+fn multi_container(kind: u16, frames: &[Frame<'_>]) -> Vec<u8> {
+    let data_start = 22 + 16 * (frames.len() - 1);
+    let mut out = Vec::new();
     out.extend_from_slice(&[0, 0]); // reserved
     out.extend_from_slice(&kind.to_le_bytes()); // 1 icon, 2 cursor
-    out.extend_from_slice(&1u16.to_le_bytes()); // one image
-    out.push(width);
-    out.push(height);
-    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
-    out.extend_from_slice(&hotspot.0.to_le_bytes()); // hotspot x
-    out.extend_from_slice(&hotspot.1.to_le_bytes()); // hotspot y
-    out.extend_from_slice(&(frame.len() as u32).to_le_bytes()); // size
-    out.extend_from_slice(&22u32.to_le_bytes()); // offset
-    out.extend_from_slice(frame);
+    out.extend_from_slice(&(frames.len() as u16).to_le_bytes());
+    let mut offset = data_start as u32;
+    for (width, height, (hotspot_x, hotspot_y), frame) in frames {
+        out.push(*width);
+        out.push(*height);
+        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        out.extend_from_slice(&hotspot_x.to_le_bytes());
+        out.extend_from_slice(&hotspot_y.to_le_bytes());
+        out.extend_from_slice(&(frame.len() as u32).to_le_bytes()); // size
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += frame.len() as u32;
+    }
+    for (_, _, _, frame) in frames {
+        out.extend_from_slice(frame);
+    }
     out
+}
+
+/// An icon or cursor container holding one frame.
+fn container(kind: u16, width: u8, height: u8, frame: &[u8], hotspot: (u16, u16)) -> Vec<u8> {
+    multi_container(kind, &[(width, height, hotspot, frame)])
 }
 
 /// A cursor container holding one DIB frame.
@@ -219,6 +234,34 @@ fn legacy_dib_32bit_frame_without_alpha_uses_the_and_mask() {
     // opaque, and the set bit is transparent.
     let want: Vec<u8> = [[255u8, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255], [0, 0, 0, 0]].concat();
     assert_eq!(back.data(), &want[..]);
+}
+
+#[test]
+fn dib_32bit_frame_without_an_and_mask_uses_its_alpha() {
+    let pixels: &[[u8; 4]] = &[
+        [255, 0, 0, 255], // top-left: red
+        [0, 0, 255, 128], // top-right: blue, translucent through its alpha
+        [0, 255, 0, 255], // bottom-left: green
+        [0, 0, 0, 0],     // bottom-right: fully transparent through its alpha
+    ];
+    let mut dib = dib_32(2, 2, pixels);
+    let and_len = 2usize.div_ceil(32) * 4 * 2;
+    dib.truncate(dib.len() - and_len); // some 32-bit writers omit the AND mask
+    let bytes = container(1, 2, 2, &dib, (0, 0));
+    let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.data(), rgba_bytes(pixels).as_slice());
+    assert_eq!(probe_size(&bytes).unwrap(), (2, 2));
+}
+
+#[test]
+fn a_corrupt_largest_frame_falls_back_to_a_smaller_valid_one() {
+    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let big = encode(&rgba_image(4, 4, &rgba_pixels(4, 4, 9)), Format::Png, &EncodeOptions::default()).unwrap();
+    // Signature and IHDR only: selection sees 4x4, but the pixel decode cannot finish.
+    let broken = &big[..33];
+    let bytes = multi_container(1, &[(4, 4, (0, 0), broken), (2, 2, (0, 0), &good)]);
+    let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
 }
 
 #[test]
