@@ -489,6 +489,75 @@ fn a_kept_mesh_goes_when_its_painter_is_no_longer_shown() {
     assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a mesh no longer painted went");
 }
 
+/// A component that paints one kept square under the id it is given.
+#[derive(craft_ui::contract::Component)]
+struct KeptSquareAt {
+    #[common]
+    common: craft_ui::contract::Common,
+    kept: egui::Id,
+}
+
+impl craft_ui::contract::Component for KeptSquareAt {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: KeptSquareAtStyleKey) -> Self::Style {
+        craft_ui_test_kit::contract::PlainStyle::default()
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, _: &craft_ui::contract::Cx<'_, Self>) {
+        ui.draw().kept_mesh(self.kept, &(), |shapes| shapes.data_fill(&kept_square(), kept_square_color()));
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+fn kept_square() -> craft_ui::primitives::PaintShape {
+    craft_ui::primitives::PaintShape::Rect(egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(12.0, 12.0)), egui::CornerRadius::ZERO)
+}
+
+fn kept_square_color() -> craft_ui::style::DataColor {
+    craft_ui::style::DataColor::new(egui::Color32::from_rgb(200, 90, 20))
+}
+
+// A kept mesh goes with the painter that paints it now: a mesh a component built and a loose `Draw` then paints each
+// frame stays after the component is no longer shown.
+#[trial]
+fn a_kept_mesh_follows_its_latest_painter() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::primitives::take_kept_mesh_builds;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::Ink;
+    use craft_ui::testing::{Frames, style};
+    use egui::Id;
+
+    let mut frames = Frames::new();
+    let kept = Id::unique("shared kept square");
+    take_kept_mesh_builds(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        let rect = egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 24.0));
+        KeptSquareAt { common: craft_ui::contract::Common::new(), kept }.id_salt("kept square at").show_at(ui, rect);
+    });
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the component builds the mesh");
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let paint = |frames: &mut Frames| {
+        style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.kept_mesh(kept, &(), |shapes| shapes.data_fill(&kept_square(), kept_square_color()));
+        });
+    };
+    paint(&mut frames);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 0, "the loose painter paints the component's mesh");
+    for _ in 0..60 {
+        paint(&mut frames);
+    }
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 0, "the mesh stays while the loose painter paints it");
+}
+
 const INACTIVE_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("inactive marks");
 
 /// An inactive part that paints one square into a kept mesh and one square directly, both in the same data color.

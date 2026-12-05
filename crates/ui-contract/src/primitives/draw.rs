@@ -951,8 +951,8 @@ impl<'a> Draw<'a> {
     /// same `id` and an equal `key` paints the kept mesh without calling `build` while the pixels per point, the
     /// tessellation options, the theme's stroke widths and the way this `Draw` paints data colors stay the same. Use it
     /// for many small marks that rarely change (the anchors and handles of thousands of paths): `key` must stand for
-    /// everything `build` reads. The context keeps one mesh for each `id`, and drops it with the shown state of the
-    /// component painting. A `Draw` from a face or from outside a component's paint keeps it until `id` is painted no
+    /// everything `build` reads. The context keeps one mesh for each `id` and type of `key`, and drops it with the
+    /// shown state of the component that painted it last. A `Draw` from a face or from outside a component's paint keeps it until `id` is painted no
     /// more and its grace runs out, as a component's shown state goes.
     ///
     /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
@@ -989,7 +989,11 @@ impl<'a> Draw<'a> {
         let mesh = match memory::peek_with(ctx, id, |kept: Option<&KeptMesh<K>>| {
             kept.filter(|kept| kept.made == made && kept.key == *key).map(|kept| Arc::clone(&kept.mesh))
         }) {
-            Some(mesh) => mesh,
+            Some(mesh) => {
+                // The mesh goes with the owner that paints it now, not the one that first built it.
+                crate::runtime::memory::adopt::<KeptMesh<K>>(ctx, owner, id);
+                mesh
+            }
             None => {
                 let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None, join_fills };
                 build(&mut shapes);
