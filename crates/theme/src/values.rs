@@ -346,6 +346,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::OverlayMarquee => Fixed(Rgba::WHITE),
         // Guides sit on the document, not the panel, so they keep one colour in both modes.
         T::OverlayGuide => Fixed(Rgba::rgb(0x4a, 0xff, 0xff)),
+        // The live line of a guide drag is dark grey in both modes, as in PhotoCraft (photocraft#19591).
+        T::OverlayGuideDrag => Fixed(Rgba::rgb(0x33, 0x33, 0x33)),
         // Drawn over the document, not the panel, so one colour in both modes (PhotoCraft's default).
         T::OverlayGrid => Fixed(Rgba::rgb(0x8c, 0x8c, 0x8c)),
         T::OverlayCheckerLight => Fixed(Rgba::rgb(0xfa, 0xfa, 0xfa)),

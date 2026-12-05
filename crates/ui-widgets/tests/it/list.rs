@@ -2749,3 +2749,125 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
         }
     }
 }
+
+/// A list of one row named "Poster.psd" with the detail "/tmp/work", after the label with `after`, in `direction`.
+fn detail_row(after: bool, direction: craft_ui::runtime::env::Direction) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|_| std::borrow::Cow::Borrowed("Poster.psd"));
+        let _ = List::new("Files").show_items(ui, &source, &mut |_, _| {
+            let row = ListRow::new("Poster.psd").detail("/tmp/work");
+            if after { row.detail_after() } else { row }
+        });
+    });
+    fixture.direction(direction);
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    fixture
+}
+
+/// `detail_after` puts the detail on the label's line, after the label in reading order, so the row is shorter than
+/// one with the detail on a second line; the row is still named by its label and detail.
+#[trial]
+fn a_detail_after_the_label_shares_its_line_in_reading_order() {
+    use craft_ui::runtime::env::Direction;
+    let below = detail_row(false, Direction::Ltr);
+    let tall = below.by_label("Poster.psd, /tmp/work").expect("the two-line row").rect;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let fixture = detail_row(true, direction);
+        let row = fixture.by_label("Poster.psd, /tmp/work").expect("the row is named by its label and detail").rect;
+        assert!(row.height() < tall.height(), "the one-line row ({row:?}) is shorter than the two-line row ({tall:?})");
+        let texts = fixture.texts();
+        let label = texts.iter().find(|text| text.text == "Poster.psd").expect("the label shows").rect;
+        let detail = texts.iter().find(|text| text.text == "/tmp/work").expect("the detail shows").rect;
+        assert!(detail.center().y > label.top() && detail.center().y < label.bottom(), "{direction:?}: the detail is on the label's line");
+        match direction {
+            Direction::Rtl => assert!(detail.right() < label.left(), "{direction:?}: the detail is left of the label: {label:?} {detail:?}"),
+            _ => assert!(detail.left() > label.right(), "{direction:?}: the detail is right of the label: {label:?} {detail:?}"),
+        }
+        assert!(row.contains(detail.center()), "{direction:?}: the detail stays in its row");
+    }
+}
+
+/// A row of document text with `detail_after` keeps its detail on a second line under the label.
+#[trial]
+fn a_document_row_keeps_a_detail_after_the_label_on_its_second_line() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::list::DocumentRows;
+    use craft_ui::primitives::HAlign;
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let list = List::new("Fields").document_rows(DocumentRows::new(FontRef::proportional(), 32.0, HAlign::Start));
+        let _ = list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).detail("Page 4").detail_after());
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let row = fixture.by_label(&format!("{}, Page 4", NAMES[0])).expect("the row shows").rect;
+    let shapes = fixture.frame_shapes();
+    let label = painted_at(&shapes, NAMES[0]).expect("the label paints");
+    let detail = painted_at(&shapes, "Page 4").expect("the detail paints");
+    assert!(detail.center().y > label.center().y, "the detail is under the label: {label:?} {detail:?}");
+    assert!(detail.left() < label.right(), "the detail is not after the label: {label:?} {detail:?}");
+    assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
+}
+
+/// `RowInk::Accent` draws the label in the theme's accent text color, where a normal row draws it in another ink.
+#[trial]
+fn an_accent_row_draws_its_label_in_the_accent_text_color() {
+    use craft_ui::list::RowInk;
+    use craft_ui::runtime::env::Env;
+    let label_color = |ink: RowInk| {
+        let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
+        let seen = Rc::clone(&accent);
+        let mut fixture = Fixture::new(move |ui| {
+            *seen.borrow_mut() = egui::Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.accent.text));
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|_| std::borrow::Cow::Borrowed("Poster.psd"));
+            let _ = List::new("Files").show_items(ui, &source, &mut |_, _| ListRow::new("Poster.psd").ink(ink));
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let drawn = fixture.frame_shapes().iter().find_map(|shape| match shape {
+            egui::Shape::Text(shown) if shown.galley.text() == "Poster.psd" => shown.galley.job.sections.first().map(|section| section.format.color),
+            _ => None,
+        });
+        let accent = *accent.borrow();
+        (drawn.expect("the row draws its label"), accent)
+    };
+    let (accented, accent) = label_color(RowInk::Accent);
+    assert_eq!(accented, accent, "the accent row's label is in the accent text color");
+    let (normal, _) = label_color(RowInk::Normal);
+    assert_ne!(normal, accent, "a normal row's label is not");
+}
+
+/// A row whose label column holds a cell field keeps a `detail_after` detail on a second line under the field: the
+/// detail is drawn, and the row is as tall as the same row without `detail_after`.
+#[trial]
+fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Link;
+    use craft_ui::contract::ColumnSpec;
+    use craft_ui::table::Table;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let row_of = |after: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = Table::<usize>::new("Appearance", vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))]).show_items(
+                ui,
+                &source,
+                &mut |_, icx| {
+                    let row = ListRow::new("Fill").detail("Solid").cells(icx.cells()).cell_field(NAME, Link::new("Fill:"), |_| {});
+                    if after { row.detail_after() } else { row }
+                },
+            );
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let row = fixture.by_label("Fill, Solid").expect("the row is named by its label and detail").rect;
+        let shapes = fixture.frame_shapes();
+        (row, painted_at(&shapes, "Solid"))
+    };
+    let (below, _) = row_of(false);
+    let (row, detail) = row_of(true);
+    let detail = detail.expect("the detail is drawn");
+    assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
+    assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}
