@@ -842,11 +842,13 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
     let curve_back = c.toks[..open].contains(&Tok::Sense(true));
     let (degree, knots, pts, weights) = bspline(&c.toks[open..])?;
     let ctrl: Vec<P3> = pts.into_iter().map(|p| xf.point(p)).map(|p| [p[0], p[1], 0.0]).collect();
-    let full = crate::paths::nurbs(degree, &knots, &ctrl, weights.as_deref(), &mut false)?;
+    let (full, fit) = crate::paths::nurbs_pieces(degree, &knots, &ctrl, weights.as_deref(), &mut false)?;
     let back = back != curve_back;
     let segs: Vec<PathSeg> = full.segments().collect();
+    if fit.len() != segs.len() {
+        return None;
+    }
     let size = extent(&full);
-    let fit = crate::paths::nurbs_fit_error(degree, &ctrl, weights.as_deref());
     let (first, last) = (segs.first()?.start(), segs.last()?.end());
     let ring = first.distance(last) <= 1e-9 * (1.0 + size) + rounding(first).max(rounding(last));
     let mut lengths = vec![0.0];
@@ -860,22 +862,22 @@ fn spline(c: &Rec, from: P3, to: P3, closed: bool, back: bool, xf: &Xf) -> Optio
         let (n, i) = near.iter().min_by(|a, b| a.0.distance_sq.total_cmp(&b.0.distance_sq))?;
         let along = |i: usize, t: f64| lengths[i] + segs[i].subsegment(0.0..t).arclen(1e-9);
         let tolerance = 1e-6 * (1.0 + size) + rounding(p);
-        // A match is measured at the size of its own segment plus the error of fitting the
-        // spline with cubics, so a long part of the curve elsewhere does not widen it.
+        // A match is measured at the size of its own segment plus that segment's error of
+        // fitting the spline with cubics, so a long part of the curve elsewhere does not widen it.
         // A match also lies about as near as the nearest one, so a part of the curve that only
         // passes close by does not count beside parts that reach the point.
         let best = n.distance_sq.sqrt();
-        let matches = |q: Point, s: &PathSeg| {
-            let r = s.bounding_box();
+        let matches = |q: Point, i: usize| {
+            let r = segs[i].bounding_box();
             let d = p.distance(q);
-            (!endpoints_apart(p, q, r.width().max(r.height())) || d <= 2.0 * fit) && d <= best + 2.0 * fit + 1e-9 + rounding(p)
+            (!endpoints_apart(p, q, r.width().max(r.height())) || d <= 2.0 * fit[i]) && d <= best + 2.0 * fit[i] + 1e-9 + rounding(p)
         };
         let mut locations: Vec<_> =
-            near.iter().filter(|(n, i)| matches(segs[*i].eval(n.t), &segs[*i])).map(|(n, i)| (*i as f64 + n.t, along(*i, n.t), *i)).collect();
+            near.iter().filter(|(n, i)| matches(segs[*i].eval(n.t), *i)).map(|(n, i)| (*i as f64 + n.t, along(*i, n.t), *i)).collect();
         for (i, s) in segs.iter().enumerate() {
             if let PathSeg::Cubic(cubic) = s
                 && let Some((a, b)) = cubic_crossing(*cubic)
-                && matches(cubic.eval(a), s)
+                && matches(cubic.eval(a), i)
             {
                 locations.extend([a, b].map(|t| (i as f64 + t, along(i, t), i)));
             }

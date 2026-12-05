@@ -583,6 +583,32 @@ fn a_closed_spline_edge_keeps_its_small_loop_beside_a_long_unused_tail() {
 }
 
 #[test]
+fn a_closed_degree_four_spline_edge_of_straight_spans_keeps_its_small_loop() {
+    // Degree-four spans that are straight lines through these vertices fit exactly, so the
+    // passage at (0, 2), 2 away from (0, 0), is not a third visit of (0, 0).
+    let vertices = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 0.0], [0.0, 10.0], [-10.0, 10.0], [-10.0, 2.0], [0.0, 2.0], [10.0, 2.0], [1e6, 1e6]];
+    let mut knots = "0 5".to_string();
+    for k in 1..vertices.len() - 1 {
+        knots.push_str(&format!(" {k} 4"));
+    }
+    knots.push_str(&format!(" {} 5", vertices.len() - 1));
+    let mut ctrl = String::new();
+    for w in vertices.windows(2) {
+        for j in 0..4 {
+            let t = j as f64 / 4.0;
+            ctrl.push_str(&format!(" {} {} 0", w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1])));
+        }
+    }
+    let last = vertices[vertices.len() - 1];
+    ctrl.push_str(&format!(" {} {} 0", last[0], last[1]));
+    let curve = format!("intcurve-curve $-1 -1 $-1 forward {{ exactcur 0 nubs 4 open {} {knots}{ctrl} }} I I", vertices.len());
+    let edge = E { a: [0.0, 0.0], b: [0.0, 0.0], curve: Curve::Raw(curve), flip: false, against: false };
+    let o = text_outline(&sat(&[vec![edge]], None)).unwrap();
+    assert!(clean(&o), "{o:?}");
+    check(&o, &[[7.0, 3.0]], &[[3.0, 7.0], [-5.0, 6.0], [500_000.0, 100_000.0]]);
+}
+
+#[test]
 fn an_outline_with_a_point_that_is_not_a_number_is_left_out() {
     // Finite numbers that overflow: x at (2, 2) is 2e308 - 2e308, not a number, while the
     // other corners stay finite, and so does the bounding box.
