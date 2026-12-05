@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: one unsaved-changes dialog
+
+- `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
+  changes", standing Don't Save, Cancel, Save from the start edge on Windows, macOS and Linux. Other dialogs keep the
+  platform's order. Save is the default; Don't Save never has the focus first.
+- Revert asks Cancel, then Revert in the danger look. Cancel has the focus first and Enter answers nothing; Escape
+  answers Cancel. A programmatic OK still answers Revert (`CloseAnswer::DontSave`).
+- Shown without an `opened` binding, the question opens every time it is shown, so the next question after an answer
+  opens without an id of its own.
+- Removed the style knobs `document_wording`, `title`, `message`, `note`, `icon` and `dont_save_label`, and the words
+  `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
+  `craft_ui::dialog`.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
