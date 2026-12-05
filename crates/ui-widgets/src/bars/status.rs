@@ -133,8 +133,7 @@ impl StatusMessage {
         }
         let shown = Env::of(ui).view().resolve(&self.text);
         // The message names its node: it is the only label the text has.
-        // The message takes the room the bar has left, so it is cut only where the bar ends, not at a line length.
-        let text = SelectableText::new(self.text.clone(), shown.as_str()).role(look.role()).elide(Elide::End).sizing(crate::contract::Sizing::Fill);
+        let text = SelectableText::new(self.text.clone(), shown.as_str()).role(look.role()).elide(Elide::End);
         let text = if self.tone == Tone::Neutral { text.shade(look.shade()) } else { text.tone(self.tone) };
         let text = match &self.tooltip {
             Some(tooltip) => text.tooltip(TooltipSpec::new(tooltip.clone())),
