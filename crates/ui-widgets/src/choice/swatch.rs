@@ -259,7 +259,7 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// [`SwatchFill`]: a before and after pair, the hue wheel, a picture or an empty well. An [`optional`](Swatch::optional)
 /// swatch of no colour shows the sunken well with a diagonal and reads "None". An [`icon`](Swatch::icon) swatch shows
 /// its glyph on the empty well, as a palette's Other… cell does. A click reports `clicked` and the
-/// `activation`; a secondary click, or the Menu key or Shift+F10 on the focused swatch, reports `context` instead,
+/// `activation`; a secondary click, or Shift+F10 (or the Menu key off macOS) on the focused swatch, reports `context`,
 /// for the host's context menu. A swatch with a `picker` key also files a `ColorRequest` for that key, opened at the swatch's colour
 /// and titled with its label, as `pick_color`; the host opens its colour picker and answers with the picked colour. A
 /// `Mixed` swatch files a request with no colour: the host's picker opens empty and the first pick sets the colour.
