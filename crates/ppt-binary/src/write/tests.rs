@@ -982,3 +982,47 @@ fn a_transition_option_or_length_the_file_cannot_hold_is_named() {
     assert!(lost.iter().any(|l| l.contains("advancing")), "{lost:?}");
     assert!(read(&bytes).slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_some_and(|ms| ms < 90_000_000));
 }
+
+/// A minimal WAV file: a RIFF header, a format chunk and `n` samples.
+fn wav(n: u8) -> Vec<u8> {
+    let data: Vec<u8> = (0..n).collect();
+    let mut b = b"RIFF".to_vec();
+    b.extend_from_slice(&(36 + u32::from(n)).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&[1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0]);
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&u32::from(n).to_le_bytes());
+    b.extend_from_slice(&data);
+    b
+}
+
+#[test]
+fn transition_sounds_are_written_once_and_read_back_with_their_loop() {
+    let mut p = deck();
+    let chime = p.add_media("chime.wav", "audio/wav", wav(40)).unwrap();
+    let mp3 = p.add_media("song.mp3", "audio/mpeg", b"ID3\x04\0\0\0\0\0\0rest".to_vec()).unwrap();
+    let template = (*p.slides[1]).clone();
+    p.slides.truncate(1);
+    for (i, (sound, sound_loop)) in [(chime, true), (chime, false), (mp3, false)].into_iter().enumerate() {
+        let mut s = template.clone();
+        s.id = SlideId(300 + i as u32);
+        s.hidden = false;
+        s.transition = Some(craft_pptx::Transition { kind: "fade".into(), duration_ms: 750, sound: Some(sound), sound_loop, ..Default::default() });
+        p.slides.push(Arc::new(s));
+    }
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("transition sounds")), "{lost:?}");
+    // One sound in the collection for the two slides that share it.
+    let mut sounds = 0;
+    each_record(&records(&bytes), &mut |r| sounds += usize::from(r.kind == 0x07E6));
+    assert_eq!(sounds, 1);
+    let back = read(&bytes);
+    let t: Vec<_> = back.slides[1..].iter().map(|s| s.transition.as_ref().unwrap()).collect();
+    assert_eq!(t[0].sound, t[1].sound);
+    let media = back.media(t[0].sound.unwrap()).unwrap();
+    assert_eq!(media.data.as_slice(), p.media(chime).unwrap().data.as_slice());
+    assert!(media.name.starts_with("chime"));
+    assert_eq!((t[0].sound_loop, t[1].sound_loop), (true, false));
+    assert!(t[2].sound.is_none() && t[2].kind == "fade", "the effect stays when the sound can't");
+}

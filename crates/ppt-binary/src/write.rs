@@ -48,6 +48,7 @@ pub fn export_report(p: &Presentation) -> Result<(Vec<u8>, Vec<String>), WriteEr
         p,
         fonts: Fonts::default(),
         pictures: Pictures::default(),
+        sounds: crate::sound::Collection::default(),
         lost: Vec::new(),
         drawings: 0,
         shapes_saved: 0,
@@ -64,6 +65,7 @@ pub(crate) struct Writer<'a> {
     pub p: &'a Presentation,
     pub fonts: Fonts,
     pub pictures: Pictures,
+    sounds: crate::sound::Collection,
     pub lost: Vec<String>,
     /// Drawings written so far (each one an OfficeArt drawing id) and their shapes.
     drawings: u32,
@@ -308,12 +310,12 @@ impl Writer<'_> {
         if let Some(b) = self.pictures.bstore() {
             dgg_kids.push(b);
         }
-        let mut parts = vec![
-            atom_ver(1, rt::DOCUMENT_ATOM, 0, &doc_atom),
-            environment,
+        let mut parts = vec![atom_ver(1, rt::DOCUMENT_ATOM, 0, &doc_atom), environment];
+        parts.extend(self.sounds.container());
+        parts.extend([
             container(rt::DRAWING_GROUP, 0, &[container(rt::DGG_CONTAINER, 0, &dgg_kids)]),
             container(rt::SLIDE_LIST_WITH_TEXT, 1, &masters),
-        ];
+        ]);
         if !numbering.is_empty() {
             parts.push(container(rt::LIST, 0, &[draw::ppt9_tag(numbering)]));
         }
@@ -403,13 +405,14 @@ impl Writer<'_> {
         let drawing = d.finish(self, background);
         let mut kids = vec![slide_atom(geom, &phs, MASTER_ID_BASE + 1 + mi as u32, notes_id, flags)];
         if s.hidden || s.transition.is_some() {
-            let t = crate::transition::write(s.transition.as_ref(), s.hidden);
+            let sound = s.transition.as_ref().and_then(|t| t.sound).and_then(|m| self.sounds.id(p, m));
+            let t = crate::transition::write(s.transition.as_ref(), s.hidden, sound);
             kids.push(atom(rt::SLIDE_SHOW_SLIDE_INFO, 0, &t.info));
             if t.dropped {
                 self.lose("transitions a .ppt file has no effect for");
             }
             if t.sound {
-                self.lose("transition sounds");
+                self.lose("transition sounds that aren't embedded WAV or AIFF");
             }
             if t.shortened {
                 self.lose("waits before advancing past 23:59:59 (written as 23:59:59)");

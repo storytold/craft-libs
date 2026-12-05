@@ -78,6 +78,8 @@ struct Ctx<'a> {
     fonts: Vec<String>,
     blips: crate::blip::Store<'a>,
     media: HashMap<usize, Option<MediaId>>,
+    /// The document's sounds, added as media when a slide uses one.
+    sounds: crate::sound::Library<'a>,
     /// Pictures held in a shape's own property, by where their bytes start, so a master shape's
     /// picture inherited by many slides is added once.
     inline_media: HashMap<usize, Option<MediaId>>,
@@ -117,6 +119,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8], app: &'a dyn Defaults) -> Pr
         fonts: doc::fonts(d),
         blips: crate::blip::Store::new(dgg, pictures),
         media: HashMap::new(),
+        sounds: crate::sound::Library::new(&d.document),
         inline_media: HashMap::new(),
         numbering: doc::outline_numbering(&d.document),
         defaults: draw::default_props(dgg),
@@ -502,7 +505,7 @@ impl<'a> Ctx<'a> {
         }
         let info = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO);
         let hidden = info.and_then(|i| i.u16(10)).is_some_and(|f| f & crate::transition::HIDDEN != 0);
-        let transition = info.and_then(|i| crate::transition::read(i.data));
+        let transition = info.and_then(|i| crate::transition::read(i.data, |id| self.sounds.media(&mut self.p, id)));
         let notes = find
             .notes_of
             .get(&s.slide_id)

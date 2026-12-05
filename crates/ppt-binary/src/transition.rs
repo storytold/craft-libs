@@ -4,11 +4,13 @@
 //! The effect types are PowerPoint 97's; they map onto the model's transition kinds and options
 //! (named as in PresentationML). Kinds and options without a PowerPoint 97 effect aren't written.
 
-use craft_pptx::Transition;
+use craft_pptx::{MediaId, Transition};
 
 /// Flag bits (the u16 at +10).
 const MANUAL_ADVANCE: u16 = 0x1;
 pub(crate) const HIDDEN: u16 = 0x4;
+const SOUND: u16 = 0x10;
+const LOOP_SOUND: u16 = 0x40;
 const STOP_SOUND: u16 = 0x100;
 const AUTO_ADVANCE: u16 = 0x400;
 
@@ -112,14 +114,16 @@ pub fn writable_transition(kind: &str, option: &str) -> bool {
     to_effect(kind, option).is_some()
 }
 
-/// The transition an atom's body describes; `None` when it has no effect and advances on a click.
-pub(crate) fn read(data: &[u8]) -> Option<Transition> {
+/// The transition an atom's body describes, its sound through `sound`; `None` when it has no
+/// effect and advances on a click.
+pub(crate) fn read(data: &[u8], sound: impl FnOnce(u32) -> Option<MediaId>) -> Option<Transition> {
     let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let (dir, ty) = (*data.get(8)?, *data.get(9)?);
     let flags = u16::from_le_bytes([*data.get(10)?, *data.get(11)?]);
     let (kind, option) = from_effect(ty, dir).unwrap_or(("none", ""));
     let duration_ms = SPEEDS[usize::from(data.get(12).copied().unwrap_or(1).min(2))];
     let advance_after_ms = (flags & AUTO_ADVANCE != 0).then(|| u32_at(0).unwrap_or(0).min(MAX_SLIDE_TIME));
+    let sound = if flags & SOUND != 0 { u32_at(4).filter(|&id| id != 0).and_then(sound) } else { None };
     let t = Transition {
         kind: kind.into(),
         option: option.into(),
@@ -127,14 +131,17 @@ pub(crate) fn read(data: &[u8]) -> Option<Transition> {
         advance_on_click: flags & MANUAL_ADVANCE != 0,
         advance_after_ms,
         stop_sound: flags & STOP_SOUND != 0,
+        sound_loop: sound.is_some() && flags & LOOP_SOUND != 0,
+        sound,
         ..Default::default()
     };
-    (kind != "none" || !t.advance_on_click || advance_after_ms.is_some() || t.stop_sound).then_some(t)
+    (kind != "none" || !t.advance_on_click || advance_after_ms.is_some() || t.stop_sound || t.sound.is_some()).then_some(t)
 }
 
-/// The atom's body for a slide's transition and hidden flag, and whether the effect had to be left
-/// out (no PowerPoint 97 form) and whether its sound was.
-pub(crate) fn write(t: Option<&Transition>, hidden: bool) -> Written {
+/// The atom's body for a slide's transition, hidden flag and sound id (from the document's sound
+/// collection), and whether the effect had to be left out (no PowerPoint 97 form) and whether its
+/// sound was.
+pub(crate) fn write(t: Option<&Transition>, hidden: bool, sound: Option<u32>) -> Written {
     let mut b = vec![0u8; 16];
     let mut flags = if hidden { HIDDEN } else { 0 };
     let (mut dropped, mut sound_dropped, mut rounded, mut shortened) = (false, false, false, false);
@@ -158,8 +165,15 @@ pub(crate) fn write(t: Option<&Transition>, hidden: bool) -> Written {
             if t.stop_sound {
                 flags |= STOP_SOUND;
             }
-            // Sounds live in the document's sound collection, which isn't written.
-            sound_dropped = t.sound.is_some();
+            if let Some(id) = sound.filter(|_| t.sound.is_some()) {
+                flags |= SOUND;
+                if t.sound_loop {
+                    flags |= LOOP_SOUND;
+                }
+                b[4..8].copy_from_slice(&id.to_le_bytes());
+            } else {
+                sound_dropped = t.sound.is_some();
+            }
             b[12] = match t.duration_ms {
                 625.. => 0,
                 375..625 => 1,
