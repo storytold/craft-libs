@@ -108,6 +108,8 @@ struct Shared {
     idle: Vec<MemoRun>,
     /// The rect of the probe after the fill panel as the frame that made the probe before it longer left it.
     grown: Rect,
+    /// How many fill counts the passes left open after the last frame.
+    open_counts: usize,
 }
 
 /// The fill panel and the probes before and after it in a body along `axis` (0 a row, 1 a stack) given its room, the
@@ -166,7 +168,8 @@ fn shared_body(axis: u8, views: u8, grow: bool) -> Shared {
     }
     frame(&mut frames);
     let runs = of_views(&frames).map(|(_, _, run)| run).collect();
-    Shared { rects: rects(), runs, rerun, idle, grown }
+    let open_counts = craft_ui::testing::layout::open_fill_counts(&frames.ctx);
+    Shared { rects: rects(), runs, rerun, idle, grown, open_counts }
 }
 
 /// A memoized view whose content fills the width of the row around it is one of the children that fill the row, as the
@@ -209,7 +212,7 @@ fn a_memoized_view_whose_content_fills_the_stack_takes_its_share_of_the_height()
 fn a_memoized_view_nested_in_another_takes_the_share_of_the_body_around_them() {
     for axis in [0, 1] {
         let Shared { rects: direct, grown: direct_grown, .. } = shared_body(axis, 0, true);
-        let Shared { rects: nested, runs, rerun, idle, grown } = shared_body(axis, 2, true);
+        let Shared { rects: nested, runs, rerun, idle, grown, .. } = shared_body(axis, 2, true);
         let ran = |inner: bool| rerun.iter().any(|(name, run)| name.ends_with("::Filled") == inner && *run == MemoRun::Ran);
         let replayed = rerun.iter().any(|(name, run)| name.ends_with("::Filled") && *run == MemoRun::Replayed);
         assert!(ran(false) && replayed && !ran(true), "axis {axis}: the new version runs the outer view and replays the inner one: {rerun:?}");
@@ -389,4 +392,61 @@ fn a_nested_memoized_view_fills_a_body_that_starts_sharing() {
             "axis {axis}: the probe after the views {nested:?} as without them {direct:?}"
         );
     }
+}
+
+/// The content of a memoized view, one view or two nested, that fills the body around it leaves no fill count open:
+/// only the body counts the children that fill it, the view among them.
+#[trial]
+fn a_memoized_view_that_fills_leaves_no_fill_count_open() {
+    for axis in [0, 1] {
+        for views in [1, 2] {
+            let Shared { open_counts, .. } = shared_body(axis, views, false);
+            assert_eq!(open_counts, 0, "axis {axis}, {views} views: fill counts left open");
+        }
+    }
+}
+
+/// A view whose content is one probe that fills nothing.
+#[derive(MemoProps)]
+struct Plain {
+    version: u32,
+}
+
+fn plain(_: &mut Plain, ui: &mut Ui) {
+    let seen = RefCell::new(Seen::default());
+    Probe::new(&seen).id_salt("plain").show(ui);
+}
+
+/// How a memoized view whose content fills nothing took part in the calls of the frame that made the probe after it
+/// wider, in a row whose fill panel follows that probe, so the share of the panel shrinks.
+fn plain_view_when_the_share_changes() -> Vec<MemoRun> {
+    let wide = Cell::new(false);
+    let mut frames = Frames::new();
+    let frame = |frames: &mut Frames| {
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 40.0)), |ui| {
+                Panel::new().layout(BodyLayout::row()).sizing(Sizing::Fill).id_salt("body").show(ui, |ui, _| {
+                    let _ = MemoView::new("view", Plain { version: 0 }, plain).show(ui);
+                    let seen = RefCell::new(Seen::default());
+                    let width = if wide.get() { 90.0 } else { 40.0 };
+                    Probe::new(&seen).size(Vec2::new(width, 20.0)).id_salt("between").show(ui);
+                    fill_panel(ui, 0);
+                });
+            });
+        });
+    };
+    for _ in 0..30 {
+        frame(&mut frames);
+    }
+    wide.set(true);
+    frame(&mut frames);
+    last_frame_memo_runs(&frames.ctx).into_iter().filter(|(name, _, _)| name.ends_with("::Plain")).map(|(_, _, run)| run).collect()
+}
+
+/// A memoized view whose content fills nothing does not read the share of the body around it, so a new share replays
+/// it in every call of the frame.
+#[trial]
+fn a_memoized_view_that_fills_nothing_replays_when_the_share_changes() {
+    let runs = plain_view_when_the_share_changes();
+    assert!(!runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed), "the view replays in every call: {runs:?}");
 }

@@ -598,6 +598,12 @@ pub(crate) fn count_fill_view(ctx: &egui::Context, env: &Env, weight: f32) {
     }
 }
 
+/// How many fill counts the measuring sweeps of this pass left open (`FillCounts`).
+#[cfg(feature = "testing")]
+pub(crate) fn open_fill_counts(ctx: &egui::Context) -> usize {
+    pass_state::with::<FillCounts, _>(ctx, |counts| counts.0.len())
+}
+
 /// Tells the memoized view whose content places children under `env` (`Scoped::fill_view`) that a direct child of that
 /// content fills an axis with a weight, when that axis is the one the body around the view shares: a child that fills
 /// (`fill_size`), or a memoized view nested there whose own content filled it (`contract::lazy`). `took` is what the
