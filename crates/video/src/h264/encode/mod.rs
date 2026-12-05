@@ -540,6 +540,8 @@ struct Core<P> {
     qt: QuantTables,
     cost_tab: CostTable,
     lam: Lambdas,
+    /// The PPS (its weighted_bipred_idc 2: see [`slice::implicit_weights`]).
+    pps: Pps,
     cabac_i: Box<[(i8, i8); NUM_CTX]>,
     cabac_pb: Box<[(i8, i8); NUM_CTX]>,
     rc: ratecontrol::RateControl,
@@ -821,7 +823,17 @@ impl<P: Pixel> Core<P> {
                 max_dec_frame_buffering: max_refs as u32,
             },
         };
-        let pps = Pps { cabac, pic_init_qp: 26, chroma_qp_offset: params.chroma_qp_offset, transform_8x8: params.t8x8, high };
+        let pps = Pps {
+            cabac,
+            pic_init_qp: 26,
+            chroma_qp_offset: params.chroma_qp_offset,
+            transform_8x8: params.t8x8,
+            high,
+            // On 1080p23.976 footage at 25 Mbit/s the weights measured 0.04 dB more luma PSNR (as much at 8); on
+            // interlaced footage coded as fields, whose nearer reference is often the field of the other parity,
+            // 0.01 to 0.04 dB less: field coding keeps the plain average.
+            implicit_bipred: cfg.bframes > 0 && cfg.interlaced.is_none(),
+        };
         let sps_nal = nal::nal(3, NAL_SPS, &sps.rbsp());
         let pps_nal = nal::nal(3, NAL_PPS, &pps.rbsp());
         #[cfg(feature = "threads")]
@@ -870,6 +882,7 @@ impl<P: Pixel> Core<P> {
             qt: QuantTables::new(),
             cost_tab: CostTable::new(),
             lam: Lambdas::new(),
+            pps,
             cabac_i: Box::new(tables::cabac_init_i()),
             cabac_pb: Box::new(tables::cabac_init_pb0()),
             rc,
@@ -957,6 +970,13 @@ impl<P: Pixel> Core<P> {
     /// Take the reconstructed pictures captured so far (coding order).
     pub fn take_recon(&mut self) -> Vec<ReconFrame> {
         self.recon.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Code bi-predicted blocks with the implicit weights (`on`) or the plain average, the PPS saying so.
+    #[cfg(test)]
+    fn set_implicit_bipred(&mut self, on: bool) {
+        self.pps.implicit_bipred = on;
+        self.pps_nal = nal::nal(3, NAL_PPS, &self.pps.rbsp());
     }
 
     /// First-pass statistics (only when configured with [`Pass::First`]).
@@ -1902,22 +1922,32 @@ impl<P: Pixel> Core<P> {
             let this = self;
             let fencs: Vec<FrameEnc<P>> = jobs
                 .iter()
-                .map(|j| FrameEnc {
-                    p: this.params_of(j.parity),
-                    qt: &this.qt,
-                    cost_tab: &this.cost_tab,
-                    st: j.hdr.slice_type,
-                    src: &j.src,
-                    l0: j.l0.iter().filter_map(|&i| this.dpb.get(i)).collect(),
-                    l1: j.l1.iter().filter_map(|&i| this.dpb.get(i)).collect(),
-                    parity: j.parity,
-                    qp: j.qp,
-                    aq: &j.aq,
-                    hdr: j.hdr.clone(),
-                    nal_ref_idc: j.nal_ref_idc,
-                    nal_type: if j.idr { NAL_IDR } else { NAL_SLICE },
-                    cabac_table: if j.hdr.slice_type == SliceType::I { &this.cabac_i } else { &this.cabac_pb },
-                    lam: &this.lam,
+                .map(|j| {
+                    let l0: Vec<&RefPic<P>> = j.l0.iter().filter_map(|&i| this.dpb.get(i)).collect();
+                    let l1: Vec<&RefPic<P>> = j.l1.iter().filter_map(|&i| this.dpb.get(i)).collect();
+                    let bipred = if this.pps.implicit_bipred && j.hdr.slice_type == SliceType::B {
+                        slice::implicit_weights(&l0, &l1, j.poc)
+                    } else {
+                        [[(32, 32); MAX_REFS]; MAX_REFS]
+                    };
+                    FrameEnc {
+                        p: this.params_of(j.parity),
+                        qt: &this.qt,
+                        cost_tab: &this.cost_tab,
+                        st: j.hdr.slice_type,
+                        src: &j.src,
+                        l0,
+                        l1,
+                        parity: j.parity,
+                        qp: j.qp,
+                        aq: &j.aq,
+                        hdr: j.hdr.clone(),
+                        nal_ref_idc: j.nal_ref_idc,
+                        nal_type: if j.idr { NAL_IDR } else { NAL_SLICE },
+                        cabac_table: if j.hdr.slice_type == SliceType::I { &this.cabac_i } else { &this.cabac_pb },
+                        lam: &this.lam,
+                        bipred,
+                    }
                 })
                 .collect();
             let ids = |list: &[usize]| {
@@ -2596,13 +2626,18 @@ mod tests {
 
     /// [`picture_cost`] of the clip `clip` with the configuration changed by `setup`.
     fn picture_cost_with(clip: Clip, n: usize, setup: impl Fn(&mut EncoderConfig), tune: impl Fn(&mut EncParams)) -> f64 {
+        picture_cost_of(clip, n, setup, |c| tune(&mut c.params))
+    }
+
+    /// [`picture_cost_with`] with the encoder changed by `tune` after it is made.
+    fn picture_cost_of(clip: Clip, n: usize, setup: impl Fn(&mut EncoderConfig), tune: impl Fn(&mut Core<u8>)) -> f64 {
         let (w, h) = (128usize, 96usize);
         let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
         cfg.rate = RateControl::Qp(30);
         cfg.threads = 1;
         setup(&mut cfg);
         let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
-        tune(&mut core.params);
+        tune(&mut core);
         core.set_recon_capture(true);
         let frames: Vec<_> = (0..n).map(|t| clip(w, h, t)).collect();
         let mut bits = 0usize;
@@ -2662,6 +2697,53 @@ mod tests {
         let cost = |on: bool| picture_cost_with(grainy_still, 10, b, |p| p.b_skip_rd = on);
         let (on, off) = (cost(true), cost(false));
         assert!(on < off * 0.995, "with {on:.0}, without {off:.0}");
+    }
+
+    /// A still texture fading in from black: each picture brighter than the last by the same step.
+    fn fade(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, yy) = ((i % w) as f64, (i / w) as f64);
+                let tex = 100.0 + 60.0 * (x / 5.0).sin() * (yy / 4.0).cos() + 30.0 * ((x + yy) / 7.0).sin();
+                (16.0 + tex * t as f64 / 12.0).clamp(0.0, 255.0) as u8
+            })
+            .collect();
+        (y, vec![128; w * h / 4], vec![128; w * h / 4])
+    }
+
+    /// The implicit bi-prediction weights favour the reference nearer in picture order, and weigh both alike when
+    /// they are equally far.
+    #[test]
+    fn implicit_weights_favour_the_nearer_reference() {
+        let mk = |poc: i32| RefPic::<u8> {
+            frame: Frame::new(16, 16),
+            hpel: [Plane::new(16, 16, 0), Plane::new(16, 16, 0), Plane::new(16, 16, 0)],
+            mbs: Vec::new(),
+            poc,
+            id: 0,
+            parity: None,
+            pair: 0,
+            frame_num: 0,
+            bref: false,
+        };
+        let (r0, r3) = (mk(0), mk(6));
+        let w = slice::implicit_weights(&[&r0], &[&r3], 2);
+        let (w0, w1) = w[0][0];
+        assert!(w0 > w1 && w0 + w1 == 64, "{w0} {w1}");
+        let w = slice::implicit_weights(&[&r0], &[&r3], 4);
+        assert!(w[0][0].0 < w[0][0].1, "{:?}", w[0][0]);
+        let w = slice::implicit_weights(&[&mk(2)], &[&r3], 4);
+        assert_eq!(w[0][0], (32, 32));
+    }
+
+    /// B-pictures of a fade, predicted from both sides with weights by distance (weighted_bipred_idc 2), cost less in
+    /// squared error plus lambda times bits than with the plain average of the two predictions.
+    #[test]
+    fn implicit_bipred_lowers_the_cost_of_a_fade() {
+        let b = |c: &mut EncoderConfig| c.bframes = 2;
+        let on = picture_cost_of(fade, 10, b, |_| {});
+        let off = picture_cost_of(fade, 10, b, |c| c.set_implicit_bipred(false));
+        assert!(on < off * 0.97, "with {on:.0}, without {off:.0}");
     }
 
     /// Inter macroblocks coded with both transform sizes, the one of lower rate-distortion cost kept, cost less in
@@ -2879,6 +2961,9 @@ mod tests {
         let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
         core.params.b8x8 = b8x8;
         core.params.rd_t8 = rd_t8;
+        // the plain average of the two predictions: with the implicit weights, the moving tiles' bi-predicted 16x16
+        // blocks leave B_8x8 less to gain (0.4% at Hadamard transform sizes)
+        core.set_implicit_bipred(false);
         core.set_recon_capture(true);
         let frames: Vec<_> = (0..10).map(|t| tiles(w, h, t)).collect();
         let mut packets = Vec::new();

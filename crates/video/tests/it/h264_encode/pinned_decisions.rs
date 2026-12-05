@@ -59,13 +59,14 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// weighing bits at 0.7 of the lambda, and again with the inter transform size chosen by rate-distortion cost; the
 /// Quality one again with P partitions chosen by rate-distortion cost, and the one-pass VBR and CBR ones with one-pass
 /// rate control spending ahead what the frames in its lookahead are expected to leave unspent; the High ones again with
-/// B macroblocks coded B_Skip when the direct prediction without its residual costs less by rate-distortion cost.
+/// B macroblocks coded B_Skip when the direct prediction without its residual costs less by rate-distortion cost; the
+/// B-frame ones (all but the Baseline one) with bi-predicted blocks weighted by their references' distances.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x4a72_6f50_04d3_2514u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xe93d_40b0_592c_de94),
-        ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x3704_966a_abd0_61c5u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x7d6e_44b8_cff3_66a4),
+        ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x0a84_0b6f_fdbf_c269),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x65e7_805f_6d3c_b263),
     ];
     let got: Vec<u64> = cases.iter().map(|(_, c, _)| slices_hash(c.clone(), 20)).collect();
@@ -86,13 +87,14 @@ fn coded_slices_are_pinned() {
 /// lambda and the inter transform size chosen by rate-distortion cost the High ones again, and P partitions chosen by
 /// rate-distortion cost the Quality one again, and one-pass rate control spending ahead what the frames in its
 /// lookahead are expected to leave unspent the VBR and CBR ones again, and B_Skip chosen by rate-distortion cost the
-/// High ones again.
+/// High ones again, and implicit weighted bi-prediction all but the Baseline one: the Main Speed one, FilmCraft's own
+/// value until then, too.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xe5b4_e4de_ed9e_45aau64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x69c8_09ee_abe9_eded),
-        ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x73bc_eae7_1839_1689u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xcf04_379e_88fa_eab2),
+        ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x448c_5394_ac93_62d0),
         ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xc947_0160_c2b4_ba8b),
     ];
     let got: Vec<u64> = cases

@@ -136,6 +136,9 @@ pub struct Pps {
     pub chroma_qp_offset: i32,
     pub transform_8x8: bool,
     pub high: bool,
+    /// weighted_bipred_idc 2: B slices weigh the two predictions of a bi-predicted block by their references'
+    /// distances in picture order (8.4.2.3).
+    pub implicit_bipred: bool,
 }
 
 impl Pps {
@@ -149,7 +152,7 @@ impl Pps {
         w.write_ue(0); // num_ref_idx_l0_default_active_minus1
         w.write_ue(0); // num_ref_idx_l1_default_active_minus1
         w.write_bit(false); // weighted_pred_flag
-        w.write_bits(0, 2); // weighted_bipred_idc
+        w.write_bits(if self.implicit_bipred { 2 } else { 0 }, 2); // weighted_bipred_idc
         w.write_se(self.pic_init_qp - 26);
         w.write_se(0); // pic_init_qs_minus26
         w.write_se(self.chroma_qp_offset);

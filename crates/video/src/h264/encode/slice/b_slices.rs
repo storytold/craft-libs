@@ -1,7 +1,7 @@
 use super::{
-    Avail, Cand, MbCtx, MbEdges, MbInfo, MbKind, Mv, MvNb, Part, PartGeom, PartSearch, Pixel, PredOut, Shape, SliceEnc, Src, avg_into, mv_bits,
-    sad16, satd,
+    Avail, Cand, MbCtx, MbEdges, MbInfo, MbKind, Mv, MvNb, Part, PartGeom, PartSearch, Pixel, PredOut, Shape, SliceEnc, Src, mv_bits, sad16, satd,
 };
+use crate::h264::encode::picture::wavg_into;
 
 /// A macroblock's luma and chroma predictions.
 type Pred<P> = ([P; 256], [P; 64], [P; 64]);
@@ -15,6 +15,23 @@ struct Direct<'d, P> {
 
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     // ------------------------------------------------------------------ B slices
+
+    /// The bi-prediction of `rect` (x, y, w, h in the macroblock) in place: `a`, the list 0 prediction, combined with
+    /// `b`, the list 1 one, with the weights of the references `r0` and `r1` (the plain average unless the picture
+    /// weighs them, see [`implicit_weights`](super::implicit_weights)).
+    fn bi_combine(&self, a: &mut Pred<P>, b: &Pred<P>, rect: (usize, usize, usize, usize), r0: i8, r1: i8) {
+        let w = self.f.bipred.get(r0.max(0) as usize).and_then(|r| r.get(r1.max(0) as usize)).copied().unwrap_or((32, 32));
+        let d = self.f.p.depth;
+        let (x, y, bw, bh) = rect;
+        for r in y..y + bh {
+            wavg_into(&mut a.0[r * 16 + x..r * 16 + x + bw], &b.0[r * 16 + x..r * 16 + x + bw], w, d);
+        }
+        for r in y / 2..(y + bh) / 2 {
+            let (o, n) = (r * 8 + x / 2, bw / 2);
+            wavg_into(&mut a.1[o..o + n], &b.1[o..o + n], w, d);
+            wavg_into(&mut a.2[o..o + n], &b.2[o..o + n], w, d);
+        }
+    }
 
     /// Spatial direct prediction (§8.4.1.2.2) with direct_8x8_inference. Returns per-8x8 refs and mvs.
     fn direct_spatial(&self, mx: usize, my: usize) -> ([[i8; 4]; 2], [[Mv; 4]; 2]) {
@@ -93,9 +110,9 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         let mut bi = preds[0];
-        avg_into(&mut bi.0, &preds[1].0);
-        avg_into(&mut bi.1, &preds[1].1);
-        avg_into(&mut bi.2, &preds[1].2);
+        for pi in 0..2 {
+            self.bi_combine(&mut bi, &preds[1], part.rect(pi), prefs[0][pi], prefs[1][pi]);
+        }
         let srcs = [&preds[0], &preds[1], &bi];
         let (mut py_, mut pu, mut pv) = ([P::default(); 256], [P::default(); 64], [P::default(); 64]);
         let mut dirs = [0u8; 4];
@@ -188,31 +205,23 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         let mut out = Box::new(([P::default(); 256], [P::default(); 64], [P::default(); 64]));
-        let (y, u, v) = &mut *out;
-        let mut ty = [P::default(); 256];
-        let mut tu = [P::default(); 64];
-        let mut tv = [P::default(); 64];
+        let mut t = Box::new(([P::default(); 256], [P::default(); 64], [P::default(); 64]));
         for q in 0..4 {
             let rect = Part::P8x8.rect(q);
             let (u0, u1) = (dref[0][q] >= 0, dref[1][q] >= 0);
             let (r0, r1) =
                 (lists[0][(dref[0][q].max(0) as usize).min(lists[0].len() - 1)], lists[1][(dref[1][q].max(0) as usize).min(lists[1].len() - 1)]);
             if u0 {
+                let (y, u, v) = &mut *out;
                 self.pred_block(r0, (px, py), rect, dmv[0][q], PredOut { y, u, v });
             }
             if u1 {
                 if u0 {
-                    self.pred_block(r1, (px, py), rect, dmv[1][q], PredOut { y: &mut ty, u: &mut tu, v: &mut tv });
-                    let (x, yy, w, h) = rect;
-                    for rr in 0..h {
-                        avg_into(&mut y[(yy + rr) * 16 + x..(yy + rr) * 16 + x + w], &ty[(yy + rr) * 16 + x..(yy + rr) * 16 + x + w]);
-                    }
-                    for rr in 0..h / 2 {
-                        let o = (yy / 2 + rr) * 8 + x / 2;
-                        avg_into(&mut u[o..o + w / 2], &tu[o..o + w / 2]);
-                        avg_into(&mut v[o..o + w / 2], &tv[o..o + w / 2]);
-                    }
+                    let (y, u, v) = &mut *t;
+                    self.pred_block(r1, (px, py), rect, dmv[1][q], PredOut { y, u, v });
+                    self.bi_combine(&mut out, &t, rect, dref[0][q], dref[1][q]);
                 } else {
+                    let (y, u, v) = &mut *out;
                     self.pred_block(r1, (px, py), rect, dmv[1][q], PredOut { y, u, v });
                 }
             }
@@ -254,9 +263,9 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         let mut bi = *preds[0];
-        avg_into(&mut bi.0, &preds[1].0);
-        avg_into(&mut bi.1, &preds[1].1);
-        avg_into(&mut bi.2, &preds[1].2);
+        for q in 0..4 {
+            self.bi_combine(&mut bi, &preds[1], Part::P8x8.rect(q), prefs[0][q], prefs[1][q]);
+        }
         let (mut py_, mut pu, mut pv) = ([P::default(); 256], [P::default(); 64], [P::default(); 64]);
         let mut dirs = [3u8; 4];
         // mb_type B_8x8 takes six bins
@@ -411,9 +420,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             self.pred_block(lists[l][rref[l] as usize], (px, py), (0, 0, 16, 16), res[l].0, PredOut { y: a, u: b, v: c });
         }
         let mut bi = preds[0];
-        avg_into(&mut bi.0, &preds[1].0);
-        avg_into(&mut bi.1, &preds[1].1);
-        avg_into(&mut bi.2, &preds[1].2);
+        self.bi_combine(&mut bi, &preds[1], (0, 0, 16, 16), rref[0], rref[1]);
         let bits = |l: usize| mv_bits(res[l].0, res[l].1) + Self::ref_bits(rref[l] as usize, lists[l].len());
         let costs = [
             res[0].2 as u64 + ((lam * 3) >> 8) as u64,

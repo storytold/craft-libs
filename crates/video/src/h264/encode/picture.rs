@@ -317,3 +317,15 @@ pub fn avg_into<P: Pixel>(dst: &mut [P], src: &[P]) {
         *d = d.avg(s);
     }
 }
+
+/// Combine two predictions in place with the implicit bi-prediction weights `w` (8.4.2.3.2 with logWD 5 and no
+/// offsets): `dst` the list 0 prediction, `src` the list 1 one. Weights (32, 32) are the plain average.
+#[inline]
+pub fn wavg_into<P: Pixel>(dst: &mut [P], src: &[P], w: (i32, i32), d: Depth) {
+    if w == (32, 32) {
+        return avg_into(dst, src);
+    }
+    for (x, &s) in dst.iter_mut().zip(src) {
+        *x = P::clip((x.get() * w.0 + s.get() * w.1 + 32) >> 6, d);
+    }
+}
