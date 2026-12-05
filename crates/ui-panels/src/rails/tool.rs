@@ -553,11 +553,11 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                                 let more = FlyoutButton::<T>::new(&[], current)
                                                     .id_salt("edit-toolbar")
                                                     .label(label.clone())
-                                                    .selected(edit_current)
                                                     .opens(opens)
                                                     .lead_row(label)
-                                                    .idle_icon(icon)
-                                                    .show(ui);
+                                                    .idle_icon(icon);
+                                                // Only the host's current tool sets a state; otherwise the cell reports none.
+                                                let more = if edit_current { more.selected(true) } else { more }.show(ui);
                                                 edit_toolbar = Some(more.response.id);
                                                 if more.lead_ran {
                                                     sent.send(RailEvent::EditToolbarRow);
